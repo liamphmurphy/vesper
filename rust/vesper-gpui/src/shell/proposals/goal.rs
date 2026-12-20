@@ -17,6 +17,9 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("max_iterations", "Iterations", "8"),
     ("budget_period", "Budget period", "week"),
     ("worker_speed", "Worker speed", "standard"),
+    ("placement_mode", "Placement", "automatic"),
+    ("targets", "Ordered targets", ""),
+    ("execution", "Execution", "microvm"),
     ("max_tokens", "Token limit", "4000000"),
     ("max_spend_usd", "Spend limit ($)", "25"),
     ("max_wall_clock_sec", "Time limit (seconds)", "21600"),
@@ -75,38 +78,44 @@ impl Editor {
     pub fn new(source: Ticket, w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let d = &source.data()["draft_contract"];
         let standing = wisp::is_draft(source.data());
-        let inputs = FIELDS
-            .iter()
-            .filter(|(key, _, _)| match *key {
-                "max_iterations" | "auto_continue_sec" | "max_tokens" | "max_wall_clock_sec" => {
-                    !standing
-                }
-                "budget_period" | "worker_speed" => standing,
-                _ => true,
-            })
-            .map(|&(key, label, default)| {
-                let label = if standing && key == "title" {
-                    "Wisp title"
-                } else {
-                    label
-                };
-                let v = if matches!(key, "persona_id" | "model" | "harness" | "effort") {
-                    &d["verifier"][key]
-                } else {
-                    &d[key]
-                };
-                let value = match v {
-                    Value::Number(n) => n.to_string(),
-                    Value::String(s) => s.clone(),
-                    _ => default.into(),
-                };
-                (
-                    key,
-                    label,
-                    cx.new(|cx| InputState::new(w, cx).default_value(value)),
-                )
-            })
-            .collect();
+        let inputs =
+            FIELDS
+                .iter()
+                .filter(|(key, _, _)| match *key {
+                    "max_iterations" | "auto_continue_sec" | "max_tokens"
+                    | "max_wall_clock_sec" => !standing,
+                    "placement_mode" | "execution" | "targets" | "budget_period"
+                    | "worker_speed" => standing,
+                    _ => true,
+                })
+                .map(|&(key, label, default)| {
+                    let label = if standing && key == "title" {
+                        "Wisp title"
+                    } else {
+                        label
+                    };
+                    let v = if matches!(key, "persona_id" | "model" | "harness" | "effort") {
+                        &d["verifier"][key]
+                    } else {
+                        &d[key]
+                    };
+                    let value = match key {
+                        "placement_mode" => placement::mode(&d["placement"]).to_owned(),
+                        "targets" => placement::list(&d["placement"]["targets"]),
+                        "execution" if d["allow_host"] == true => "host".into(),
+                        _ => match v {
+                            Value::Number(n) => n.to_string(),
+                            Value::String(s) => s.clone(),
+                            _ => default.into(),
+                        },
+                    };
+                    (
+                        key,
+                        label,
+                        cx.new(|cx| InputState::new(w, cx).default_value(value)),
+                    )
+                })
+                .collect();
         let mut area = |value: String, rows| {
             cx.new(|cx| TextareaState::new(w, cx).rows(rows).default_value(value))
         };
@@ -145,7 +154,9 @@ impl Editor {
         let d = &mut t.rows[0]["draft_contract"];
         d["verifier"] = json!({});
         for (key, _, input) in &self.inputs {
-            set_field(d, key, &input.read(cx).value())?;
+            if !matches!(*key, "placement_mode" | "targets" | "execution") {
+                set_field(d, key, &input.read(cx).value())?;
+            }
         }
         d["original_prompt"] = json!(self.prompt.read(cx).value().trim());
         let lines = |area: &Entity<TextareaState>| {
@@ -159,6 +170,18 @@ impl Editor {
         };
         let criteria = lines(&self.criteria);
         if let Some(notify) = &self.notify {
+            let value = |name| {
+                self.inputs
+                    .iter()
+                    .find(|(k, _, _)| *k == name)
+                    .unwrap()
+                    .2
+                    .read(cx)
+                    .value()
+            };
+            let host = value("execution") == "host";
+            d["placement"] = placement::policy(&value("placement_mode"), &value("targets"), host)?;
+            d["allow_host"] = json!(host);
             d["character_svg"] = json!(self.artwork);
             let text = notify.read(cx).value();
             let text = text.trim();
@@ -214,6 +237,8 @@ impl Editor {
             .unwrap_or_default();
         for (key, label, input) in &self.inputs {
             let choices: Vec<(String, String)> = match *key {
+                "placement_mode" => placement::modes(),
+                "execution" => placement::executions(),
                 "budget_period" => [
                     ("day", "Daily"),
                     ("week", "Weekly"),
@@ -297,6 +322,10 @@ impl Editor {
         }
         let mut areas = vec![("Instructions", &self.prompt)];
         if let Some(notify) = &self.notify {
+            let help = "Separate targets with commas, such as label:always-on, node:gke-0. \
+                        Direct host access needs a required target and permits access \
+                        outside the sandbox on every check.";
+            fields = fields.child(div().w_full().text_sm().text_color(rgb(MUTED)).child(help));
             areas.push(("Notify me when", notify));
             if !array(&self.source.data()["draft_contract"], "criteria").is_empty() {
                 areas.push(("Standing criteria · one per line", &self.criteria));
@@ -341,6 +370,19 @@ fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
             notify.update(cx, |v, cx| v.set_value(" ", w, cx));
             assert!(editor.edited(cx).is_err());
             notify.update(cx, |v, cx| v.set_value("After two failures", w, cx));
+            let set = |name, value: &str, cx: &mut Context<Workspace>, w: &mut Window| {
+                editor
+                    .inputs
+                    .iter()
+                    .find(|(k, _, _)| *k == name)
+                    .unwrap()
+                    .2
+                    .update(cx, |i, cx| i.set_value(value.to_string(), w, cx));
+            };
+            set("execution", "host", cx, w);
+            assert!(editor.edited(cx).is_err());
+            set("placement_mode", "require", cx, w);
+            set("targets", "label:always-on, node:gke-0", cx, w);
             editor.artwork = Some("new owl".to_owned());
             let replaced = editor
                 .edited(cx)
@@ -350,6 +392,11 @@ fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
                 .1
                 .unwrap();
             assert_eq!(replaced["character_svg"], "new owl");
+            assert_eq!(replaced["allow_host"], true);
+            assert_eq!(
+                replaced["placement"],
+                json!({"mode":"require","targets":["label:always-on","node:gke-0"]})
+            );
             editor.artwork = None;
             let updated = editor.edited(cx).unwrap();
             assert!(editor.source == source);

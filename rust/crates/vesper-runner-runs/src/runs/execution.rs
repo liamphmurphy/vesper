@@ -216,6 +216,8 @@ impl HostNodeView {
 /// `RunnerChoice`: summarized runner node entry used in alternatives and assigned-node metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerChoiceView {
+    #[serde(default)]
+    pub labels: Vec<String>,
     pub id: String,
     pub name: String,
     pub hostname: String,
@@ -232,6 +234,7 @@ pub struct RunnerChoiceView {
 impl From<vesper_runner_base::store::node_scheduler::RunnerChoice> for RunnerChoiceView {
     fn from(c: vesper_runner_base::store::node_scheduler::RunnerChoice) -> Self {
         Self {
+            labels: c.labels,
             id: c.id,
             name: c.name,
             hostname: c.hostname,
@@ -1281,7 +1284,12 @@ pub async fn chat_execution_view_with_pinned(
         vis_reqs = NodeScheduleRequirements::new()
             .merged_with_resolved_spec(&run.resolved_spec)
             .with_harness(run.harness.clone());
-        if let Some((_, started_at, _)) = qe::pending_turn(&mut *conn, run.id).await.map_err(db)? {
+        if let Some((turn, started_at, _)) =
+            qe::pending_turn(&mut *conn, run.id).await.map_err(db)?
+        {
+            vis_reqs.placement = crate::store::placement::for_turn(conn, run.id, Some(turn))
+                .await
+                .map_err(db)?;
             if is_host_class(iso) {
                 let available = match run_host_node(&run.resolved_spec) {
                     Some(pin) => nodes.iter().any(|n| n.id == pin && node_online(n, now)),

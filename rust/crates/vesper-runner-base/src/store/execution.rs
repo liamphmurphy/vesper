@@ -9,7 +9,7 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 use vesper_db::models::RunnerNode;
 
-const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
+const RUNNER_NODE_COLUMNS: &str = "id, labels, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
      disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 

@@ -111,6 +111,44 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
     }
     let sources = array(d, "wake_sources");
     let update = d["updates_goal_id"].is_string();
+    if !update || d["placement"].is_object() {
+        row("Execution", placement::execution(d));
+        let p = if placement::mode(&d["placement"]) == "automatic" {
+            &d["placement_default"]
+        } else {
+            &d["placement"]
+        };
+        let targets = array(p, "targets");
+        let mut compatible = false;
+        let mut matched = false;
+        for runner in array(d, "runner_choices") {
+            let matches = targets.iter().filter_map(Value::as_str).any(|t| {
+                t.strip_prefix("node:") == runner["id"].as_str()
+                    || t.strip_prefix("label:").is_some_and(|l| {
+                        array(runner, "labels")
+                            .iter()
+                            .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(l)))
+                    })
+            });
+            matched |= matches;
+            compatible |= matches
+                && runner["isolation"]
+                    == if d["allow_host"] == true {
+                        "host"
+                    } else {
+                        "microvm"
+                    };
+            if expanded || editing || matches {
+                row(
+                    if matches { "Target" } else { "Runner" },
+                    placement::runner(runner),
+                );
+            }
+        }
+        if matched && !compatible && placement::mode(p) == "require" && !editing {
+            row("Will wait",if update {"No matching microVM. Change placement in Wisp details to authorize a host."}else{"No matching runner in this execution mode. Choose Edit Wisp to change execution or targets."}.into());
+        }
+    }
     if d["lifetime"] == "bounded" {
         row("Checks", "Once on release".into());
     } else if sources.is_empty() && (!update || d["wake_sources"].is_array()) {
@@ -178,7 +216,11 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             div()
                 .text_color(rgb(MUTED))
                 .text_size(px(12.))
-                .child("Release starts the first check now. External changes still need approval."),
+                .child(if update {
+                    "Changes apply to future checks."
+                } else {
+                    "Release queues the first check now. External changes still need approval."
+                }),
         )
 }
 

@@ -2885,6 +2885,7 @@ mod tests {
         last_heartbeat_at: Option<DateTime<Utc>>,
     ) -> vesper_db::models::RunnerNode {
         vesper_db::models::RunnerNode {
+            labels: vec![],
             id: id.into(),
             workspace_id,
             name: id.into(),

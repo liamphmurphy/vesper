@@ -178,6 +178,7 @@ impl Prefs {
                 ("Image engine", "image-engine"),
                 ("Media providers", "media/providers"),
             ],
+            "runners" if self.tabs.get("runners") == Some(&3) => &[("Placement", "runner-nodes")],
             "runners" if self.tabs.get("runners") == Some(&2) => &[
                 ("Runner", "runner"),
                 ("Models", "chat-models"),

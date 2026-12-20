@@ -32,6 +32,7 @@ pub mod mail;
 pub mod models;
 pub mod node_scheduler;
 pub mod personas;
+pub mod placement;
 pub mod playgrounds;
 pub mod pr_feedback;
 pub mod pr_gate_results;

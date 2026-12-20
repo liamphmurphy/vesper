@@ -422,6 +422,7 @@ mod tests {
 
     fn sample_runner_node(id: &str, capabilities: Vec<&str>, now: DateTime<Utc>) -> RunnerNode {
         RunnerNode {
+            labels: vec![],
             id: id.into(),
             workspace_id: Uuid::nil(),
             name: format!("Node {id}"),

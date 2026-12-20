@@ -263,6 +263,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         "lifetime": " Standing ",
         "character_svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='25'/></svg>",
         "instructions": "Check my open PRs in the desktop repository. Exclude drafts.",
+        "placement":{"mode":"require","targets":["label:always-on"]},
         "notify_policy": "Only when CI fails",
         "wake_sources": [{"kind": "interval", "interval_sec": 3600}]
     });
@@ -345,6 +346,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             "{harness}"
         );
         let contract = &drafted["proposal"]["draft_contract"];
+        assert_eq!(contract["placement"], standing["placement"], "{harness}");
         assert_eq!(
             contract["original_prompt"], standing["instructions"],
             "{harness}"
@@ -400,6 +402,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             "goal_id": wisp_id,
             "instructions": format!("Check two consecutive CI failures for {harness}."),
             "wake_sources": [{"kind": "interval", "interval_sec": 600}],
+            "placement":{"mode":"prefer","targets":["node:gke-0","label:os=linux"]},
             "notify_policy": "Ping only after two failures."
         }))
         .await
@@ -495,6 +498,11 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         let approved = approved.unwrap();
         assert_eq!(duplicate.unwrap_err().response().status, 409, "{harness}");
         assert_eq!(approved.id, wisp_id);
+        assert_eq!(
+            json!(approved.placement),
+            proposal["draft_contract"]["placement"],
+            "{harness}"
+        );
         assert_eq!(approved.status, "paused_user", "{harness}");
         assert_eq!(
             json!(approved.original_prompt),

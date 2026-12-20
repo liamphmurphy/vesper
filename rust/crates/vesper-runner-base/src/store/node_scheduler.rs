@@ -18,7 +18,7 @@ use crate::execution::{
     is_host_class, isolation_class, node_isolation, run_host_node, run_isolation,
 };
 
-const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
+const RUNNER_NODE_COLUMNS: &str = "id, labels, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
      disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 
@@ -29,6 +29,8 @@ const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at,
 /// Hard capability, platform, backend, and affinity policy constraints for placing a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeScheduleRequirements {
+    #[serde(default)]
+    pub placement: super::placement::Placement,
     /// Required execution backend (e.g. `"microvm"`, `"docker"`, `"local"`), matched against
     /// `runner_nodes.backends`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +110,7 @@ impl Default for NodeScheduleRequirements {
             required_capabilities: Vec::new(),
             required_os: None,
             required_arch: None,
+            placement: Default::default(),
             allowed_node_ids: None,
             excluded_run_ids: Vec::new(),
             excluded_chat_ids: Vec::new(),
@@ -609,7 +612,7 @@ pub fn node_matches_capability(node: &RunnerNode, required: &str) -> bool {
 pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
     // Host and contained turns both run on host-class nodes.
     let want = isolation_class(reqs.required_isolation.as_deref().unwrap_or_default());
-    if node_isolation(&node.backends) != want {
+    if node_isolation(&node.backends) != want || !reqs.placement.allows(node) {
         return false;
     }
     if let Some(pin) = reqs
@@ -838,6 +841,8 @@ pub enum UnplacedReason {
     AllRevoked,
     /// Enrolled nodes exist, but none match the run's isolation class.
     IsolationMismatch,
+    /// No runner in the permitted isolation class matches a required target.
+    PlacementMismatch,
     /// Matching nodes exist, but none are in `allowed_node_ids` (disconnected).
     NotAllowed,
     /// Matching nodes exist, but none match `pinned_node_id`, OS, arch, or backend.
@@ -863,6 +868,7 @@ impl UnplacedReason {
             Self::NoNodes => "no_nodes",
             Self::AllRevoked => "all_revoked",
             Self::IsolationMismatch => "isolation_mismatch",
+            Self::PlacementMismatch => "placement_mismatch",
             Self::NotAllowed => "not_allowed",
             Self::PlatformMismatch => "platform_mismatch",
             Self::MissingHarness => "missing_harness",
@@ -880,6 +886,7 @@ impl UnplacedReason {
             Self::NoNodes => "no runner nodes are enrolled",
             Self::AllRevoked => "all runner nodes have been revoked",
             Self::IsolationMismatch => "no runner matches this chat's isolation class",
+            Self::PlacementMismatch => "no runner matches the required placement",
             Self::NotAllowed => "no matching runner is connected",
             Self::PlatformMismatch => "no runner matches the required platform or machine",
             Self::MissingHarness => "no runner supports the selected harness",
@@ -902,6 +909,7 @@ pub enum ScheduleOutcome {
 /// Summarized candidate node returned by [`evaluate_runner_visibility`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerChoice {
+    pub labels: Vec<String>,
     pub id: String,
     pub name: String,
     pub hostname: String,
@@ -923,6 +931,7 @@ impl RunnerChoice {
             && is_node_heartbeat_fresh(node, now);
         let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
         Self {
+            labels: super::placement::labels(node),
             id: node.id.clone(),
             name: node.name.clone(),
             hostname: node.hostname.clone(),
@@ -1087,6 +1096,9 @@ fn classify_unplaced_reason(
     if iso_match.is_empty() {
         return UnplacedReason::IsolationMismatch;
     }
+    if !iso_match.iter().any(|n| reqs.placement.allows(n)) {
+        return UnplacedReason::PlacementMismatch;
+    }
     let platform_match: Vec<&RunnerNode> = iso_match
         .into_iter()
         .filter(|n| {
@@ -1118,7 +1130,7 @@ fn classify_unplaced_reason(
                         .iter()
                         .any(|nb| nb.trim().eq_ignore_ascii_case(b))
                 });
-            pin_ok && os_ok && arch_ok && backend_ok
+            reqs.placement.allows(n) && pin_ok && os_ok && arch_ok && backend_ok
         })
         .collect();
     if platform_match.is_empty() {
@@ -1185,7 +1197,14 @@ pub fn evaluate_schedule_outcome(
     reqs: &NodeScheduleRequirements,
     now: DateTime<Utc>,
 ) -> ScheduleOutcome {
-    let reqs = &*relax_unservable_harness(nodes, reqs, now);
+    // An explicit placement never relaxes a harness constraint.
+    let relaxed;
+    let reqs = if reqs.placement.targets.is_empty() {
+        relaxed = relax_unservable_harness(nodes, reqs, now);
+        &*relaxed
+    } else {
+        reqs
+    };
     let assigned = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(prev_id) = assigned {
@@ -1202,7 +1221,13 @@ pub fn evaluate_schedule_outcome(
                 && !is_node_battery_paused(prev)
                 && node_satisfies_requirements(prev, reqs);
 
-            if healthy_for_warm {
+            // Preserve affinity within the best available preference tier.
+            let better = !reqs.placement.targets.is_empty()
+                && nodes.iter().any(|peer| {
+                    reqs.placement.rank(peer) < reqs.placement.rank(prev)
+                        && is_eligible_new_or_failover_peer(peer, reqs, now)
+                });
+            if healthy_for_warm && !better {
                 if has_free_slot(prev, reqs) {
                     let score = score_candidate_node_for_reqs(prev, Some(prev), reqs);
                     return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
@@ -1213,7 +1238,7 @@ pub fn evaluate_schedule_outcome(
                         score,
                     }));
                 }
-                if !reqs.failover_when_full {
+                if !reqs.failover_when_full && reqs.placement.targets.is_empty() {
                     // Warm owner is alive and eligible, just temporarily at slot capacity;
                     // preserve sticky affinity rather than cold-migrating the workspace.
                     return ScheduleOutcome::Unplaced(UnplacedReason::AllFull);
@@ -1226,7 +1251,13 @@ pub fn evaluate_schedule_outcome(
             .iter()
             .filter(|n| n.id != prev_id && is_eligible_new_or_failover_peer(n, reqs, now))
             .map(|n| (n, score_candidate_node_for_reqs(n, prev_node, reqs)))
-            .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
+            .max_by_key(|(n, score)| {
+                (
+                    Reverse(reqs.placement.rank(n)),
+                    *score,
+                    Reverse(n.id.as_str()),
+                )
+            })
         {
             return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                 node: best.clone(),
@@ -1243,8 +1274,13 @@ pub fn evaluate_schedule_outcome(
         .iter()
         .filter(|n| is_eligible_new_or_failover_peer(n, reqs, now))
         .map(|n| (n, score_candidate_node_for_reqs(n, None, reqs)))
-        .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
-    {
+        .max_by_key(|(n, score)| {
+            (
+                Reverse(reqs.placement.rank(n)),
+                *score,
+                Reverse(n.id.as_str()),
+            )
+        }) {
         Some((best, score)) => ScheduleOutcome::Placed(Box::new(ScheduleDecision {
             node: best.clone(),
             warm_affinity: false,
@@ -1293,6 +1329,9 @@ fn warm_owner_takes_fast_path(
     let Some(prev_id) = assigned_node_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
+    if !reqs.placement.targets.is_empty() {
+        return false;
+    }
     let reqs = &*relax_unservable_harness(nodes, reqs, now);
     let Some(prev) = nodes.iter().find(|n| n.id == prev_id) else {
         return false;
@@ -1475,6 +1514,9 @@ pub async fn peek_runner_node_for_turn(
     let mut effective_reqs = reqs
         .merged_with_resolved_spec(&resolved_spec)
         .with_harness(harness);
+    if effective_reqs.placement.targets.is_empty() {
+        effective_reqs.placement = super::placement::for_turn(&mut conn, run_id, None).await?;
+    }
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
          WHERE workspace_id = $1 ORDER BY id"
@@ -1528,6 +1570,9 @@ pub async fn select_runner_node_for_turn(
     let mut effective_reqs = reqs
         .merged_with_resolved_spec(&resolved_spec)
         .with_harness(harness);
+    if effective_reqs.placement.targets.is_empty() {
+        effective_reqs.placement = super::placement::for_turn(&mut tx, run_id, None).await?;
+    }
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
          WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
@@ -1660,6 +1705,11 @@ pub async fn claim_turn_for_eligible_node(
             let mut effective_reqs = reqs
                 .merged_with_resolved_spec(&candidate.resolved_spec)
                 .with_harness(candidate.harness.as_str());
+            if effective_reqs.placement.targets.is_empty() {
+                effective_reqs.placement =
+                    super::placement::for_turn(&mut tx, candidate.run_id, Some(candidate.turn_id))
+                        .await?;
+            }
             if candidate.db_now - candidate.queued_at >= Duration::seconds(WARM_OWNER_WAIT_SECS) {
                 effective_reqs.failover_when_full = true;
             }
@@ -1807,13 +1857,15 @@ pub async fn promote_queued_run_to_node<'e>(
 
 /// Claims a run's next pending turn for a chat pinned to a node, unless one
 /// of its turns is already running.
-pub async fn claim_next_pinned_turn<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+pub async fn claim_next_pinned_turn(
+    pool: &PgPool,
+    node_id: &str,
     run_id: Uuid,
     execution_token: Uuid,
     execution_expires_at: DateTime<Utc>,
 ) -> sqlx::Result<Option<RunTurn>> {
-    sqlx::query_as(
+    let mut tx = pool.begin().await?;
+    let turn: Option<RunTurn> = sqlx::query_as(
         "UPDATE run_turns \
          SET status = 'running', \
              process_started_at = now(), \
@@ -1839,8 +1891,28 @@ pub async fn claim_next_pinned_turn<'e>(
     .bind(run_id)
     .bind(execution_token)
     .bind(execution_expires_at)
-    .fetch_optional(db)
-    .await
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(t) = &turn {
+        let policy = super::placement::for_turn(&mut tx, run_id, Some(t.id)).await?;
+        if policy.mode == super::placement::Mode::Require {
+            let node: Option<RunnerNode> = sqlx::query_as("SELECT * FROM runner_nodes WHERE id=$1 AND revoked_at IS NULL AND workspace_id=(SELECT workspace_id FROM runs WHERE id=$2) FOR UPDATE")
+                .bind(node_id).bind(run_id).fetch_optional(&mut *tx).await?;
+            let spec: Value = sqlx::query_scalar("SELECT resolved_spec FROM runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let requirements = NodeScheduleRequirements::new().merged_with_resolved_spec(&spec);
+            if !node.is_some_and(|n| {
+                policy.allows(&n) && node_satisfies_requirements(&n, &requirements)
+            }) {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(turn)
 }
 
 /// Puts a claimed turn that could not be dispatched back to pending. Its
@@ -2041,6 +2113,7 @@ mod tests {
 
     fn sample_node(id: &str, now: DateTime<Utc>) -> RunnerNode {
         RunnerNode {
+            labels: vec![],
             id: id.into(),
             workspace_id: Uuid::nil(),
             name: id.into(),
@@ -2124,6 +2197,49 @@ mod tests {
         // A new run goes to the idle peer.
         let pick = evaluate_schedule_decision(&nodes, None, &reqs, now).expect("peer");
         assert_eq!(pick.node.id, "node-b");
+    }
+
+    #[test]
+    fn placement_ranks_eligible_peers_and_recovers_across_harnesses() {
+        use crate::store::placement::{Mode, Placement};
+        let now = Utc::now();
+        for harness in vesper_harness::agentdef::HARNESSES {
+            let mut nodes = [
+                sample_node("mac", now),
+                sample_node("cloud", now),
+                sample_node("backup", now),
+            ];
+            nodes[1].labels.push("always-on".into());
+            nodes[1].active_slots = 3;
+            let mut req = NodeScheduleRequirements::new().with_harness(harness);
+            req.placement = Placement {
+                mode: Mode::Require,
+                targets: vec!["label:always-on".into()],
+            };
+            let pick = |nodes: &[RunnerNode], req: &NodeScheduleRequirements| {
+                evaluate_schedule_decision(nodes, Some("mac"), req, now).map(|d| d.node.id)
+            };
+            assert_eq!(pick(&nodes, &req).as_deref(), Some("cloud"));
+            nodes[1].last_heartbeat_at = None;
+            assert_eq!(pick(&nodes, &req), None);
+            req.placement.mode = Mode::Prefer;
+            assert_eq!(pick(&nodes, &req).as_deref(), Some("mac"));
+            req.placement.targets.push("node:backup".into());
+            assert_eq!(pick(&nodes, &req).as_deref(), Some("backup"));
+            nodes[1].last_heartbeat_at = Some(now);
+            assert_eq!(pick(&nodes, &req).as_deref(), Some("cloud"));
+            req.placement.targets.pop();
+            req.placement.mode = Mode::Require;
+            nodes[1].active_slots = 4;
+            assert_eq!(pick(&nodes, &req), None);
+            nodes[1].active_slots = 0;
+            nodes[1].backends = vec!["host".into()];
+            assert_eq!(pick(&nodes, &req), None);
+            req = req.with_isolation("host");
+            assert_eq!(pick(&nodes, &req).as_deref(), Some("cloud"));
+            req = req.with_capability("missing");
+            assert_eq!(pick(&nodes, &req), None);
+        }
     }
 
     #[test]

@@ -886,6 +886,65 @@ paths:
               schema: { $ref: "#/components/schemas/Approval" }
         default: { $ref: "#/components/responses/Error" }
 
+  /runner-nodes:
+    get:
+      operationId: listRunnerNodes
+      tags: [runs]
+      summary: List enrolled runners and workspace placement defaults
+      responses:
+        "200":
+          description: Owner inventory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nodes: { type: array, items: { $ref: "#/components/schemas/PlacementNode" } }
+                  defaults: { type: object, additionalProperties: { $ref: "#/components/schemas/RunnerPlacement" } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setRunnerPlacementDefault
+      tags: [runs]
+      summary: Set one workload default as workspace owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workload, placement]
+              properties:
+                workload: { type: string, enum: [chat, wisp, workflow, trigger, coding] }
+                placement: { $ref: "#/components/schemas/RunnerPlacement" }
+      responses:
+        "200":
+          description: Saved default
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerPlacement" }
+        default: { $ref: "#/components/responses/Error" }
+  /runner-nodes/{id}:
+    patch:
+      operationId: patchRunnerNode
+      tags: [runs]
+      summary: Update node policy or replace owner labels
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                labels: { type: array, maxItems: 32, items: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$' } }
+                state: { type: string, enum: [active, cordoned, draining] }
+                ac_only: { type: boolean }
+                reason: { type: string }
+                grace_period_secs: { type: integer, minimum: 0 }
+      responses:
+        "200": { description: Updated runner }
+        default: { $ref: "#/components/responses/Error" }
   /runner:
     get:
       operationId: getRunnerStatus
@@ -7158,6 +7217,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WispDraft" }
         default: { $ref: "#/components/responses/Error" }
+  /wisps/{id}/placement:
+    put:
+      operationId: editWispPlacement
+      tags: [chats]
+      summary: Change an idle Wisp's execution policy as its owner
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [previous, previous_host, placement, allow_host]
+              properties:
+                previous: { $ref: "#/components/schemas/RunnerPlacement" }
+                previous_host: { type: boolean }
+                placement: { $ref: "#/components/schemas/RunnerPlacement" }
+                allow_host: { type: boolean }
+      responses:
+        "200":
+          description: Updated errand
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        default: { $ref: "#/components/responses/Error" }
   /wisps/{id}/contract:
     post:
       operationId: approveWispContract
@@ -12695,10 +12780,33 @@ components:
         hostname: { type: string }
         os: { type: string }
         online: { type: boolean, description: "Connected recently and accepting work" }
+    PlacementNode:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        labels: { type: array, items: { type: string } }
+        user_labels: { type: array, items: { type: string } }
+        backends: { type: array, items: { type: string } }
+        connected: { type: boolean }
+    RunnerPlacement:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [automatic, prefer, require] }
+        targets:
+          type: array
+          maxItems: 16
+          description: 'Ordered alternatives such as node:gke-0 or label:always-on. Empty for automatic. Require waits if none qualify.'
+          items: { type: string }
     RunnerChoice:
       type: object
       required: [id, name, hostname, os, arch, isolation, sandbox_kind, online, slot_limit, active_slots, free_slots]
       properties:
+        labels: { type: array, items: { type: string } }
         id: { type: string }
         name: { type: string }
         hostname: { type: string }
@@ -13281,6 +13389,11 @@ components:
         budget_period: { type: string, enum: [total, day, week, month], description: For standing goals max_spend_usd applies per period }
         period_spend_usd: { type: number }
         period_started_at: { type: string, format: date-time }
+        placement: { $ref: "#/components/schemas/RunnerPlacement" }
+        effective_placement: { $ref: "#/components/schemas/RunnerPlacement" }
+        allow_host: { type: boolean }
+        last_runner: { type: object, additionalProperties: true, nullable: true }
+        waiting_for_runner: { type: boolean }
         notify_policy: { type: object, additionalProperties: true, description: 'The "ping me when" policy, e.g. {"text": "only if CI fails twice"}' }
         worker_harness: { type: string }
         worker_model: { type: string }
@@ -13499,6 +13612,8 @@ components:
       type: object
       required: [title, original_prompt]
       properties:
+        placement: { $ref: "#/components/schemas/RunnerPlacement" }
+        allow_host: { type: boolean, default: false, description: Direct host access for a manually released Wisp with required targets }
         title: { type: string }
         original_prompt: { type: string }
         criteria: { type: array, items: { $ref: "#/components/schemas/GoalCriterion" } }

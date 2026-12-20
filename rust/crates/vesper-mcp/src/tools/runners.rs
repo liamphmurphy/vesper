@@ -1,14 +1,13 @@
 //! Read-only `list_runners` MCP tool exposing enrolled workspace runner nodes
 //! (OS, arch, backend, sandbox kind, slots, CPU, memory, load, power, online)
-//! when any isolation class has ≥2 enrolled, non-revoked, non-pinned nodes.
+//! including single-runner workspaces. Excludes pinned and revoked nodes.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_db::models::RunnerNode;
 use vesper_runner::store::node_scheduler::{
-    RunnerChoice, extract_available_disk_bytes, has_multi_runner_choice,
-    list_workspace_runner_nodes,
+    RunnerChoice, extract_available_disk_bytes, list_workspace_runner_nodes,
 };
 
 use crate::error::McpError;
@@ -20,7 +19,7 @@ pub const TOOL_NAME: &str = "list_runners";
 pub fn register(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         TOOL_NAME,
-        "List enrolled runner nodes in this workspace (OS, arch, isolation class, sandbox kind, CPU cores, memory, load, disk, slots, power state, and online status). Available when at least one isolation class has two or more enrolled non-pinned runners.",
+        "List enrolled runner nodes in this workspace (OS, arch, isolation class, sandbox kind, CPU cores, memory, load, disk, slots, power state, and online status). Includes owner labels and discovered OS, architecture and sandbox labels. Use node:<id> or label:<label> in Wisp placement. Online does not imply always-on. Placement cannot grant host access.",
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -47,7 +46,9 @@ pub async fn is_visible_for_workspace(deps: &Deps, workspace_id: Uuid) -> bool {
         return false;
     };
     let pinned = pinned_node_ids_for(deps, workspace_id);
-    has_multi_runner_choice(&nodes, &pinned)
+    nodes
+        .iter()
+        .any(|n| n.revoked_at.is_none() && !pinned.contains(&n.id))
 }
 
 /// Pure payload builder for `list_runners` (shared by tests and the tool handler).
@@ -57,11 +58,14 @@ pub fn build_list_runners_payload(
     now: DateTime<Utc>,
     pinned_node_ids: &[String],
 ) -> Value {
-    if !has_multi_runner_choice(nodes, pinned_node_ids) {
+    if !nodes
+        .iter()
+        .any(|n| n.revoked_at.is_none() && !pinned_node_ids.contains(&n.id))
+    {
         return json!({
             "visible": false,
             "runners": [],
-            "note": "No multi-runner choice is configured in this workspace.",
+            "note": "No eligible runners are enrolled in this workspace.",
         });
     }
     let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
@@ -76,6 +80,8 @@ pub fn build_list_runners_payload(
                 "name": choice.name,
                 "hostname": choice.hostname,
                 "os": choice.os,
+                "labels":choice.labels,
+                "user_labels":n.labels,
                 "arch": choice.arch,
                 "isolation": choice.isolation,
                 "backends": n.backends,
@@ -136,6 +142,7 @@ mod tests {
 
     fn node(id: &str, backends: &[&str], sandbox: &str, now: DateTime<Utc>) -> RunnerNode {
         RunnerNode {
+            labels: vec![],
             id: id.into(),
             workspace_id: Uuid::nil(),
             name: id.into(),
@@ -167,18 +174,24 @@ mod tests {
     }
 
     #[test]
-    fn hides_single_node_and_mac_two_class_profile() {
+    fn shows_single_node_and_mac_two_class_profile() {
         let now = Utc::now();
         let vm = node("vm-1", &["microvm"], "vm", now);
-        let host = node("host-1", &["host"], "none", now);
+        let mut host = node("host-1", &["host"], "none", now);
+        host.os = "macos".into();
+        host.labels = vec!["personal".into()];
 
         let single = build_list_runners_payload(std::slice::from_ref(&vm), now, &[]);
-        assert_eq!(single["visible"], json!(false));
-        assert_eq!(single["runners"], json!([]));
+        assert_eq!(single["visible"], true);
+        assert_eq!(single["runners"][0]["os"], "linux");
 
         let two_class = build_list_runners_payload(&[vm, host], now, &[]);
-        assert_eq!(two_class["visible"], json!(false));
-        assert_eq!(two_class["runners"], json!([]));
+        assert_eq!(two_class["visible"], true);
+        assert_eq!(two_class["runners"][0]["os"], "macos");
+        assert_eq!(
+            two_class["runners"][0]["labels"],
+            json!(["personal", "os=macos", "arch=x86_64", "sandbox=none"])
+        );
     }
 
     #[test]

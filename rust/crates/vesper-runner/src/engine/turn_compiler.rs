@@ -585,8 +585,14 @@ pub fn runner_summary_line(
                 r.sandbox_kind.as_str()
             };
             format!(
-                "{} ({}, {}, {status}, {}/{} free)",
-                r.name, r.isolation, kind, r.free_slots, r.slot_limit
+                "{} ({}, {}, {}, {}, {status}, {}/{} free)",
+                r.name,
+                r.isolation,
+                kind,
+                r.os,
+                r.labels.join(", "),
+                r.free_slots,
+                r.slot_limit
             )
         })
         .collect();
@@ -2666,6 +2672,7 @@ mod execution_tests {
         use super::runner_summary_line;
         let now = chrono::Utc::now();
         let make = |id: &str, backend: &str, sandbox: &str| vesper_db::models::RunnerNode {
+            labels: vec![],
             id: id.into(),
             workspace_id: uuid::Uuid::nil(),
             name: id.into(),
@@ -2701,7 +2708,11 @@ mod execution_tests {
 
         let line = runner_summary_line(&[vm_a, vm_b], now, &[]).expect("two microvm runners");
         assert!(line.contains("`list_runners`"));
-        assert!(line.contains("mac-m5 (microvm, vm, online, 1/2 free)"));
-        assert!(line.contains("gke-0 (microvm, bwrap, online, 1/2 free)"));
+        assert!(line.contains(
+            "mac-m5 (microvm, vm, linux, os=linux, arch=x86_64, sandbox=vm, online, 1/2 free)"
+        ));
+        assert!(line.contains(
+            "gke-0 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, online, 1/2 free)"
+        ));
     }
 }

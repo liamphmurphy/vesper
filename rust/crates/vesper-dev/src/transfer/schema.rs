@@ -10,6 +10,10 @@ use sqlx::{PgConnection, Row};
 /// unless it is listed here, so a migration needs no change to this module.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "wisp_host_grants",
+        "host access requires fresh approval on the destination instance",
+    ),
+    (
         "wisp_settings",
         "background execution requires new consent on the destination instance",
     ),
