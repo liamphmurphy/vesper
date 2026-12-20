@@ -214,6 +214,9 @@ pub struct Workspace {
     history_failed: bool,
     account: account::Account,
     desktop: restore::Desktop,
+    // One local session registry per window. Page switches and restore
+    // snapshots never own a PTY or its contents.
+    terminals: vesper_terminal::Sessions,
     hub: hub::Hub,
     knowledge: knowledge::Knowledge,
     keyboard_tab: Option<bool>,
@@ -283,6 +286,8 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::register_workspace(cx);
+        cx.on_app_quit(|workspace, _| workspace.terminals.shutdown())
+            .detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let pages = if host::managed()
@@ -323,6 +328,7 @@ impl Workspace {
             history_failed: false,
             account: account::Account::new(window, cx),
             desktop: Default::default(),
+            terminals: Default::default(),
             hub: hub::Hub::new(window, cx),
             knowledge: knowledge::Knowledge::new(window, cx),
             keyboard_tab: None,

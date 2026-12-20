@@ -1,7 +1,7 @@
 # Native terminal on macOS
 
 This standalone Wave 1A probe runs Rio 0.5.32, portable-pty 0.9.0 and GPUI 0.3.0.
-It has its own locked workspace. No installed Vesper app, service, user data or
+It has its own lockfile. No installed Vesper app, service, user data or
 provider credentials are needed. It can coexist with the earlier Linux spike
 in `spikes/native-terminal`. That spike was absent from the Mac checkout, so
 these measurements cover an independent implementation.
@@ -27,7 +27,33 @@ including the wait for the parsed token to become observable. The shell
 fixtures use a temporary HOME, an explicit environment and a private tmux
 socket. Only disposable files and a new empty Git repository are edited.
 
-## Mac results
+## Shared desktop runtime
+
+The probe now exercises the same `vesper-terminal` crate as GPUI. The
+`validation` feature adds blocking measurement helpers only. Session
+ownership and teardown live in `rust/vesper-gpui/terminal`. Run the runtime
+and window lifecycle checks from the repository root.
+
+```sh
+cargo test --locked --manifest-path rust/vesper-gpui/Cargo.toml -p vesper-terminal
+cargo test --locked --manifest-path rust/vesper-gpui/Cargo.toml -p vesper-gpui --features snapshots host_terminal_survives_navigation
+```
+
+The desktop window initializes an empty registry. Only an explicit launch
+starts a process. A pane can subscribe, hide and subscribe again without
+changing the PID or destination. A nonblocking worker handles input and
+output together. It checks for a dead child every 250 ms when idle, even
+when a descendant still holds the slave. Closing signals the worker and
+app quit waits for cleanup. The registry keeps the final grid and exit
+status until close or successful restart. A restarted shell gets a fresh
+ID, so stale input and close requests cannot reach it. No terminal data
+is added to the saved desktop snapshot.
+
+This milestone adds no visible entry point. The tab strip, confirmation
+dialogs, shortcut handling and placement preferences belong to the
+following UI work.
+
+## Original Mac baseline
 
 Apple silicon, Rust 1.100.1, Xcode 27.3, Metal offscreen rendering. All
 eight tests and the five application checks passed in ten consecutive runs.
@@ -58,7 +84,7 @@ A separate run drained 20,000 lines in each of eight hidden 100 × 24 sessions.
 Each retained 10,000 history lines. Host RSS grew by about 136 KiB per empty
 session and 9.5 MiB per full session. These are rough process deltas, including
 allocator effects and excluding children. Host CPU time stayed unchanged at
-the resolution of ps over two idle seconds. The reader waits on blocking I/O
+the resolution of ps over two idle seconds. The original reader waited on blocking I/O
 without painting. Test longer idle periods and many active tabs before setting
 a desktop memory budget.
 
@@ -73,9 +99,8 @@ a desktop memory budget.
   Wait for the expected state before sending the next key.
 - Each PTY has its own bounded input queue, parser, replies and history.
   The probe only implements the key and color subset needed for these checks.
-  It ignores clipboard escape requests. A shipping session manager still
-  needs backpressure feedback, explicit shutdown of all workers and descendant
-  handling, per-tab state and redraw coalescing.
+  It ignores clipboard escape requests. A shipping view still needs to
+  surface input backpressure, preserve per-tab state and confirm close.
 - Use the desktop palette and accessibility settings when integrating.
   Inspect native keyboard layouts, IME, clipboard, mouse reporting, Nerd Font
   fallback, selection painting and real presentation timing in a window.
