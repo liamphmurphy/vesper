@@ -91,6 +91,14 @@ impl Reply {
         Self::new(owner.downgrade(), page, d, row)
     }
 
+    /// The photos the server chose for this stored reply, when it has run.
+    pub(super) fn served(&self, cx: &App) -> Option<served::Served> {
+        let owner = self.owner.upgrade()?;
+        let ws = owner.read(cx);
+        let d = self.current(ws)?;
+        served::parse(d.meta.get(self.row)?.get("photos")?)
+    }
+
     pub(super) fn current<'a>(&self, workspace: &'a Workspace) -> Option<&'a Document> {
         let d = workspace.pages.get(self.page)?;
         if workspace.visible_chat() != self.page
