@@ -1446,7 +1446,7 @@ impl TurnCompiler {
                 .map_err(db)?
         {
             if spec.isolation != vesper_node_proto::ISOLATION_MICROVM {
-                return Err(AppError::conflict("Read-only Wisps require a microVM.").into());
+                return Err(AppError::conflict("Read-only Wisps require a microVM."));
             }
             spec.policy_mode = RunnerPolicyMode::WispReadOnly;
             spec.mcp_servers.clear();
