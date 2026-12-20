@@ -71,7 +71,7 @@ struct MenuBarControllerTests {
         menu.performActionForItem(at: row)
         let draft = try #require(menu.items.firstIndex { $0.title == "Draft a Wisp…" })
         #expect(menu.items[draft].keyEquivalent == "w")
-        #expect(menu.items[draft].keyEquivalentModifierMask == [.command, .shift])
+        #expect(menu.items[draft].keyEquivalentModifierMask == [.command, .option, .shift])
         menu.performActionForItem(at: draft)
         #expect(opened == ["/chat/889d0f68-9263-4e42-a59e-3d82dc1db650", "vesper://wisps/new"])
 

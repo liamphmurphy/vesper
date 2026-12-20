@@ -21,11 +21,7 @@ final class WispsStore {
     }
 
     static func wispDecisions(_ inbox: [InboxItem], wisps: [Wisp]) -> [InboxItem] {
-        let chats = Set(wisps.map(\.chatID))
-        return InboxTray.items(inbox).needs.filter { item in
-            guard let id = item.chatId.flatMap(UUID.init(uuidString:)) else { return false }
-            return chats.contains(id)
-        }
+        CompanionNeedsYouLogic.wispDecisions(inbox, chatIDs: Set(wisps.map(\.chatID)))
     }
 
     static func status(wisps: [Wisp], decisions: [InboxItem]) -> WispWatchSnapshot {

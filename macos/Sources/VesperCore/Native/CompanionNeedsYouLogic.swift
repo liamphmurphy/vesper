@@ -169,6 +169,15 @@ public enum CompanionNeedsYouLogic {
         }
     }
 
+    /// The generated inbox model carries the chat destination in its link.
+    public static func wispDecisions(_ inbox: [InboxItem], chatIDs: Set<UUID>) -> [InboxItem] {
+        InboxTray.items(inbox).needs.filter { item in
+            guard case .chat(let rawID) = destination(forHref: item.href),
+                  let id = UUID(uuidString: rawID) else { return false }
+            return chatIDs.contains(id)
+        }
+    }
+
     // MARK: - Knowledge
 
     /// A pending review with changes left to decide, or a whole-page wiki suggestion.
