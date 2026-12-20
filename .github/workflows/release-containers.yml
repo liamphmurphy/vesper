@@ -132,13 +132,16 @@ jobs:
             -e POSTGRES_DB=vesper \
             postgres:17-alpine
 
+          # Probe over TCP: the image's entrypoint first runs a temporary
+          # socket-only server for initdb, then restarts. A socket probe can
+          # catch that server just before it stops.
           for _ in $(seq 1 30); do
-            if docker exec "${pg_name}" pg_isready -U vesper -d vesper >/dev/null 2>&1; then
+            if docker exec "${pg_name}" pg_isready -h 127.0.0.1 -U vesper -d vesper >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          docker exec "${pg_name}" pg_isready -U vesper -d vesper
+          docker exec "${pg_name}" pg_isready -h 127.0.0.1 -U vesper -d vesper
 
           db_url="postgres://vesper:vesper@${pg_name}:5432/vesper?sslmode=disable"
 
