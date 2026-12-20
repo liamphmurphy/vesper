@@ -2593,6 +2593,19 @@ impl ProcessTurnExecutor {
 
             let (mut settlement, mut transcript_bytes) = match run_res {
                 Ok(pair) => pair,
+                Err(NodeError::Cancelled) => (
+                    TurnSettlement {
+                        session_id: None,
+                        exit_code: Some(130),
+                        usage: RunnerTurnUsage::default(),
+                        final_text: String::new(),
+                        checkpoint_branch: None,
+                        commit_sha: None,
+                        checkpoint_error: None,
+                        error: Some("cancelled".to_string()),
+                    },
+                    Vec::new(),
+                ),
                 Err(err) => {
                     drop(cred_guard);
                     return Err(err);

@@ -1586,7 +1586,8 @@ impl MicroVmNodeTurnExecutor {
                 let mut session_files = files.clone();
                 let cancel = &ctx.cancel;
                 let spec = &ctx.spec;
-                self.sessions
+                match self
+                    .sessions
                     .run(input, |inv, env| async move {
                         session_files.extend(inv.files);
                         let process: Arc<dyn vesper_runner::engine::backend::Process> =
@@ -1631,7 +1632,45 @@ impl MicroVmNodeTurnExecutor {
                             Box::new(guard) as Box<dyn vesper_node::instant::SessionGuard>,
                         ))
                     })
-                    .await?
+                    .await
+                {
+                    Ok(opt) => opt,
+                    Err(vesper_node::NodeError::Cancelled) if zero_db_git_env.is_some() => {
+                        let mut git_env = zero_db_git_env.unwrap_or_default();
+                        let cp_cancel = CancellationToken::new();
+                        let cp = self
+                            .push_zero_db_checkpoint(
+                                &cp_cancel,
+                                &ctx.spec,
+                                git_env.clone(),
+                                &sensitive,
+                            )
+                            .await;
+                        for value in git_env.values_mut() {
+                            vesper_node::zeroize_string(value);
+                        }
+                        return Ok(vesper_node::TurnSettlement {
+                            session_id: None,
+                            exit_code: Some(130),
+                            usage: Default::default(),
+                            final_text: String::new(),
+                            checkpoint_branch: cp
+                                .branch
+                                .or_else(|| ctx.spec.checkpoint_branch.clone()),
+                            commit_sha: cp.commit_sha,
+                            checkpoint_error: cp.error,
+                            error: Some("cancelled".to_string()),
+                        });
+                    }
+                    Err(err) => {
+                        if let Some(mut git_env) = zero_db_git_env {
+                            for value in git_env.values_mut() {
+                                vesper_node::zeroize_string(value);
+                            }
+                        }
+                        return Err(err);
+                    }
+                }
             } else {
                 if !is_subagent {
                     self.sessions.invalidate(&ctx.spec.run_id);
@@ -1772,6 +1811,32 @@ impl MicroVmNodeTurnExecutor {
                 let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
 
                 if cancelled {
+                    if let Some(mut git_env) = zero_db_git_env {
+                        let cp_cancel = CancellationToken::new();
+                        let cp = self
+                            .push_zero_db_checkpoint(
+                                &cp_cancel,
+                                &ctx.spec,
+                                git_env.clone(),
+                                &sensitive,
+                            )
+                            .await;
+                        for value in git_env.values_mut() {
+                            vesper_node::zeroize_string(value);
+                        }
+                        return Ok(vesper_node::TurnSettlement {
+                            session_id: None,
+                            exit_code: Some(130),
+                            usage: Default::default(),
+                            final_text: String::new(),
+                            checkpoint_branch: cp
+                                .branch
+                                .or_else(|| ctx.spec.checkpoint_branch.clone()),
+                            commit_sha: cp.commit_sha,
+                            checkpoint_error: cp.error,
+                            error: Some("cancelled".to_string()),
+                        });
+                    }
                     return Err(vesper_node::NodeError::Cancelled);
                 }
 
@@ -1885,14 +1950,15 @@ impl MicroVmNodeTurnExecutor {
                 checkpoint_error = cp.checkpoint_error;
             } else if let Some(mut git_env) = zero_db_git_env {
                 let turn_ok = error.is_none() && exit_code == 0;
+                let cp_cancel = CancellationToken::new();
                 let code = self
-                    .collect_turn_code(&ctx.cancel, &ctx.spec, turn_ok, &sensitive)
+                    .collect_turn_code(&cp_cancel, &ctx.spec, turn_ok, &sensitive)
                     .await;
                 for event in code.events() {
                     let _ = ctx.event_tx.send(event);
                 }
                 let cp = self
-                    .push_zero_db_checkpoint(&ctx.cancel, &ctx.spec, git_env.clone(), &sensitive)
+                    .push_zero_db_checkpoint(&cp_cancel, &ctx.spec, git_env.clone(), &sensitive)
                     .await;
                 for value in git_env.values_mut() {
                     vesper_node::zeroize_string(value);

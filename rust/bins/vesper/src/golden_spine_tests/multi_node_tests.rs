@@ -956,3 +956,158 @@ async fn golden_spine_multi_node_idle_chat_expiry_and_remote_workspace_cleanup_p
     let _ = node_b.disconnect(&spine).await;
     spine.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_multi_node_cancelled_turn_checkpoints_and_repo_cache_hit_steers_next_chat() {
+    let Some(spine) = Spine::start_mesh(false).await else {
+        return;
+    };
+    let node_a = spine
+        .spawn_node(SpineNodeSpec::microvm("node-a", 4).with_name("Primary A"))
+        .await;
+    let node_b = spine
+        .spawn_node(SpineNodeSpec::microvm("node-b", 2).with_name("Cold Peer B"))
+        .await;
+    let node_c = spine
+        .spawn_node(SpineNodeSpec::microvm("node-c", 2).with_name("Warm Peer C"))
+        .await;
+
+    let bare = create_bare_origin_repo(spine._dir.path(), "cancel-and-cache-repo");
+    let repo_url = format!("ssh://127.0.0.1{}", bare.display());
+    let chat = spine.new_chat("Cancel Then Drain Failover").await;
+    attach_chat_repo(&spine.pool, chat, &repo_url).await;
+
+    // 1. Turn 1 runs on 4-slot `node-a`, then Turn 2 writes dirty files on
+    //    `node-a` and is cancelled mid-turn via `runs.cancel_chat`.
+    spine.post(chat, "seed turn 1").await;
+    let run_id = spine.run_id(chat).await;
+    let _ = spine.settled_turn(run_id, 1).await;
+    assert_eq!(
+        assigned_node(&spine.pool, run_id).await.as_deref(),
+        Some("node-a")
+    );
+
+    let cp_after_t1: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT checkpoint_at FROM runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&spine.pool)
+            .await
+            .expect("query checkpoint_at after turn 1");
+
+    let dirty_flag = node_a.workspace(run_id).join("cancel-dirty.txt");
+    spine
+        .post(
+            chat,
+            "sh: printf 'saved-across-cancel\\n' > cancel-dirty.txt && sleep 30",
+        )
+        .await;
+    tokio::time::timeout(TURN_TIMEOUT, async {
+        while !dirty_flag.is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("turn 2 wrote dirty file on node-a before cancel");
+
+    spine
+        .runs
+        .cancel_chat(spine.workspace_id, spine.user_id, chat)
+        .await
+        .expect("cancel running chat turn");
+    let t2 = spine.terminal_turn(run_id, 2).await;
+    assert!(
+        matches!(t2.status.as_str(), "cancelled" | "done" | "failed"),
+        "cancelled turn 2 reached terminal status: {t2:?}"
+    );
+    // Wait for TurnCheckpoint + TurnComplete settlement to return the chat to idle
+    // and advance runs.checkpoint_at.
+    tokio::time::timeout(TURN_TIMEOUT, async {
+        loop {
+            let chat_state: String =
+                sqlx::query_scalar("SELECT state FROM chat_sessions WHERE id = $1")
+                    .bind(chat)
+                    .fetch_one(&spine.pool)
+                    .await
+                    .expect("query chat state");
+            let cp_now: Option<chrono::DateTime<chrono::Utc>> =
+                sqlx::query_scalar("SELECT checkpoint_at FROM runs WHERE id = $1")
+                    .bind(run_id)
+                    .fetch_one(&spine.pool)
+                    .await
+                    .expect("query checkpoint_at");
+            if chat_state == "idle"
+                && !spine
+                    .node_leases
+                    .node_holds_run("node-a", &run_id.to_string())
+                && cp_now > cp_after_t1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cancelled turn pushed shadow checkpoint and returned chat to idle");
+
+    // 2. Drain `node-a` and cordoning `node-b` temporarily so Turn 3 fails over
+    //    onto `node-c`, proving `node-c` hydrates the cancelled turn's dirty file!
+    let client = reqwest::Client::new();
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-a", spine.base_url))
+        .json(&json!({"state": "draining"}))
+        .send()
+        .await
+        .expect("drain node-a")
+        .error_for_status()
+        .expect("drain 200");
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-b", spine.base_url))
+        .json(&json!({"state": "cordoned"}))
+        .send()
+        .await
+        .expect("cordon node-b")
+        .error_for_status()
+        .expect("cordon 200");
+
+    spine.post(chat, "sh: cat cancel-dirty.txt").await;
+    let t3 = spine.settled_turn(run_id, 3).await;
+    assert_eq!(t3.exit_code, Some(0), "turn 3 on node-c: {t3:?}");
+    assert_eq!(
+        assigned_node(&spine.pool, run_id).await.as_deref(),
+        Some("node-c")
+    );
+    let r3 = spine.reply(t3.id).await;
+    assert!(
+        r3.contains("saved-across-cancel"),
+        "node-c must hydrate dirty file written during cancelled turn 2 on node-a: {r3}"
+    );
+
+    // 3. Re-activate `node-b` ( keeping `node-a` draining): `node-b` and `node-c`
+    //    now both have 2 free slots, where lexical tie-break alone would pick
+    //    `node-b`, but `node-c` has `repo_cache_hit = 1` for `repo_url`!
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-b", spine.base_url))
+        .json(&json!({"state": "active"}))
+        .send()
+        .await
+        .expect("activate node-b")
+        .error_for_status()
+        .expect("active 200");
+
+    let second_chat = spine.new_chat("Second Chat Same Repo").await;
+    attach_chat_repo(&spine.pool, second_chat, &repo_url).await;
+    spine.post(second_chat, "build with warm repo cache").await;
+    let second_run = spine.run_id(second_chat).await;
+    let s1 = spine.settled_turn(second_run, 1).await;
+    assert_eq!(s1.exit_code, Some(0));
+    assert_eq!(
+        assigned_node(&spine.pool, second_run).await.as_deref(),
+        Some("node-c"),
+        "new chat on same repo must prefer node-c (repo_cache_hit) over equal-slot lexical node-b"
+    );
+
+    let _ = node_a.disconnect(&spine).await;
+    let _ = node_b.disconnect(&spine).await;
+    let _ = node_c.disconnect(&spine).await;
+    spine.stop().await;
+}
