@@ -3,6 +3,7 @@
 
 use super::models::{ApprovalRequest, ChatSession, Run, RunEvent, RunTurn};
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
@@ -889,6 +890,313 @@ WHERE s.agent_run_id = ANY($1::uuid[])"#,
     .bind(run_ids)
     .fetch_all(db)
     .await
+}
+
+/// Default row cap for [`list_turn_timings`].
+pub const TURN_TIMINGS_DEFAULT_LIMIT: i64 = 50;
+/// Hard row cap for [`list_turn_timings`].
+pub const TURN_TIMINGS_MAX_LIMIT: i64 = 200;
+
+/// Filters for [`list_turn_timings`].
+#[derive(Debug, Clone)]
+pub struct TurnTimingFilter {
+    pub workspace_id: Uuid,
+    pub viewer_user_id: Uuid,
+    pub chat_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub persona: Option<String>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub session_mode: Option<String>,
+    pub node_id: Option<String>,
+    pub first_turn_only: bool,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+    pub limit: i64,
+}
+
+impl TurnTimingFilter {
+    pub fn clamped_limit(&self) -> i64 {
+        if self.limit <= 0 {
+            TURN_TIMINGS_DEFAULT_LIMIT
+        } else {
+            self.limit.min(TURN_TIMINGS_MAX_LIMIT)
+        }
+    }
+}
+
+/// One `turn_timing` lifecycle event enriched with its run/chat metadata.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TurnTimingEntry {
+    pub at: DateTime<Utc>,
+    pub run_id: Uuid,
+    pub purpose: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub persona: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<i64>,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub session_mode: String,
+    pub warm_session: bool,
+    pub resume: bool,
+    pub executor: String,
+    pub queue_wait_ms: Option<i64>,
+    pub workspace_ms: Option<i64>,
+    pub prepare_ms: Option<i64>,
+    pub spawn_ms: Option<i64>,
+    pub setup_ms: Option<i64>,
+    pub first_text_ms: Option<i64>,
+    pub harness_ms: Option<i64>,
+    pub node_total_ms: Option<i64>,
+    pub total_ms: Option<i64>,
+    pub send_to_first_text_ms: Option<i64>,
+}
+
+/// Aggregate percentiles computed over a slice of [`TurnTimingEntry`] values.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TurnTimingSummary {
+    pub count: usize,
+    pub no_text: usize,
+    pub warm_count: usize,
+    pub cold_count: usize,
+    pub first_text_from_send_p50_ms: Option<i64>,
+    pub first_text_from_send_p95_ms: Option<i64>,
+    pub queue_wait_p50_ms: Option<i64>,
+    pub workspace_p50_ms: Option<i64>,
+    pub prepare_p50_ms: Option<i64>,
+    pub spawn_p50_ms: Option<i64>,
+    pub setup_p50_ms: Option<i64>,
+    pub first_text_p50_ms: Option<i64>,
+    pub total_p50_ms: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct TurnTimingRawRow {
+    at: DateTime<Utc>,
+    run_id: Uuid,
+    purpose: String,
+    node_id: Option<String>,
+    chat_id: Option<Uuid>,
+    chat_title: Option<String>,
+    persona_id: Option<Uuid>,
+    persona_name: String,
+    payload: serde_json::Value,
+}
+
+fn json_i64(payload: &serde_json::Value, key: &str) -> Option<i64> {
+    payload.get(key).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    })
+}
+
+fn json_str(payload: &serde_json::Value, key: &str) -> String {
+    payload
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn json_bool(payload: &serde_json::Value, key: &str) -> bool {
+    payload
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+impl From<TurnTimingRawRow> for TurnTimingEntry {
+    fn from(r: TurnTimingRawRow) -> Self {
+        let queue_wait_ms = json_i64(&r.payload, "queue_wait_ms");
+        let setup_ms = json_i64(&r.payload, "setup_ms");
+        let first_text_ms = json_i64(&r.payload, "first_text_ms");
+        let send_to_first_text_ms = match (queue_wait_ms, setup_ms, first_text_ms) {
+            (Some(q), Some(s), Some(ft)) => Some(q + s + ft),
+            _ => None,
+        };
+        let session_mode = {
+            let raw = json_str(&r.payload, "session_mode");
+            if raw.is_empty() {
+                "one_shot".to_owned()
+            } else {
+                raw
+            }
+        };
+        let warm_session = json_bool(&r.payload, "warm_session")
+            || matches!(session_mode.as_str(), "reused" | "prepared");
+        let executor = {
+            let raw = json_str(&r.payload, "executor");
+            if raw.is_empty() {
+                "node".to_owned()
+            } else {
+                raw
+            }
+        };
+        Self {
+            at: r.at,
+            run_id: r.run_id,
+            purpose: r.purpose,
+            chat_id: r.chat_id,
+            chat_title: r.chat_title,
+            persona_id: r.persona_id,
+            persona: r.persona_name,
+            node_id: r.node_id,
+            turn: json_i64(&r.payload, "turn"),
+            harness: json_str(&r.payload, "harness"),
+            model: json_str(&r.payload, "model"),
+            effort: json_str(&r.payload, "effort"),
+            session_mode,
+            warm_session,
+            resume: json_bool(&r.payload, "resume"),
+            executor,
+            queue_wait_ms,
+            workspace_ms: json_i64(&r.payload, "workspace_ms"),
+            prepare_ms: json_i64(&r.payload, "prepare_ms"),
+            spawn_ms: json_i64(&r.payload, "spawn_ms"),
+            setup_ms,
+            first_text_ms,
+            harness_ms: json_i64(&r.payload, "harness_ms"),
+            node_total_ms: json_i64(&r.payload, "node_total_ms"),
+            total_ms: json_i64(&r.payload, "total_ms"),
+            send_to_first_text_ms,
+        }
+    }
+}
+
+/// Lists recent `turn_timing` lifecycle events visible to `viewer_user_id`
+/// inside `workspace_id`, newest first. Temporary chats and other users'
+/// chats/runs are never returned.
+pub async fn list_turn_timings<'e>(
+    db: impl PgExecutor<'e>,
+    f: &TurnTimingFilter,
+) -> sqlx::Result<Vec<TurnTimingEntry>> {
+    let rows: Vec<TurnTimingRawRow> = sqlx::query_as(
+        r#"SELECT
+    e.at,
+    e.run_id,
+    r.purpose,
+    r.assigned_node_id AS node_id,
+    cs.id AS chat_id,
+    cs.title AS chat_title,
+    cs.persona_id AS persona_id,
+    coalesce(p.name, '')::text AS persona_name,
+    e.payload
+FROM run_events e
+JOIN runs r ON r.id = e.run_id
+LEFT JOIN LATERAL (
+    SELECT c.id, c.title, c.persona_id, c.created_by, c.temporary
+    FROM chat_sessions c
+    WHERE r.purpose IN ('chat', 'space_coordinator')
+      AND (
+          c.current_run_id = r.id
+          OR EXISTS (
+              SELECT 1 FROM chat_messages m
+              WHERE m.session_id = c.id AND m.run_id = r.id
+          )
+      )
+    LIMIT 1
+) cs ON true
+LEFT JOIN personas p ON p.id = cs.persona_id AND p.workspace_id = r.workspace_id
+WHERE e.type = 'lifecycle'
+  AND e.payload->>'state' = 'turn_timing'
+  AND r.workspace_id = $1
+  AND (
+      (r.purpose IN ('chat', 'space_coordinator')
+          AND cs.id IS NOT NULL
+          AND cs.created_by = $2
+          AND NOT cs.temporary)
+      OR (r.purpose NOT IN ('chat', 'space_coordinator')
+          AND r.dispatched_by_user_id = $2)
+  )
+  AND ($3::uuid IS NULL OR cs.id = $3)
+  AND ($4::uuid IS NULL OR r.id = $4)
+  AND ($5::text IS NULL OR lower(coalesce(e.payload->>'harness', '')) = lower($5))
+  AND ($6::text IS NULL OR lower(coalesce(e.payload->>'model', '')) = lower($6))
+  AND ($7::text IS NULL OR lower(coalesce(e.payload->>'effort', '')) = lower($7))
+  AND ($8::text IS NULL OR lower(coalesce(e.payload->>'session_mode', 'one_shot')) = lower($8))
+  AND ($9::text IS NULL OR lower(coalesce(p.name, '')) = lower($9) OR cs.persona_id::text = $9)
+  AND ($10::text IS NULL OR r.assigned_node_id = $10)
+  AND (NOT $11::bool OR e.payload->>'turn' = '1')
+  AND ($12::timestamptz IS NULL OR e.at >= $12)
+  AND ($13::timestamptz IS NULL OR e.at <= $13)
+ORDER BY e.at DESC, e.seq DESC
+LIMIT $14"#,
+    )
+    .bind(f.workspace_id)
+    .bind(f.viewer_user_id)
+    .bind(f.chat_id)
+    .bind(f.run_id)
+    .bind(&f.harness)
+    .bind(&f.model)
+    .bind(&f.effort)
+    .bind(&f.session_mode)
+    .bind(&f.persona)
+    .bind(&f.node_id)
+    .bind(f.first_turn_only)
+    .bind(f.since)
+    .bind(f.until)
+    .bind(f.clamped_limit())
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().map(TurnTimingEntry::from).collect())
+}
+
+/// Linearly interpolated percentile matching PostgreSQL `percentile_cont`.
+fn percentile_ms(mut values: Vec<i64>, pct: f64) -> Option<i64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    if values.len() == 1 {
+        return Some(values[0]);
+    }
+    let idx = pct.clamp(0.0, 1.0) * (values.len() - 1) as f64;
+    let lo = idx.floor() as usize;
+    let hi = idx.ceil() as usize;
+    if lo == hi {
+        return Some(values[lo]);
+    }
+    let frac = idx - lo as f64;
+    let v = values[lo] as f64 + (values[hi] - values[lo]) as f64 * frac;
+    Some(v.round() as i64)
+}
+
+/// Computes stage percentiles and warm/cold counts over `entries`.
+pub fn summarize_turn_timings(entries: &[TurnTimingEntry]) -> TurnTimingSummary {
+    let warm_count = entries.iter().filter(|e| e.warm_session).count();
+    let cold_count = entries.len().saturating_sub(warm_count);
+    let no_text = entries.iter().filter(|e| e.first_text_ms.is_none()).count();
+    let collect = |f: fn(&TurnTimingEntry) -> Option<i64>| -> Vec<i64> {
+        entries.iter().filter_map(f).collect()
+    };
+    let send_to_first = collect(|e| e.send_to_first_text_ms);
+    TurnTimingSummary {
+        count: entries.len(),
+        no_text,
+        warm_count,
+        cold_count,
+        first_text_from_send_p50_ms: percentile_ms(send_to_first.clone(), 0.5),
+        first_text_from_send_p95_ms: percentile_ms(send_to_first, 0.95),
+        queue_wait_p50_ms: percentile_ms(collect(|e| e.queue_wait_ms), 0.5),
+        workspace_p50_ms: percentile_ms(collect(|e| e.workspace_ms), 0.5),
+        prepare_p50_ms: percentile_ms(collect(|e| e.prepare_ms), 0.5),
+        spawn_p50_ms: percentile_ms(collect(|e| e.spawn_ms), 0.5),
+        setup_p50_ms: percentile_ms(collect(|e| e.setup_ms), 0.5),
+        first_text_p50_ms: percentile_ms(collect(|e| e.first_text_ms), 0.5),
+        total_p50_ms: percentile_ms(collect(|e| e.total_ms), 0.5),
+    }
 }
 
 #[cfg(test)]

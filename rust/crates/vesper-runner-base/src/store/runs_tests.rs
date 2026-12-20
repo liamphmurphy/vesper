@@ -836,3 +836,287 @@ async fn run_origins() {
         }]
     );
 }
+
+#[tokio::test]
+async fn list_turn_timings_scopes_filters_and_summarizes() {
+    let Some(e) = env().await else { return };
+    let pool = &e.pool;
+
+    let other_user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (workspace_id, name, email, initials, password_hash) \
+         VALUES ($1, 'Other', 'other-timings@example.com', 'OT', '') RETURNING id",
+    )
+    .bind(e.ws)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let other_ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (name, slug) VALUES ('Other WS', 'other-ws-timings') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let other_ws_user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (workspace_id, name, email, initials, password_hash) \
+         VALUES ($1, 'Foreign', 'foreign-timings@example.com', 'FO', '') RETURNING id",
+    )
+    .bind(other_ws)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let other_ws_agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (workspace_id, name, handle, kind) \
+         VALUES ($1, 'Foreign Agent', 'foreign-agent-timings', 'assistant') RETURNING id",
+    )
+    .bind(other_ws)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let iris_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name) VALUES ($1, $2, 'Iris') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    // Owned non-temporary Iris chat with both an older run (via chat_messages)
+    // and its current run.
+    let old_run = e.run("chat", "managed", json!({})).await;
+    let cur_run = e.run("chat", "managed", json!({})).await;
+    sqlx::query("UPDATE runs SET assigned_node_id = 'node-a' WHERE id = ANY($1)")
+        .bind(&[old_run.id, cur_run.id][..])
+        .execute(pool)
+        .await
+        .unwrap();
+    let iris_chat: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, persona_id) \
+         VALUES ($1, 'Iris Latency', $2, $3, 'claude-code', 'sonnet', $4, $5) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(e.agent)
+    .bind(cur_run.id)
+    .bind(iris_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id) \
+         VALUES ($1, 1, 'assistant', 'older reply', $2)",
+    )
+    .bind(iris_chat)
+    .bind(old_run.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Excluded: temporary chat, other user's chat, other workspace's chat.
+    let temp_run = e.run("chat", "managed", json!({})).await;
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, temporary) \
+         VALUES ($1, 'Temp', $2, $3, 'claude-code', 'sonnet', $4, true)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(e.agent)
+    .bind(temp_run.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let other_user_run = e.run("chat", "managed", json!({})).await;
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id) \
+         VALUES ($1, 'Other User Chat', $2, $3, 'claude-code', 'sonnet', $4)",
+    )
+    .bind(e.ws)
+    .bind(other_user)
+    .bind(e.agent)
+    .bind(other_user_run.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let foreign_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'running', 'chat', 'claude-code', 'sonnet', '{}'::jsonb) RETURNING id",
+    )
+    .bind(other_ws)
+    .bind(other_ws_agent)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id) \
+         VALUES ($1, 'Foreign Chat', $2, $3, 'claude-code', 'sonnet', $4)",
+    )
+    .bind(other_ws)
+    .bind(other_ws_user)
+    .bind(other_ws_agent)
+    .bind(foreign_run)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Non-chat runs: one dispatched by viewer (included), one by other user (excluded).
+    let my_research = e.run("research", "managed", json!({})).await;
+    let other_research = e.run("research", "managed", json!({})).await;
+    sqlx::query("UPDATE runs SET dispatched_by_user_id = $2 WHERE id = $1")
+        .bind(my_research.id)
+        .bind(e.me)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE runs SET dispatched_by_user_id = $2 WHERE id = $1")
+        .bind(other_research.id)
+        .bind(other_user)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let timing_event =
+        |turn: i64, harness: &str, mode: &str, q: i64, ws_ms: i64, ft: Option<i64>| {
+            json!({
+                "state": "turn_timing",
+                "turn": turn,
+                "harness": harness,
+                "model": "sonnet",
+                "effort": "low",
+                "session_mode": mode,
+                "warm_session": matches!(mode, "prepared" | "reused"),
+                "resume": turn > 1,
+                "executor": "node",
+                "queue_wait_ms": q,
+                "workspace_ms": ws_ms,
+                "prepare_ms": 50,
+                "spawn_ms": 150,
+                "setup_ms": ws_ms + 200,
+                "first_text_ms": ft,
+                "harness_ms": ft.map(|v| v + 400),
+                "node_total_ms": ft.map(|v| ws_ms + 600 + v),
+                "total_ms": ft.map(|v| q + ws_ms + 600 + v),
+            })
+        };
+
+    add_run_event(
+        pool,
+        old_run.id,
+        "lifecycle",
+        &timing_event(1, "codex", "opened", 100, 1800, Some(1000)),
+    )
+    .await
+    .unwrap();
+    add_run_event(
+        pool,
+        cur_run.id,
+        "lifecycle",
+        &timing_event(2, "claude-code", "prepared", 20, 200, Some(400)),
+    )
+    .await
+    .unwrap();
+    add_run_event(
+        pool,
+        my_research.id,
+        "lifecycle",
+        &timing_event(1, "antigravity", "one_shot", 50, 500, None),
+    )
+    .await
+    .unwrap();
+    // Excluded rows.
+    for excluded in [
+        temp_run.id,
+        other_user_run.id,
+        foreign_run,
+        other_research.id,
+    ] {
+        add_run_event(
+            pool,
+            excluded,
+            "lifecycle",
+            &timing_event(1, "claude-code", "opened", 10, 10, Some(10)),
+        )
+        .await
+        .unwrap();
+    }
+
+    let base = TurnTimingFilter {
+        workspace_id: e.ws,
+        viewer_user_id: e.me,
+        chat_id: None,
+        run_id: None,
+        persona: None,
+        harness: None,
+        model: None,
+        effort: None,
+        session_mode: None,
+        node_id: None,
+        first_turn_only: false,
+        since: None,
+        until: None,
+        limit: 50,
+    };
+
+    let all = list_turn_timings(pool, &base).await.unwrap();
+    let run_ids: Vec<Uuid> = all.iter().map(|t| t.run_id).collect();
+    assert_eq!(run_ids.len(), 3, "got {run_ids:?}");
+    assert!(run_ids.contains(&old_run.id));
+    assert!(run_ids.contains(&cur_run.id));
+    assert!(run_ids.contains(&my_research.id));
+
+    let summary = summarize_turn_timings(&all);
+    assert_eq!(summary.count, 3);
+    assert_eq!(summary.warm_count, 1);
+    assert_eq!(summary.cold_count, 2);
+    assert_eq!(summary.no_text, 1);
+    // old_run send_to_first = 100 + 2000 + 1000 = 3100
+    // cur_run send_to_first = 20 + 400 + 400 = 820
+    assert_eq!(summary.first_text_from_send_p50_ms, Some(1960));
+    assert_eq!(summary.first_text_from_send_p95_ms, Some(2986));
+
+    // Case-insensitive persona filter finds both current and older Iris runs.
+    let iris = list_turn_timings(
+        pool,
+        &TurnTimingFilter {
+            persona: Some("iris".into()),
+            ..base.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(iris.len(), 2);
+    assert!(iris.iter().all(|t| t.persona == "Iris"));
+
+    // chat_id + first_turn_only finds only the older turn-1 run.
+    let turn1 = list_turn_timings(
+        pool,
+        &TurnTimingFilter {
+            chat_id: Some(iris_chat),
+            first_turn_only: true,
+            ..base.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(turn1.len(), 1);
+    assert_eq!(turn1[0].run_id, old_run.id);
+    assert_eq!(turn1[0].send_to_first_text_ms, Some(3100));
+    assert_eq!(turn1[0].node_id.as_deref(), Some("node-a"));
+
+    // Harness and session_mode filters match cleanly.
+    let prepared = list_turn_timings(
+        pool,
+        &TurnTimingFilter {
+            harness: Some("claude-code".into()),
+            session_mode: Some("prepared".into()),
+            ..base
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].run_id, cur_run.id);
+    assert!(prepared[0].warm_session);
+}
