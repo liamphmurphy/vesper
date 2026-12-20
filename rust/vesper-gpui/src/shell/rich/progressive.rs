@@ -60,8 +60,41 @@ impl Cache {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RecordFades {
+    offset: usize,
+    starts: Vec<Instant>,
+}
+
+impl RecordFades {
+    fn opacity(&mut self, offset: usize, count: usize, w: &Window) -> Vec<f32> {
+        if self.offset != offset {
+            self.starts.clear();
+            self.offset = offset;
+        }
+        let now = Instant::now();
+        self.starts.resize(count, now);
+        let mut active = false;
+        let values = self
+            .starts
+            .iter()
+            .map(|start| {
+                let t = (now.duration_since(*start).as_secs_f32() / FADE.as_secs_f32()).min(1.);
+                active |= t < 1.;
+                1. - (1. - t).powi(3)
+            })
+            .collect();
+        if active {
+            w.request_animation_frame();
+        }
+        values
+    }
+}
+
 pub(super) fn preview(
     block: &streaming::RbStreamingPendingRichBlock,
+    offset: usize,
+    cards: Option<&Entity<CardStates>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Div> {
@@ -93,6 +126,11 @@ pub(super) fn preview(
             "stats" => 62.,
             _ => streaming::rb_streaming_preferred_placeholder_height(kind.clone()) as f32,
         }));
+    let opacity = |n| {
+        cards
+            .map(|c| c.read(cx).records.borrow_mut().opacity(offset, n, window))
+            .unwrap_or_default()
+    };
     let content = match cache.read(cx).parsed.as_ref() {
         Some(Preview::Gallery(album)) => {
             let count = album.items.len().min(3);
@@ -132,13 +170,17 @@ pub(super) fn preview(
             })
             .children(album.title.clone())
         }
-        Some(Preview::Stats(stats)) => {
-            displays::stats(base, stats, width, f32::from(window.rem_size()) / 16.)
-        }
+        Some(Preview::Stats(stats)) => displays::stats(
+            base,
+            stats,
+            width,
+            f32::from(window.rem_size()) / 16.,
+            &opacity(stats.items.len()),
+        ),
         Some(Preview::Timeline(timeline)) => {
             visual::timeline(base, timeline, &controls, controls.read(cx))
         }
-        Some(Preview::Table(data)) => rows(base, data),
+        Some(Preview::Table(data)) => rows(base, data, &opacity(data.rows.len().min(5))),
         Some(Preview::Chart(chart, graph)) => base.child(displays::chart(
             special::title(
                 special::stack().debug_selector(|| "pending-chart".into()),
@@ -154,7 +196,7 @@ pub(super) fn preview(
     Some(content.child(muted(streaming::rb_streaming_placeholder_label(kind))))
 }
 
-fn rows(base: Div, data: &data::RbDataTableSpec) -> Div {
+fn rows(base: Div, data: &data::RbDataTableSpec, opacity: &[f32]) -> Div {
     let cell = |text: String| {
         div()
             .min_w_0()
@@ -177,6 +219,7 @@ fn rows(base: Div, data: &data::RbDataTableSpec) -> Div {
         .children(data.columns.iter().map(|col| cell(col.label.clone())));
     let samples = data.rows.iter().take(5).enumerate().map(|(i, item)| {
         row()
+            .opacity(opacity.get(i).copied().unwrap_or(1.))
             .debug_selector(|| format!("pending-row-{i}"))
             .children(data.columns.iter().map(|column| {
                 let (value, number) = item
@@ -253,7 +296,7 @@ mod tests {
                     let display =
                         streaming::rb_streaming_prepare_for_display(format!("~~~{kind}\n{data}"));
                     let block = display.pending_rich_block.unwrap();
-                    let view = w.with_id(kind, |w| preview(&block, w, cx).unwrap());
+                    let view = w.with_id(kind, |w| preview(&block, 0, None, w, cx).unwrap());
                     body = body.child(div().id(kind).child(view));
                 }
                 body

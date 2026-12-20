@@ -122,6 +122,15 @@ fn corners<T: Styled>(element: T, i: usize, count: usize) -> T {
 
 impl Album {
     pub(super) fn render(self, media: &Media, w: &mut Window, cx: &mut App) -> Div {
+        self.render_inner(media, false, w, cx)
+    }
+    pub(super) fn render_inner(
+        self,
+        media: &Media,
+        profile: bool,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         if self.photos.is_empty() {
             return div();
         }
@@ -135,6 +144,10 @@ impl Album {
             return self.fullscreen(media, &viewer, &state, w, cx);
         }
         let count = self.photos.len();
+        let owner = w
+            .root::<gpui_component::Root>()
+            .flatten()
+            .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok());
         let tile = |index: usize, ratio: f32| {
             let photo = &self.photos[index];
             let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
@@ -144,6 +157,15 @@ impl Album {
             let content = match &photo.picture {
                 PictureState::Ready(image, _) => corners(
                     img(image.clone())
+                        .opacity(owner.as_ref().map_or(1., |owner| {
+                            let ws = owner.read(cx);
+                            ws.media.previews.opacity(
+                                image,
+                                ws.hub.appearance.still || cx.reduce_motion(),
+                                w,
+                                cx,
+                            )
+                        }))
                         .size_full()
                         .bg(rgb(hig::RAISED))
                         .object_fit(inline_fit(photo.ratio(ratio), ratio))
@@ -213,7 +235,11 @@ impl Album {
         let lead = self.photos[0].ratio(1.2);
         let grid = match self.photos.as_slice() {
             [_] => {
-                let ratio = lead.clamp(1.3, 2.6);
+                let ratio = if profile {
+                    lead.clamp(0.6, 2.6)
+                } else {
+                    lead.clamp(1.3, 2.6)
+                };
                 grid.aspect_ratio(ratio).child(tile(0, ratio))
             }
             [_, right] => {

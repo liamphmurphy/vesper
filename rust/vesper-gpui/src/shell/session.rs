@@ -112,7 +112,8 @@ pub(super) struct Session {
     pub(super) partial: Option<String>,
     // Keep the replay cursor across a failed observation and a manual refresh.
     stream: std::sync::Arc<CsStreamStore>,
-    partial_run: Option<String>,
+    pub(super) accepted_question: Option<(usize, vesper_app_core::ChatMessageItem)>,
+    pub(super) partial_run: Option<String>,
     pub(super) partial_turn: Option<(String, i64)>,
     pub(super) live_cards: Option<Entity<rich::CardStates>>,
 }
@@ -140,6 +141,7 @@ impl Session {
             partial: None,
             stream: CsStreamStore::new(),
             timing: None,
+            accepted_question: None,
             partial_run: None,
             partial_turn: None,
             live_cards: None,
@@ -408,6 +410,7 @@ impl Workspace {
             partial: None,
             stream: CsStreamStore::new(),
             timing: None,
+            accepted_question: None,
             partial_run: None,
             partial_turn: None,
             live_cards: None,
@@ -509,7 +512,7 @@ impl Workspace {
                     session.submit(Intent::Refresh);
                 }
             }
-            Update::Accepted(text, edit) => {
+            Update::Accepted(text, edit, receipt) => {
                 tab.interruptions = Default::default();
                 if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
                     tab.page.messages.truncate(i);
@@ -550,6 +553,7 @@ impl Workspace {
                 if !local && !retry && !dock && tab.editor.read(cx).value().as_ref() == original {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
                 }
+                session.accepted_question = receipt.map(|m| (tab.page.messages.len(), m));
                 tab.page.messages.push(Message {
                     author: "You".into(),
                     body: text,
@@ -616,6 +620,7 @@ impl Workspace {
                 }
             }
             Update::Settled(messages, proposal) => {
+                session.accepted_question = None;
                 if tab.outgoing.as_mut().is_some_and(|o| o.accepted()) {
                     tab.outgoing = None;
                 }
@@ -1074,7 +1079,7 @@ mod interaction_tests {
                 d.session = Some(Session::fixture());
                 d.last_activity = Some(earlier);
                 d.running = true;
-                v.receive(0, Update::Accepted("Hello".into(), false), w, cx);
+                v.receive(0, Update::Accepted("Hello".into(), false, None), w, cx);
                 assert!(v.pages[0].last_activity > Some(earlier));
                 assert_eq!(v.pages[0].activity(true).as_deref(), Some("running"));
                 let fresh =

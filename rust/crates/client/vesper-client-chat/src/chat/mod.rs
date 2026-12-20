@@ -28,6 +28,7 @@ pub mod prompt_template;
 pub mod push_placement;
 pub mod read_aloud;
 pub mod reply_variant;
+pub mod reveal;
 pub mod rich_block;
 pub mod script_inspector;
 pub mod selection;

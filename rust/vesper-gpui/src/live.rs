@@ -148,7 +148,7 @@ pub enum Update {
     Uploaded(String),
     Posting,
     Rejected,
-    Accepted(String, bool),
+    Accepted(String, bool, Option<vesper_app_core::ChatMessageItem>),
     Text(vesper_client_store::chat_stream::stream_store::CsDeltaInput),
     GateProgress(
         String,
@@ -353,7 +353,7 @@ pub(crate) fn documents_fixture_result(
                                 });
                                 let path = format!("/api/v1/chats/{chat_id}/messages");
                                 let _ = (handle.borrow_mut())(Method::POST, &path, payload);
-                                let _ = events.try_send(Update::Accepted(text, false));
+                                let _ = events.try_send(Update::Accepted(text, false, None));
                             }
                         }
                     })
@@ -885,14 +885,17 @@ async fn run(
                     .await
                     .map_err(|_| "Session closed")?;
             }
-            network::post_message(
+            let receipt = network::post_message(
                 app,
                 &format!("/api/v1/chats/{chat}/{endpoint}"),
                 &data,
                 events,
             )
             .await?;
-            events.send(Update::Accepted(text, edit)).await.ok();
+            events
+                .send(Update::Accepted(text, edit, receipt))
+                .await
+                .ok();
         }
         Intent::Decide { id, approve } => {
             let decision = if approve { "approve" } else { "decline" };

@@ -198,7 +198,7 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
         assert!(options.files.is_empty() && options.context_refs.is_empty());
         ui.update(|w, cx| {
             view.update(cx, |ws, cx| {
-                ws.receive(0, Update::Accepted(text, false), w, cx)
+                ws.receive(0, Update::Accepted(text, false, None), w, cx)
             })
         });
         ui.read(|cx| {
@@ -228,7 +228,7 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
         assert!(options.files.is_empty() && options.context_refs.is_empty());
         ui.update(|w, cx| {
             view.update(cx, |ws, cx| {
-                ws.receive(0, Update::Accepted(text, false), w, cx)
+                ws.receive(0, Update::Accepted(text, false, None), w, cx)
             })
         });
         ui.run_until_parked();

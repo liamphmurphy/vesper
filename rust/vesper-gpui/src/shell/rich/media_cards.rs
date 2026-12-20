@@ -617,6 +617,29 @@ pub(super) fn gallery(
     base.child(album.render(&media, w, cx))
 }
 
+pub(super) fn subject_photo(
+    item: cards::RbGalleryItem,
+    picture: PictureState,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media {
+        reply: None,
+        previews: Value::Null,
+    };
+    gallery::Album {
+        photos: vec![gallery::Photo {
+            key: "subject".into(),
+            item,
+            picture,
+        }],
+        title: None,
+        subtitle: None,
+        automatic: true,
+    }
+    .render_inner(&media, true, w, cx)
+}
+
 pub(super) fn topic_gallery(
     reply: &Reply,
     previews: Value,

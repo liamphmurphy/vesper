@@ -5,6 +5,7 @@ use gpui_component::text::{
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 use vesper_client_rich_blocks::{
     RbError, cards, charts, comparisons, data, engineering, interactive, planning, streaming,
     tabletop,
@@ -14,20 +15,23 @@ use vesper_client_rich_blocks::{
 // row leaves the screen. Duplicate blocks in one reply have distinct offsets.
 type StateKey = (String, usize, u64);
 #[derive(Default)]
-pub(super) struct CardStates(
-    std::cell::RefCell<std::collections::HashMap<StateKey, Entity<controls::State>>>,
-);
+pub(super) struct CardStates {
+    controls: std::cell::RefCell<std::collections::HashMap<StateKey, Entity<controls::State>>>,
+    // Owned by the live segment, surviving virtualization and tab changes.
+    reveal: std::cell::RefCell<vesper_client_chat::chat::reveal::Reveal>,
+    records: std::cell::RefCell<progressive::RecordFades>,
+}
 impl CardStates {
     pub(super) fn adopt(&mut self, live: &Self, id: &str) {
-        for ((_, offset, digest), state) in live.0.borrow_mut().drain() {
-            self.0
+        for ((_, offset, digest), state) in live.controls.borrow_mut().drain() {
+            self.controls
                 .get_mut()
                 .insert((id.to_owned(), offset, digest), state);
         }
     }
 
     pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
-        self.0
+        self.controls
             .get_mut()
             .retain(|(msg, _, _), _| ids.contains(msg.as_str()));
     }
@@ -60,6 +64,7 @@ pub(super) mod samples;
 mod source_editor;
 mod special;
 mod story;
+mod subject;
 mod topic_images;
 mod visual;
 use replies::Reply;
@@ -651,20 +656,42 @@ impl RenderOnce for Body {
         let live = streaming
             .then(|| Reply::for_stream(id, window, cx))
             .flatten();
+        let automatic = pending.as_ref().is_none_or(|p| {
+            !matches!(
+                p.kind.as_str(),
+                "gallery" | "hero" | "briefing" | "recommend"
+            )
+        });
+        let mut qualified = false;
+        let profile = automatic
+            .then(|| subject::resolve(id, &text, streaming, &mut qualified, window, cx))
+            .flatten();
         let topic_strip = reply
             .as_ref()
             .or(live.as_ref())
-            .filter(|_| {
-                !streaming
-                    || pending.as_ref().is_none_or(|p| {
-                        !matches!(
-                            p.kind.as_str(),
-                            "gallery" | "hero" | "briefing" | "recommend"
-                        )
-                    })
-            })
+            .filter(|_| automatic && !qualified && profile.is_none())
             .and_then(|r| topic_images::render(&text, id, r, window, cx));
         let references = references::strip(&mut text, id, streaming, window, cx);
+        // Parse and resolve against the real stream. Only pace the visible
+        // suffix. A pending card must stay at its true byte offset.
+        let animate = writing && !still;
+        let mut motion = StreamMotion {
+            animate,
+            ..Default::default()
+        };
+        if streaming && let Some(cards) = &cards {
+            let frame = cards.read(cx).reveal.borrow_mut().frame(
+                &text,
+                Instant::now(),
+                animate && pending.is_none(),
+            );
+            motion.previous = frame.previous;
+            motion.changed = frame.changed_at;
+            if frame.bytes < text.len() {
+                text.truncate(frame.bytes);
+                window.request_animation_frame();
+            }
+        }
         let checklist = reply
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx))
@@ -777,16 +804,83 @@ impl RenderOnce for Body {
                 })
         };
         let preview = references.as_ref().map(|(_, v)| v.clone());
+        let mut body_offset = 0;
+        let intro = profile.map(|profile| {
+            let compact = window.viewport_size().width < px(900.);
+            let stacked = profile.wide || window.rem_size() > px(21.);
+            let mut credit = Some(profile.credit);
+            let mut row = div()
+                .flex()
+                .min_w_0()
+                .gap_4()
+                .items_start()
+                .debug_selector(|| "subject-profile".into())
+                .when(stacked, |d| d.flex_col())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .w(px(if profile.wide {
+                            460.
+                        } else if compact {
+                            88.
+                        } else {
+                            112.
+                        }))
+                        .child(profile.photo),
+                );
+            if !stacked
+                && checklist.is_none()
+                && !text.contains("[^")
+                && !has_reference_link_def(&text)
+            {
+                let end = text.find("\n\n").unwrap_or(text.len());
+                if !text[..end].contains(['\n', '`', '~']) {
+                    body_offset = (end + 2).min(text.len());
+                    let lead = text[..end].to_string();
+                    text.drain(..body_offset);
+                    let state =
+                        streaming.then(|| stream_text("live-intro", id, &lead, motion, window, cx));
+                    let view = if let Some(state) = &state {
+                        TextView::new(state)
+                    } else {
+                        TextView::markdown(("subject-intro", id), lead)
+                    };
+                    let view = linked_view(view, make_extensions(0), preview.clone());
+                    let cursor = state
+                        .filter(|_| writing && text.is_empty() && pending.is_none())
+                        .map(|state| stream_cursor(state, timing.clone(), motion));
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().relative().child(view).children(cursor))
+                            .children(credit.take()),
+                    );
+                }
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .child(row)
+                .children(credit)
+        });
         let split_chunks = (!streaming && checklist.is_none())
             .then(|| split_sync_markdown_chunks(&text, MAX_SYNC_MARKDOWN_BYTES))
             .filter(|chunks| chunks.len() > 1);
         let toggle_tasks = checklist.clone();
-        let pending_offset = text.len();
+        let pending_offset = body_offset + text.len();
         div()
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
+            .children(intro)
             .children(topic_strip)
             .when(!text.is_empty(), |v| {
                 if let Some(chunks) = split_chunks {
@@ -797,7 +891,7 @@ impl RenderOnce for Body {
                                 SharedString::from(format!("message-{id}-{chunk_ix}")),
                                 chunk,
                             ),
-                            make_extensions(base_offset),
+                            make_extensions(base_offset + body_offset),
                             preview.clone(),
                         );
                         group = group.child(view);
@@ -806,29 +900,19 @@ impl RenderOnce for Body {
                 }
                 let mut cursor = None;
                 let view = if streaming {
-                    use gpui_base::text::{TextViewMotion, TextViewState};
-                    let state = window.use_keyed_state(("response", id), cx, |_, cx| {
-                        TextViewState::markdown("", cx).hit_testable(true)
-                    });
-                    let mut motion = TextViewMotion::default();
-                    if writing && !still {
-                        motion = motion
-                            .with_stream_fade(std::time::Duration::from_millis(90))
-                            .with_stream_fade_stagger(std::time::Duration::from_millis(4))
-                            .with_stream_fade_easing(gpui_base::Easing::EaseOut);
-                    }
-                    state.update(cx, |s, cx| {
-                        s.set_motion(motion);
-                        s.set_text(&text, cx);
-                    });
+                    let body_motion = StreamMotion {
+                        previous: motion.previous.saturating_sub(body_offset),
+                        ..motion
+                    };
+                    let state = stream_text("response", id, &text, body_motion, window, cx);
                     if let Some(hold) = &hold
                         && pending.is_none()
                     {
                         let rendered = state.read(cx).rendered_text();
                         hold.update(cx, |last, _| {
                             if let Some((start, block)) = last
-                                && rendered.source().len() <= *start
-                                && text.len() > *start
+                                && body_offset + rendered.source().len() <= *start
+                                && body_offset + text.len() > *start
                                 && text.starts_with(rendered.source())
                             {
                                 pending = Some(block.clone());
@@ -844,7 +928,7 @@ impl RenderOnce for Body {
                 } else {
                     TextView::markdown(("message", id), text)
                 };
-                let view = linked_view(view, make_extensions(0), preview);
+                let view = linked_view(view, make_extensions(body_offset), preview);
                 let view = if let Some(tasks) = toggle_tasks {
                     view.on_task_toggle(move |event, w, cx| {
                         cx.stop_propagation();
@@ -855,12 +939,20 @@ impl RenderOnce for Body {
                 };
                 v.relative()
                     .child(view)
-                    .children(cursor.map(|state| stream_cursor(state, timing)))
+                    .children(cursor.map(|state| stream_cursor(state, timing, motion)))
             })
             .children(references.and_then(|(card, _)| card))
             .children(pending.map(|p| {
                 if let Some(view) = window.with_id(("progressive", id), |w| {
-                    w.with_id(pending_offset, |w| progressive::preview(&p, w, cx))
+                    w.with_id(pending_offset, |w| {
+                        progressive::preview(
+                            &p,
+                            pending_offset,
+                            cards.as_ref().filter(|_| animate),
+                            w,
+                            cx,
+                        )
+                    })
                 }) {
                     return view;
                 }
@@ -914,11 +1006,64 @@ impl RenderOnce for Body {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct StreamMotion {
+    animate: bool,
+    previous: usize,
+    changed: Option<Instant>,
+}
+
+const FADE: Duration = Duration::from_millis(220);
+
+fn word_stagger(delta: &str) -> Duration {
+    // GPUI starts a separate fade for each append. Keep the final word
+    // within one frame of the first so later appends cannot overtake it.
+    let gaps = delta.split_whitespace().take(20).count().saturating_sub(1);
+    Duration::from_millis(18 / gaps.max(1) as u64)
+}
+
+fn stream_text(
+    key: &'static str,
+    id: usize,
+    text: &str,
+    reveal: StreamMotion,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<gpui_base::text::TextViewState> {
+    use gpui_base::text::{TextViewMotion, TextViewState};
+    let mut created = false;
+    let state = window.use_keyed_state((key, id), cx, |_, cx| {
+        created = true;
+        TextViewState::markdown("", cx).hit_testable(true)
+    });
+    state.update(cx, |s, cx| {
+        let mut motion = TextViewMotion::default();
+        if reveal.animate {
+            // The Markdown worker may coalesce multiple appends into one paint.
+            let rendered = s.rendered_text();
+            let delta = text.strip_prefix(rendered.source()).unwrap_or(text);
+            motion = motion
+                .with_stream_fade(FADE)
+                .with_stream_fade_stagger(word_stagger(delta))
+                .with_stream_fade_easing(gpui_base::Easing::EaseOut);
+        }
+        s.set_motion(motion);
+        if created && reveal.animate && reveal.previous == 0 {
+            // set_text treats empty -> first as a replacement, skipping fade.
+            s.push_str(text, cx);
+        } else {
+            s.set_text(text, cx);
+        }
+    });
+    state
+}
+
 // Paint after Markdown layout. The cursor never becomes part of the source,
 // selection or clipboard, and cannot wrap a full line onto another row.
 fn stream_cursor(
     state: Entity<gpui_base::text::TextViewState>,
     timing: Option<session::ReplyTiming>,
+    motion: StreamMotion,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -939,9 +1084,19 @@ fn stream_cursor(
                 let height = at.size.height * 0.75;
                 let x = (at.left() + px(2.)).min(bounds.right() - px(3.));
                 let origin = point(x, at.center().y - height * 0.5);
+                let alpha = motion.changed.map_or(0.8, |at| {
+                    let t = (at.elapsed().as_secs_f32() / 0.28).min(1.);
+                    if t < 1. {
+                        window.request_animation_frame();
+                    }
+                    0.35 + 0.45 * (1. - t).powi(2)
+                });
                 window.paint_quad(
-                    fill(Bounds::new(origin, size(px(3.), height)), rgb(hig::VIOLET))
-                        .corner_radii(px(1.5)),
+                    fill(
+                        Bounds::new(origin, size(px(2.), height)),
+                        rgb(hig::VIOLET).opacity(alpha),
+                    )
+                    .corner_radii(px(1.)),
                 );
             }
         },

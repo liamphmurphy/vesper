@@ -41,6 +41,7 @@ use vesper_knowledge::wiki::{
 };
 use vesper_proto::error::ErrorCode;
 
+mod subject;
 use super::knowledge_wiki as kw;
 use super::multipart_form::read_form;
 
@@ -106,6 +107,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/docs/{canvasId}/wiki"),
     // Highlights & Link Previews
     ("GET", "/highlights"),
+    ("GET", "/chat-messages/{messageId}/subject-photo"),
     ("GET", "/chat-messages/{messageId}/link-previews"),
     ("GET", "/chats/{id}/turns/{turnId}/link-previews"),
     ("GET", "/link-previews/{id}/image"),
@@ -255,6 +257,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/docs", post(create_doc))
         // Highlights & Link Previews (OpenAPI)
         .route("/api/v1/highlights", get(list_highlights))
+        .route(
+            "/api/v1/chat-messages/{messageId}/subject-photo",
+            get(subject::photo),
+        )
         .route(
             "/api/v1/chat-messages/{messageId}/link-previews",
             get(list_message_link_previews),
@@ -2534,13 +2540,21 @@ async fn link_preview(
     .await
     .map_err(db)?;
     if let Some(r) = row
-        && (!r.title.is_empty()
-            || !r.blob_key.is_empty()
-            || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
+        && (!r.blob_key.is_empty() || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
     {
         return Ok(r);
     }
     let p = state.services.link_preview_fetcher.fetch(url).await;
+    store_preview(state, ws, url, p).await
+}
+
+async fn store_preview(
+    state: &AppState,
+    ws: Uuid,
+    url: &str,
+    p: vesper_knowledge::linkpreview::Preview,
+) -> Result<vesper_db::models::LinkPreview, ApiError> {
+    let db = |e: sqlx::Error| ApiError::internal("store link preview", e);
     let mut key = String::new();
     if let Some(img) = &p.image {
         key = link_preview_key(ws, url);
@@ -2559,9 +2573,9 @@ async fn link_preview(
     sqlx::query_as::<_, vesper_db::models::LinkPreview>(
         "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-         ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = EXCLUDED.title, \
-           description = EXCLUDED.description, site = EXCLUDED.site, video_id = EXCLUDED.video_id, \
-           blob_key = EXCLUDED.blob_key, image_type = EXCLUDED.image_type, fetched_at = now() \
+         ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = COALESCE(NULLIF(EXCLUDED.title,''),link_previews.title), \
+           description = COALESCE(NULLIF(EXCLUDED.description,''),link_previews.description), site = COALESCE(NULLIF(EXCLUDED.site,''),link_previews.site), video_id = COALESCE(NULLIF(EXCLUDED.video_id,''),link_previews.video_id), \
+           blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), fetched_at = now() \
          RETURNING *",
     )
     .bind(ws)
@@ -2578,11 +2592,18 @@ async fn link_preview(
     .map_err(db)
 }
 
+#[derive(Deserialize)]
+struct PreviewQuery {
+    plan: Option<bool>,
+    index: Option<usize>,
+}
+
 /// The cards for the recommend fences in one of the
 /// caller's replies. Only URLs in the stored reply are fetched.
 async fn list_message_link_previews(
     State(state): State<AppState>,
     ext: Extensions,
+    Query(query): Query<PreviewQuery>,
     Path(message_id): Path<String>,
 ) -> Handled {
     let user = acting_user(&ext)?;
@@ -2605,7 +2626,7 @@ async fn list_message_link_previews(
     if msg.1 != "assistant" {
         return Ok(json_response(StatusCode::OK, &json!({ "previews": [] })));
     }
-    reply_previews(&state, user, &msg.2).await
+    reply_previews(&state, user, &msg.2, query).await
 }
 
 /// A caller cannot nominate a URL or supply the text for an in-flight preview.
@@ -2613,6 +2634,7 @@ async fn list_message_link_previews(
 async fn list_live_link_previews(
     State(state): State<AppState>,
     ext: Extensions,
+    Query(query): Query<PreviewQuery>,
     Path((id, turn)): Path<(String, String)>,
 ) -> Handled {
     let user = acting_user(&ext)?;
@@ -2623,7 +2645,7 @@ async fn list_live_link_previews(
         .ok_or_else(|| {
             ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "turn not found")
         })?;
-    reply_previews(&state, user, complete_preview_lines(&text)).await
+    reply_previews(&state, user, complete_preview_lines(&text), query).await
 }
 
 /// Never resolve a partial source URL. Allow a closing fence to mount even
@@ -2640,8 +2662,23 @@ fn complete_preview_lines(text: &str) -> &str {
     }
 }
 
-async fn reply_previews(state: &AppState, user: &vesper_db::identity::User, text: &str) -> Handled {
+async fn reply_previews(
+    state: &AppState,
+    user: &vesper_db::identity::User,
+    text: &str,
+    query: PreviewQuery,
+) -> Handled {
     let recs = vesper_knowledge::linkpreview::previewable(text);
+    if query.plan.unwrap_or(false) {
+        return Ok(json_response(
+            StatusCode::OK,
+            &json!({"count":recs.len(),"previews":[]}),
+        ));
+    }
+    let recs = match query.index {
+        Some(i) => recs.get(i).map(std::slice::from_ref).unwrap_or_default(),
+        None => &recs[..],
+    };
     let rows = futures_util::future::try_join_all(
         recs.iter()
             .map(|r| link_preview(state, user.workspace_id, &r.url)),

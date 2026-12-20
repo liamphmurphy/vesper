@@ -685,11 +685,17 @@ fn stat_columns(width: f32, scale: f32) -> usize {
     (width / (185. * scale)).floor().clamp(1., 4.) as usize
 }
 
-pub(super) fn stats(base: Div, v: &charts::RbStatsSpec, width: f32, scale: f32) -> Div {
+pub(super) fn stats(
+    base: Div,
+    v: &charts::RbStatsSpec,
+    width: f32,
+    scale: f32,
+    opacity: &[f32],
+) -> Div {
     let columns = stat_columns(width, scale);
     special::title(base, &v.title)
         .children(v.subtitle.clone().map(muted))
-        .children(v.items.chunks(columns).map(|row| {
+        .children(v.items.chunks(columns).enumerate().map(|(index, row)| {
             div()
                 .flex()
                 .w_full()
@@ -703,6 +709,7 @@ pub(super) fn stats(base: Div, v: &charts::RbStatsSpec, width: f32, scale: f32) 
                         .gap_1()
                         .when(n > 0, |d| d.pl_4().border_l_1().border_color(rgb(BORDER)))
                         .when(n + 1 < row.len(), |d| d.pr_3())
+                        .opacity(opacity.get(index * columns + n).copied().unwrap_or(1.))
                         .debug_selector(|| format!("stat-{}", i.id))
                         .child(
                             div()

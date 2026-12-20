@@ -2025,9 +2025,49 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chat-messages/{messageId}/subject-photo:
+    parameters:
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getSubjectPhoto
+      summary: Resolve a free Commons photograph for an owned personal chat question
+      description: Only the extracted subject is sent to Wikimedia. Returns a null photo for unavailable or ineligible subjects.
+      tags: [chats]
+      responses:
+        "200":
+          description: Authenticated preview path and Commons attribution when available
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photo:
+                    type: object
+                    nullable: true
+                    properties:
+                      title: { type: string }
+                      image_url: { type: string }
+                      credit:
+                        type: object
+                        properties:
+                          entity: { type: string }
+                          author: { type: string }
+                          source: { type: string, format: uri }
+                          license: { type: string }
+                          license_url: { type: string, format: uri }
+                          dimensions:
+                            type: array
+                            minItems: 2
+                            maxItems: 2
+                            description: JPEG pixel width and height
+                            items: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+
   /chat-messages/{messageId}/link-previews:
     parameters:
       - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: plan, in: query, description: Return only the number of eligible links without fetching, schema: { type: boolean } }
+      - { name: index, in: query, description: Fetch just this zero-based link in reply order, schema: { type: integer, minimum: 0 } }
     get:
       operationId: listLinkPreviews
       summary: Preview cards for the pages and videos an assistant reply recommends
@@ -2046,6 +2086,8 @@ paths:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       - { name: turnId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: plan, in: query, description: Return only the number of eligible links without fetching, schema: { type: boolean } }
+      - { name: index, in: query, description: Fetch just this zero-based link in reply order, schema: { type: integer, minimum: 0 } }
     get:
       operationId: listLiveLinkPreviews
       summary: Preview completed links in the active assistant reply
@@ -10242,6 +10284,7 @@ components:
       type: object
       required: [previews]
       properties:
+        count: { type: integer, minimum: 0, description: Number of eligible links when plan is true }
         previews: { type: array, items: { $ref: "#/components/schemas/LinkPreview" } }
     ChatMessageEdit:
       type: object

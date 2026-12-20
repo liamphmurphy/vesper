@@ -21,6 +21,7 @@ use scraper::{ElementRef, Html};
 use serde::Deserialize;
 use url::Url;
 
+pub mod commons;
 pub mod pagetext;
 
 pub use pagetext::PageTextError;

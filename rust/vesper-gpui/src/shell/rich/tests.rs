@@ -181,7 +181,7 @@ fn media_cards_load_the_assistant_message_preview(cx: &mut TestAppContext) {
                 doc.items[1].body_md = body.into();
                 doc.meta[1]["body_md"] = body.into();
                 let (client, _) = crate::live::review_fixture_with(cx, |path| {
-                    assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                    assert_eq!(path, "/api/v1/chat-messages/reply/link-previews?plan=true");
                     serde_json::json!({"previews": [{
                         "url": "https://example.org/story",
                         "image_url": "/api/v1/link-previews/cover/image"
@@ -235,7 +235,7 @@ fn product_svg_fallback_renders_only_when_no_real_photo_loads(cx: &mut TestAppCo
             doc.items[1].body_md = body.clone();
             doc.meta[1]["body_md"] = body.clone().into();
             let (client, _) = crate::live::review_fixture_with(cx, |path| {
-                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews?plan=true");
                 serde_json::json!({"previews": [
                     {
                         "url": "https://example.org/with-photo",
@@ -671,7 +671,7 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
             doc.items[1].body_md = body.into();
             doc.meta[1]["body_md"] = body.into();
             let (client, _) = crate::live::review_fixture_with_image_size(cx, 640, 480, |path| {
-                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews?plan=true");
                 serde_json::json!({"previews": [
                     {
                         "url": "https://en.wikipedia.org/wiki/Dua_Lipa",
@@ -708,4 +708,86 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
     visual.run_until_parked();
     assert!(visual.debug_bounds("topic-images-strip").is_some());
     visual
+}
+
+#[test]
+fn bursts_cannot_accumulate_a_whole_word_of_stagger_per_frame() {
+    assert_eq!(word_stagger("one two"), Duration::from_millis(18));
+    for n in 3..100 {
+        let text = "word ".repeat(n);
+        assert!(word_stagger(&text) * (n - 1) as u32 <= Duration::from_millis(18));
+    }
+}
+
+#[gpui::test]
+fn first_append_and_motion_changes_preserve_the_rendered_source(cx: &mut TestAppContext) {
+    struct Fixture {
+        state: Option<Entity<gpui_base::text::TextViewState>>,
+        text: String,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let motion = StreamMotion {
+                animate: !cx.reduce_motion(),
+                previous: self
+                    .state
+                    .as_ref()
+                    .map_or(0, |s| s.read(cx).rendered_text().source().len()),
+                changed: None,
+            };
+            let state = stream_text("sample", 0, &self.text, motion, w, cx);
+            self.state = Some(state.clone());
+            gpui_component::text::TextView::new(&state)
+        }
+    }
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(560.), px(400.)), |w, cx| {
+        let fixture = cx.new(|_| Fixture {
+            state: None,
+            text: "## First words".into(),
+        });
+        view = Some(fixture.clone());
+        gpui_component::Root::new(fixture, w, cx)
+    });
+    let fixture = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for (still, text) in [
+        (false, "## First words"),
+        (
+            true,
+            "## First words
+
+More text",
+        ),
+        (
+            false,
+            "## First words
+
+More text here",
+        ),
+    ] {
+        ui.update(|_, cx| {
+            cx.set_reduce_motion(still);
+            fixture.update(cx, |f, cx| {
+                f.text = text.into();
+                cx.notify();
+            });
+        });
+        ui.run_until_parked();
+        ui.update(|_, cx| {
+            assert_eq!(
+                fixture
+                    .read(cx)
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .rendered_text()
+                    .source(),
+                text
+            )
+        });
+    }
 }
