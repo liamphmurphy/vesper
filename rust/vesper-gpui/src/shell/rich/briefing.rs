@@ -116,7 +116,7 @@ impl Artwork {
 #[derive(Clone)]
 pub(super) enum PreviewImageLoad {
     Loading,
-    Ready(Arc<Image>),
+    Ready(Arc<Image>, Option<(u32, u32)>),
     Failed,
 }
 
@@ -133,7 +133,11 @@ pub(super) fn preview_image_load(
         cx.spawn_in(w, async move |this, cx| {
             let next = match rx.recv().await {
                 Ok(Ok(crate::live::media::Preview::Png(bytes))) => {
-                    PreviewImageLoad::Ready(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+                    let dims = vesper_client_chat::chat::topic_images::png_dimensions(&bytes);
+                    PreviewImageLoad::Ready(
+                        Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
+                        dims,
+                    )
                 }
                 _ => PreviewImageLoad::Failed,
             };
@@ -156,7 +160,7 @@ pub(super) fn preview_image(
     cx: &mut App,
 ) -> Option<Arc<Image>> {
     match preview_image_load(client, epoch, path, window, cx) {
-        PreviewImageLoad::Ready(image) => Some(image),
+        PreviewImageLoad::Ready(image, _) => Some(image),
         PreviewImageLoad::Loading | PreviewImageLoad::Failed => None,
     }
 }
