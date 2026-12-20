@@ -2706,7 +2706,7 @@ async fn agent_env_drops_node_secrets_and_large_prompt_goes_to_private_file() {
         "printf 'TOK=%s SK=%s INLINE=%s TDB=%s\\n' \"${RUNNER_NODE_TOKEN:-unset}\" \
          \"${SECRETS_KEY:-unset}\" \"${VESPER_TURN_PROMPT:-unset}\" \"${TEST_DATABASE_URL:-unset}\"; \
          printf 'SIZE=%s MODE=%s\\n' \"$(wc -c < \"$VESPER_TURN_PROMPT_FILE\" | tr -d ' ')\" \
-         \"$(stat -c %a \"$VESPER_TURN_PROMPT_FILE\")\"",
+         \"$(stat -c %a \"$VESPER_TURN_PROMPT_FILE\" 2>/dev/null || stat -f %Lp \"$VESPER_TURN_PROMPT_FILE\")\"",
     );
     let mut env = BTreeMap::new();
     env.insert("TEST_DATABASE_URL".to_string(), "pg-turn".to_string());
