@@ -113,7 +113,7 @@ pub struct WispCreateInput {
 }
 
 pub fn is_standing(goal: &GoalRun) -> bool {
-    goal.lifetime == GOAL_LIFETIME_STANDING
+    goal.lifetime == GOAL_LIFETIME_STANDING || goal.surface == "wisp"
 }
 
 /// Worker effort for a standing goal: Fast speed runs at low effort.
@@ -356,6 +356,15 @@ pub fn build_standing_worker_prompt(
          buying, deleting) goes only through Vesper's approval-gated tools.\n",
         period_noun(goal)
     ));
+    if goal.lifetime == "bounded" {
+        out.push_str(
+            "This is the only check. Complete the errand now and do not arrange follow-up work.\n",
+        );
+    } else if events.iter().any(|e| e.source_kind == "release") {
+        out.push_str(
+            "Silent baseline. Read only, record a comparison point and take no external actions.\n",
+        );
+    }
     if has_repo {
         out.push_str(&format!(
             "- If you change code, commit a clean checkpoint on the work branch. Protected \
@@ -522,7 +531,7 @@ impl Service {
         req: WakeRequest,
         at: Option<DateTime<Utc>>,
     ) -> Result<WakeOutcome, AppError> {
-        if !is_standing(&goal) {
+        if goal.lifetime != GOAL_LIFETIME_STANDING {
             return Err(AppError::conflict("only a standing goal can be woken"));
         }
         if !qw::lock_wisp_permission_at(&mut *conn, goal.chat_id, at)
@@ -975,7 +984,7 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
-        if !is_standing(&goal) {
+        if goal.lifetime != GOAL_LIFETIME_STANDING {
             return Err(AppError::conflict("only a standing goal can be woken"));
         }
         super::wisp_settings::require_permission(&mut tx, goal.chat_id).await?;
@@ -1062,8 +1071,11 @@ impl Service {
             return Err(super::wisp_settings::disabled());
         }
         let standing = &mut input.goal.standing;
-        standing.lifetime = Some(GOAL_LIFETIME_STANDING.to_owned());
+        standing
+            .lifetime
+            .get_or_insert_with(|| GOAL_LIFETIME_STANDING.to_owned());
         standing.surface = Some("wisp".to_owned());
+        super::goals::standing_shape(standing)?;
         if standing.worker_speed.is_none() {
             standing.worker_speed = Some("fast".to_owned());
         }

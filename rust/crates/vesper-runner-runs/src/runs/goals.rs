@@ -363,6 +363,9 @@ impl From<GoalWakeEvent> for GoalWakeEventView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalRunView {
+    pub next_wake_at: Option<chrono::DateTime<Utc>>,
+    pub last_summary: Option<String>,
+    pub last_verdict: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character_svg: Option<String>,
     pub id: Uuid,
@@ -504,6 +507,9 @@ impl From<GoalRun> for GoalRunView {
         Self {
             id: r.id,
             character_svg: None,
+            next_wake_at: None,
+            last_summary: None,
+            last_verdict: None,
             chat_id: r.chat_id,
             status: r.status,
             title: r.title,
@@ -1336,7 +1342,8 @@ impl Service {
         }
 
         let shape = standing_shape(&input.standing)?;
-        let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING || shape.surface == "wisp";
+        let once = standing && shape.lifetime == GOAL_LIFETIME_BOUNDED;
         if standing {
             super::wisp_settings::require_permission(tx, chat.id).await?;
         }
@@ -1402,7 +1409,7 @@ impl Service {
             "protected_paths": protected_paths,
             "max_iterations": input.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
             "max_tokens": input.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            "max_spend_usd": input.max_spend_usd.unwrap_or(if standing {
+            "max_spend_usd": input.max_spend_usd.unwrap_or(if once { 1.0 } else if standing {
                 DEFAULT_STANDING_SPEND_USD
             } else {
                 DEFAULT_MAX_SPEND_USD
@@ -1473,18 +1480,45 @@ impl Service {
         &self,
         workspace_id: Uuid,
         chat_id: Uuid,
+        input: GoalRunCreateInput,
+    ) -> Result<GoalStateBundle, AppError> {
+        let tx = self.pool.begin().await.map_err(db)?;
+        self.start_reviewed_goal(tx, workspace_id, chat_id, input, false)
+            .await
+    }
+
+    pub(super) async fn start_reviewed_goal(
+        &self,
+        mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        workspace_id: Uuid,
+        chat_id: Uuid,
         mut input: GoalRunCreateInput,
+        automatic: bool,
     ) -> Result<GoalStateBundle, AppError> {
         let standing_in = std::mem::take(&mut input.standing);
-        let shape = standing_shape(&standing_in)?;
-        let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
-        let mut tx = self.pool.begin().await.map_err(db)?;
+        let mut shape = standing_shape(&standing_in)?;
+        if automatic {
+            shape.source = "automatic";
+        }
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING || shape.surface == "wisp";
+        let once = standing && shape.lifetime == GOAL_LIFETIME_BOUNDED;
         let chat = qc::lock_chat_session(&mut *tx, chat_id, workspace_id)
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
         if standing {
             super::wisp_settings::require_permission(&mut tx, chat.id).await?;
+        }
+        if let Some(proposal) = input.proposal_id.filter(|_| standing) {
+            let existing:Option<Uuid>=sqlx::query_scalar("SELECT released_goal_id FROM wisp_drafts WHERE chat_id=$1 AND proposal_id=$2 AND released_goal_id IS NOT NULL").bind(chat.id).bind(proposal).fetch_optional(&mut *tx).await.map_err(db)?;
+            if let Some(id) = existing {
+                let goal = qg::get_goal_run(&mut *tx, id, workspace_id)
+                    .await
+                    .map_err(db)?
+                    .ok_or(AppError::NotFound)?;
+                let verifier = self.default_verifier_for_chat(&mut tx, &chat).await?;
+                return goal_bundle(&mut tx, goal, verifier).await;
+            }
         }
         if qg::get_active_goal_run_for_chat(&mut *tx, chat.id)
             .await
@@ -1569,7 +1603,16 @@ impl Service {
             // request for another chat must not consume the pending proposal.
             let proposed_standing =
                 proposal.draft_contract_json["lifetime"] == GOAL_LIFETIME_STANDING;
-            if proposal.chat_id != chat.id || proposed_standing != standing {
+            let proposed_wisp =
+                proposed_standing || proposal.draft_contract_json["surface"] == "wisp";
+            if proposal.chat_id != chat.id
+                || proposed_wisp != standing
+                || proposed_standing != (standing && !once)
+                || proposal
+                    .draft_contract_json
+                    .get("updates_goal_id")
+                    .is_some()
+            {
                 return Err(AppError::conflict(
                     "The proposal does not match this chat or goal lifetime.",
                 ));
@@ -1584,7 +1627,7 @@ impl Service {
             &CreateGoalRunParams {
                 workspace_id,
                 chat_id: chat.id,
-                status: if standing {
+                status: if standing && !once {
                     GOAL_STATUS_WAITING_WAKE
                 } else {
                     GOAL_STATUS_RUNNING_WORKER
@@ -1605,7 +1648,9 @@ impl Service {
                 max_tokens: input.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).max(10_000),
                 max_spend_usd: input
                     .max_spend_usd
-                    .unwrap_or(if standing {
+                    .unwrap_or(if once {
+                        1.0
+                    } else if standing {
                         DEFAULT_STANDING_SPEND_USD
                     } else {
                         DEFAULT_MAX_SPEND_USD
@@ -1631,6 +1676,10 @@ impl Service {
         .map_err(db)?;
 
         if standing {
+            if let Some(proposal) = input.proposal_id {
+                sqlx::query("UPDATE wisp_drafts SET released_goal_id=$1, release_after=CASE WHEN $3 THEN release_after END WHERE proposal_id=$2")
+                    .bind(goal.id).bind(proposal).bind(automatic).execute(&mut *tx).await.map_err(db)?;
+            }
             if let Some(art) = character(&standing_in)? {
                 sqlx::query("INSERT INTO wisp_characters (goal_id, character_svg) VALUES ($1, $2)")
                     .bind(goal.id)
@@ -1651,7 +1700,11 @@ impl Service {
                     dedup_key: "",
                     outcome: WAKE_OUTCOME_STARTED,
                     detail: "",
-                    summary: "First run",
+                    summary: if automatic {
+                        "Automatically released after Undo"
+                    } else {
+                        "First run"
+                    },
                     payload_json: &json!({}),
                     untrusted: false,
                 },
@@ -1827,6 +1880,9 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        if is_standing(&goal) && !iter.verdict.is_empty() {
+            return Err(AppError::conflict("This wake already has a verdict."));
+        }
         let mut submission = submission;
         let wake_verdict = if is_standing(&goal) {
             let v = normalize_standing_verdict(&submission.verdict).ok_or_else(|| {
@@ -1835,6 +1891,15 @@ impl Service {
                     "a standing goal needs a verdict: quiet, notify, needs_you, blocked or done",
                 )
             })?;
+            let v = if goal.lifetime == GOAL_LIFETIME_STANDING
+                && goal.surface == "wisp"
+                && iter.wake_source == WAKE_KIND_RELEASE
+                && matches!(v, STANDING_VERDICT_NOTIFY | STANDING_VERDICT_DONE)
+            {
+                STANDING_VERDICT_QUIET
+            } else {
+                v
+            };
             submission.verdict = v.to_owned();
             submission.done = v == STANDING_VERDICT_DONE;
             v
@@ -2053,7 +2118,11 @@ impl Service {
                 let parked = qg::transition_goal_run_status(
                     &mut *tx,
                     goal.id,
-                    GOAL_STATUS_WAITING_WAKE,
+                    if goal.lifetime == GOAL_LIFETIME_BOUNDED {
+                        GOAL_STATUS_DONE
+                    } else {
+                        GOAL_STATUS_WAITING_WAKE
+                    },
                     "",
                     "",
                     &json!([]),
@@ -2344,6 +2413,9 @@ impl Service {
         mut goal: GoalRun,
         note: Option<&str>,
     ) -> Result<GoalRun, AppError> {
+        if goal.lifetime == GOAL_LIFETIME_BOUNDED {
+            return Err(AppError::conflict("A one-shot Wisp cannot run again."));
+        }
         let note = note.map(str::trim).filter(|s| !s.is_empty());
         if let Some(n) = note {
             goal = qg::set_goal_steer_note(&mut *conn, goal.id, n)
@@ -2453,29 +2525,51 @@ pub(super) async fn attach_characters(
 ) -> Result<(), AppError> {
     let ids: Vec<_> = goals
         .iter()
-        .filter(|g| g.lifetime == GOAL_LIFETIME_STANDING)
+        .filter(|g| g.lifetime == GOAL_LIFETIME_STANDING || g.surface == "wisp")
         .map(|g| g.id)
         .collect();
     if ids.is_empty() {
         return Ok(());
     }
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT goal_id, character_svg FROM wisp_characters WHERE goal_id = ANY($1)",
+    #[derive(sqlx::FromRow)]
+    struct Activity {
+        id: Uuid,
+        character_svg: Option<String>,
+        next_wake_at: Option<chrono::DateTime<Utc>>,
+        last_summary: Option<String>,
+        last_verdict: Option<String>,
+    }
+    let rows: Vec<Activity> = sqlx::query_as(
+        "SELECT g.id,c.character_svg,
+            CASE WHEN g.status='waiting_wake' THEN
+                (SELECT min(next_wake_at) FROM goal_wake_sources WHERE goal_run_id=g.id AND enabled)
+            END AS next_wake_at,
+            i.verdict_json->>'summary' AS last_summary,i.verdict AS last_verdict
+         FROM goal_runs g LEFT JOIN wisp_characters c ON c.goal_id=g.id
+         LEFT JOIN LATERAL (SELECT verdict,verdict_json FROM goal_iterations
+             WHERE goal_run_id=g.id AND verdict<>'' ORDER BY iteration_num DESC LIMIT 1) i ON true
+         WHERE g.id = ANY($1)",
     )
     .bind(&ids)
     .fetch_all(conn)
     .await
     .map_err(db)?;
-    let mut art: std::collections::HashMap<_, _> = rows.into_iter().collect();
+    let mut art: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|row| (row.id, row)).collect();
     for goal in goals {
-        goal.character_svg = art.remove(&goal.id);
+        if let Some(row) = art.remove(&goal.id) {
+            goal.character_svg = row.character_svg;
+            goal.next_wake_at = row.next_wake_at;
+            goal.last_verdict = row.last_verdict;
+            goal.last_summary = row.last_summary;
+        }
     }
     Ok(())
 }
 
 /// Checks the standing fields of a create request and turns them into the
 /// goal's shape. Bounded goals take the default shape.
-fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, AppError> {
+pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, AppError> {
     let pick = |v: &Option<String>,
                 allowed: &[&'static str],
                 default: &'static str,
@@ -2503,10 +2597,19 @@ fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, Ap
                 "only a standing goal has wake sources",
             ));
         }
-        if input.surface.as_deref() == Some("wisp") {
-            return Err(AppError::invalid("surface", "a Wisp is always standing"));
+        if input.surface.as_deref() != Some("wisp") {
+            return Ok(GoalRunShape::default());
         }
-        return Ok(GoalRunShape::default());
+        if input
+            .budget_period
+            .as_deref()
+            .is_some_and(|period| period != "total")
+        {
+            return Err(AppError::invalid(
+                "budget_period",
+                "a one-shot Wisp uses a total budget",
+            ));
+        }
     }
     validate_wake_sources(&input.wake_sources)?;
     let notify_policy_json = match &input.notify_policy {
@@ -2541,7 +2644,7 @@ fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, Ap
         budget_period: pick(
             &input.budget_period,
             &["total", "day", "week", "month"],
-            "week",
+            if standing { "week" } else { "total" },
             "budget_period",
         )?,
         notify_policy_json,

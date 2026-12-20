@@ -5,5 +5,6 @@ import WidgetKit
 struct VesperWidgetsBundle: WidgetBundle {
     var body: some Widget {
         AgentRunLiveActivityWidget()
+        WispLiveActivityWidget()
     }
 }

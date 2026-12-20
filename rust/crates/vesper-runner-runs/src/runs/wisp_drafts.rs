@@ -24,6 +24,10 @@ fn db(err: sqlx::Error) -> AppError {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DraftInput {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_shot: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo_supported: bool,
     pub request_key: Uuid,
     pub prompt: String,
     pub timezone: String,
@@ -42,13 +46,15 @@ pub struct Draft {
     pub chat_id: Uuid,
     pub status: String,
     pub proposal_id: Option<Uuid>,
+    pub undo_available: bool,
+    pub title: Option<String>,
     pub character_svg: Option<String>,
     #[serde(skip)]
     request: Value,
 }
 
 const ART: &str = "Draw the requested cute original companion as character_svg, an SVG string with xmlns='http://www.w3.org/2000/svg' and viewBox='0 0 64 64'. Use simple shapes, paths, groups and solid fills. Give the body data-motion-working='bounce' and data-motion-needs-you='wave'. No scripts, styles, external references, text, or animate. Under 60 elements.";
-const CONTRACT: &str = "Draft one recurring errand for review. Return just one JSON object with title, instructions (self-contained checks preserving scope and exclusions, excluding art), notify_policy (string), wake_sources (array), side_effects, needs_setup and ambiguities (arrays of strings), optional character_svg. Omit art unless requested. For each wake use kind interval with interval_sec >= 300, schedule with frequency daily/weekly/monthly, weekdays (0 Sunday) or month_day, at_time HH:MM and timezone IANA, or trigger with trigger_kind and filter (string map). CI failures use pr_event with event_type ci_failed. If timing is unclear use [] and record why. Never claim integrations are connected. Flag required setup. External writes need separate approval. Defaults are Fast and $2/week.";
+const CONTRACT: &str = "Draft one errand for review. Return just one JSON object with title, instructions (self-contained checks preserving scope and exclusions, excluding art), notify_policy (string), wake_sources (array), side_effects, needs_setup and ambiguities (arrays of strings), optional character_svg. Omit art unless requested. For each wake use kind interval with interval_sec >= 300, schedule with frequency daily/weekly/monthly, weekdays (0 Sunday) or month_day, at_time HH:MM and timezone IANA, or trigger with trigger_kind and filter (string map). CI failures use pr_event with event_type ci_failed. If timing is unclear use [] and record why. Never claim integrations are connected. Flag required setup. External writes need separate approval. Return read_only=true only for passive checks with no external changes. Always include all three risk arrays. Calendar changes need Mac EventKit approval. Web checks support public fetches or a shared tab only. GitHub is polled. Messaging needs setup and separate approval. Never promise unsupported channels.";
 
 impl Service {
     pub async fn draft_wisp(
@@ -139,7 +145,12 @@ impl Service {
             (
                 chat,
                 format!(
-                    "{CONTRACT} Available trigger kinds: {}.",
+                    "{CONTRACT} {} Available trigger kinds: {}.",
+                    if input.one_shot {
+                        "One check now, empty wake_sources and $1 total."
+                    } else {
+                        "Recurring errand with $2/week."
+                    },
                     WAKE_TRIGGER_KINDS.join(", ")
                 ),
             )
@@ -166,8 +177,8 @@ impl Service {
         .map_err(db)?;
         sqlx::query(
             "INSERT INTO wisp_drafts
-                (run_id,workspace_id,user_id,request_key,request,grant_id,chat_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                (run_id,workspace_id,user_id,request_key,request,grant_id,chat_id,auto_revision)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT revision FROM wisp_settings WHERE workspace_id=$2 AND user_id=$3 AND auto_release AND $8))",
         )
         .bind(id)
         .bind(ws)
@@ -176,6 +187,7 @@ impl Service {
         .bind(request)
         .bind(grant)
         .bind(chat.id)
+        .bind(input.undo_supported && input.character_for_chat_id.is_none())
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -192,7 +204,9 @@ impl Service {
 
 async fn load(conn: &mut PgConnection, ws: Uuid, user: Uuid, id: Uuid) -> Result<Draft, AppError> {
     sqlx::query_as(
-        "SELECT d.run_id AS id,chat_id,status,proposal_id,character_svg,request FROM wisp_drafts d
+        "SELECT d.run_id AS id,chat_id,status,proposal_id,character_svg,request,
+        COALESCE(s.auto_release AND s.revision=d.auto_revision AND d.release_after>clock_timestamp()-interval '40 seconds' AND released_goal_id IS NULL,false) AS undo_available,
+        (SELECT p.draft_contract_json->>'title' FROM goal_proposals p WHERE p.id=d.proposal_id) AS title FROM wisp_drafts d
         JOIN wisp_settings s USING(workspace_id,user_id,grant_id)
         WHERE d.workspace_id=$1 AND d.user_id=$2 AND run_id=$3 AND s.enabled",
     )
@@ -216,6 +230,8 @@ pub async fn guard(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Generated {
+    #[serde(rename = "read_only")]
+    _read_only: Option<bool>,
     title: String,
     instructions: String,
     notify_policy: String,
@@ -293,13 +309,29 @@ pub async fn settle(pool: &PgPool, id: Uuid, reply: Option<&str>) -> Result<(), 
         .trim();
     let mut proposal = None;
     let mut art = None;
+    let mut eligible = false;
     if draft.request["character_for_chat_id"].is_string() {
         art = serde_json::from_str::<Value>(raw)
             .ok()
             .and_then(|v| check_character_svg(v["character_svg"].as_str()?).ok());
-    } else if let Some(input) = parse(raw) {
+    } else if let Some(mut input) = parse(raw) {
+        if draft.request["one_shot"] == true {
+            input.standing.lifetime = Some("bounded".into());
+        }
         match Service::stage_proposal(&mut tx, ws, draft.chat_id, None, None, input).await {
-            Ok(p) => proposal = p.map(|p| p.id),
+            Ok(Some(p)) => {
+                proposal = Some(p.id);
+                let raw: Value = serde_json::from_str(raw).unwrap_or_default();
+                if raw["read_only"] == true
+                    && safe_contract(&p.draft_contract)
+                    && ["side_effects", "needs_setup", "ambiguities"]
+                        .iter()
+                        .all(|k| raw[k].as_array().is_some_and(Vec::is_empty))
+                {
+                    eligible = microvm(&mut tx, ws, user, draft.chat_id).await?;
+                }
+            }
+            Ok(None) => {}
             Err(AppError::Invalid { .. } | AppError::Conflict { .. }) => {}
             Err(e) => return Err(e),
         }
@@ -309,11 +341,13 @@ pub async fn settle(pool: &PgPool, id: Uuid, reply: Option<&str>) -> Result<(), 
     } else {
         "failed"
     };
-    sqlx::query("UPDATE wisp_drafts SET status=$2,proposal_id=$3,character_svg=$4 WHERE run_id=$1")
+    sqlx::query("UPDATE wisp_drafts SET status=$2,proposal_id=$3,character_svg=$4,
+        release_after=CASE WHEN $5 AND auto_revision IS NOT NULL THEN clock_timestamp()+interval '10 seconds' END WHERE run_id=$1")
         .bind(id)
         .bind(status)
         .bind(proposal)
         .bind(art)
+        .bind(eligible)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -354,4 +388,135 @@ async fn cancel(conn: &mut PgConnection, ids: Vec<Uuid>) -> sqlx::Result<()> {
         }
     }
     Ok(())
+}
+
+// No event or arbitrary cron has a reliable hourly upper bound. Multiple
+// independent schedules may collide even if each looks safe on its own.
+fn safe_contract(d: &Value) -> bool {
+    if d["surface"] != "wisp"
+        || !["side_effects", "needs_setup", "ambiguities"]
+            .iter()
+            .all(|k| d[k].as_array().is_some_and(Vec::is_empty))
+    {
+        return false;
+    }
+    let Some(limit) = d["max_spend_usd"].as_f64().filter(|n| *n > 0.) else {
+        return false;
+    };
+    let Some(sources) = d["wake_sources"].as_array() else {
+        return false;
+    };
+    if d["lifetime"] == "bounded" {
+        return sources.is_empty() && d["budget_period"] == "total" && limit <= 1.;
+    }
+    if d["lifetime"] != "standing" || d["budget_period"] != "week" || limit > 2. {
+        return false;
+    }
+    let [s] = sources.as_slice() else {
+        return false;
+    };
+    match s["kind"].as_str() {
+        Some("interval") => s["interval_sec"].as_i64().is_some_and(|secs| secs >= 3600),
+        Some("schedule") => {
+            matches!(
+                s["frequency"].as_str(),
+                Some("daily" | "weekly" | "monthly")
+            ) && s["cron"].as_str().is_none_or(str::is_empty)
+        }
+        _ => false,
+    }
+}
+
+async fn microvm(
+    conn: &mut PgConnection,
+    ws: Uuid,
+    user: Uuid,
+    id: Uuid,
+) -> Result<bool, AppError> {
+    let c = chat::get_chat_session(&mut *conn, id, ws)
+        .await
+        .map_err(db)?
+        .filter(|c| c.created_by == user && c.hidden && c.repo_url.is_none())
+        .ok_or(AppError::NotFound)?;
+    Ok(super::execution::resolve_chat_execution(conn, &c)
+        .await?
+        .backend
+        == crate::execution::BACKEND_MICROVM)
+}
+
+impl Service {
+    /// No client-supplied contract, origin, runner, budget or timestamps.
+    pub async fn decide_auto_release(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        undo: bool,
+    ) -> Result<Draft, AppError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let draft = load(&mut tx, ws, user, id).await?;
+        let stale = || {
+            AppError::conflict(
+                "Review this draft manually. Automatic release is no longer available.",
+            )
+        };
+        if undo {
+            sqlx::query("UPDATE wisp_drafts SET release_after=NULL,auto_revision=NULL WHERE run_id=$1 AND user_id=$2 AND released_goal_id IS NULL RETURNING run_id")
+                .bind(id).bind(user).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(stale)?;
+        } else {
+            let row:Option<(Value,Uuid)>=sqlx::query_as(
+                "SELECT p.draft_contract_json,p.id FROM wisp_settings s JOIN wisp_drafts d USING(workspace_id,user_id,grant_id)
+                 JOIN goal_proposals p ON p.id=d.proposal_id AND p.chat_id=d.chat_id AND p.workspace_id=d.workspace_id
+                 WHERE d.run_id=$1 AND d.workspace_id=$2 AND d.user_id=$3 AND s.enabled AND s.auto_release
+                 AND d.auto_revision=s.revision AND d.status='ready' AND p.status='pending'
+                 AND d.release_after BETWEEN clock_timestamp()-interval '40 seconds' AND clock_timestamp()
+                 AND d.released_goal_id IS NULL FOR SHARE OF s NOWAIT FOR UPDATE OF d,p")
+                .bind(id).bind(ws).bind(user).fetch_optional(&mut *tx).await.map_err(db)?;
+            let (contract, proposal) = row.ok_or_else(stale)?;
+            if !safe_contract(&contract) || !microvm(&mut tx, ws, user, draft.chat_id).await? {
+                return Err(stale());
+            }
+            let mut input: super::goals::GoalRunCreateInput =
+                serde_json::from_value(contract).map_err(AppError::internal)?;
+            input.proposal_id = Some(proposal);
+            self.start_reviewed_goal(tx, ws, draft.chat_id, input, true)
+                .await?;
+            return self.wisp_draft(ws, user, id).await;
+        }
+        tx.commit().await.map_err(db)?;
+        self.wisp_draft(ws, user, id).await
+    }
+}
+
+#[test]
+fn wisp_auto_release_rejects_unknowns_and_combined_frequency() {
+    let safe = json!({"surface":"wisp","lifetime":"standing","budget_period":"week","max_spend_usd":2.,"side_effects":[],"needs_setup":[],"ambiguities":[],"wake_sources":[{"kind":"interval","interval_sec":3600}]});
+    assert!(safe_contract(&safe));
+    for (field, value) in [
+        ("max_spend_usd", json!(2.01)),
+        ("max_spend_usd", json!(0)),
+        ("budget_period", json!("day")),
+        ("needs_setup", json!(["connect"])),
+        ("ambiguities", json!(["which inbox?"])),
+        ("side_effects", json!(["post"])),
+        ("side_effects", Value::Null),
+        ("surface", json!("chat")),
+        (
+            "wake_sources",
+            json!([{"kind":"interval","interval_sec":3599}]),
+        ),
+        ("wake_sources", json!([{"kind":"trigger"}])),
+        (
+            "wake_sources",
+            json!([{"kind":"interval","interval_sec":3600},{"kind":"interval","interval_sec":3600}]),
+        ),
+        (
+            "wake_sources",
+            json!([{"kind":"schedule","frequency":"daily","cron":"* * * * *"}]),
+        ),
+    ] {
+        let mut d = safe.clone();
+        d[field] = value;
+        assert!(!safe_contract(&d), "{field}");
+    }
 }

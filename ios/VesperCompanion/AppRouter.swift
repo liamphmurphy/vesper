@@ -16,6 +16,7 @@ enum MoreRoute: Hashable {
     case connection
     case offlineQueue
     case diagnostics
+    case wisps
 }
 
 /// What a request to open the capture sheet carries, so a Shortcut, share or deep link can prefill it.
@@ -57,6 +58,7 @@ final class AppRouter {
     var pendingKnowledgePageId: String?
     var pendingRunId: String?
     var pendingMorePath: [MoreRoute]?
+    var wispDraftRequest: WispDraftRequest?
     var captureRequest: CaptureRequest?
     var newChatRequest: NewChatRequest?
     var voiceTriageRequest: VoiceTriageRequest?
@@ -71,6 +73,12 @@ final class AppRouter {
         let raw = url.absoluteString
         if raw.lowercased().hasPrefix("vesper-pair://") {
             pendingPairingURI = raw
+            return true
+        }
+        if url.scheme == "vesper", url.host == "wisps",
+           (url.path.isEmpty || url.path == "/"), url.user == nil, url.password == nil,
+           url.port == nil, url.query == nil, url.fragment == nil {
+            openWisps()
             return true
         }
         switch DeepLinks.parse(raw) {
@@ -98,6 +106,11 @@ final class AppRouter {
     func openRun(id: String) {
         tab = .activity
         pendingRunId = id
+    }
+
+    func openWisps() {
+        tab = .more
+        pendingMorePath = [.wisps]
     }
 
     func openSpaces() {

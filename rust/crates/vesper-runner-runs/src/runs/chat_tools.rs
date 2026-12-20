@@ -68,7 +68,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
     "k8s_snapshot",
     "propose_goal", "get_goal", "report_progress", "declare_blocked", "submit_goal_verdict",
-    "list_wisps", "sleep_wisp", "wake_wisp",
+    "list_wisps", "sleep_wisp", "wake_wisp", "update_wisp_contract",
 ];
 
 /// Chat tools a turn on the person's own machine doesn't get: Vesper's

@@ -446,7 +446,7 @@ impl Rig {
 }
 
 const FLAME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-<g data-motion-working="bounce" data-motion-needs-you="wave">
+<g data-motion-working="bounce" data-motion-needs-you="wave" data-motion-creating="bounce" data-motion-thinking="pulse">
  <path fill="#7c59da" d="M31 60C14 60 7 50 9 37C10 31 14 25 19 22C18 28 21 29 22 30C30 23 34 14 31 4C43 9 48 19 46 29C49 27 51 24 52 20C66 45 51 60 31 60Z"/>
  <path fill="#b399ff" d="M32 57C18 57 12 46 17 36Q20 40 23 40Q36 32 36 19Q43 25 41 38Q46 37 49 33C55 46 46 57 32 57Z"/>
  <g fill="#302254"><ellipse cx="25" cy="43" rx="2.5" ry="3.6"/><ellipse cx="40" cy="43" rx="2.5" ry="3.6"/></g>
@@ -454,12 +454,19 @@ const FLAME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 
  <circle fill="#ffd39e" cx="18" cy="47" r="2"/><circle fill="#ffd39e" cx="47" cy="47" r="2"/>
 </g></svg>"##;
 
-pub(super) fn wisp(id: usize, svg: Option<&str>, status: &str, size: f32) -> AnyElement {
-    let state = match status {
+fn wisp_pose(status: &str) -> State {
+    match status {
+        "paused_user" | "stopped" => State::StaticState,
+        "done" => State::Creating,
+        "blocked" | "standing_blocked" => State::Thinking,
         "running_worker" | "verifying" => State::Working,
         "paused_needs_you" | "awaiting_approval" => State::NeedsYou,
         _ => State::Idle,
-    };
+    }
+}
+
+pub(super) fn wisp(id: usize, svg: Option<&str>, status: &str, size: f32) -> AnyElement {
+    let state = wisp_pose(status);
     sized_portrait(
         id,
         "Wisp",
@@ -472,6 +479,21 @@ pub(super) fn wisp(id: usize, svg: Option<&str>, status: &str, size: f32) -> Any
 #[cfg(test)]
 mod tests {
     use super::{RIG, Rig, State};
+    #[test]
+    fn wisp_activity_has_six_distinct_poses() {
+        let poses = [
+            "waiting_wake",
+            "running_worker",
+            "paused_needs_you",
+            "paused_user",
+            "done",
+            "blocked",
+        ]
+        .map(super::wisp_pose);
+        for (index, state) in poses.iter().enumerate() {
+            assert!(!poses[..index].contains(state));
+        }
+    }
     #[test]
     fn wisp_flame_animates_only_when_requested() {
         for state in [State::Working, State::NeedsYou] {

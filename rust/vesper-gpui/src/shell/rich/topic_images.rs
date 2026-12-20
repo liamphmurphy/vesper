@@ -147,6 +147,7 @@ pub(super) fn render(
             gap,
         } => {
             let mut strip = div()
+                .id(("topic-images-compact", row_id))
                 .flex()
                 .flex_row()
                 .w_full()

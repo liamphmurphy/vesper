@@ -16,6 +16,9 @@ struct MoreView: View {
         NavigationStack(path: $path) {
             List {
                 Section {
+                    NavigationLink(value: MoreRoute.wisps) {
+                        Label("Wisps", systemImage: "flame")
+                    }
                     NavigationLink(value: MoreRoute.spaces) {
                         Label("Spaces", systemImage: "square.stack.3d.up")
                     }
@@ -80,6 +83,8 @@ struct MoreView: View {
             .navigationTitle("More")
             .navigationDestination(for: MoreRoute.self) { route in
                 switch route {
+                case .wisps:
+                    WispsView(connection: connection)
                 case .spaces:
                     SpacesView(connection: connection)
                 case .space(let spaceId):

@@ -356,6 +356,12 @@ pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::Har
             vesper_harness::agentdef::OPTION_NO_TOOLS.to_owned(),
             "true".to_owned(),
         );
+    }
+    if matches!(
+        spec.policy_mode,
+        vesper_node_proto::RunnerPolicyMode::NoTools
+            | vesper_node_proto::RunnerPolicyMode::WispReadOnly
+    ) {
         options.insert("readonly".to_owned(), "true".to_owned());
         options.insert("sandbox".to_owned(), "read-only".to_owned());
     }
@@ -543,6 +549,11 @@ mod tests {
                 ..Default::default()
             };
             assert!(!harness_options(&spec).contains_key(OPTION_NO_TOOLS));
+            spec.policy_mode = vesper_node_proto::RunnerPolicyMode::WispReadOnly;
+            let wire = serde_json::to_vec(&spec).unwrap();
+            let options = harness_options(&serde_json::from_slice(&wire).unwrap());
+            assert_eq!(options["sandbox"], "read-only");
+            assert!(!options.contains_key(OPTION_NO_TOOLS));
             spec.policy_mode = vesper_node_proto::RunnerPolicyMode::NoTools;
             let wire = serde_json::to_vec(&spec).unwrap();
             let options = harness_options(&serde_json::from_slice(&wire).unwrap());

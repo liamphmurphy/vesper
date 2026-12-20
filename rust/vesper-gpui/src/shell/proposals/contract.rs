@@ -370,6 +370,18 @@ impl Ticket {
                 };
                 (format!("push-requests/{id}"), Some(body))
             }
+            Goal if positive
+                && v["chat_id"] == chat
+                && v["status"] == "pending"
+                && v["draft_contract"]["updates_goal_id"].is_string() =>
+            {
+                let goal = v["draft_contract"]["updates_goal_id"].as_str()?;
+                uuid::Uuid::parse_str(goal).ok()?;
+                (
+                    format!("wisps/{goal}/contract"),
+                    Some(json!({"proposal_id":id})),
+                )
+            }
             Goal if positive && v["chat_id"] == chat && v["status"] == "pending" => {
                 let draft = &v["draft_contract"];
                 let title = field(draft, "title");

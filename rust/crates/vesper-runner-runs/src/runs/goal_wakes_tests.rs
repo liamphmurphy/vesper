@@ -969,3 +969,115 @@ async fn wisp_drafts_fail_closed_after_timeout_bad_output_or_disable() {
     }
     e._db.close().await;
 }
+
+#[tokio::test]
+async fn one_shot_wisp_requires_consent_and_never_registers_a_second_wake() {
+    let Some(e) = env().await else { return };
+    let mut input = ci_wisp();
+    input.goal.standing.lifetime = Some("bounded".into());
+    assert!(e.svc.create_wisp(e.ws, e.user, input).await.is_err());
+    let mut input = ci_wisp();
+    input.goal.standing = StandingGoalInput {
+        lifetime: Some("bounded".into()),
+        ..Default::default()
+    };
+    let result = e.svc.create_wisp(e.ws, e.user, input).await.unwrap();
+    let goal = result.goal.unwrap();
+    assert!(result.wake_sources.is_empty());
+    assert_eq!(goal.lifetime, "bounded");
+    assert_eq!(goal.budget_period, "total");
+    assert_eq!(goal.max_spend_usd, 1.);
+    assert!(
+        e.svc
+            .wake_goal_now(e.ws, goal.id, true, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        e.svc
+            .list_standing_goals(e.ws, e.user, false)
+            .await
+            .unwrap()[0]
+            .id,
+        goal.id
+    );
+    e.svc
+        .update_wisp_settings(e.ws, e.user, false, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.svc
+            .list_standing_goals(e.ws, e.user, false)
+            .await
+            .unwrap()[0]
+            .status,
+        "paused_user"
+    );
+}
+
+#[tokio::test]
+async fn wisp_undo_deadline_and_settings_revision_fence_the_first_assignment() {
+    use crate::runs::wisp_drafts::settle;
+    let Some(e) = env().await else { return };
+    let svc = &e.svc;
+    let grant = svc
+        .set_wisp_permissions(e.ws, e.user, true, 1, true)
+        .await
+        .unwrap();
+    assert!(grant.auto_release);
+    let reply=json!({"title":"Check builds","instructions":"Check CI","notify_policy":"Only failures","wake_sources":[{"kind":"interval","interval_sec":3600}],"read_only":true,"side_effects":[],"needs_setup":[],"ambiguities":[]}).to_string();
+    for case in ["unsupported", "undo", "release", "once", "revision"] {
+        let mut request = draft_input(Uuid::now_v7());
+        request.undo_supported = case != "unsupported";
+        request.one_shot = case == "once";
+        let d = svc.draft_wisp(e.ws, e.user, request).await.unwrap();
+        let mut raw: Value = serde_json::from_str(&reply).unwrap();
+        if case == "once" {
+            raw["wake_sources"] = json!([]);
+        }
+        settle(&svc.pool, d.id, Some(&raw.to_string()))
+            .await
+            .unwrap();
+        let ready = svc.wisp_draft(e.ws, e.user, d.id).await.unwrap();
+        assert_eq!(ready.undo_available, case != "unsupported", "{case}");
+        let decide = |undo| svc.decide_auto_release(e.ws, e.user, d.id, undo);
+        assert!(decide(false).await.is_err());
+        assert!(
+            svc.get_goal_state_for_chat(e.ws, d.chat_id)
+                .await
+                .unwrap()
+                .goal
+                .is_none()
+        );
+        if case == "undo" {
+            assert!(!decide(true).await.unwrap().undo_available);
+        }
+        if case == "revision" {
+            svc.set_wisp_permissions(e.ws, e.user, true, grant.revision, false)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE wisp_drafts SET release_after=release_after-interval '11 seconds' WHERE run_id=$1").bind(d.id).execute(&svc.pool).await.unwrap();
+        if matches!(case, "once" | "release") {
+            decide(false).await.unwrap();
+            let goal = svc
+                .get_goal_state_for_chat(e.ws, d.chat_id)
+                .await
+                .unwrap()
+                .goal
+                .unwrap();
+            assert_eq!(goal.source, "automatic");
+            assert_eq!(
+                goal.lifetime,
+                if case == "once" {
+                    "bounded"
+                } else {
+                    "standing"
+                }
+            );
+        } else {
+            assert!(decide(false).await.is_err());
+        }
+    }
+    e._db.close().await;
+}

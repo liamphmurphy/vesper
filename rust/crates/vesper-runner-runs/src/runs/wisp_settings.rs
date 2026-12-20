@@ -9,7 +9,6 @@ use vesper_core::error::AppError;
 #[derive(Serialize)]
 pub struct WispSettings {
     pub enabled: bool,
-    /// Remains unavailable until a client can present and honour Undo.
     pub auto_release: bool,
     pub revision: i64,
 }
@@ -37,13 +36,14 @@ impl Service {
         workspace_id: Uuid,
         user_id: Uuid,
     ) -> Result<WispSettings, AppError> {
-        let (enabled, revision) = qw::wisp_settings(&self.pool, workspace_id, user_id)
-            .await
-            .map_err(AppError::internal)?;
+        let (enabled, revision, auto_release) =
+            qw::wisp_settings(&self.pool, workspace_id, user_id)
+                .await
+                .map_err(AppError::internal)?;
         Ok(WispSettings {
             enabled,
             revision,
-            auto_release: false,
+            auto_release,
         })
     }
 
@@ -54,12 +54,48 @@ impl Service {
         enabled: bool,
         revision: i64,
     ) -> Result<WispSettings, AppError> {
+        self.set_wisp_permissions(workspace_id, user_id, enabled, revision, false)
+            .await
+    }
+
+    pub async fn set_wisp_permissions(
+        &self,
+        workspace_id: Uuid,
+        user_id: Uuid,
+        enabled: bool,
+        revision: i64,
+        auto_release: bool,
+    ) -> Result<WispSettings, AppError> {
         let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
+        if auto_release {
+            let prior_enabled: bool = sqlx::query_scalar(
+                "SELECT enabled FROM wisp_settings WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE",
+            )
+            .bind(workspace_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+            .unwrap_or(false);
+            if !enabled || !prior_enabled {
+                return Err(disabled());
+            }
+        }
         let next = qw::change_wisp_settings(&mut *tx, workspace_id, user_id, enabled, revision)
             .await
             .map_err(AppError::internal)?
             .ok_or_else(|| AppError::conflict("Wisps settings changed. Reload and try again."))?;
 
+        if auto_release {
+            sqlx::query(
+                "UPDATE wisp_settings SET auto_release=true WHERE workspace_id=$1 AND user_id=$2",
+            )
+            .bind(workspace_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        }
         // A first opt-in may follow an upgrade or import. Never silently
         // start old goals or deliver their queued work on that first opt-in.
         if !enabled || revision == 0 {
@@ -93,7 +129,7 @@ impl Service {
         Ok(WispSettings {
             enabled,
             revision: next,
-            auto_release: false,
+            auto_release,
         })
     }
 }

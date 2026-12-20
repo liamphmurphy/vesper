@@ -1108,7 +1108,7 @@ pub async fn supersede_wisp_proposals<'e>(
         "UPDATE goal_proposals p SET status='superseded', decided_at=now()
          FROM chat_sessions c
          WHERE p.chat_id=c.id AND c.workspace_id=$1 AND c.created_by=$2
-           AND p.status='pending' AND p.draft_contract_json->>'lifetime'='standing'",
+           AND p.status='pending' AND (p.draft_contract_json->>'lifetime'='standing' OR p.draft_contract_json->>'surface'='wisp')",
     )
     .bind(workspace_id)
     .bind(user_id)

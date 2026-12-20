@@ -34,6 +34,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/rewind"),
     ("GET", "/wisps"),
     ("POST", "/wisps"),
+    ("POST", "/wisps/{id}/contract"),
+    ("POST", "/wisps/drafts/{id}/release"),
     ("POST", "/wisps/draft"),
     ("GET", "/wisps/drafts/{id}"),
     ("GET", "/wisps/settings"),
@@ -70,6 +72,8 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
+        .route("/api/v1/wisps/{id}/contract", post(approve_contract))
+        .route("/api/v1/wisps/drafts/{id}/release", post(decide_release))
         .route("/api/v1/wisps/draft", post(draft_wisp))
         .route("/api/v1/wisps/drafts/{id}", get(get_wisp_draft))
         .route("/api/v1/wisps", get(list_wisps).post(create_wisp))
@@ -140,7 +144,7 @@ async fn owned_goal_id(
     let id = parse_uuid(raw, "goal_id")?;
     sqlx::query_scalar(
         "SELECT g.id FROM goal_runs g JOIN chat_sessions c ON c.id=g.chat_id
-         WHERE g.id=$1 AND g.workspace_id=$2 AND (g.lifetime <> 'standing' OR c.created_by=$3)",
+         WHERE g.id=$1 AND g.workspace_id=$2 AND ((g.lifetime <> 'standing' AND g.surface <> 'wisp') OR c.created_by=$3)",
     )
     .bind(id)
     .bind(workspace)
@@ -179,6 +183,7 @@ async fn create_chat_goal(
         .lifetime
         .as_deref()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("standing"))
+        || input.standing.surface.as_deref() == Some("wisp")
     {
         let owned: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id=$1 AND workspace_id=$2 AND created_by=$3)",
@@ -421,6 +426,53 @@ async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body)
     Ok(json_response(StatusCode::CREATED, &bundle))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContractDecision {
+    proposal_id: Uuid,
+}
+
+async fn approve_contract(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let req: ContractDecision = read_json(body).await?;
+    let goal = state
+        .runs
+        .approve_wisp_contract_update(
+            u.workspace_id,
+            u.id,
+            parse_uuid(&id, "id")?,
+            req.proposal_id,
+        )
+        .await?;
+    Ok(json_response(StatusCode::OK, &goal))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseDecision {
+    undo: bool,
+}
+
+async fn decide_release(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let req: ReleaseDecision = read_json(body).await?;
+    let draft = state
+        .runs
+        .decide_auto_release(u.workspace_id, u.id, parse_uuid(&id, "id")?, req.undo)
+        .await?;
+    Ok(json_response(StatusCode::OK, &draft))
+}
+
 async fn draft_wisp(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let u = acting_user(&ext)?;
     let draft = state
@@ -454,7 +506,12 @@ async fn get_wisp_settings(State(state): State<AppState>, ext: Extensions) -> Ha
     expecting = "a Wisp settings object with enabled and revision"
 )]
 enum UpdateWispSettingsReq {
-    Settings { enabled: bool, revision: i64 },
+    Settings {
+        enabled: bool,
+        revision: i64,
+        #[serde(default)]
+        auto_release: bool,
+    },
 }
 
 async fn update_wisp_settings(
@@ -463,10 +520,14 @@ async fn update_wisp_settings(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let UpdateWispSettingsReq::Settings { enabled, revision } = read_json(body).await?;
+    let UpdateWispSettingsReq::Settings {
+        enabled,
+        revision,
+        auto_release,
+    } = read_json(body).await?;
     let settings = state
         .runs
-        .update_wisp_settings(u.workspace_id, u.id, enabled, revision)
+        .set_wisp_permissions(u.workspace_id, u.id, enabled, revision, auto_release)
         .await?;
     Ok(json_response(StatusCode::OK, &settings))
 }
@@ -553,7 +614,7 @@ mod tests {
     #[tokio::test]
     async fn wisp_settings_update_requires_exact_fields() {
         for payload in [
-            r#"{"enabled":true,"revision":0,"auto_release":true}"#,
+            r#"{"enabled":true,"revision":0,"auto_release":1}"#,
             r#"{"enabled":true,"revision":0,"user_id":"another-user"}"#,
             r#"{"enabled":true,"revision":0,"workspace_id":"another-workspace"}"#,
             r#"{"enabled":true,"revision":0,"extra":null}"#,
@@ -570,10 +631,11 @@ mod tests {
             );
         }
 
-        let UpdateWispSettingsReq::Settings { enabled, revision } =
-            read_json(Body::from(r#"{"enabled":false,"revision":2147483648}"#))
-                .await
-                .unwrap();
+        let UpdateWispSettingsReq::Settings {
+            enabled, revision, ..
+        } = read_json(Body::from(r#"{"enabled":false,"revision":2147483648}"#))
+            .await
+            .unwrap();
         assert!(!enabled);
         assert_eq!(revision, 2_147_483_648);
     }

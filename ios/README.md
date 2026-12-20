@@ -10,16 +10,18 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
   - **Needs You:** Pending approvals and questions waiting on you, with a badge count.
   - **Knowledge:** Search and browse pages by folder, open today's daily note, read pages with tappable `[[wikilinks]]` and backlinks, edit in plain Markdown (a stale save is refused instead of overwriting the Mac's newer version; review-first pages turn the edit into a suggestion), and file Inbox captures into a folder.
   - **Activity:** Runs and work in progress.
+  - **Wisps:** Open from Activity or More to see check status and Wisp decisions in Needs You. With Wisps enabled on the Mac, draft an errand with a persona, review its contract, then explicitly release it to start the first check.
   - **More:** Spaces, **Learn** (review due flashcards by deck: reveal, then rate Again/Hard/Good/Easy), **Library** (images, files, videos and saved links, with previews, share and read/unread for links), Quick Capture, and Mac Connection (active LAN/Tailscale route and pairing management).
 - **Share extension:** "Vesper" in any app's share sheet takes a link, text or up to five images and lets you **Save Link** or **Capture Note** (both filed in your Knowledge Inbox), **Upload to Library** (images, resized to at most 2048 px), or **Send to Chat** (a recent chat, or a new chat with a persona; images go along as attachments). It uses the app's pairing and pinned TLS, so pair the app first. It can't queue offline: when the Mac is unreachable it says so and offers a retry.
 - **Shortcuts, Siri and the Action button:** the app's App Shortcuts appear in Shortcuts and Spotlight with no setup:
   - **Capture to Vesper** (text): saves to your Knowledge Inbox in the background; if the Mac is unreachable it opens the capture sheet with the text so it can be queued.
   - **Ask a Persona** (persona, prompt): starts a chat with that persona and opens it.
+  - **Draft a Wisp** (errand, optional persona) opens the draft for review. **Open Wisps** shows status and decisions.
   - **Open Needs You** and **Open Chat** (one of your recent chats).
 
   To put one on the Action button: **Settings → Action Button → Shortcut**, then pick the Vesper shortcut.
 - **Links the app opens:**
-  - `vesper://chat/<uuid>`, `vesper://page/<uuid>` (a Knowledge page), `vesper://run/<uuid>`, `vesper://inbox` (Needs You), `vesper://mission` (Activity), `vesper://capture` (the capture sheet). Tickets and epics open Activity.
+  - `vesper://chat/<uuid>`, `vesper://page/<uuid>` (a Knowledge page), `vesper://run/<uuid>`, `vesper://wisps`, `vesper://inbox` (Needs You), `vesper://mission` (Activity), `vesper://capture` (the capture sheet). Tickets and epics open Activity.
   - `vesper-pair://v1?data=…`: the pairing link in the Mac's QR code; scanning it with the Camera app opens Vesper ready to pair.
 
 ## Building & running on your iPhone
@@ -30,6 +32,15 @@ Native SwiftUI companion app for Vesper on macOS, sharing `VesperCore` directly 
 5. Scan the QR code (or paste the `vesper-pair://` URI) in the iPhone app.
 
 Pairings made before the share extension existed carry over: the first launch moves the saved Mac details into the shared Keychain.
+
+## Wisps on Apple Watch and the Lock Screen
+- The iPhone starts a Wisp Live Activity for checks in progress or decisions waiting for review. It updates through the paired connection while Vesper is active. Tap it to open the feed.
+- The iPhone scheme embeds **VesperWatch** and **VesperWatchWidgets**. Sign both with the same team as the iPhone app and provision their shared App Group, `group.com.liamphmurphy.vesper.companion.watch`. Keep the Watch app’s companion bundle identifier set to the iPhone app’s bundle identifier.
+- Choose **New Wisp** on Watch to dictate or type an errand. **Send to iPhone** opens the composer with your words. Choose duration and persona on iPhone before drafting and releasing.
+- Open Vesper on the paired Watch to read Wisp status and review specific run approvals. Decisions go through the authenticated iPhone connection using their original Needs You IDs. Other decisions can be reviewed in Needs You on iPhone.
+- Add the Wisps complication from the Watch face editor. It shows aggregate counts from the last update and opens the Watch app. Decision details are fetched when you open Vesper on Watch.
+
+The focused contract and Watch message tests run on macOS with `ios/Tests/test-wisps.sh`.
 
 ## Direct APNs Push Notifications & Live Activities (paid Apple Developer Program)
 With a paid Apple Developer Program account, `vesper app` on your Mac signs HTTP/2 requests directly with your `.p8` APNs Auth Key (encrypted at rest via `SECRETS_KEY`, with no third-party push relay):
@@ -43,4 +54,4 @@ With a paid Apple Developer Program account, `vesper app` on your Mac signs HTTP
 - **Apps expire after 7 days.** Re-run from Xcode each week, or sideload with [AltStore](https://altstore.io) / [SideStore](https://sidestore.io), which refresh the signature in the background.
 - **Ten App IDs per week.** The app and its share extension use two.
 - **No push notifications.** Personal Teams can't use the Push Notifications capability, so Needs You updates arrive while the app is open (live over SSE). Push is deferred until a paid developer account.
-- Only capabilities a Personal Team can sign are used: Keychain Sharing, plus App Intents (which need no entitlement). No App Groups, iCloud, Associated Domains or SiriKit extension.
+- The basic iPhone companion uses Keychain Sharing, plus App Intents (which need no entitlement). The Watch complication additionally requires the App Group above.

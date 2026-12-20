@@ -143,6 +143,50 @@ struct OpenChatIntent: AppIntent {
     }
 }
 
+struct DraftWispIntent: AppIntent {
+    static let title: LocalizedStringResource = "Draft a Wisp"
+    static let description: IntentDescription? = IntentDescription(
+        "Drafts an errand for review in Vesper.", categoryName: "Wisps"
+    )
+    static let supportedModes: IntentModes = .foreground
+
+    @Parameter(title: "Errand", requestValueDialog: "What should your Wisp check?")
+    var prompt: String
+
+    @Parameter(title: "Persona")
+    var persona: PersonaEntity?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Draft a Wisp to \(\.$prompt)") { \.$persona }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard CompanionServices.connection.state != .unpaired else { throw CompanionIntentError.notPaired }
+        let router = AppRouter.shared
+        guard router.wispDraftRequest == nil else {
+            throw CompanionIntentError.failed("Finish reviewing your open Wisp draft in Vesper first.")
+        }
+        router.openWisps()
+        router.wispDraftRequest = WispDraftRequest(prompt: prompt, persona: persona, submitOnOpen: true)
+        return .result()
+    }
+}
+
+struct OpenWispsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Wisps"
+    static let description: IntentDescription? = IntentDescription(
+        "Shows Wisp status and decisions waiting for review.", categoryName: "Wisps"
+    )
+    static let supportedModes: IntentModes = .foreground
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppRouter.shared.openWisps()
+        return .result()
+    }
+}
+
 /// Spoken phrases and Spotlight / Action button entries. Each phrase names the app once, as
 /// App Shortcuts require.
 struct VesperAppShortcuts: AppShortcutsProvider {
@@ -184,6 +228,18 @@ struct VesperAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Voice Triage",
             systemImageName: "waveform.and.mic"
+        )
+        AppShortcut(
+            intent: DraftWispIntent(),
+            phrases: ["Draft a Wisp in \(.applicationName)"],
+            shortTitle: "Draft Wisp",
+            systemImageName: "flame"
+        )
+        AppShortcut(
+            intent: OpenWispsIntent(),
+            phrases: ["Open Wisps in \(.applicationName)"],
+            shortTitle: "Wisps",
+            systemImageName: "flame"
         )
         AppShortcut(
             intent: OpenChatIntent(),

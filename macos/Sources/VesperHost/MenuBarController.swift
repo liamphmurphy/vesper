@@ -1,8 +1,8 @@
 import AppKit
 import VesperCore
 
-/// The menu bar extra: a Dusk Prism template icon per stack state, a top-right red attention dot
-/// when something needs you (or the stack errors), and the menu from `TrayModel`.
+/// The menu bar extra uses a template icon for stack and Wisp status, with an attention dot
+/// when something needs you or the stack errors.
 ///
 /// The status item keeps one menu for its whole life, refilled just before it opens. The monitors
 /// re-render every few seconds; swapping in a new NSMenu while the old one was open released the
@@ -45,16 +45,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         attentionDot = nil
     }
 
-    func render(_ input: TrayMenuInput, count: Int, showBadge: Bool) {
+    func render(_ input: TrayMenuInput, count: Int, showBadge: Bool, wisps: WispTray? = nil, wispShortcutError: String? = nil) {
         guard let statusItem, let button = statusItem.button else { return }
-        button.image = icon(TrayModel.iconState(input.health.phase))
+        let state = TrayModel.iconState(input.health.phase)
+        button.image = (state == .running && wisps?.isEnabled == true ? wispIcon() : nil) ?? icon(state)
         button.imagePosition = .imageOnly
         button.title = ""
         button.attributedTitle = NSAttributedString(string: "")
         attentionDot?.isHidden = !TrayModel.showsAttentionDot(
             phase: input.health.phase, count: count, showBadge: showBadge)
-        button.toolTip = TrayModel.trayTooltip(input.health, count: count)
+        let tooltip = TrayModel.trayTooltip(input.health, count: count)
+        button.toolTip = wisps.map { "\(tooltip) · \($0.statusLabel)" } ?? tooltip
+        button.setAccessibilityLabel(button.toolTip)
         model = TrayModel.buildTrayMenu(input)
+        guard let wisps else { return }
+        // The shared tray puts status and Needs you in its first two sections.
+        let separators = model.indices.filter { if case .separator = model[$0] { true } else { false } }
+        let needsYouEnd = separators.dropFirst().first ?? model.endIndex
+        model.insert(contentsOf: wisps.items(limit: input.maxPerSection, shortcutError: wispShortcutError), at: needsYouEnd)
     }
 
     /// Called just before the menu opens, never while it's open.
@@ -88,6 +96,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let cached = icons[name] { return cached }
         guard let image = Self.loadIcon(name) else { return nil }
         icons[name] = image
+        return image
+    }
+
+    private func wispIcon() -> NSImage? {
+        if let cached = icons["flame.fill"] { return cached }
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        guard let image = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: "Wisps")?
+            .withSymbolConfiguration(config) else { return nil }
+        image.isTemplate = true
+        icons["flame.fill"] = image
         return image
     }
 

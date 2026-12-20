@@ -32,6 +32,7 @@ struct ActivityView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                Button("Wisps", systemImage: "flame") { AppRouter.shared.openWisps() }
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.callout)

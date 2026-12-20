@@ -109,12 +109,29 @@ final class NeedsYouStore {
         )
     }
 
-    private static func fetchInbox(_ client: APIClient) async -> Result<[InboxItem], Error> {
+    static func fetchInbox(_ client: APIClient) async -> Result<[InboxItem], Error> {
         do {
             return .success(try await client.get("/api/v1/inbox", as: InboxListResponse.self).items)
         } catch {
             return .failure(error)
         }
+    }
+
+    func loadInbox(using client: APIClient) async {
+        let result = await Self.fetchInbox(client)
+        guard !Task.isCancelled, connection.apiClient === client else { return }
+        switch result {
+        case .success(let inbox):
+            items.inbox = CompanionNeedsYouLogic.actionable(.init(inbox: inbox)).inbox
+            failedKinds.removeAll { $0 == .inbox }
+        case .failure:
+            failedKinds = [.inbox]
+        }
+    }
+
+    func clearInboxSnapshot() {
+        items.inbox = []
+        failedKinds = []
     }
 
     // MARK: - Actions

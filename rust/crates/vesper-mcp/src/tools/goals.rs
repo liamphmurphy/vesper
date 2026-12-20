@@ -1,6 +1,6 @@
 //! Goal mode MCP tools (`propose_goal`, `get_goal`, `report_progress`,
 //! `declare_blocked`, `submit_goal_verdict`) and the Wisp tools
-//! (`list_wisps`, `sleep_wisp`, `wake_wisp`) for standing goals.
+//! (`list_wisps`, `sleep_wisp`, `wake_wisp`, `update_wisp_contract`) for standing goals.
 //!
 //! Exposed uniformly across every harness (Claude Code, Codex, Antigravity, and
 //! local Ollama/MLX models).
@@ -12,6 +12,7 @@ use vesper_runner::runs::goals::{
     CriterionVerdict, GoalCriterion, GoalPauseOption, GoalProgressReport, GoalProposalInput,
     GoalVerdictSubmission, StandingGoalInput, WakeSourceInput,
 };
+use vesper_runner::runs::wisp_edits::WispContractUpdateInput;
 use vesper_runner::store::goal_wakes::{GOAL_LIFETIME_STANDING, wisps_enabled};
 
 use super::{ToolContext, ToolDef, ToolRegistry, require_chat};
@@ -97,6 +98,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     "type": "boolean",
                     "description": "Set true when the person explicitly asked for a Goal run or said 'keep going until done'"
                 },
+                "one_shot_wisp":{"type":"boolean","description":"For one check with no recurring sources. Requires enabled Wisps, notify_policy and owner review. Defaults to $1 total."},
                 "lifetime": {
                     "type": "string",
                     "enum": ["bounded", "standing"],
@@ -123,7 +125,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     "enum": ["fast", "standard"],
                     "description": "Standing: 'fast' runs each wake at low effort."
                 },
-                "wake_sources": wake_sources,
+                "wake_sources": wake_sources.clone(),
                 "side_effects": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -300,6 +302,35 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
 
     reg.register(ToolDef::new(
+        "update_wisp_contract",
+        "Draft a contract edit when the person explicitly asks to change an existing Wisp's thresholds, check instructions, wake sources, or ping policy. Call list_wisps first and use its goal ID. The owner reviews the pending proposal in chat before it takes effect.",
+        json!({
+            "type": "object",
+            "properties": {
+                "goal_id": { "type": "string", "description": "The Wisp goal ID from list_wisps" },
+                "instructions": { "type": "string", "description": "Complete replacement check instructions, including thresholds, scope and exclusions" },
+                "wake_sources": wake_sources,
+                "notify_policy": {
+                    "description": "Replacement ping policy in the person's words",
+                    "oneOf": [
+                        { "type": "string" },
+                        {
+                            "type": "object",
+                            "properties": { "text": { "type": "string" } },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    ]
+                }
+            },
+            "required": ["goal_id"],
+            "additionalProperties": false
+        }),
+        false,
+        update_wisp_contract_tool,
+    ));
+
+    reg.register(ToolDef::new(
         "wake_wisp",
         "When the person asks and list_wisps returns enabled=true, wake one of their sleeping or paused Wisps back into its wake loop. With run_now or a note, it also runs a wake straight away carrying that note.",
         json!({
@@ -359,6 +390,8 @@ struct ProposeGoalArgs {
     #[serde(default)]
     lifetime: Option<String>,
     #[serde(default)]
+    one_shot_wisp: bool,
+    #[serde(default)]
     character_svg: Option<String>,
     #[serde(default)]
     instructions: String,
@@ -390,10 +423,11 @@ struct ProposeCriterionArg {
 async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ProposeGoalArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
-    if input
-        .lifetime
-        .as_deref()
-        .is_some_and(|lifetime| lifetime.trim().eq_ignore_ascii_case(GOAL_LIFETIME_STANDING))
+    if input.one_shot_wisp
+        || input
+            .lifetime
+            .as_deref()
+            .is_some_and(|lifetime| lifetime.trim().eq_ignore_ascii_case(GOAL_LIFETIME_STANDING))
     {
         require_wisps_enabled(&ctx, scope.user_id).await?;
     }
@@ -438,7 +472,12 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                 explicit_user_request: input.explicit_user_request,
                 standing: StandingGoalInput {
                     character_svg: input.character_svg,
-                    lifetime: input.lifetime,
+                    surface: input.one_shot_wisp.then(|| "wisp".to_owned()),
+                    lifetime: if input.one_shot_wisp {
+                        Some("bounded".into())
+                    } else {
+                        input.lifetime
+                    },
                     notify_policy: input.notify_policy.map(Value::String),
                     budget_period: input.budget_period,
                     worker_speed: input.worker_speed,
@@ -456,7 +495,7 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         Some(p) => Ok(json!({
             "staged": true,
             "proposal": p,
-            "note": if p.draft_contract["lifetime"] == GOAL_LIFETIME_STANDING {
+            "note": if p.draft_contract["lifetime"] == GOAL_LIFETIME_STANDING || p.draft_contract["surface"]=="wisp" {
                 "Wisp draft posted for review. Nothing is running. Only the person can release it."
             } else {
                 "Goal card posted for the person. Wait for them to edit or press Start goal."
@@ -663,6 +702,27 @@ async fn sleep_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
 }
 
+async fn update_wisp_contract_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    if !args.is_object() {
+        return Err(McpError::invalid("expected a Wisp contract edit object"));
+    }
+    let input: WispContractUpdateInput = parse_args(args)?;
+    let scope = require_chat(&ctx.deps, &ctx.caller).await?;
+    require_wisps_enabled(&ctx, scope.user_id).await?;
+    let proposal = ctx
+        .deps
+        .runs
+        .propose_wisp_contract_update(
+            ctx.caller.agent.workspace_id,
+            scope.user_id,
+            scope.chat_id,
+            scope.persona_id,
+            input,
+        )
+        .await?;
+    Ok(json!({ "staged": true, "proposal": proposal }))
+}
+
 async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let (input, user_id) = owned_wisp(&ctx, args).await?;
     require_wisps_enabled(&ctx, user_id).await?;
@@ -693,6 +753,7 @@ mod tests {
             "list_wisps",
             "sleep_wisp",
             "wake_wisp",
+            "update_wisp_contract",
         ] {
             assert!(reg.get(name).is_some(), "missing MCP tool {name}");
             assert!(
@@ -706,5 +767,7 @@ mod tests {
         assert!(reg.get("list_wisps").unwrap().read_only);
         assert!(!reg.get("sleep_wisp").unwrap().read_only);
         assert!(!reg.get("wake_wisp").unwrap().read_only);
+        assert!(!reg.get("update_wisp_contract").unwrap().read_only);
+        assert!(!crate::tools::ASIDE_TOOLS.contains(&"update_wisp_contract"));
     }
 }

@@ -1027,6 +1027,12 @@ fn wisp_review_does_not_require_an_end_state() {
     assert!(t.post("c", Approve, "").is_none());
     t.rows[0]["draft_contract"]["lifetime"] = json!("bounded");
     assert!(t.post("c", Approve, "").is_none());
+    let goal = uuid::Uuid::new_v4();
+    t.rows[0]["draft_contract"] = json!({"updates_goal_id":goal,"lifetime":"standing","title":"Build watch","notify_policy":"Only failed builds"});
+    let (path, body) = t.post("c", Approve, "").unwrap();
+    assert!(path.ends_with(&format!("wisps/{goal}/contract")));
+    assert_eq!(body.unwrap(), json!({"proposal_id":"watch"}));
+    assert_eq!(ui::label(&t, Approve), "Apply changes");
 }
 #[cfg(feature = "snapshots")]
 #[gpui::test]

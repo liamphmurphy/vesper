@@ -18,6 +18,7 @@ pub(super) use library::reader_mode;
 mod mission;
 mod pdf;
 pub(in crate::shell) mod tools;
+mod wisps;
 pub(super) use tools::Sheet;
 use tools::Tools;
 pub(in crate::shell) use tools::model_picker;
@@ -114,6 +115,7 @@ pub(super) struct Hub {
     home: home::Home,
     custom: Option<custom::Runtime>,
     mission: mission::Mission,
+    wisps: wisps::Wisps,
     library: library::Library,
     data: HashMap<&'static str, Value>,
     pending: HashMap<&'static str, u64>,
@@ -149,6 +151,7 @@ impl Hub {
             home: home::Home::new(),
             custom: None,
             mission: mission::Mission::new(w, cx),
+            wisps: wisps::Wisps::new(cx),
             library: library::Library::new(w, cx),
             data: HashMap::new(),
             pending: HashMap::new(),
@@ -440,6 +443,12 @@ impl Workspace {
         if self.client.is_none() {
             return;
         }
+        if self.route() == Some(Route::Mission) && self.hub.wisps.feed {
+            self.refresh_wisp_settings(w, cx);
+            self.refresh_wisps(w, cx);
+            self.fetch_hub("Inbox", "inbox".into(), w, cx);
+            return;
+        }
         let paths: &[(&str, &str)] = match self.route() {
             Some(Route::Home) => {
                 if let Some(slug) = self.hub.home.app.clone() {
@@ -514,7 +523,7 @@ impl Workspace {
                     }
                     Err(_) => {
                         ws.hub.failed.push(key);
-                        if !append {
+                        if !append && key != wisps::LIST {
                             ws.hub.data.remove(key);
                         }
                         if key == "App" {
@@ -526,6 +535,7 @@ impl Workspace {
                     ws.update_badge();
                     ws.refresh_dock(cx)
                 }
+                ws.wisp_resource_loaded(key, w, cx);
                 if ws.hub.pending.is_empty() {
                     ws.rebuild_mission(cx);
                     if std::mem::take(&mut ws.hub.dirty) {
@@ -844,6 +854,8 @@ impl Workspace {
                 cx.notify()
             }
             ("spaces", Some("new")) => self.create_space(w, cx),
+            ("wisps", Some("new")) if path == "/wisps/new" => self.open_new_wisp(w, cx),
+            ("wisps", None) if path == "/wisps" => self.open_wisp_feed(None, w, cx),
             ("print", Some(kind @ ("knowledge" | "artifacts"))) => {
                 if let Some(id) = parts.next().filter(|id| valid(id)) {
                     self.print_remote(kind, id, w, cx)
@@ -865,7 +877,10 @@ impl Workspace {
                 self.settings_link(href, w, cx)
             }
             ("workflows" | "workflow-runs" | "prs" | "war-room", _) => self.tool_link(path, w, cx),
-            ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
+            ("mission" | "inbox", _) => {
+                self.hub.wisps.feed = false;
+                self.show_route(Route::Mission, w, cx);
+            }
             ("library", Some(id)) => self.open_library_source(id, None, w, cx),
             ("library", None) => {
                 if let Some(tab) = query_map.get("tab")

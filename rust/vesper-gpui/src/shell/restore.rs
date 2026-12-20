@@ -644,6 +644,7 @@ impl Workspace {
 impl Workspace {
     pub(super) fn watch_connection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let changes = self.client.as_ref().unwrap().changes();
+        self.refresh_wisp_settings(w, cx);
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(change) = changes.recv().await {
@@ -660,12 +661,20 @@ impl Workspace {
                                         ws.restore_space(ws.space_view.id.clone(), w, cx);
                                     }
                                     ws.sync_knowledge(w, cx);
+                                    ws.refresh_wisp_settings(w, cx);
+                                    ws.refresh_visible_wisps(w, cx);
                                 }
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
-                            crate::live::Change::Cards(topics) => ws.cards_changed(&topics, w, cx),
+                            crate::live::Change::Cards(topics) => {
+                                ws.cards_changed(&topics, w, cx);
+                                if topics.contains(&"goal") || topics.contains(&"reset") {
+                                    ws.refresh_visible_wisps(w, cx);
+                                }
+                            }
                             crate::live::Change::Hub => {
                                 ws.hub_changed(w, cx);
+                                ws.refresh_visible_wisps(w, cx);
                                 ws.refresh_recent(w, cx);
                             }
                             crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),

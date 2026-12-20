@@ -48,7 +48,7 @@ impl Hub {
             .collect();
         sh_ws_mission_build_fleet(chats, workflows)
     }
-    pub(super) fn queue(
+    pub(in crate::shell::hub) fn queue(
         &self,
         filter: &str,
         lane: Option<&str>,
@@ -152,7 +152,7 @@ impl Hub {
             query,
         )
     }
-    pub(super) fn payload(&self, item: &Item) -> &Value {
+    pub(in crate::shell::hub) fn payload(&self, item: &Item) -> &Value {
         let (key, list) = match item.payload_kind.as_str() {
             "inbox" => ("Inbox", "items"),
             "knowledgeReview" => ("Reviews", "reviews"),

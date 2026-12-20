@@ -472,7 +472,7 @@ pub async fn list_standing_goal_runs<'e>(
          JOIN chat_sessions c ON c.id = g.chat_id
          WHERE g.workspace_id = $1
            AND c.created_by = $2
-           AND g.lifetime = 'standing'
+           AND (g.lifetime = 'standing' OR g.surface='wisp')
            AND ($3 OR g.status NOT IN ('done', 'stopped'))
          ORDER BY g.created_at DESC
          LIMIT $4",
@@ -498,9 +498,9 @@ pub async fn wisp_settings<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
     user_id: Uuid,
-) -> Result<(bool, i64)> {
+) -> Result<(bool, i64, bool)> {
     Ok(sqlx::query_as(
-        "SELECT enabled, revision FROM wisp_settings WHERE workspace_id=$1 AND user_id=$2",
+        "SELECT enabled, revision, auto_release FROM wisp_settings WHERE workspace_id=$1 AND user_id=$2",
     )
     .bind(workspace_id)
     .bind(user_id)
@@ -521,7 +521,7 @@ pub async fn change_wisp_settings<'e>(
          SELECT $1,$2,$3,1 FROM users WHERE workspace_id=$1 AND id=$2 AND $4::bigint=0
          ON CONFLICT DO NOTHING RETURNING revision"
     } else {
-        "UPDATE wisp_settings SET enabled=$3, revision=revision+1,
+        "UPDATE wisp_settings SET enabled=$3, auto_release=false, revision=revision+1,
              granted_at=CASE WHEN enabled=$3 THEN granted_at ELSE clock_timestamp() END,
              grant_id=CASE WHEN enabled=$3 THEN grant_id ELSE uuid_v7() END
          WHERE workspace_id=$1 AND user_id=$2 AND revision=$4 RETURNING revision"
@@ -566,7 +566,7 @@ pub async fn lock_owner_wisps<'e>(
 ) -> Result<Vec<(Uuid, Uuid)>> {
     sqlx::query_as(
         "SELECT g.id,g.chat_id FROM goal_runs g JOIN chat_sessions c ON c.id=g.chat_id
-         WHERE g.workspace_id=$1 AND c.created_by=$2 AND g.lifetime='standing'
+         WHERE g.workspace_id=$1 AND c.created_by=$2 AND (g.lifetime='standing' OR g.surface='wisp')
            AND g.status NOT IN ('done','stopped')
          ORDER BY g.id FOR UPDATE OF g",
     )
@@ -636,18 +636,18 @@ pub async fn bind_wisp_grant<'e>(
 /// Keep the shared lock through assignment so Off and dispatch have a
 /// single order even when compilation took longer than a settings change.
 pub async fn turn_permitted(conn: &mut sqlx::PgConnection, turn: Uuid) -> Result<bool> {
-    let row: Option<(String, Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT g.lifetime,g.chat_id,i.wisp_grant
+    let row: Option<(bool, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT g.lifetime='standing' OR g.surface='wisp',g.chat_id,i.wisp_grant
          FROM goal_iterations i JOIN goal_runs g ON g.id=i.goal_run_id
          WHERE i.worker_turn_id=$1 OR i.verifier_turn_id=$1",
     )
     .bind(turn)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((lifetime, chat, grant)) = row else {
+    let Some((wisp, chat, grant)) = row else {
         return Ok(false);
     };
-    if lifetime != GOAL_LIFETIME_STANDING {
+    if !wisp {
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
@@ -665,3 +665,17 @@ pub async fn turn_permitted(conn: &mut sqlx::PgConnection, turn: Uuid) -> Result
 #[cfg(test)]
 #[path = "goal_wakes_tests.rs"]
 mod tests;
+
+/// The compiler has a turn ID. MCP grants are scoped to a run, so protect
+/// the entire run while a restricted turn is open, including script calls.
+pub async fn restricted_wisp_turn<'e>(
+    db: impl PgExecutor<'e>,
+    turn: Uuid,
+    run: Option<Uuid>,
+) -> Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_turns t JOIN goal_iterations i ON t.id IN(i.worker_turn_id,i.verifier_turn_id)
+        JOIN goal_runs g ON g.id=i.goal_run_id
+        WHERE (t.id=$1 OR (t.run_id=$2 AND t.status<>'done')) AND g.surface='wisp'
+        AND (g.source='automatic' OR i.wake_source='release' AND g.lifetime='standing' OR i.verifier_turn_id=t.id))")
+        .bind(turn).bind(run).fetch_one(db).await
+}
