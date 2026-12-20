@@ -809,15 +809,7 @@ impl ProcessTurnExecutor {
                 })
                 .collect();
             let model_str = spec.model.clone().unwrap_or_default();
-            let mut harness_options = BTreeMap::new();
-            if let Some(effort) = spec
-                .effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                harness_options.insert("effort".to_string(), effort.to_string());
-            }
+            let harness_options = crate::turn_common::harness_options(spec);
             let resolved = match subagent.as_ref().and_then(|s| s.resolved) {
                 Some(sub_spec) => Resolved {
                     harness: kind.as_str().to_string(),

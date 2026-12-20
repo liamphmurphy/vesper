@@ -4,6 +4,7 @@ use serde_json::json;
 
 pub(super) struct Editor {
     pub source: Ticket,
+    pub artwork: Option<String>,
     inputs: Vec<(&'static str, &'static str, Entity<InputState>)>,
     prompt: Entity<TextareaState>,
     criteria: Entity<TextareaState>,
@@ -128,6 +129,7 @@ impl Editor {
             2,
         );
         Self {
+            artwork: d["character_svg"].as_str().map(str::to_owned),
             source,
             inputs,
             prompt,
@@ -157,6 +159,7 @@ impl Editor {
         };
         let criteria = lines(&self.criteria);
         if let Some(notify) = &self.notify {
+            d["character_svg"] = json!(self.artwork);
             let text = notify.read(cx).value();
             let text = text.trim();
             if text.is_empty() {
@@ -333,14 +336,25 @@ fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
     cx.open_window(size(px(760.), px(860.)), |w, cx| {
         let ws = cx.new(|cx| {
             let ws = Workspace::new(w, cx);
-            let editor = Editor::new(source.clone(), w, cx);
+            let mut editor = Editor::new(source.clone(), w, cx);
             let notify = editor.notify.as_ref().unwrap();
             notify.update(cx, |v, cx| v.set_value(" ", w, cx));
             assert!(editor.edited(cx).is_err());
             notify.update(cx, |v, cx| v.set_value("After two failures", w, cx));
+            editor.artwork = Some("new owl".to_owned());
+            let replaced = editor
+                .edited(cx)
+                .unwrap()
+                .post("c", Decision::Approve, "")
+                .unwrap()
+                .1
+                .unwrap();
+            assert_eq!(replaced["character_svg"], "new owl");
+            editor.artwork = None;
             let updated = editor.edited(cx).unwrap();
             assert!(editor.source == source);
             let body = updated.post("c", Decision::Approve, "").unwrap().1.unwrap();
+            assert!(body.get("character_svg").is_none());
             assert_eq!(body["notify_policy"]["text"], "After two failures");
             assert_eq!(body["original_prompt"], "Ignore drafts");
             assert_eq!(body["budget_period"], "day");

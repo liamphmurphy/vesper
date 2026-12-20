@@ -1,4 +1,5 @@
 use super::*;
+mod draft;
 
 const SETTINGS: &str = "/api/v1/wisps/settings";
 pub(super) const ERRANDS: &str = "Standing errands";
@@ -193,13 +194,21 @@ impl Workspace {
                 "countdown_next" => "Waiting for next check",
                 _ => "Review in Chat",
             };
-            let mut line = pref_row().child(setting(&title, status)).child(
-                link(("inspect-wisp", i), "Inspect", cx, move |s, w, cx| {
-                    s.hub_open(&format!("/chat/{chat}"), w, cx)
-                })
-                .accessibility_label(format!("Inspect {title}"))
-                .disabled(!valid(field(item, "chat_id"))),
-            );
+            let mut line = pref_row()
+                .child(crate::shell::character::wisp(
+                    i,
+                    item["character_svg"].as_str(),
+                    field(item, "status"),
+                    36.,
+                ))
+                .child(setting(&title, status))
+                .child(
+                    link(("inspect-wisp", i), "Inspect", cx, move |s, w, cx| {
+                        s.hub_open(&format!("/chat/{chat}"), w, cx)
+                    })
+                    .accessibility_label(format!("Inspect {title}"))
+                    .disabled(!valid(field(item, "chat_id"))),
+                );
             if valid(&id) {
                 if can_resume && field(item, "status") == "paused_user" {
                     let id = id.clone();
@@ -262,7 +271,7 @@ impl Workspace {
         let mut master = pref_group().child(
             pref_row()
                 .child(setting("Enable Wisps", if enabled {
-                    "Ask in Chat to draft an errand. After you start it, checks can use a model and spend against its budget."
+                    "Released errands run in the background and can spend against their budgets."
                 } else if saved.is_some() {
                     "Wisps can’t draft, start or wake. Ordinary Chat goals and automations still work. Turning Wisps on leaves existing errands asleep."
                 } else {
@@ -270,6 +279,20 @@ impl Workspace {
                 }))
                 .child(row().gap_2().child(label(status)).child(toggle)),
         );
+        if enabled {
+            master = master.child(rule()).child(
+                pref_row()
+                    .child(setting(
+                        "Draft an errand",
+                        "Describe what to watch and choose a character. Review before release.",
+                    ))
+                    .child(
+                        link("new-wisp", "New Wisp…", cx, Self::new_wisp)
+                            .disabled(!can_toggle)
+                            .debug_selector(|| "new-wisp".into()),
+                    ),
+            );
+        }
         if current && let Status::Failed(reason) = state.status {
             master = master.child(rule()).child(
                 pref_row()

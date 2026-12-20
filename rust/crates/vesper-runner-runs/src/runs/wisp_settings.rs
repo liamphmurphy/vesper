@@ -63,6 +63,9 @@ impl Service {
         // A first opt-in may follow an upgrade or import. Never silently
         // start old goals or deliver their queued work on that first opt-in.
         if !enabled || revision == 0 {
+            super::wisp_drafts::revoke(&mut tx, workspace_id, user_id)
+                .await
+                .map_err(AppError::internal)?;
             crate::store::goals::supersede_wisp_proposals(&mut *tx, workspace_id, user_id)
                 .await
                 .map_err(AppError::internal)?;

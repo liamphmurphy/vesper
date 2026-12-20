@@ -643,13 +643,21 @@ impl Workspace {
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
         let glyph = match kind {
-            Goal if is_wisp => Glyph::Sparkles,
             Skill | Mining | Character | Persona => Glyph::Sparkles,
             Push | Gate | Workflow => Glyph::GitBranch,
             _ => Glyph::CircleAlert,
         };
+        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         let mut head = style::review_header(div().flex().items_center().flex_wrap(), color)
-            .child(style::review_icon(glyph, color))
+            .child(if is_wisp {
+                let art = match goal_editor {
+                    Some(editor) => editor.artwork.as_deref(),
+                    None => v["draft_contract"]["character_svg"].as_str(),
+                };
+                character::wisp(ix, art, "", 56.)
+            } else {
+                style::review_icon(glyph, color).into_any_element()
+            })
             .child(
                 div()
                     .flex_1()
@@ -778,7 +786,6 @@ impl Workspace {
                 panel = panel.child(stage.to_owned())
             }
         }
-        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         if is_wisp {
             panel = panel.child(wisp::details(
                 &v["draft_contract"],
@@ -921,6 +928,9 @@ impl Workspace {
             let target = t.clone();
             let editing = goal_editor.is_some();
             if let Some(editor) = goal_editor {
+                if is_wisp {
+                    panel = panel.child(wisp::art_controls(i, &key, editor, locked, cx));
+                }
                 panel = panel.child(editor.render(locked, self, cx));
             }
             bar = bar.child(

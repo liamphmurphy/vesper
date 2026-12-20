@@ -339,6 +339,29 @@ impl HarnessOutputPump {
     }
 }
 
+/// Translate the wire policy identically in process and microVM executors.
+#[must_use]
+pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::HarnessOptions {
+    let mut options = BTreeMap::new();
+    if let Some(effort) = spec
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        options.insert("effort".to_owned(), effort.to_owned());
+    }
+    if spec.policy_mode == vesper_node_proto::RunnerPolicyMode::NoTools {
+        options.insert(
+            vesper_harness::agentdef::OPTION_NO_TOOLS.to_owned(),
+            "true".to_owned(),
+        );
+        options.insert("readonly".to_owned(), "true".to_owned());
+        options.insert("sandbox".to_owned(), "read-only".to_owned());
+    }
+    options
+}
+
 /// The extra MCP servers (connectors, `vesper_secrets`, Custom App servers)
 /// a main turn's harness is configured with, from its prepared spec.
 pub fn harness_mcp_servers(spec: &PreparedTurnSpec) -> Vec<McpServer> {
@@ -509,6 +532,25 @@ fn map_with_stream(ev: &Event, streamed: &mut String) -> Option<RunnerTurnEvent>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wisp_policy_survives_the_wire_for_all_registered_harnesses() {
+        use vesper_harness::agentdef::{HARNESSES, OPTION_NO_TOOLS};
+        for backend in HARNESSES {
+            let mut spec = PreparedTurnSpec {
+                backend: backend.to_string(),
+                effort: Some("low".into()),
+                ..Default::default()
+            };
+            assert!(!harness_options(&spec).contains_key(OPTION_NO_TOOLS));
+            spec.policy_mode = vesper_node_proto::RunnerPolicyMode::NoTools;
+            let wire = serde_json::to_vec(&spec).unwrap();
+            let options = harness_options(&serde_json::from_slice(&wire).unwrap());
+            assert_eq!(options[OPTION_NO_TOOLS], "true", "{backend}");
+            assert_eq!(options["effort"], "low");
+            assert_eq!(options["sandbox"], "read-only");
+        }
+    }
 
     #[test]
     fn git_author_falls_back_for_blank_values() {

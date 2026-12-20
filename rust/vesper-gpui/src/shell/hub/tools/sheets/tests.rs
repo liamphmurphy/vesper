@@ -139,3 +139,71 @@ fn verification_failure_preserves_provider_and_a_late_reply_cannot_replace_a_dra
         assert!(!sheet.busy);
     });
 }
+
+#[gpui::test]
+fn wisp_retries_keep_text_and_reuse_the_key_only_for_uncertain_delivery(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    cx.update(gpui_component::init);
+    let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut view = None;
+    let handle = cx.open_window(size(px(760.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut s = Workspace::new(w, cx);
+            let log = requests.clone();
+            s.client = Some(crate::live::documents_fixture_result(
+                cx,
+                move |method, path, body| {
+                    if method == Method::POST {
+                        assert_eq!(path, "/api/v1/wisps/draft");
+                        log.borrow_mut().push(body);
+                        return match log.borrow().len() {
+                            1 => Err("Lost response"),
+                            2 => Ok(json!({"status":"failed"})),
+                            _ => Ok(json!({"id":"draft-1","status":"pending"})),
+                        };
+                    }
+                    if path == "/api/v1/wisps/drafts/draft-1" {
+                        return Ok(json!({"status":"ready","character_svg":"owl"}));
+                    }
+                    Ok(json!({}))
+                },
+                |_| Vec::new(),
+            ));
+            s
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let sheet = Sheet::new("Character", "").area("Description", "Purple owl", w, cx);
+            s.wisp_prompt(sheet, Some("chat-1".into()), w, cx, |s, v, _, cx| {
+                assert_eq!(v["character_svg"], "owl");
+                s.close_sheet(cx);
+            });
+        })
+    });
+    for _ in 0..3 {
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                let sh = s.hub.tools.sheet.as_ref().unwrap();
+                assert!(!sh.busy);
+                let Control::Area(input) = &sh.controls[0].1 else {
+                    panic!()
+                };
+                assert_eq!(input.read(cx).value().to_string(), "Purple owl");
+                s.submit_sheet(0, w, cx);
+            })
+        });
+        ui.run_until_parked();
+    }
+    let bodies = requests.borrow();
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(bodies[0]["character_for_chat_id"], "chat-1");
+    assert_ne!(bodies[1]["request_key"], bodies[2]["request_key"]);
+    clock.advance_clock(std::time::Duration::from_secs(1));
+    ui.run_until_parked();
+    ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
+}

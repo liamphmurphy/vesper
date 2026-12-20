@@ -1333,6 +1333,7 @@ async fn sweep_chat_and_blobs_once(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ControlPlaneJobMeta {
+    WispDraft,
     MailTriage {
         account_id: Uuid,
         item_ids: Vec<Uuid>,
@@ -1598,6 +1599,9 @@ async fn dispatch_node_work_with_backoff(
         dispatch_pinned_chat_turns(pool, compiler, leases, cancel, backoff).await;
     let pinned_chat_ids = pinned_chat_ids(&leases.all_connected_nodes());
 
+    if let Err(err) = vesper_runner::runs::wisp_drafts::expire(pool).await {
+        tracing::warn!(%err, "expiring Wisp drafts");
+    }
     settle_control_plane_background_runs(pool).await;
 
     let connected = leases.all_connected_nodes();
@@ -1811,7 +1815,7 @@ async fn dispatch_pinned_chat_turns(
             }
         };
 
-        let guard = match goal_dispatch_guard(pool, &turn).await {
+        let guard = match goal_dispatch_guard(pool, &turn, &run.resolved_spec).await {
             Ok(guard) => guard,
             Err(sqlx::Error::RowNotFound) => {
                 fail_non_retryable_turn(pool, &run, turn.id, "Wisp permission expired.").await;
@@ -2566,60 +2570,23 @@ pub(crate) async fn enqueue_control_plane_job_run_with_options(
 ) -> Option<Uuid> {
     let agent_id = resolve_system_agent_id(pool, workspace_id).await?;
     let meta_val = serde_json::to_value(meta).ok()?;
-    let mut harness_options = serde_json::Map::new();
-    for (k, v) in options {
-        harness_options.insert((*k).to_owned(), json!(v));
-    }
-    for (k, v) in [
-        ("no_tools", "true"),
-        ("readonly", "true"),
-        ("sandbox", "read-only"),
-    ] {
-        harness_options.insert(k.to_owned(), json!(v));
-    }
-    let spec_json = json!({
-        "harness": harness,
-        "model": model,
-        "instructions": instructions,
-        "harness_options": harness_options,
-        "control_plane_job": meta_val,
-        "cp_settled": false
-    });
-    let run = qruns::create_run(
-        pool,
-        &qruns::CreateRunParams {
-            workspace_id,
-            agent_id,
-            mode: "managed".into(),
-            state: "queued".into(),
-            resolved_spec: spec_json,
-            definition_version_id: None,
-            harness: harness.to_owned(),
-            model: model.to_owned(),
-            purpose: "workflow".into(),
-        },
+    let mut tx = pool.begin().await.ok()?;
+    let id = vesper_runner::runs::control_plane::enqueue(
+        &mut tx,
+        workspace_id,
+        agent_id,
+        user_id,
+        harness,
+        model,
+        instructions,
+        prompt,
+        meta_val,
+        options,
     )
     .await
-    .ok()??;
-
-    if let Some(uid) = user_id {
-        let _ = qr::set_run_dispatcher(pool, run.id, Some(uid)).await;
-    }
-
-    let inserted = sqlx::query(
-        "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
-         VALUES ($1, 1, 'start', $2, 'pending')",
-    )
-    .bind(run.id)
-    .bind(prompt)
-    .execute(pool)
-    .await;
-    if inserted.is_err() {
-        let _ = qruns::set_run_state(pool, run.id, "failed", None, Some("failed to enqueue turn"))
-            .await;
-        return None;
-    }
-    Some(run.id)
+    .ok()?;
+    tx.commit().await.ok()?;
+    Some(id)
 }
 
 async fn enqueue_due_mail_triage_for_workspace(
@@ -3285,6 +3252,19 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
     for (run_id, state, outcome, raw_meta) in rows {
         if let Ok(meta) = serde_json::from_value::<ControlPlaneJobMeta>(raw_meta) {
             match meta {
+                ControlPlaneJobMeta::WispDraft => {
+                    let reply = if state == "completed" {
+                        outcome.as_deref()
+                    } else {
+                        None
+                    };
+                    if let Err(err) =
+                        vesper_runner::runs::wisp_drafts::settle(pool, run_id, reply).await
+                    {
+                        tracing::warn!(%err, %run_id, "settling Wisp draft");
+                        continue;
+                    }
+                }
                 ControlPlaneJobMeta::MailTriage {
                     account_id: _,
                     item_ids,
@@ -4125,7 +4105,7 @@ async fn dispatch_turns_via_scheduler(
             }
         };
 
-        let guard = match goal_dispatch_guard(pool, &claimed.turn).await {
+        let guard = match goal_dispatch_guard(pool, &claimed.turn, &run.resolved_spec).await {
             Ok(guard) => guard,
             Err(sqlx::Error::RowNotFound) => {
                 fail_non_retryable_turn(pool, &run, claimed.turn.id, "Wisp permission expired.")
@@ -4204,8 +4184,14 @@ async fn dispatch_turns_via_scheduler(
 async fn goal_dispatch_guard(
     pool: &PgPool,
     turn: &RunTurn,
+    spec: &serde_json::Value,
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error> {
     use vesper_runner::runs::goals::{TRIGGER_GOAL_VERIFIER, TRIGGER_GOAL_WORKER};
+    if spec["control_plane_job"]["kind"] == "wisp_draft" {
+        let mut tx = pool.begin().await?;
+        vesper_runner::runs::wisp_drafts::guard(&mut tx, turn.run_id).await?;
+        return Ok(Some(tx));
+    }
     if !matches!(
         turn.trigger.as_str(),
         TRIGGER_GOAL_WORKER | TRIGGER_GOAL_VERIFIER
