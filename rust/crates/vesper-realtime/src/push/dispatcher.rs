@@ -31,6 +31,7 @@ pub const DISPATCHER_DEBOUNCE: Duration = Duration::from_millis(500);
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "approval" => "Approval needed",
+        "goal_paused" => "Wisp needs you",
         "question" => "Question",
         "blocked" => "Run failed",
         "stalled" => "Run stalled",
@@ -655,6 +656,16 @@ WITH items AS (
  FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
  WHERE sp.workspace_id=$1 AND sp.status='pending'
    AND (sp.chat_id IS NULL OR cs.created_by=$2)
+ UNION ALL
+ SELECT 'goal_paused:'||g.id, 'goal_paused', g.title,
+ coalesce(nullif(g.pause_summary,''),'Open the Wisp to review the decision.'),
+ '/chat/'||g.chat_id,'','',i.created_at,false,cs.agent_id,NULL::uuid,NULL::uuid,cs.id,cs.space_id
+ FROM goal_runs g JOIN chat_sessions cs ON cs.id=g.chat_id
+ JOIN goal_iterations i ON i.goal_run_id=g.id AND i.iteration_num=g.current_iteration
+ JOIN wisp_settings s ON s.workspace_id=g.workspace_id AND s.user_id=cs.created_by AND s.grant_id=i.wisp_grant
+ WHERE g.workspace_id=$1 AND cs.created_by=$2 AND s.enabled AND g.status='paused_needs_you'
+   AND (g.lifetime='standing' OR g.surface='wisp') AND i.verdict IN ('needs_you','blocked')
+   AND (g.lifetime='bounded' OR i.wake_source<>'release')
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.ticket_key, items.created_at, items.resolved,
  items.run_id, coalesce(ag.handle,'')::text AS agent_handle, coalesce(ag.name,'')::text AS agent_name,
@@ -834,6 +845,28 @@ mod tests {
             .expect("get_local_user")
             .expect("local user");
         Some((db, u.workspace_id, u.id))
+    }
+
+    #[test]
+    fn wisp_decision_alerts_open_review_without_approval_actions() {
+        let item = InboxAlertRow {
+            id: "goal_paused:1".into(),
+            kind: "goal_paused".into(),
+            title: "Build watch".into(),
+            summary: "Which repo?".into(),
+            href: "/chat/1".into(),
+            ticket_key: String::new(),
+            created_at: chrono::Utc::now(),
+            resolved: false,
+            run_id: None,
+            agent_handle: String::new(),
+            agent_name: String::new(),
+            read: false,
+        };
+        let alerts = collect_alerts(std::slice::from_ref(&item), &[]);
+        assert_eq!(alerts[0].category, CATEGORY_INFO);
+        assert_eq!(alerts[0].target.href, "/chat/1");
+        assert_eq!(alerts[0].id, collect_alerts(&[item], &[])[0].id);
     }
 
     #[tokio::test]

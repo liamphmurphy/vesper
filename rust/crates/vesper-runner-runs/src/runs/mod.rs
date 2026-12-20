@@ -62,6 +62,7 @@ pub mod toolpolicy;
 pub mod visuals;
 pub mod webfetch;
 pub mod wisp_drafts;
+pub mod wisp_edits;
 pub mod wisp_settings;
 pub mod workflow;
 pub mod workflow_actions;

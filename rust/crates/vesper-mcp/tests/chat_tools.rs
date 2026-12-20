@@ -285,6 +285,20 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         assert_eq!(listed["enabled"], false, "{harness}");
         assert_eq!(listed["wisps"][0]["id"], json!(wisp_id), "{harness}");
 
+        let update_err = h
+            .call(
+                "update_wisp_contract",
+                json!({
+                    "goal_id": wisp_id, "instructions": "Check twice."
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(update_err, McpError::Forbidden(message) if message.contains("wisps_disabled")),
+            "{harness}"
+        );
+
         let err = h.call("propose_goal", standing.clone()).await.unwrap_err();
         assert!(
             matches!(err, McpError::Forbidden(message) if message.contains("wisps_disabled")),
@@ -320,6 +334,10 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             .unwrap();
         let listed = h.call("list_wisps", json!({})).await.unwrap();
         assert_eq!(listed["enabled"], true, "{harness}");
+        let once=h.call("propose_goal",json!({"mode":"contract","title":"Check CI","one_shot_wisp":true,"notify_policy":"Report failures"})).await.unwrap();
+        assert_eq!(once["proposal"]["draft_contract"]["surface"], "wisp");
+        assert_eq!(once["proposal"]["draft_contract"]["lifetime"], "bounded");
+        assert_eq!(once["proposal"]["draft_contract"]["max_spend_usd"], 1.);
         let drafted = h.call("propose_goal", standing.clone()).await.unwrap();
         assert_eq!(drafted["staged"], true, "{harness}");
         assert_eq!(
@@ -345,6 +363,195 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         assert_eq!(contract["worker_speed"], "fast", "{harness}");
         assert_eq!(contract["criteria"], json!([]), "{harness}");
         assert_eq!(drafted["proposal"]["estimate"]["summary"], "", "{harness}");
+        let edit = |args| {
+            let caller = h.caller_for(Some(h.run_id));
+            let deps = &h.deps;
+            async move {
+                vesper_mcp::transport::dispatch_tool(deps, &caller, "update_wisp_contract", args)
+                    .await
+            }
+        };
+        let before = h
+            .deps
+            .runs
+            .get_goal_state_for_chat(h.ws, wisp_chat)
+            .await
+            .unwrap();
+        let old = before.goal.unwrap();
+        for invalid in [
+            json!({"goal_id": wisp_id}),
+            json!({"goal_id": wisp_id, "max_spend_usd": 999, "instructions": "Check CI"}),
+            json!({"goal_id": wisp_id, "wake_sources": [{"kind": "interval", "interval_sec": 60}]}),
+            json!({"goal_id": wisp_id, "wake_sources": [{"kind": "trigger", "trigger_kind": "webhook"}]}),
+            json!({"goal_id": wisp_id, "wake_sources": [{"kind": "trigger", "trigger_kind": "pr_event", "filter": {"repository_contains": "scope"}}]}),
+            json!({"goal_id": wisp_id, "notify_policy": {"channel": "external"}}),
+        ] {
+            assert_eq!(
+                edit(invalid).await.unwrap_err().http_parts().0.as_u16(),
+                422,
+                "{harness}"
+            );
+        }
+        let stale = edit(json!({"goal_id": wisp_id, "instructions": "Check only my open PRs."}))
+            .await
+            .unwrap();
+        let stale_id = serde_json::from_value(stale["proposal"]["id"].clone()).unwrap();
+        let updated = edit(json!({
+            "goal_id": wisp_id,
+            "instructions": format!("Check two consecutive CI failures for {harness}."),
+            "wake_sources": [{"kind": "interval", "interval_sec": 600}],
+            "notify_policy": "Ping only after two failures."
+        }))
+        .await
+        .unwrap();
+        let proposal = &updated["proposal"];
+        let proposal_id = serde_json::from_value(proposal["id"].clone()).unwrap();
+        assert_eq!(proposal["status"], "pending", "{harness}");
+        assert_eq!(
+            proposal["draft_contract"]["updates_goal_id"],
+            json!(wisp_id),
+            "{harness}"
+        );
+
+        let pending = h
+            .deps
+            .runs
+            .get_goal_state_for_chat(h.ws, wisp_chat)
+            .await
+            .unwrap();
+        let unchanged = pending.goal.unwrap();
+        assert_eq!(unchanged.original_prompt, old.original_prompt, "{harness}");
+        assert_eq!(unchanged.notify_policy, old.notify_policy, "{harness}");
+        assert_eq!(
+            pending.wake_sources.len(),
+            before.wake_sources.len(),
+            "{harness}"
+        );
+
+        let runs = &h.deps.runs;
+        assert_eq!(
+            runs.approve_wisp_contract_update(h.ws, h.user, wisp_id, stale_id)
+                .await
+                .unwrap_err()
+                .response()
+                .status,
+            409,
+            "{harness}"
+        );
+        assert_eq!(
+            runs.approve_wisp_contract_update(h.ws, Uuid::new_v4(), wisp_id, proposal_id)
+                .await
+                .unwrap_err()
+                .response()
+                .status,
+            404,
+            "{harness}"
+        );
+        let create_id = serde_json::from_value(drafted["proposal"]["id"].clone()).unwrap();
+        assert_eq!(
+            runs.approve_wisp_contract_update(h.ws, h.user, wisp_id, create_id)
+                .await
+                .unwrap_err()
+                .response()
+                .status,
+            409,
+            "{harness}"
+        );
+        vesper_runner::store::goals::transition_goal_run_status(
+            &h.pool,
+            wisp_id,
+            "verifying",
+            "",
+            "",
+            &json!([]),
+        )
+        .await
+        .unwrap();
+        let busy = runs
+            .approve_wisp_contract_update(h.ws, h.user, wisp_id, proposal_id)
+            .await
+            .unwrap_err();
+        assert_eq!(busy.response().status, 409, "{harness}");
+        assert!(busy.to_string().contains("check finishes"), "{harness}");
+        vesper_runner::store::goals::transition_goal_run_status(
+            &h.pool,
+            wisp_id,
+            "paused_user",
+            "",
+            "",
+            &json!([]),
+        )
+        .await
+        .unwrap();
+        let (first, second) = tokio::join!(
+            runs.approve_wisp_contract_update(h.ws, h.user, wisp_id, proposal_id),
+            runs.approve_wisp_contract_update(h.ws, h.user, wisp_id, proposal_id)
+        );
+        let (approved, duplicate) = if first.is_ok() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let approved = approved.unwrap();
+        assert_eq!(duplicate.unwrap_err().response().status, 409, "{harness}");
+        assert_eq!(approved.id, wisp_id);
+        assert_eq!(approved.status, "paused_user", "{harness}");
+        assert_eq!(
+            json!(approved.original_prompt),
+            proposal["draft_contract"]["original_prompt"],
+            "{harness}"
+        );
+        assert_eq!(
+            approved.notify_policy,
+            json!({"text": "Ping only after two failures."}),
+            "{harness}"
+        );
+        let after = runs.get_goal_state_for_chat(h.ws, wisp_chat).await.unwrap();
+        assert_eq!(after.wake_sources.len(), 1, "{harness}");
+        assert_eq!(after.wake_sources[0].interval_sec, 600, "{harness}");
+        let source_id = after.wake_sources[0].id;
+        let staged =
+            edit(json!({"goal_id": wisp_id, "notify_policy": "Ping after three failures."}))
+                .await
+                .unwrap();
+        let staged_id = serde_json::from_value(staged["proposal"]["id"].clone()).unwrap();
+        sqlx::query(
+            "UPDATE goal_runs SET original_prompt = 'Check only the main branch.' WHERE id = $1",
+        )
+        .bind(wisp_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            runs.approve_wisp_contract_update(h.ws, h.user, wisp_id, staged_id)
+                .await
+                .unwrap_err()
+                .response()
+                .status,
+            409,
+            "{harness}"
+        );
+        let staged = edit(
+            json!({"goal_id": wisp_id, "notify_policy": {"text": "Ping after three failures."}}),
+        )
+        .await
+        .unwrap();
+        let staged_id = serde_json::from_value(staged["proposal"]["id"].clone()).unwrap();
+        let edited = runs
+            .approve_wisp_contract_update(h.ws, h.user, wisp_id, staged_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            edited.original_prompt, "Check only the main branch.",
+            "{harness}"
+        );
+        assert_eq!(
+            edited.notify_policy,
+            json!({"text": "Ping after three failures."}),
+            "{harness}"
+        );
+        let after = runs.get_goal_state_for_chat(h.ws, wisp_chat).await.unwrap();
+        assert_eq!(after.wake_sources[0].id, source_id, "{harness}");
         let woken = h.call("wake_wisp", wisp_args.clone()).await.unwrap();
         assert_eq!(woken["status"], "waiting_wake", "{harness}");
 

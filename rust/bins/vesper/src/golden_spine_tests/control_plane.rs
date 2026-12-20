@@ -129,6 +129,7 @@ async fn golden_spine_wisp_draft_has_no_tools_or_repository_on_the_wire() {
     assert!(
         spec.rules_files
             .iter()
-            .any(|f| f.content.contains("Draft one recurring errand"))
+            .any(|f| f.content.contains("Recurring errand with $2/week")
+                && f.content.contains("read_only=true"))
     );
 }

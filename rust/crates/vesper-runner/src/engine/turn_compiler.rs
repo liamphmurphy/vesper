@@ -1440,6 +1440,22 @@ impl TurnCompiler {
             spec.resume_session_id = None;
             return Ok((spec, context_versions));
         }
+        if matches!(trigger, Some(TRIGGER_GOAL_WORKER | TRIGGER_GOAL_VERIFIER))
+            && crate::store::goal_wakes::restricted_wisp_turn(&self.pool, input.turn_id, None)
+                .await
+                .map_err(db)?
+        {
+            if spec.isolation != vesper_node_proto::ISOLATION_MICROVM {
+                return Err(AppError::conflict("Read-only Wisps require a microVM.").into());
+            }
+            spec.policy_mode = RunnerPolicyMode::WispReadOnly;
+            spec.mcp_servers.clear();
+            spec.scopes.retain(|s| s.ends_with(":read"));
+            spec.resume_session_id = None;
+            for repo in &mut spec.repo_checkouts {
+                repo.writable = false;
+            }
+        }
         spec.mcp_token = Some(
             self.run_grant(
                 &spec,

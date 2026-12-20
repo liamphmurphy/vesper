@@ -752,6 +752,12 @@ async fn settle_standing_verdict(
                 serde_json::to_value(&opts).map_err(AppError::internal)?,
             )
         }
+        _ if goal.lifetime == "bounded" => (
+            GOAL_STATUS_DONE,
+            String::new(),
+            String::new(),
+            empty.clone(),
+        ),
         _ => match check_budget_exceeded(goal, add_tokens, add_spend, elapsed_sec) {
             Some((reason, msg)) => (
                 GOAL_STATUS_WAITING_WAKE,
@@ -1189,6 +1195,46 @@ mod tests {
             .unwrap()
             .unwrap()
             .id
+    }
+
+    #[tokio::test]
+    async fn wisp_release_records_a_quiet_baseline_or_completes_once() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let svc = vesper_runner_runs::runs::Service::new(db.pool.clone());
+        for lifetime in ["bounded", "standing"] {
+            let (chat, run, worker, goal) = seed_goal(
+                &db.pool,
+                GoalRunShape {
+                    lifetime,
+                    surface: "wisp",
+                    ..Default::default()
+                },
+            )
+            .await;
+            let mut conn = db.pool.acquire().await.unwrap();
+            sqlx::query("UPDATE goal_iterations SET wake_source='release' WHERE goal_run_id=$1")
+                .bind(goal.id)
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let (_, g) = settle_wake(&mut conn, &svc, &chat, &run, &worker, "notify", 0.1).await;
+            let iter = qg::get_latest_goal_iteration(&mut *conn, goal.id)
+                .await
+                .unwrap()
+                .unwrap();
+            if lifetime == "standing" {
+                assert_eq!(g.status, "waiting_wake");
+                assert_eq!(iter.verdict, "quiet");
+            } else {
+                assert_eq!(g.status, "done");
+                assert_eq!(iter.verdict, "notify");
+            }
+        }
+        db.close().await;
     }
 
     #[tokio::test]

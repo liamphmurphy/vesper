@@ -246,6 +246,40 @@ pub(crate) async fn dispatch_script_tool(
     invoke(deps, caller, tool, args, Some(session.created_by)).await
 }
 
+fn wisp_read_tool(name: &str, read_only: bool) -> bool {
+    matches!(
+        name,
+        "get_goal"
+            | "submit_goal_verdict"
+            | "report_progress"
+            | "declare_blocked"
+            | "search_tools"
+            | "run_script"
+    ) || (read_only
+        && ASIDE_TOOLS.contains(&name)
+        && !matches!(
+            name,
+            "desktop_observe" | "desktop_screenshot" | "db_run_readonly_query" | "k8s_snapshot"
+        ))
+}
+
+#[test]
+fn restricted_wisp_cannot_execute_actions_or_delegate() {
+    for name in [
+        "request_push",
+        "run_subagent",
+        "run_subagents",
+        "mail_propose_draft",
+        "wake_wisp",
+        "update_wisp_contract",
+        "browser_act",
+    ] {
+        assert!(!wisp_read_tool(name, true));
+    }
+    assert!(wisp_read_tool("list_pr_checks", true));
+    assert!(wisp_read_tool("submit_goal_verdict", false));
+}
+
 /// Calls `tool` as `person`'s chat when there is one, and otherwise as a run
 /// that never sees private pages (`pageview::run`, then
 /// `pageview::include_agents` inside `pageview::person` for chats).
@@ -256,6 +290,20 @@ async fn invoke(
     args: Value,
     person: Option<Uuid>,
 ) -> Result<Value, McpError> {
+    // Apply the same restriction to direct MCP, REST and nested script calls.
+    if let Some(run) = caller.run_id
+        && !wisp_read_tool(&tool.name, tool.read_only)
+        && vesper_runner::store::goal_wakes::restricted_wisp_turn(
+            &deps.pool,
+            uuid::Uuid::nil(),
+            Some(run),
+        )
+        .await?
+    {
+        return Err(McpError::conflict(
+            "This Wisp check is read-only. Ask the owner to review a separate action.",
+        ));
+    }
     let normalized_args = if args.is_null() { json!({}) } else { args };
     let ctx = ToolContext {
         deps: deps.clone(),

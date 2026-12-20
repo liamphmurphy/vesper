@@ -28,6 +28,8 @@ pub enum RunnerPolicyMode {
     /// No built-in tools or MCP. An older node must reject this assignment
     /// instead of ignoring an optional restriction.
     NoTools,
+    /// A read-only wake may use only the server's restricted MCP surface.
+    WispReadOnly,
 }
 
 /// Interactive tool approval verdict returned by the TUI user.

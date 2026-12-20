@@ -3807,6 +3807,9 @@ pub struct WispDraft {
     pub status: String,
     pub proposal_id: Option<Uuid>,
     pub character_svg: Option<String>,
+    pub auto_revision: Option<i64>,
+    pub release_after: Option<DateTime<Utc>>,
+    pub released_goal_id: Option<Uuid>,
 }
 
 /// A `wisp_settings` row.
@@ -3818,6 +3821,7 @@ pub struct WispSetting {
     pub granted_at: DateTime<Utc>,
     pub grant_id: Uuid,
     pub revision: i64,
+    pub auto_release: bool,
 }
 
 /// A `workflow_proposals` row.
@@ -4170,8 +4174,8 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("war_room_entries", &[("id", "uuid", false), ("session_id", "uuid", false), ("workspace_id", "uuid", false), ("persona_id", "uuid", true), ("persona_name", "text", false), ("persona_color", "text", false), ("persona_role", "text", false), ("phase", "text", false), ("target_entry_id", "uuid", true), ("target_persona", "text", false), ("stance", "text", false), ("confidence_pct", "int4", false), ("summary", "text", false), ("body_markdown", "text", false), ("assumptions", "_text", false), ("risks", "_text", false), ("model_used", "text", false), ("latency_ms", "int4", false), ("created_at", "timestamptz", false)]),
     ("war_room_sessions", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("space_id", "uuid", true), ("title", "text", false), ("prompt", "text", false), ("context_summary", "text", false), ("linked_paths", "_text", false), ("repo_url", "text", false), ("status", "text", false), ("persona_ids", "_uuid", false), ("synthesis_json", "jsonb", false), ("error_message", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("ephemeral_personas_json", "jsonb", false), ("default_model", "text", false), ("persona_models_json", "jsonb", false), ("requested_phase", "text", false)]),
     ("wisp_characters", &[("goal_id", "uuid", false), ("character_svg", "text", false)]),
-    ("wisp_drafts", &[("run_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("request_key", "uuid", false), ("request", "jsonb", false), ("grant_id", "uuid", false), ("chat_id", "uuid", false), ("deadline", "timestamptz", false), ("status", "text", false), ("proposal_id", "uuid", true), ("character_svg", "text", true)]),
-    ("wisp_settings", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("enabled", "bool", false), ("granted_at", "timestamptz", false), ("grant_id", "uuid", false), ("revision", "int8", false)]),
+    ("wisp_drafts", &[("run_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("request_key", "uuid", false), ("request", "jsonb", false), ("grant_id", "uuid", false), ("chat_id", "uuid", false), ("deadline", "timestamptz", false), ("status", "text", false), ("proposal_id", "uuid", true), ("character_svg", "text", true), ("auto_revision", "int8", true), ("release_after", "timestamptz", true), ("released_goal_id", "uuid", true)]),
+    ("wisp_settings", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("enabled", "bool", false), ("granted_at", "timestamptz", false), ("grant_id", "uuid", false), ("revision", "int8", false), ("auto_release", "bool", false)]),
     ("workflow_proposals", &[("id", "uuid", false), ("workflow_id", "uuid", false), ("chat_id", "uuid", true), ("summary", "text", false), ("ops", "jsonb", false), ("graph", "jsonb", false), ("state", "text", false), ("created_at", "timestamptz", false)]),
     ("workflow_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("workflow_id", "uuid", true), ("message_id", "uuid", true), ("name", "text", false), ("version", "int4", false), ("graph", "jsonb", false), ("input", "text", false), ("state", "text", false), ("revision_note", "text", false), ("error", "text", false), ("created_at", "timestamptz", false), ("finished_at", "timestamptz", true), ("trigger_id", "uuid", true), ("origin_workflow_run_id", "uuid", true), ("causation_depth", "int4", false), ("untrusted_input", "bool", false)]),
     ("workflow_step_images", &[("id", "uuid", false), ("step_id", "uuid", false), ("run_id", "uuid", false), ("filename", "text", false), ("content_type", "text", false), ("size_bytes", "int8", false), ("blob_key", "text", false), ("created_at", "timestamptz", false)]),
