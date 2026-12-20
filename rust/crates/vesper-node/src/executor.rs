@@ -407,6 +407,16 @@ impl ProcessTurnExecutor {
         self.cfg.data_dir.join("cache")
     }
 
+    /// Root `<data_dir>/workspaces` directory holding per-run checkouts.
+    pub(crate) fn workspaces_dir(&self) -> PathBuf {
+        self.cfg.data_dir.join("workspaces")
+    }
+
+    /// Root `<data_dir>/cache/runs` directory holding per-run sandbox caches.
+    pub(crate) fn runs_cache_dir(&self) -> PathBuf {
+        self.cache_dir().join("runs")
+    }
+
     /// `run_id`'s own dependency cache, `<data_dir>/cache/runs/<run_id>`
     /// (bwrap and contained turns only; see [`Self::agent_cache_dir`]).
     /// `run_id` must already be a validated single path segment.

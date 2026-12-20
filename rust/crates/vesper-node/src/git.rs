@@ -3077,7 +3077,10 @@ pub(super) async fn staged_review(
             "Review exceeds 3 MiB. Split the change and request another push.".into(),
         ));
     }
-    if redact_git_text(&encoded, env) != encoded {
+    if secret_values(env)
+        .iter()
+        .any(|secret| encoded.contains(secret.as_str()))
+    {
         return Err(NodeError::Protocol(
             "The review contains a credential. Remove it before requesting a push.".into(),
         ));
@@ -3453,6 +3456,44 @@ mod hardening_tests {
             "ssh://***@host/x"
         );
         assert_eq!(redact_git_text("no url here", &env), "no url here");
+    }
+
+    #[tokio::test]
+    async fn staged_review_allows_passwordless_urls_and_refuses_injected_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_bare, checkout) = remote_and_clone(tmp.path());
+        let cancel = CancellationToken::new();
+        let env = BTreeMap::from([("GH_TOKEN".to_string(), "ghp_supersecret_stage_tok".into())]);
+
+        git(&checkout, &["checkout", "-q", "-b", "feat/db-helper"]);
+        std::fs::write(
+            checkout.join("with-test-db.sh"),
+            "export TEST_DATABASE_URL=\"postgres://postgres@127.0.0.1:5432/postgres\"\n\
+             # ssh://git@github.com/acme/app.git\n",
+        )
+        .unwrap();
+        git(&checkout, &["add", "with-test-db.sh"]);
+        git(&checkout, &["commit", "-qm", "add local test db helper"]);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+
+        let review = staged_review(&checkout, &head, &env, &cancel)
+            .await
+            .expect("passwordless postgres/ssh URLs in diff must not fail staged_review");
+        assert_eq!(review["base_branch"], "main");
+        assert_eq!(review["files"].as_array().map(Vec::len), Some(1));
+
+        std::fs::write(
+            checkout.join("leaked.txt"),
+            "token=ghp_supersecret_stage_tok\n",
+        )
+        .unwrap();
+        git(&checkout, &["add", "leaked.txt"]);
+        git(&checkout, &["commit", "-qm", "accidental token leak"]);
+        let leaked_head = git(&checkout, &["rev-parse", "HEAD"]);
+        let err = staged_review(&checkout, &leaked_head, &env, &cancel)
+            .await
+            .expect_err("injected GH_TOKEN in diff must be refused");
+        assert!(err.to_string().contains("contains a credential"), "{err}");
     }
 
     #[test]

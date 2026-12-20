@@ -666,6 +666,12 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                     Arc::clone(&proc_exec),
                 )),
             );
+            registry.register(
+                vesper_node_proto::NodeJobKind::StoragePrune,
+                Arc::new(vesper_node::ProcessStoragePruneHandler::new(Arc::clone(
+                    &proc_exec,
+                ))),
+            );
             proc_exec as Arc<dyn TurnExecutor>
         }
     };
@@ -1089,6 +1095,12 @@ pub async fn spawn_local_loopback_node(
             Arc::clone(&proc_exec),
         )),
     );
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::StoragePrune,
+        Arc::new(vesper_node::ProcessStoragePruneHandler::new(Arc::clone(
+            &proc_exec,
+        ))),
+    );
     let executor: Arc<dyn TurnExecutor> = proc_exec;
     if sandbox_mode == vesper_node::NodeSandboxMode::Process {
         let current_path = std::env::var("PATH").unwrap_or_default();
@@ -1254,6 +1266,12 @@ pub async fn spawn_local_host_node(
         Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
             Arc::clone(&proc_exec),
         )),
+    );
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::StoragePrune,
+        Arc::new(vesper_node::ProcessStoragePruneHandler::new(Arc::clone(
+            &proc_exec,
+        ))),
     );
     let executor = wrap(proc_exec, extra_env);
     maybe_register_k8s_snapshot(&mut job_registry, &path);

@@ -1176,7 +1176,8 @@ async fn ended_node_runs_for_workspace_cleanup_guards_checkpoints_failover_and_s
     assert!(protected.contains(&unsaved_run.to_string()));
     assert!(protected.contains(&uncheckpointed_repo_run.to_string()));
 
-    // Recording workspace_cleaned for node-b leaves only node-a pending.
+    // Recording workspace_cleaned for node-b leaves node-a pending AND must keep
+    // failover_run protected from workspace-wide StoragePrune until node-a is cleaned too.
     crate::store::runs::add_run_event(
         db,
         failover_run,
@@ -1195,5 +1196,54 @@ async fn ended_node_runs_for_workspace_cleanup_guards_checkpoints_failover_and_s
             workspace_id: e.ws,
             node_id: "node-a".into(),
         }]
+    );
+    let still_protected = non_orphan_run_ids_for_workspace(db, e.ws).await.unwrap();
+    assert!(
+        still_protected.contains(&failover_run.to_string()),
+        "failover_run must stay protected while node-a has not been cleaned yet"
+    );
+
+    // Once node-a is also cleaned, failover_run is retired on all nodes and drops out.
+    crate::store::runs::add_run_event(
+        db,
+        failover_run,
+        "lifecycle",
+        &json!({"state": "workspace_cleaned", "node_id": "node-a"}),
+    )
+    .await
+    .unwrap();
+    let after_both = non_orphan_run_ids_for_workspace(db, e.ws).await.unwrap();
+    assert!(!after_both.contains(&failover_run.to_string()));
+
+    // 4. A follow-up turn queued while Turn 1 was still finishing (started_at < checkpoint_at < process_started_at)
+    // that later exited without pushing its own checkpoint must NOT be treated as safely checkpointed.
+    let queued_overlap_run = e.run("cancelled", "chat").await;
+    sqlx::query(
+        "UPDATE runs SET assigned_node_id = 'node-a', \
+         resolved_spec = '{\"repository\":{\"url\":\"https://github.com/acme/x.git\"}}'::jsonb, \
+         checkpoint_at = now() WHERE id = $1",
+    )
+    .bind(queued_overlap_run)
+    .execute(db)
+    .await
+    .unwrap();
+    let t_overlap = e.turn(queued_overlap_run, 2, "done").await;
+    sqlx::query(
+        "UPDATE run_turns SET leased_node_id = 'node-a', exit_code = 130, \
+         started_at = now() - interval '30 seconds', \
+         process_started_at = now() + interval '5 seconds' WHERE id = $1",
+    )
+    .bind(t_overlap)
+    .execute(db)
+    .await
+    .unwrap();
+    let overlap_targets = ended_node_runs_for_workspace_cleanup(db, &connected, None)
+        .await
+        .unwrap();
+    assert!(
+        !overlap_targets
+            .iter()
+            .any(|t| t.run_id == queued_overlap_run),
+        "turn 2 started executing after turn 1's checkpoint_at and must not be cleaned"
     );
 }

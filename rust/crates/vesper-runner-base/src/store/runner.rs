@@ -1762,7 +1762,7 @@ WHERE n.node_id = ANY($1::text[])
       OR (
           r.checkpoint_at IS NOT NULL
           AND r.checkpoint_at >= coalesce(
-              (SELECT max(t.started_at) FROM run_turns t
+              (SELECT max(coalesce(t.process_started_at, t.started_at)) FROM run_turns t
                WHERE t.run_id = r.id
                  AND (t.exit_code IS NOT NULL OR t.leased_node_id IS NOT NULL)),
               '-infinity'
@@ -1785,8 +1785,10 @@ LIMIT 64"#,
 }
 
 /// Run IDs in `workspace_id` that must be preserved during an orphan-directory
-/// `StoragePrune` pass: every run still known to Postgres whose workspace has
-/// not already been retired by a `workspace_cleaned` lifecycle event.
+/// `StoragePrune` pass: every run still known to Postgres unless it is in a
+/// terminal state with no active turns, staging push requests, or checkpoint
+/// errors, AND every runner node that ever hosted it has recorded
+/// `workspace_cleaned`.
 pub async fn non_orphan_run_ids_for_workspace<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
@@ -1795,11 +1797,49 @@ pub async fn non_orphan_run_ids_for_workspace<'e>(
         r#"SELECT r.id::text
 FROM runs r
 WHERE r.workspace_id = $1
-  AND NOT EXISTS (
-      SELECT 1 FROM run_events e
-      WHERE e.run_id = r.id
-        AND e.type = 'lifecycle'
-        AND e.payload->>'state' = 'workspace_cleaned'
+  AND NOT (
+      r.state IN ('completed', 'failed', 'cancelled')
+      AND r.checkpoint_error IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM run_turns t
+          WHERE t.run_id = r.id AND t.status IN ('pending', 'running')
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM push_requests pr
+          WHERE pr.state = 'staging'
+            AND (
+                pr.run_id = r.id
+                OR EXISTS (
+                    SELECT 1 FROM chat_sessions cs
+                    WHERE cs.id = pr.chat_id AND cs.current_run_id = r.id
+                )
+            )
+      )
+      AND (
+          r.assigned_node_id IS NOT NULL
+          OR EXISTS (
+              SELECT 1 FROM run_turns t
+              WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+          )
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM (
+              SELECT r.assigned_node_id AS node_id
+              WHERE r.assigned_node_id IS NOT NULL
+              UNION
+              SELECT t.leased_node_id AS node_id
+              FROM run_turns t
+              WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+          ) hosted
+          WHERE NOT EXISTS (
+              SELECT 1 FROM run_events e
+              WHERE e.run_id = r.id
+                AND e.type = 'lifecycle'
+                AND e.payload->>'state' = 'workspace_cleaned'
+                AND e.payload->>'node_id' = hosted.node_id
+          )
+      )
   )"#,
     )
     .bind(workspace_id)
