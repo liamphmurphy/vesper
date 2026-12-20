@@ -3074,10 +3074,15 @@ async fn persist_turn_completion(
             qrunner::set_run_session(pool, rid, Some(sid)).await,
         );
     }
-    if let Some(branch) = settled
-        .checkpoint_branch
-        .as_deref()
-        .filter(|s| !s.is_empty())
+    let checkpoint_push_failed = run
+        .as_ref()
+        .and_then(|r| r.checkpoint_error.as_deref())
+        .is_some_and(|e| !e.trim().is_empty());
+    if !checkpoint_push_failed
+        && let Some(branch) = settled
+            .checkpoint_branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
     {
         log_write(
             "store run checkpoint",
@@ -5916,6 +5921,43 @@ mod tests {
         assert_eq!(
             after.checkpoint_error.as_deref(),
             Some("remote rejected push")
+        );
+
+        // Non-chat runs must likewise preserve `checkpoint_error` rather than
+        // clearing it when `TurnComplete` echoes the unpushed `checkpoint_branch`.
+        let (wf_run, wf_turn) = running_turn(&env, "cp-err-workflow").await;
+        qrunner::set_run_checkpoint_error(&env.db.pool, Some("non-chat push failed"), wf_run)
+            .await
+            .unwrap();
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &env.state.blobs,
+            &CompletedNodeTurn {
+                node_id: node.into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: wf_turn.to_string(),
+                run_id: wf_run.to_string(),
+                chat_id: None,
+                lease_id: "lease-wf-cp-err".into(),
+                session_id: Some("sess-wf".into()),
+                exit_code: Some(0),
+                usage: RunnerTurnUsage::default(),
+                final_text: "Workflow done.".into(),
+                checkpoint_branch: Some("refs/vesper/checkpoints/wf/unpushed".into()),
+                error: None,
+            },
+        )
+        .await
+        .unwrap();
+        let wf_after = qruns::get_run(&env.db.pool, wf_run, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(wf_after.checkpoint_branch.is_none());
+        assert_eq!(
+            wf_after.checkpoint_error.as_deref(),
+            Some("non-chat push failed")
         );
 
         server_task.abort();

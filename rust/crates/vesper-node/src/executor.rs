@@ -299,6 +299,8 @@ pub struct ProcessTurnExecutor {
     /// Runs with a live `contained` turn on this node (count of turns): its
     /// subagent and gate jobs run contained too.
     contained_runs: Arc<std::sync::Mutex<BTreeMap<String, usize>>>,
+    /// Keeps `WorkspaceCleanup` off the workspaces turns are using.
+    run_locks: crate::workspace_cleanup::RunWorkspaceLocks,
 }
 
 struct ChatChild(tokio::process::Child);
@@ -372,6 +374,7 @@ impl ProcessTurnExecutor {
             cfg,
             blobs,
             contained_runs: Arc::default(),
+            run_locks: Default::default(),
             sessions: Default::default(),
         };
         crate::sandbox::make_process_undumpable();
@@ -402,6 +405,22 @@ impl ProcessTurnExecutor {
 
     fn cache_dir(&self) -> PathBuf {
         self.cfg.data_dir.join("cache")
+    }
+
+    /// `run_id`'s own dependency cache, `<data_dir>/cache/runs/<run_id>`
+    /// (bwrap and contained turns only; see [`Self::agent_cache_dir`]).
+    /// `run_id` must already be a validated single path segment.
+    pub(crate) fn run_cache_dir(&self, run_id: &str) -> PathBuf {
+        self.cache_dir().join("runs").join(run_id)
+    }
+
+    pub(crate) fn run_locks(&self) -> &crate::workspace_cleanup::RunWorkspaceLocks {
+        &self.run_locks
+    }
+
+    /// Drops `run_id`'s idle warm harness session, if any.
+    pub(crate) fn invalidate_session(&self, run_id: &str) {
+        self.sessions.invalidate(run_id);
     }
 
     fn scratch_root(&self) -> PathBuf {
@@ -2444,6 +2463,7 @@ impl ProcessTurnExecutor {
             if ctx.cancel.is_cancelled() {
                 return Err(NodeError::Cancelled);
             }
+            let _workspace_use = self.run_locks.enter(&ctx.spec.run_id).await;
 
             let mut timer = TurnTimer::start();
             // A contained turn's processes (and its subagent and gate jobs)
@@ -2691,6 +2711,7 @@ impl TurnExecutor for ProcessTurnExecutor {
                     error: Some("cancelled".to_string()),
                 };
             }
+            let _workspace_use = self.run_locks.enter(&req.run_id).await;
             match req.kind {
                 TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
                 TurnJobKind::PrGate => self.execute_pr_gate_job(req, cancel).await,

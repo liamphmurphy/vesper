@@ -21,6 +21,7 @@ mod sandbox;
 pub mod timing;
 pub mod turn_code;
 pub mod turn_common;
+pub mod workspace_cleanup;
 
 #[cfg(test)]
 mod tests;
@@ -66,4 +67,7 @@ pub use timing::TurnTimer;
 pub use turn_common::{
     GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, map_harness_event,
     settled_session_id, steered_event, transcript_key, upload_transcript,
+};
+pub use workspace_cleanup::{
+    ProcessWorkspaceCleanupHandler, RunWorkspaceLocks, RunWorkspaceRemoval, RunWorkspaceUse,
 };

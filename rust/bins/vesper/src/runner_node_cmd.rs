@@ -659,7 +659,14 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                 ))
                 .register(&mut registry);
             }
-            Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)))
+            let proc_exec = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+            registry.register(
+                vesper_node_proto::NodeJobKind::WorkspaceCleanup,
+                Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
+                    Arc::clone(&proc_exec),
+                )),
+            );
+            proc_exec as Arc<dyn TurnExecutor>
         }
     };
 
@@ -1068,8 +1075,7 @@ pub async fn spawn_local_loopback_node(
     );
     let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
     let harness_caps = exec_cfg.harness_capabilities();
-    let executor: Arc<dyn TurnExecutor> =
-        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    let proc_exec = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
         vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
@@ -1077,6 +1083,13 @@ pub async fn spawn_local_loopback_node(
             data_dir.join("workspaces"),
         )),
     );
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::WorkspaceCleanup,
+        Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
+            Arc::clone(&proc_exec),
+        )),
+    );
+    let executor: Arc<dyn TurnExecutor> = proc_exec;
     if sandbox_mode == vesper_node::NodeSandboxMode::Process {
         let current_path = std::env::var("PATH").unwrap_or_default();
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1228,10 +1241,7 @@ pub async fn spawn_local_host_node(
     let mut exec_cfg = base.with_extra_env(extra_env.clone());
     exec_cfg.binary_overrides = overrides;
     let harness_caps = exec_cfg.harness_capabilities();
-    let executor = wrap(
-        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
-        extra_env,
-    );
+    let proc_exec = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
         vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
@@ -1239,6 +1249,13 @@ pub async fn spawn_local_host_node(
             data_dir.join("workspaces"),
         )),
     );
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::WorkspaceCleanup,
+        Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
+            Arc::clone(&proc_exec),
+        )),
+    );
+    let executor = wrap(proc_exec, extra_env);
     maybe_register_k8s_snapshot(&mut job_registry, &path);
     maybe_register_runner_deploy(&mut job_registry, &path, &data_dir);
     spawn_loopback_node_link_full(
