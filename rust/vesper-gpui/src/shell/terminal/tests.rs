@@ -49,6 +49,28 @@ fn host_terminal_shortcuts_preserve_drafts_and_target_the_active_split(cx: &mut 
         assert_eq!(t.tabs.current().unwrap().layout.leaves().len(), 3);
         t.tabs.current().unwrap().focus
     });
+    for (selector, dx, dy) in [
+        ("host-resize", 0., -60.),
+        ("host-divider-[]", 55., 0.),
+        ("host-divider-[true]", 0., -28.),
+    ] {
+        let start = visual.debug_bounds(selector).unwrap().center();
+        let end = start + point(px(dx), px(dy));
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            start + point(px(dx / 2.), px(dy / 2.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        let moved = visual.debug_bounds(selector).unwrap().center();
+        assert!(
+            (moved.x - start.x).abs() + (moved.y - start.y).abs() > px(8.),
+            "divider {selector} did not move"
+        );
+    }
     visual.simulate_keystrokes("e c h o space 4 2 enter");
     cx.read(|cx| {
         let t = term.read(cx);

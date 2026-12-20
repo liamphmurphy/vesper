@@ -118,6 +118,15 @@ impl Terminal {
         }
     }
 
+    fn take_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(w, cx)
+            && let Some(origin) = w.focused(cx)
+        {
+            self.previous = Some(origin);
+        }
+        w.focus(&self.focus, cx);
+    }
+
     fn present(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.scroll
             .retain(|id, _| self.tabs.sessions.get(*id).is_some());
@@ -160,7 +169,7 @@ impl Terminal {
         }
         if self.visible {
             self.strip.scroll_to_item(self.tabs.index());
-            w.focus(&self.focus, cx);
+            self.take_focus(w, cx);
         }
         cx.notify();
     }
@@ -278,7 +287,7 @@ impl Terminal {
                 } else {
                     Some(Panel::Menu)
                 };
-                w.focus(&self.focus, cx);
+                self.take_focus(w, cx);
                 cx.notify();
                 return;
             }
@@ -288,7 +297,7 @@ impl Terminal {
                 };
                 if self.tabs.running(&target) > 0 {
                     self.panel = Some(Panel::Confirm(target));
-                    w.focus(&self.focus, cx);
+                    self.take_focus(w, cx);
                     cx.notify();
                     return;
                 }

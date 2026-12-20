@@ -157,7 +157,9 @@ impl Terminal {
                 let mut right = path.clone();
                 right.push(true);
                 let down = *down;
+                let selector = format!("host-divider-{path:?}");
                 let divider = div()
+                    .debug_selector(move || selector)
                     .id(SharedString::from(format!("split-{path:?}")))
                     .flex_none()
                     .bg(rgb(BORDER))
@@ -249,7 +251,7 @@ impl Terminal {
                     if let Some(tab) = term.tabs.current_mut() {
                         tab.focus = id;
                     }
-                    w.focus(&term.focus, cx);
+                    term.take_focus(w, cx);
                     cx.notify();
                 }),
             )
@@ -469,6 +471,7 @@ impl Render for Terminal {
                 v.child(
                     div()
                         .id("host-resize")
+                        .debug_selector(|| "host-resize".into())
                         .h(px(5.))
                         .flex_none()
                         .bg(rgb(SURFACE))
