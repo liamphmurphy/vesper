@@ -5933,6 +5933,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: node.into(),
                 workspace_id: env.user.workspace_id,
