@@ -403,7 +403,8 @@ async fn summary_excludes_cleared_inbox_notifications() {
         return;
     };
     let svc = Service::new(db.pool.clone());
-    let now = at(2026, 12, 6, 10, 0);
+    // list_inbox.sql only returns approvals within 14 days of the database clock.
+    let now = Utc::now().fixed_offset();
 
     // An approved PR is an open inbox item.
     sqlx::query(
