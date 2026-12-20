@@ -18,9 +18,33 @@ use super::{ToolContext, ToolDef, ToolRegistry, require_chat};
 use crate::error::McpError;
 
 pub fn register(reg: &mut ToolRegistry) {
+    let wake_sources = json!({
+        "type": "array",
+        "description": "Standing: what wakes it. A schedule (frequency daily|weekly|monthly|cron with at_time 'HH:MM', timezone, weekdays 0=Sunday, month_day, cron), an interval (interval_sec >= 300), or a trigger (trigger_kind with the same filter keys a workflow trigger of that kind takes, e.g. pr_event {event_type: 'ci_failed', repo_contains: 'acme/'}).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["schedule", "interval", "trigger"] },
+                "label": { "type": "string" },
+                "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "cron"] },
+                "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+                "month_day": { "type": "integer", "minimum": 1, "maximum": 31 },
+                "at_time": { "type": "string" },
+                "timezone": { "type": "string", "description": "IANA time zone, e.g. America/Los_Angeles" },
+                "cron": { "type": "string" },
+                "interval_sec": { "type": "integer", "minimum": 300 },
+                "trigger_kind": {
+                    "type": "string",
+                    "enum": ["recording_finished", "calendar_upcoming", "calendar_ended", "mail_matched", "pr_event", "knowledge_updated"]
+                },
+                "filter": { "type": "object", "additionalProperties": { "type": "string" } }
+            },
+            "required": ["kind"]
+        }
+    });
     reg.register(ToolDef::new(
         "propose_goal",
-        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. For bounded goals, use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For an explicit request for an ongoing errand, use lifetime='standing' only after list_wisps returns enabled=true. Include wake_sources and a notify_policy. Never starts the run on its own.",
+        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. For bounded goals, use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For an explicit request for an ongoing errand, use lifetime='standing' only after list_wisps returns enabled=true. Include instructions for each check, wake_sources and a notify_policy. Never starts the run on its own.",
         json!({
             "type": "object",
             "properties": {
@@ -78,6 +102,10 @@ pub fn register(reg: &mut ToolRegistry) {
                     "enum": ["bounded", "standing"],
                     "description": "'standing' for an ongoing errand (a Wisp), available when list_wisps returns enabled=true. Defaults to 'bounded'."
                 },
+                "instructions": {
+                    "type": "string",
+                    "description": "Standing: self-contained instructions for each wake. Preserve the person's scope, limits and exclusions. The title alone may omit them."
+                },
                 "notify_policy": {
                     "type": "string",
                     "description": "Standing: when the person wants to hear about it, in their words (e.g. 'only if CI fails twice in a row')."
@@ -92,30 +120,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     "enum": ["fast", "standard"],
                     "description": "Standing: 'fast' runs each wake at low effort."
                 },
-                "wake_sources": {
-                    "type": "array",
-                    "description": "Standing: what wakes it. A schedule (frequency daily|weekly|monthly|cron with at_time 'HH:MM', timezone, weekdays 0=Sunday, month_day, cron), an interval (interval_sec >= 300), or a trigger (trigger_kind with the same filter keys a workflow trigger of that kind takes, e.g. pr_event {event_type: 'ci_failed', repo_contains: 'acme/'}).",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "kind": { "type": "string", "enum": ["schedule", "interval", "trigger"] },
-                            "label": { "type": "string" },
-                            "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "cron"] },
-                            "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
-                            "month_day": { "type": "integer", "minimum": 1, "maximum": 31 },
-                            "at_time": { "type": "string" },
-                            "timezone": { "type": "string", "description": "IANA time zone, e.g. America/Los_Angeles" },
-                            "cron": { "type": "string" },
-                            "interval_sec": { "type": "integer", "minimum": 300 },
-                            "trigger_kind": {
-                                "type": "string",
-                                "enum": ["recording_finished", "calendar_upcoming", "calendar_ended", "mail_matched", "pr_event", "knowledge_updated"]
-                            },
-                            "filter": { "type": "object", "additionalProperties": { "type": "string" } }
-                        },
-                        "required": ["kind"]
-                    }
-                },
+                "wake_sources": wake_sources,
                 "side_effects": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -351,6 +356,8 @@ struct ProposeGoalArgs {
     #[serde(default)]
     lifetime: Option<String>,
     #[serde(default)]
+    instructions: String,
+    #[serde(default)]
     notify_policy: Option<String>,
     #[serde(default)]
     budget_period: Option<String>,
@@ -412,6 +419,7 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
             GoalProposalInput {
                 mode: input.mode,
                 title: input.title,
+                instructions: input.instructions,
                 criteria,
                 verifier_persona: input.verifier_persona,
                 protected_paths: input.protected_paths,
@@ -442,7 +450,11 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         Some(p) => Ok(json!({
             "staged": true,
             "proposal": p,
-            "note": "Goal card posted for the person. Wait for them to edit or press Start goal."
+            "note": if p.draft_contract["lifetime"] == GOAL_LIFETIME_STANDING {
+                "Wisp draft posted for review. Nothing is running. Only the person can release it."
+            } else {
+                "Goal card posted for the person. Wait for them to edit or press Start goal."
+            }
         })),
         None => Ok(json!({
             "staged": false,
