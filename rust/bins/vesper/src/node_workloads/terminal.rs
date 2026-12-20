@@ -54,8 +54,9 @@ pub(super) fn router(
             let Some(permit) = limit.try_acquire() else {
                 return StatusCode::TOO_MANY_REQUESTS.into_response();
             };
+            let interactive = headers.get("x-vesper-turn-pty").is_some_and(|v| v == "1");
             ws.on_upgrade(move |socket| async move {
-                session(handler, workspace, run, cancel, socket).await;
+                session(handler, workspace, run, cancel, socket, interactive).await;
                 drop(permit);
             })
         }),
@@ -68,10 +69,28 @@ async fn session(
     run: String,
     cancel: CancellationToken,
     mut ws: WebSocket,
+    interactive: bool,
 ) {
-    let (env, networks) = handler.environment(&workspace.to_string(), &run).await;
-    let spec=ExecSpec{name:"dev-session".into(),argv:vec!["sh".into(),"-c".into(),"if command -v script >/dev/null; then exec script -qec 'exec sh -i' /dev/null; else exec sh -i; fi".into()],env,networks,..Default::default()};
-    let Ok(proc) = handler.mv.start_process(&cancel, &run, spec).await else {
+    let (mut env, networks) = handler.environment(&workspace.to_string(), &run).await;
+    let argv = if interactive {
+        env.insert("TERM".into(), "xterm-256color".into());
+        vec!["sh".into(), "-il".into()]
+    } else {
+        vec!["sh".into(),"-c".into(),"if command -v script >/dev/null; then exec script -qec 'exec sh -i' /dev/null; else exec sh -i; fi".into()]
+    };
+    let spec = ExecSpec {
+        name: "dev-session".into(),
+        argv,
+        env,
+        networks,
+        ..Default::default()
+    };
+    let result = if interactive {
+        handler.mv.start_terminal(&cancel, &run, spec).await
+    } else {
+        handler.mv.start_process(&cancel, &run, spec).await
+    };
+    let Ok(proc) = result else {
         let _ = ws.send(Message::Close(None)).await;
         return;
     };
@@ -86,6 +105,10 @@ async fn session(
                 tokio::select! {
                     msg=ws.recv()=>match msg{
                         Some(Ok(Message::Binary(b)))=>if input.write_all(&b).await.is_err(){break},
+                        Some(Ok(Message::Text(t))) if interactive=>{
+                            let Some((cols,rows))=resize(&t) else{break;};
+                            if proc.resize_pty(cols,rows).await.is_err(){break;}
+                        },
                         Some(Ok(Message::Text(t)))=>if input.write_all(t.as_bytes()).await.is_err(){break},
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
                         _=>break,
@@ -111,6 +134,18 @@ async fn session(
     proc.close();
 }
 
+fn resize(raw: &str) -> Option<(u16, u16)> {
+    #[derive(serde::Deserialize)]
+    struct Size {
+        r#type: String,
+        cols: u16,
+        rows: u16,
+    }
+    let s: Size = serde_json::from_str(raw).ok()?;
+    (s.r#type == "resize" && (2..=2048).contains(&s.cols) && (1..=1024).contains(&s.rows))
+        .then_some((s.cols, s.rows))
+}
+
 async fn send(ws: &mut WebSocket, bytes: &[u8]) -> bool {
     ws.send(Message::Binary(bytes.to_vec().into()))
         .await
@@ -120,6 +155,16 @@ async fn send(ws: &mut WebSocket, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_resize_accepts_only_bounded_controls() {
+        assert_eq!(
+            resize(r#"{"type":"resize","cols":100,"rows":33}"#),
+            Some((100, 33))
+        );
+        assert_eq!(resize(r#"{"type":"resize","cols":100,"rows":0}"#), None);
+        assert_eq!(resize("echo unexpected"), None);
+    }
 
     #[test]
     fn session_limit_caps_concurrent_terminals_and_frees_on_drop() {

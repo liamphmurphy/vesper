@@ -665,6 +665,15 @@ impl Workspace {
                 .disabled(self.client.is_none() || current),
             )
         }
+        tabs = tabs.child(link(
+            "vm-terminal-tab",
+            "Open in Terminal",
+            cx,
+            |ws, w, cx| {
+                let id = ws.selected(Desktops).to_owned();
+                ws.terminal_picker(id, w, cx);
+            },
+        ));
         if let Some(c) = self.console() {
             let mut bar = row().flex_wrap();
             tabs = tabs

@@ -222,3 +222,15 @@ impl Layout {
         }
     }
 }
+
+impl Layout {
+    pub(super) fn apply_profile(&mut self, profile: Self) {
+        self.dock = profile.dock;
+        match profile.dock {
+            Dock::Left => self.left = profile.left,
+            Dock::Right => self.right = profile.right,
+            Dock::Bottom => self.bottom = profile.bottom,
+            Dock::Floating => self.floating = profile.floating,
+        }
+    }
+}

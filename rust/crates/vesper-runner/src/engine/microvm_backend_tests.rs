@@ -1348,3 +1348,34 @@ fn prune_legacy_macos_reclaims_run_disks_and_golden_image() {
     );
     assert!(!golden_dir.exists(), "retired macos-golden dir removed");
 }
+
+#[tokio::test]
+async fn terminal_mode_keeps_live_workspace_and_never_boots_a_replacement() {
+    let reqs = Arc::new(StdMutex::new(Vec::<ExecReq>::new()));
+    let recorded = reqs.clone();
+    let drv = Arc::new(scripted_driver(move |op, payload| {
+        if op == OP_EXEC_START {
+            lock(&recorded).push(serde_json::from_str(payload).unwrap());
+        }
+        GuestReply::ok()
+    }));
+    let tmp = tempfile::tempdir().unwrap();
+    let b = MicroVm::new(test_cfg(drv, tmp.path()));
+    let ctx = CancellationToken::new();
+    let spec = || ExecSpec {
+        argv: vec!["sh".into(), "-il".into()],
+        ..Default::default()
+    };
+    assert!(b.start_terminal(&ctx, "live", spec()).await.is_err());
+    assert_eq!(b.active_vm_count().await, 0);
+    let held = b.acquire_vm(&ctx, "live").await.unwrap();
+    let proc = b.start_terminal(&ctx, "live", spec()).await.unwrap();
+    drain(&*proc);
+    assert_eq!(proc.wait().await.unwrap(), 0);
+    let got = lock(&reqs).clone();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].tty);
+    assert_eq!((got[0].cols, got[0].rows), (80, 24));
+    assert_eq!(got[0].dir, "/workspace");
+    b.release_vm(&held).await;
+}

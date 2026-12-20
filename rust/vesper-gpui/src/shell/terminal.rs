@@ -1,11 +1,14 @@
-//! A single host terminal workspace per window. Its view can be detached
+//! A single terminal workspace per window. Its view can be detached
 //! without dropping a shell or redirecting input to a different destination.
 use super::*;
 use std::collections::{HashMap, HashSet};
 use vesper_terminal::{HostShell, Pane, SessionId, Status, Tabs, Target};
 
+mod destinations;
 mod dock;
 mod layout;
+mod local;
+mod profiles;
 mod shortcuts;
 pub(super) use layout::Dock;
 use shortcuts::Preferences;
@@ -39,6 +42,9 @@ enum TerminalAction {
 }
 
 enum Panel {
+    Step(crate::live::terminal::Remote),
+    Lazy(bool),
+    Profile(profiles::Form),
     Confirm(Target),
     Menu,
     Edit {
@@ -60,6 +66,7 @@ pub(super) struct Terminal {
     previous: Option<FocusHandle>,
     strip: ScrollHandle,
     panel: Option<Panel>,
+    pub(super) catalog: destinations::Catalog,
     error: Option<String>,
     unread: HashSet<SessionId>,
     scroll: HashMap<SessionId, f32>,
@@ -92,6 +99,7 @@ impl Terminal {
             previous: None,
             strip: ScrollHandle::new(),
             panel: None,
+            catalog: Default::default(),
             error: None,
             unread: HashSet::new(),
             scroll: HashMap::new(),
@@ -171,24 +179,6 @@ impl Terminal {
         cx.notify();
     }
 
-    fn picker_matches(&self, cx: &App) -> Vec<usize> {
-        let Some(Panel::Edit { field, .. }) = &self.panel else {
-            return vec![];
-        };
-        let query = field.read(cx).value().trim().to_lowercase();
-        self.tabs
-            .items()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                format!("host {}", t.title(&self.tabs.sessions))
-                    .to_lowercase()
-                    .contains(&query)
-                    .then_some(i)
-            })
-            .collect()
-    }
-
     fn act(&mut self, action: TerminalAction, w: &mut Window, cx: &mut Context<Self>) {
         use TerminalAction::*;
         self.error = None;
@@ -242,16 +232,32 @@ impl Terminal {
                     .and_then(|t| t.name.clone())
                     .filter(|_| rename)
                     .unwrap_or_default();
+                let initial = if rename {
+                    initial
+                } else {
+                    self.refresh(cx);
+                    std::mem::take(&mut self.catalog.filter)
+                };
                 let field = cx.new(|cx| {
                     InputState::new(w, cx)
                         .placeholder(if rename {
                             "Tab name · empty for automatic"
                         } else {
-                            "Find a terminal tab"
+                            "Tabs, folders, VMs or ssh user@host"
                         })
                         .default_value(initial)
                 });
-                let observer = cx.observe(&field, |_, _, cx| cx.notify());
+                let mut query = field.read(cx).value();
+                let observer = cx.observe(&field, move |t, f, cx| {
+                    let new_query = f.read(cx).value();
+                    if query == new_query {
+                        return;
+                    }
+                    query = new_query;
+                    t.catalog.cursor = 0;
+                    t.catalog.scroll.scroll_to_item(0);
+                    cx.notify()
+                });
                 w.focus(&field.focus_handle(cx), cx);
                 self.panel = Some(Panel::Edit {
                     rename,
@@ -271,9 +277,8 @@ impl Terminal {
                 {
                     let name: String = field.read(cx).value().trim().chars().take(80).collect();
                     t.name = (!name.is_empty()).then_some(name);
-                } else if let Some(i) = self.picker_matches(cx).first() {
-                    self.tabs.select(*i);
                 } else {
+                    self.picker_key("enter", w, cx);
                     return;
                 }
                 Ok(())
@@ -305,6 +310,10 @@ impl Terminal {
                     return;
                 };
                 self.tabs.close(target)
+            }
+            Cancel if self.tabs.current().is_none() => {
+                self.act(Hide, w, cx);
+                return;
             }
             Cancel => Ok(()),
             Hide => {
@@ -349,9 +358,23 @@ impl Terminal {
             } else {
                 m.control && m.shift
             };
-        if let Some(Panel::Edit { field, .. }) = &self.panel
+        if matches!(self.panel, Some(Panel::Profile(_))) {
+            match key {
+                "escape" => self.act(TerminalAction::Picker, w, cx),
+                "enter" | "return" if command => self.save_profile(w, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(Panel::Edit { field, rename, .. }) = &self.panel
             && field.focus_handle(cx).is_focused(w)
         {
+            if !rename && matches!(key, "up" | "down") {
+                self.picker_key(key, w, cx);
+                cx.stop_propagation();
+                return;
+            }
             let action = match key {
                 "escape" => TerminalAction::Cancel,
                 "w" if command => TerminalAction::Cancel,

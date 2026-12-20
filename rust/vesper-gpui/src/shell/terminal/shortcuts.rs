@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(in crate::shell) enum Shortcut {
     Toggle,
+    Destinations,
     Bottom,
     Right,
     Left,
@@ -18,8 +19,9 @@ pub(in crate::shell) enum Shortcut {
     Reset,
 }
 impl Shortcut {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Toggle,
+        Self::Destinations,
         Self::Bottom,
         Self::Right,
         Self::Left,
@@ -34,7 +36,8 @@ impl Shortcut {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Toggle => "Toggle host terminal",
+            Self::Toggle => "Toggle terminal",
+            Self::Destinations => "Open terminal destinations",
             Self::Bottom => "Toggle bottom terminal",
             Self::Right => "Toggle right terminal",
             Self::Left => "Toggle left terminal",
@@ -54,6 +57,8 @@ impl Shortcut {
 #[serde(default)]
 pub(in crate::shell) struct Preferences {
     pub(super) layout: layout::Layout,
+    pub(super) folders: Vec<local::Folder>,
+    pub(super) profiles: Vec<profiles::Profile>,
     keys: BTreeMap<Shortcut, String>,
     pub passthrough: bool,
 }
@@ -77,6 +82,9 @@ impl Preferences {
     }
     pub fn reset_keys(&mut self) {
         self.keys.clear();
+        for p in &mut self.profiles {
+            p.shortcut.clear();
+        }
         self.passthrough = false;
     }
 
@@ -87,6 +95,9 @@ impl Preferences {
         except: Option<Shortcut>,
     ) -> Option<String> {
         let chord = stroke.unparse(cx.platform_info().os);
+        if let Some(p) = self.profiles.iter().find(|p| p.shortcut == chord) {
+            return Some(format!("Already assigned to {}.", p.name));
+        }
         Shortcut::ALL
             .into_iter()
             .find(|&a| Some(a) != except && self.binding(a) == chord)
@@ -167,6 +178,13 @@ impl Workspace {
         let prefs = &term.preferences;
         if k.modifiers.modified() {
             let chord = k.unparse(cx.platform_info().os);
+            if let Some(i) = prefs.profiles.iter().position(|p| p.shortcut == chord)
+                && !(focused && prefs.passthrough)
+            {
+                self.terminal.update(cx, |t, cx| t.launch_profile(i, w, cx));
+                cx.stop_propagation();
+                return;
+            }
             if let Some(action) = Shortcut::ALL.into_iter().find(|&a| {
                 (a != Shortcut::Maximize || focused || prefs.keys.contains_key(&a))
                     && prefs.binding(a) == chord
@@ -198,6 +216,7 @@ impl Terminal {
         let dock = self.preferences.layout.dock;
         match action {
             Toggle => self.toggle(w, cx),
+            Destinations => self.show_picker(w, cx),
             Bottom | Left | Right | Floating => {
                 let target = match action {
                     Bottom => Dock::Bottom,

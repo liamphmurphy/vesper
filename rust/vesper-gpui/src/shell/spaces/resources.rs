@@ -169,6 +169,21 @@ impl Spaces {
             repos = repos.child(
                 line()
                     .child(hint(s(repo, "repo_url").to_owned()).flex_1())
+                    .child(button(
+                        format!("terminal-{path}"),
+                        "Open in Terminal",
+                        cx,
+                        {
+                            let name = s(repo, "repo_url")
+                                .trim_end_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or_default()
+                                .trim_end_matches(".git")
+                                .to_owned();
+                            move |ws, w, cx| ws.terminal_picker(name.clone(), w, cx)
+                        },
+                    ))
                     .child(self.flag(
                         &path,
                         repo,

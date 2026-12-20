@@ -294,3 +294,100 @@ fn host_terminal_drag_and_shortcut_move_the_same_shell(cx: &mut TestAppContext) 
     v.simulate_keystrokes("ctrl-alt-9");
     assert!(cx.read(|cx| term.read(cx).visible));
 }
+
+#[gpui::test]
+fn terminal_targets_picker_keyboard_and_profile_keep_original_shell(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle=cx.open_window(size(px(760.),px(825.)),|w,cx|{
+        let ws=cx.new(|cx|Workspace::new(w,cx));
+        ws.update(cx,|ws,cx|{
+            ws.terminal.update(cx,|t,_|{
+                t.launch=Some(HostShell{shell:"/bin/sh".into(),home:home.path().into(),cwd:home.path().into()});
+                t.preferences.profiles.push(serde_json::from_value(serde_json::json!({
+                    "name":"Fixture","shortcut":"ctrl-alt-9","layout":{"dock":"Right"},
+                    "directory":home.path().canonicalize().unwrap(),"shell":"/bin/sh","command":"","ssh":"","desktop":null
+                })).unwrap());
+            });
+            ws.navigate(0,w,cx);
+        });
+        view=Some(ws.clone());
+        Root::new(ws,w,cx)
+    });
+    let term = cx.read(|cx| view.unwrap().read(cx).terminal.clone());
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let (toggle, pick) = if cfg!(target_os = "macos") {
+        ("ctrl-\\", "cmd-shift-p")
+    } else {
+        ("ctrl-alt-\\", "ctrl-shift-p")
+    };
+    visual.simulate_keystrokes(toggle);
+    let original = cx.read(|cx| term.read(cx).tabs.current().unwrap().focus);
+    visual.simulate_keystrokes(pick);
+    assert!(visual.debug_bounds("destination-list").is_some());
+    visual.simulate_keystrokes("down");
+    cx.read(|cx| assert_eq!(term.read(cx).catalog.cursor, 1));
+    visual.simulate_keystrokes("escape ctrl-alt-9");
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert_eq!(t.tabs.items().len(), 2, "{:?}", t.error);
+        assert_eq!(t.tabs.current().unwrap().name.as_deref(), Some("Fixture"));
+        assert_eq!(t.preferences.layout.dock, Dock::Right);
+        assert!(t.tabs.sessions.get(original).is_some());
+    });
+    visual.simulate_keystrokes(pick);
+    visual.simulate_keystrokes("h o s t enter");
+    cx.read(|cx| assert_eq!(term.read(cx).tabs.current().unwrap().focus, original));
+}
+
+#[gpui::test]
+fn terminal_targets_account_change_never_redirects_remote_input(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1024.), px(825.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let term = cx.read(|cx| view.unwrap().read(cx).terminal.clone());
+    cx.update_window(handle.into(), |_, w, cx| {
+        term.update(cx, |t, cx| {
+            t.tabs
+                .open(HostShell {
+                    shell: "/bin/sh".into(),
+                    home: home.path().into(),
+                    cwd: home.path().into(),
+                })
+                .unwrap();
+            let original = t.tabs.current().unwrap().focus;
+            let (tx, rx) = async_channel::bounded(1);
+            t.tabs
+                .open(vesper_terminal::Launch::Remote {
+                    label: "VM · fixture".into(),
+                    connect: std::sync::Arc::new(move |io| {
+                        io.connected();
+                        tx.try_send(io).unwrap();
+                        Ok(())
+                    }),
+                })
+                .unwrap();
+            let io = rx.try_recv().unwrap();
+            t.toggle(w, cx);
+            t.service(None, w, cx);
+            assert!(io.cancelled.is_closed());
+            assert!(!t.visible);
+            assert!(!t.tabs.can_reopen());
+            assert_eq!(t.tabs.current().unwrap().focus, original);
+            assert_eq!(
+                t.tabs.sessions.get(original).unwrap().status(),
+                vesper_terminal::Status::Running
+            );
+        });
+    })
+    .unwrap();
+}

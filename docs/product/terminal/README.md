@@ -1,4 +1,4 @@
-# Native host terminal
+# Native terminal
 
 Open a local shell with the toolbar terminal button, **View → Toggle Host Terminal** or Ctrl+backslash on macOS. The terminal starts at the bottom. Hiding and reopening it returns to the last placement.
 
@@ -18,9 +18,9 @@ Double-click the header grip to maximize or restore. Double-click the outer divi
 
 Use **+** for a new shell and the chevron to find a tab. Drag tabs to reorder them. The actions menu contains rename, pin, color, pane movement and close controls. The two split buttons move into that menu at large text sizes and narrow widths. Each tab remembers its layout and focused shell. Click a pane to focus it or drag the separator to resize it.
 
-The Host label identifies the destination. Programs may supply the adjacent title. A manual name takes precedence, and saving an empty name restores automatic titles. The footer shows the launch directory and current grid dimensions. An outlined dot indicates new output in a background tab.
+The Host, SSH, VM or Run label identifies the destination. Programs may supply the adjacent title. A manual name takes precedence, and saving an empty name restores automatic titles. The footer shows the launch directory and current grid dimensions. An outlined dot indicates new output in a background tab.
 
-Hiding keeps the shells running in this window. Closing a live pane or tab prompts before stopping its processes. Reopening restores a layout with new shells. It cannot resume a terminated command. Closing the window or quitting ends its sessions. The desktop snapshot excludes terminal content and closed-tab history.
+Hiding keeps the shells running in this window. Closing a live pane or tab prompts before stopping local processes or disconnecting remote panes. Reopening restores a layout with new shells. It cannot resume a terminated command. Closing the window or quitting ends its sessions. The desktop snapshot excludes terminal content and closed-tab history.
 
 ## Shortcuts
 
@@ -45,6 +45,47 @@ Enable **Pass shortcuts through** to send these combinations to the active shell
 | Maximize or restore | ⌘Shift+Enter | Ctrl+Shift+Enter |
 
 Escape cancels a drag or dismisses a terminal menu and otherwise goes to the shell. Drag to select. Use the platform copy and paste shortcuts on macOS or Ctrl+Shift+C and Ctrl+Shift+V on Linux.
+
+## Choose a destination
+
+Use the chevron beside **+** or press **⌘Shift+P** with the terminal focused. On Linux use **Ctrl+Shift+P**. In Settings → Shortcuts, assign **Open terminal destinations** to reach it from anywhere. Type part of a name, move with the arrow keys and press Return. Escape returns to the current shell.
+
+- **Open folder…** remembers the selected directories for the current Space and opens the first. Choose both checkouts if they live in different directories. The picker reads Git worktree names and checked-out branches without switching branches or updating the index. **Forget** removes a remembered folder. Existing shells keep running.
+- **Open in Terminal** on a Space repository filters by repository name. The Live inspector and expanded changes filter by run. Clear the filter to see all available choices. A path reported by a server or another worktree still needs to be inside a folder you chose. Missing paths stay unavailable.
+- **Open selected file in editor** in the terminal menu accepts a selected path or `path:line` in a local tab. Relative paths start at the launch directory. Vesper checks the resolved file against your chosen folders and invokes VISUAL, EDITOR or vi. Common Vim, Emacs, Nano and VS Code commands receive the line number. Other editors receive the path alone. Use a wrapper for complex shell quoting.
+- **New profile…** saves a name, optional shortcut, position and that position’s current dimensions. Resize first. A host profile can set an absolute shell path, resolved starting directory and startup command. The command runs in a new login shell and the pane exits when it finishes. Splitting, restarting and reopening run it again. Keep secrets out of saved commands. Use **Edit** to change or delete a profile.
+- **Set up LazyVim…** asks before downloading the starter. Select **LazyVim** to run nvim with NVIM_APPNAME set to `vesper-lazyvim` for that process. Install Neovim separately. Removal moves the managed configuration to a backup beside it and preserves plugin data. Other editor settings and dotfiles stay intact.
+
+## Remote tabs
+
+Read the target in the tab and footer before typing. The actions menu shows the full destination. Splits start on the same target. **+** always starts a local shell.
+
+| Destination | How to open it | After disconnect |
+| --- | --- | --- |
+| SSH | Type `ssh user@host` or `ssh alias` in the picker, or save an SSH profile. The system OpenSSH client handles configuration, authentication and host key checks with agent forwarding disabled. | Reconnect starts another SSH process. Verify changed host keys independently. |
+| Desktop VM | Choose a running VM on the server or a named runner. Use **Save profile** to pin that machine. | Reconnect requests a new PTY on that machine. A guest with tmux can reattach its existing session. A login shell starts fresh. |
+| Live run | Choose **Step into Run** and confirm access to the shared checkout. The agent continues working. Coordinate edits before changing the same file. | The lease ends with the turn. Refresh destinations before selecting a later turn. |
+
+Remote input is discarded on disconnect. A disconnected pane keeps its local scrollback until restart or close. Changing server accounts removes service-backed panes and their reopen history. If one was active the terminal hides to protect the surviving local shell. SSH and local shells are independent of the Vesper service.
+
+Live access requires an owner session, the chat owner, the exact active turn and an authorized connected VM runner advertising `terminal:turn-pty-v1`. Vesper checks the node connection, accepted lease, workload handle and credential while connected. The shell shares the running guest’s files and permissions. It can modify or delete work. Process-only runners, unsupported servers and expired turns provide no live shell. This uses the existing guest PTY and node tunnel. No SSH service is installed.
+
+## CLI
+
+The packaged Mac app adds its bundled CLI as a PATH fallback. For API commands, sign in with `vesper-tui login` and use the existing TUI profile. VESPER_TUI_CONFIG and VESPER_TUI_PROFILE select another configuration or profile. The desktop session credential stays in the desktop app.
+
+| Command | Effect |
+| --- | --- |
+| `vesper workspaces` / `vesper runs` | Print recent checkout paths or live runs from the first results page as JSON lines. |
+| `vesper logs RUN_ID --follow` | Stream new run events until interrupted. Omit the flag to read available events. |
+| `vesper vm list` | List Desktop VM inventories by node. An empty node identifies the server. |
+| `vesper chat` | Start the separately installed vesper-tui. |
+| `vesper cd DIRECTORY` | Start a login shell in that directory. Exit to return to the parent shell. |
+| `vesper ssh ALIAS` | Start the platform SSH client. |
+
+## Destination review captures
+
+Offscreen Metal with sample destinations. Compare the [original drawer](after.png) with the [destination picker](picker.png) and [profile editor](profile.png). The [compact light view](destinations-light.png) and [175% high contrast view with reduced motion](destinations-scale.png) show the scrollable list and fixed actions.
 
 ## Review captures
 

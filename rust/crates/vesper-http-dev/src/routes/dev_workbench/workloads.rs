@@ -10,7 +10,11 @@ use super::{
     TunnelProtocol, Uuid, Value, WebSocketUpgrade, acting_user, json, json_response,
     map_playground_tunnel_err, parse_uuid, pump_proxied_ws, require_own_chat,
 };
+use crate::routes::terminal_access::Grant;
 use axum::body::Bytes;
+#[path = "live.rs"]
+mod live;
+pub(super) use live::{prepare, step, targets};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use vesper_node_proto::{WorkloadAction, WorkloadKind, WorkloadState};
 use vesper_proto::error::ErrorCode;
@@ -204,6 +208,7 @@ pub(super) async fn manage(
 pub(super) async fn terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     ext: Extensions,
     ws: WebSocketUpgrade,
 ) -> Handled {
@@ -211,6 +216,20 @@ pub(super) async fn terminal(
     let chat = parse_uuid(&id, "id")?;
     require_own_chat(&state, user.workspace_id, user.id, chat).await?;
     let (run, node) = assigned_run(&state, user.workspace_id, chat).await?;
+    let grant = Grant::read(&state, &headers)?;
+    let workspace = user.workspace_id;
+    attach(state, workspace, chat, run, node, ws, (grant, None)).await
+}
+
+async fn attach(
+    state: AppState,
+    workspace: Uuid,
+    chat: Uuid,
+    run: Uuid,
+    node: String,
+    ws: WebSocketUpgrade,
+    (grant, lease): (Grant, Option<live::Lease>),
+) -> Handled {
     let id = workload_id(WorkloadKind::DevSession, chat);
     let not_running = || {
         ApiError::new(
@@ -222,11 +241,11 @@ pub(super) async fn terminal(
     let tracked = state
         .node_workloads
         .get(&id)
-        .filter(|w| w.workspace_id == user.workspace_id && w.node_id == node)
+        .filter(|w| w.workspace_id == workspace && w.node_id == node)
         .ok_or_else(not_running)?;
     let handle = state
         .node_workloads
-        .scoped_handle(&id, user.workspace_id, run, &node)
+        .scoped_handle(&id, workspace, run, &node)
         .ok_or_else(not_running)?;
     let port = tracked
         .endpoints
@@ -241,6 +260,11 @@ pub(super) async fn terminal(
         HeaderValue::from_str(&handle.to_string())
             .map_err(|e| ApiError::internal("workload token", e))?,
     );
+    if lease.is_some() {
+        upstream_req
+            .headers_mut()
+            .insert("x-vesper-turn-pty", HeaderValue::from_static("1"));
+    }
     let open = TunnelOpen {
         tunnel_id: format!("dev-pty-{}", Uuid::now_v7()),
         workload_id: Some(id),
@@ -274,7 +298,19 @@ pub(super) async fn terminal(
             format!("terminal upgrade failed: {e}"),
         )
     })?;
-    Ok(ws.on_upgrade(move |client| pump_proxied_ws(client, upstream)))
+    if let Some(active) = &lease
+        && !active.current(&state).await
+    {
+        return Err(not_running());
+    }
+    Ok(ws.on_upgrade(move |client| async move {
+        let task = grant.guard(state.clone(), pump_proxied_ws(client, upstream));
+        if let Some(active) = lease {
+            tokio::select! {biased; ()=active.revoked(&state,handle)=>{}, ()=task=>{}}
+        } else {
+            task.await;
+        }
+    }))
 }
 
 #[cfg(test)]

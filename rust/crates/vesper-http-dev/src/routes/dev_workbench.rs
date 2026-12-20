@@ -76,6 +76,9 @@ mod workloads;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/terminal/targets", get(workloads::targets))
+        .route("/api/v1/terminal/turns/{turn}", post(workloads::prepare))
+        .route("/api/v1/terminal/turns/{turn}/pty", get(workloads::step))
         // GitHub PR review (OpenAPI)
         .route(
             "/api/v1/github/review-requests",

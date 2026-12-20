@@ -649,6 +649,20 @@ impl Render for Workspace {
             still || !note_visible,
             window,
         );
+        let space = if index == SPACES {
+            self.space_view.id.clone()
+        } else {
+            tab.space_id.clone()
+        };
+        let chat_id = tab.existing.clone();
+        if self.terminal.read(cx).catalog.space != space
+            || self.terminal.read(cx).catalog.chat != chat_id
+        {
+            self.terminal.update(cx, |t, _| {
+                t.catalog.space = space;
+                t.catalog.chat = chat_id;
+            });
+        }
         let available = width
             - rail_width
             - (if overlay { 0. } else { side_width * side })

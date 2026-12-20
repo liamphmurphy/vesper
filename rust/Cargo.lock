@@ -8081,6 +8081,7 @@ dependencies = [
  "vesper-realtime",
  "vesper-runner",
  "vesper-search",
+ "vesper-transport",
  "zip",
 ]
 
