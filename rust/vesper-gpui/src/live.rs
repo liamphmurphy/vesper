@@ -567,6 +567,7 @@ async fn conversation(
     events: &Sender<Update>,
 ) -> Result<()> {
     let mut status = app.subscribe_chat();
+    let mut hints = app.subscribe_sse();
     let mut active = None;
     if let Some(chat) = id.as_deref() {
         match restore(app, chat, events).await {
@@ -589,7 +590,6 @@ async fn conversation(
     };
     let mut follow_selection = id.is_none();
     let mut connected_once = false;
-    let mut hints = app.subscribe_sse();
     // Coalesce hints, but don't let a stream of events from unrelated chats
     // restart the timer indefinitely.
     let mut refresh_at = None;
@@ -617,12 +617,19 @@ async fn conversation(
         let observing = active.is_some();
         let command = if let (Some(chat), Some(stream)) = (id.as_deref(), active.take()) {
             offline_at = None;
-            match observe_until_command(app, chat, stream, events, &commands, &mut online).await {
+            match observe_until_command(
+                app,
+                chat,
+                stream,
+                events,
+                &commands,
+                &mut online,
+                &mut hints,
+            )
+            .await
+            {
                 Ok(Some(next)) => next,
-                Ok(None) => {
-                    hints = app.subscribe_sse();
-                    continue;
-                }
+                Ok(None) => continue,
                 Err(_) if events.is_closed() || commands.is_closed() => break,
                 Err(error) => {
                     events.send(Update::Failed(error)).await.ok();
@@ -699,9 +706,10 @@ async fn conversation(
         refresh_at = None;
         request_preparation = None;
         let reserved = matching_reservation(reservation.take(), &command);
-        let result = run(app, &mut id, command, events, reserved).await;
-        // A settled turn already includes the changes that arrived during execution.
+        // A refresh can race with a post-settlement update to the same row.
+        // Keep invalidations that arrive during the transcript request.
         hints = app.subscribe_sse();
+        let result = run(app, &mut id, command, events, reserved).await;
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
         if connected {
             offline_at = None;
@@ -918,12 +926,13 @@ async fn observe_until_command(
     events: &Sender<Update>,
     commands: &Receiver<Intent>,
     online: &mut bool,
+    hints: &mut tokio::sync::broadcast::Receiver<SseEvent>,
 ) -> Result<Option<Intent>> {
     tokio::select! {
         biased;
         _ = events.closed()=>Err("Session closed"),
         next=commands.recv()=>next.map(Some).map_err(|_|"Session closed"),
-        result=observe_with_grace(app,chat,stream,events,online,DISCONNECT_GRACE)=>result.map(|_|None),
+        result=observe_with_grace(app,chat,stream,events,online,DISCONNECT_GRACE,hints)=>result.map(|_|None),
     }
 }
 
@@ -959,10 +968,11 @@ async fn observe_with_grace(
     events: &Sender<Update>,
     online: &mut bool,
     disconnect_grace: Duration,
+    hints: &mut tokio::sync::broadcast::Receiver<SseEvent>,
 ) -> Result<()> {
     // Poll independently. A slow GET (including the final transcript fetch)
     // must never hold up the first word or prevent the SSE queue draining.
-    let settlement = wait_for_reply(app, chat);
+    let settlement = wait_for_reply(app, chat, hints);
     tokio::pin!(settlement);
     let mut offline_at: Option<tokio::time::Instant> = (*online
         && app.chat().snapshot().connection != RuntimeConnectionState::Connected)
@@ -1039,6 +1049,7 @@ async fn observe_with_grace(
 async fn wait_for_reply(
     app: &VesperAppRuntime,
     chat: &str,
+    hints: &mut tokio::sync::broadcast::Receiver<SseEvent>,
 ) -> Result<(Transcript, Option<Proposal>)> {
     let mut refresh = tokio::time::interval(Duration::from_millis(650));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1049,6 +1060,10 @@ async fn wait_for_reply(
             Ok(Ok(Some(summary))) => {
                 failures = 0;
                 if summary.active_run_id.is_none() {
+                    // Earlier hints are covered by the snapshot. A later one
+                    // (e.g. photos finishing while we load proposals) must
+                    // survive the handoff to the idle conversation loop.
+                    *hints = hints.resubscribe();
                     let messages = load_messages(app, chat).await?;
                     return Ok((messages, pending(app, chat).await.unwrap_or_default()));
                 }
