@@ -9,6 +9,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
+vesper-terminal = { path = "../../rust/vesper-gpui/terminal", features = ["validation"] }
 portable-pty = "0.9"
 rio-vt = { version = "=0.5.32", default-features = false }
 gpui = { version = "=0.3.0", default-features = false }

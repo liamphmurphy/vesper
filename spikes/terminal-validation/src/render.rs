@@ -178,7 +178,7 @@ impl Frame {
 struct View {
     frame: Arc<Frame>,
     focus: FocusHandle,
-    input: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    input: Option<vesper_terminal::Input>,
 }
 
 impl View {
@@ -350,7 +350,7 @@ pub fn edit(editor: &crate::session::Session, out: &Path) -> Result<()> {
         ensure!(handled, "editor did not receive {key}");
     }
     editor.wait_for("normal mode after Escape", |g| {
-        let screen = crate::session::text(g);
+        let screen = vesper_terminal::text(g);
         screen.contains("edited terminal fixture")
             && !screen.contains("-- INSERT --")
             && g.cursor().content == CursorShape::Block
