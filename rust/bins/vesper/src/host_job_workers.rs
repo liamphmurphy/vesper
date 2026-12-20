@@ -1,11 +1,12 @@
 //! Control-plane background workers that drive DB-only sweeps (held runs,
-//! nixpkgs pin refreshes) and dispatch host-side jobs (model listings,
-//! usage checks, sign-ins, VM deps, cache/storage jobs, and non-Gemini chat
-//! images) onto connected runner nodes via [`NodeJobDispatcher`].
+//! idle chat segment expiry, nixpkgs pin refreshes) and dispatch host-side jobs
+//! (model listings, usage checks, sign-ins, VM deps, cache/storage jobs, ended
+//! run workspace cleanup, and non-Gemini chat images) onto connected runner
+//! nodes via [`NodeJobDispatcher`].
 //!
-//! Ended runs' workspaces are not cleaned from here: the host that holds them
-//! sweeps them itself (`Runner::run_host_sweeps` in `vesper app`), because
-//! only it can checkpoint unpushed work first and knows which still exist.
+//! `WorkspaceCleanup` is dispatched only for ended runs whose final checkpoint
+//! succeeded (or that carried no repository), so unsaved work on a node is
+//! never discarded here.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -92,6 +93,18 @@ pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandl
                     }
                 }
                 _ = slow.tick() => {
+                    vesper_runner::engine::chat::expire_idle_chats_in_pool(
+                        &deps.pool,
+                        vesper_runner::engine::chat::DEFAULT_CHAT_IDLE_TTL,
+                    )
+                    .await;
+                    tick_workspace_cleanup_via_node(
+                        &deps.pool,
+                        &deps.node_leases,
+                        &deps.node_jobs,
+                        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+                    )
+                    .await;
                     tick_refresh_nixpkgs_pins(
                         &deps.pool,
                         deps.nixpkgs_resolver.as_deref(),
@@ -215,6 +228,89 @@ async fn tick_refresh_nixpkgs_pins(
     }
 }
 
+/// Reclaims ended runs' workspaces on connected runner nodes advertising
+/// `job:workspace_cleanup` once their work is safely checkpointed.
+pub async fn tick_workspace_cleanup_via_node(
+    pool: &PgPool,
+    node_leases: &NodeLeaseCoordinator,
+    node_jobs: &NodeJobDispatcher,
+    failed_retention: Duration,
+) {
+    let cap = NodeJobKind::WorkspaceCleanup.capability();
+    let capable_node_ids: Vec<String> = node_leases
+        .all_connected_nodes()
+        .into_iter()
+        .filter(|n| {
+            n.pinned_chat_id.is_none() && n.capabilities.iter().any(|c| c == cap || c == "job:*")
+        })
+        .map(|n| n.node_id)
+        .collect();
+    if capable_node_ids.is_empty() {
+        return;
+    }
+    let failed_before = (!failed_retention.is_zero())
+        .then(|| Utc::now() - chrono::Duration::from_std(failed_retention).unwrap_or_default());
+    let rows = match qr::ended_node_runs_for_workspace_cleanup(
+        pool,
+        &capable_node_ids,
+        failed_before,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "host_job_workers: list ended node runs for workspace cleanup");
+            return;
+        }
+    };
+    for row in rows {
+        let run_id_str = row.run_id.to_string();
+        if node_leases.node_holds_run(&row.node_id, &run_id_str) {
+            continue;
+        }
+        let req = NodeJobRequest {
+            job_id: format!("wsclean-{}-{}", row.run_id, Uuid::now_v7()),
+            workspace_id: row.workspace_id.to_string(),
+            kind: NodeJobKind::WorkspaceCleanup,
+            payload: json!({ "run_id": run_id_str }),
+            secrets: BTreeMap::new(),
+        };
+        match node_jobs
+            .dispatch_to_node(&row.node_id, req, None, Duration::from_secs(60))
+            .await
+        {
+            Ok(res) if res.ok => {
+                let _ = qs::add_run_event(
+                    pool,
+                    row.run_id,
+                    "lifecycle",
+                    &json!({
+                        "state": "workspace_cleaned",
+                        "node_id": row.node_id,
+                    }),
+                )
+                .await;
+            }
+            Ok(res) => {
+                tracing::debug!(
+                    run = %row.run_id,
+                    node_id = %row.node_id,
+                    error = ?res.error,
+                    "workspace cleanup refused or failed; will retry"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(
+                    run = %row.run_id,
+                    node_id = %row.node_id,
+                    %err,
+                    "dispatch workspace cleanup failed; will retry"
+                );
+            }
+        }
+    }
+}
+
 /// Dispatches approved `vm_dependency_requests` onto capable connected nodes.
 async fn tick_vm_deps_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) {
     for _ in 0..4 {
@@ -300,6 +396,24 @@ async fn tick_cache_jobs_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) 
         } else {
             vec![job_row.target.clone()]
         };
+        let active_run_ids = if job_kind == NodeJobKind::StoragePrune {
+            match qr::non_orphan_run_ids_for_workspace(pool, ws_id).await {
+                Ok(ids) => ids,
+                Err(err) => {
+                    let _ = qvd::finish_runner_cache_job(
+                        pool,
+                        job_row.id,
+                        "failed",
+                        &json!({}),
+                        &format!("load active run ids for storage prune: {err}"),
+                    )
+                    .await;
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let req = NodeJobRequest {
             job_id: format!("cache-{}", job_row.id),
             workspace_id: ws_id.to_string(),
@@ -310,6 +424,7 @@ async fn tick_cache_jobs_via_node(pool: &PgPool, node_jobs: &NodeJobDispatcher) 
                 "target": job_row.target,
                 "flake_ref": job_row.flake_ref,
                 "packages": packages,
+                "active_run_ids": active_run_ids,
             }),
             secrets: BTreeMap::new(),
         };

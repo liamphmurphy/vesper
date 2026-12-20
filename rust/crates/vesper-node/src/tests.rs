@@ -2212,6 +2212,77 @@ commands:
     assert_eq!(checks_v1[0].timeout_secs, Some(120));
     assert_eq!(checks_v1[1].name, "tests-1");
     assert_eq!(checks_v1[1].command, "cargo test");
+
+    let v2_with_gates = r#"
+version: 2
+checks:
+  - id: rust-lint
+    name: Rust fmt & clippy
+    gate: lint
+    run: make lint-rust
+  - id: rust-tests
+    name: Rust tests
+    gate: tests
+    run: make test-rust
+"#;
+    let only_lint = crate::executor::parse_checks_from_gates_yaml_filtered(
+        v2_with_gates,
+        &["tests".to_string()],
+    );
+    assert_eq!(only_lint.len(), 1);
+    assert_eq!(only_lint[0].name, "Rust fmt & clippy");
+
+    let fast_preset = crate::executor::parse_checks_from_gates_yaml_filtered(
+        v2_with_gates,
+        &[
+            "build".into(),
+            "lint".into(),
+            "tests".into(),
+            "codegen".into(),
+        ],
+    );
+    assert!(fast_preset.is_empty());
+
+    let v1_no_lint =
+        crate::executor::parse_checks_from_gates_yaml_filtered(v1, &["lint".to_string()]);
+    assert_eq!(v1_no_lint.len(), 1);
+    assert_eq!(v1_no_lint[0].name, "tests-1");
+}
+
+#[tokio::test]
+async fn pr_gate_infer_job_returns_scanned_manifest_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec_cfg = ProcessTurnExecutorConfig::from_env(tmp.path().join("node-data"));
+    let executor = ProcessTurnExecutor::new(exec_cfg, None);
+    let ws = executor.workspace_dir_for_run("run-infer-1").expect("ws");
+    std::fs::create_dir_all(ws.join(".vesper")).expect("mkdir .vesper");
+    std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(ws.join(".vesper/gates.yaml"), "version: 2\nchecks: []\n").unwrap();
+
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-infer-1".into(),
+                run_id: "run-infer-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PrGate,
+                isolation: String::new(),
+                payload: serde_json::json!({ "op": "infer" }),
+            },
+            CancellationToken::new(),
+            ev_tx,
+        )
+        .await;
+    assert!(res.ok, "infer job failed: {:?}", res.error);
+    assert_eq!(
+        res.result["infer_files"]["Cargo.toml"],
+        "[package]\nname = \"demo\"\n"
+    );
+    assert_eq!(
+        res.result["infer_files"][".vesper/gates.yaml"],
+        "version: 2\nchecks: []\n"
+    );
 }
 
 #[tokio::test]
@@ -2635,7 +2706,7 @@ async fn agent_env_drops_node_secrets_and_large_prompt_goes_to_private_file() {
         "printf 'TOK=%s SK=%s INLINE=%s TDB=%s\\n' \"${RUNNER_NODE_TOKEN:-unset}\" \
          \"${SECRETS_KEY:-unset}\" \"${VESPER_TURN_PROMPT:-unset}\" \"${TEST_DATABASE_URL:-unset}\"; \
          printf 'SIZE=%s MODE=%s\\n' \"$(wc -c < \"$VESPER_TURN_PROMPT_FILE\" | tr -d ' ')\" \
-         \"$(stat -c %a \"$VESPER_TURN_PROMPT_FILE\")\"",
+         \"$(stat -c %a \"$VESPER_TURN_PROMPT_FILE\" 2>/dev/null || stat -f %Lp \"$VESPER_TURN_PROMPT_FILE\")\"",
     );
     let mut env = BTreeMap::new();
     env.insert("TEST_DATABASE_URL".to_string(), "pg-turn".to_string());
@@ -3525,5 +3596,81 @@ fn process_node_advertises_the_harnesses_whose_cli_it_finds() {
             "harness:antigravity".to_owned(),
             "harness:local".to_owned(),
         ]
+    );
+}
+
+#[tokio::test]
+async fn cancelled_turn_still_pushes_shadow_checkpoint_of_dirty_worktree() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bare_remote, _seed_sha) = create_bare_remote_with_seed_commit(tmp.path());
+    let ready_flag = tmp.path().join("dirty-ready");
+    let data_dir = tmp.path().join("node-data");
+
+    let script = format!(
+        "printf 'dirty-before-cancel\\n' > README.md\n\
+         printf 'untracked-before-cancel\\n' > wip.txt\n\
+         touch '{}'\n\
+         sleep 30\n",
+        ready_flag.display()
+    );
+    let exec = Arc::new(command_executor(&data_dir, &script));
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        while !ready_flag.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cancel_trigger.cancel();
+    });
+
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settled = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-cancel-cp".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-cancel-cp".into(),
+                run_id: "run-cancel-cp".into(),
+                seq: 1,
+                backend: "command".into(),
+                prompt: "work then cancel".into(),
+                checkpoint_branch: Some("chat/cancel-cp".into()),
+                repo_checkouts: vec![RepoCheckoutSpec {
+                    repo_id: "r1".into(),
+                    name: "r1".into(),
+                    clone_url: bare_remote.to_str().unwrap().to_owned(),
+                    target_dir: ".".into(),
+                    default_branch: Some("main".into()),
+                    checkout_ref: Some("main".into()),
+                    checkpoint_branch: Some("chat/cancel-cp".into()),
+                    writable: true,
+                }],
+                ..PreparedTurnSpec::default()
+            },
+            cancel,
+            steer_rx,
+            event_tx,
+        })
+        .await
+        .expect("cancelled turn should settle with shadow checkpoint");
+
+    assert_eq!(settled.exit_code, Some(130));
+    assert_eq!(settled.error.as_deref(), Some("cancelled"));
+    assert_eq!(settled.checkpoint_error, None);
+    let cp_sha = settled
+        .commit_sha
+        .expect("cancelled turn must push shadow checkpoint SHA");
+    let remote_sha = git_sync(
+        &bare_remote,
+        &["rev-parse", "refs/vesper/checkpoints/chat/cancel-cp"],
+    );
+    assert_eq!(remote_sha.trim(), cp_sha);
+    assert_eq!(
+        git_sync(&bare_remote, &["show", &format!("{cp_sha}:README.md")]).trim(),
+        "dirty-before-cancel"
+    );
+    assert_eq!(
+        git_sync(&bare_remote, &["show", &format!("{cp_sha}:wip.txt")]).trim(),
+        "untracked-before-cancel"
     );
 }

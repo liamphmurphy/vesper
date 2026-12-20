@@ -2432,16 +2432,38 @@ async fn fail_undispatched_subagent(
     let _ = qruns::add_run_event(pool, job.run_id, "lifecycle", &Value::Object(pl)).await;
 }
 
+fn extract_pr_gate_policy_controls(op: &str, params: &Value) -> (bool, Vec<String>) {
+    let policy_flag = |key: &str| -> Option<bool> {
+        params
+            .pointer(&format!("/policy/{key}"))
+            .and_then(Value::as_bool)
+    };
+    let clean_worktree = params
+        .get("clean_worktree")
+        .and_then(Value::as_bool)
+        .or_else(|| policy_flag("clean_worktree"))
+        .unwrap_or(op != "infer");
+    let mut disabled_gates = Vec::new();
+    for (policy_key, group) in [
+        ("build", "build"),
+        ("lint", "lint"),
+        ("tests", "tests"),
+        ("codegen_sync", "codegen"),
+    ] {
+        if policy_flag(policy_key) == Some(false) {
+            disabled_gates.push(group.to_owned());
+        }
+    }
+    (clean_worktree, disabled_gates)
+}
+
 async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> Value {
     if let Some(checks) = params.get("checks").and_then(Value::as_array)
         && !checks.is_empty()
     {
         return params.clone();
     }
-    let clean_worktree = params
-        .get("clean_worktree")
-        .and_then(Value::as_bool)
-        .unwrap_or(op != "infer");
+    let (clean_worktree, disabled_gates) = extract_pr_gate_policy_controls(op, params);
     let base_dir = params
         .get("directory")
         .and_then(Value::as_str)
@@ -2449,11 +2471,12 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
         .filter(|d| !d.is_empty() && *d != ".");
     let mut checks = Vec::new();
 
-    if let Some(repo) = params
-        .get("repository")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if op != "infer"
+        && let Some(repo) = params
+            .get("repository")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         && let Some(uid_str) = params.get("user_id").and_then(Value::as_str)
         && let Ok(uid) = Uuid::parse_str(uid_str.trim())
         && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
@@ -2465,6 +2488,9 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
             ("tests", &cfg.commands.tests),
             ("codegen", &cfg.commands.codegen),
         ] {
+            if disabled_gates.iter().any(|g| g == group) {
+                continue;
+            }
             for (idx, cmd) in specs.iter().enumerate() {
                 let run_cmd = cmd.run.trim();
                 if run_cmd.is_empty() {
@@ -2500,6 +2526,7 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
         "directory": base_dir,
         "clean_worktree": clean_worktree,
         "checks": checks,
+        "disabled_gates": disabled_gates,
         "env": BTreeMap::<String, String>::new(),
     })
 }
@@ -3964,9 +3991,12 @@ async fn dispatch_turns_via_scheduler(
             .filter_map(|raw| Uuid::parse_str(raw.trim()).ok()),
     );
 
-    // Nodes that refused a turn this tick (draining, full, on battery,
+    // Nodes that refused a turn this tick (draining, on battery,
     // disconnected): later claims go to other nodes instead of ending the tick.
     let mut skipped_nodes: HashSet<String> = HashSet::new();
+    // Nodes that refused a turn for lack of a slot. They stay connected
+    // owners: their warm runs wait for them, only new runs go elsewhere.
+    let mut full_nodes: HashSet<String> = HashSet::new();
 
     while !cancel.is_cancelled() {
         let exec_token = Uuid::now_v7();
@@ -3979,7 +4009,8 @@ async fn dispatch_turns_via_scheduler(
                     .cloned(),
             )
             .with_excluded_run_ids(local_exclusions.iter().copied())
-            .with_excluded_chat_ids(pinned_chat_ids.iter().copied());
+            .with_excluded_chat_ids(pinned_chat_ids.iter().copied())
+            .with_full_node_ids(full_nodes.iter().cloned());
 
         let claimed = match claim_turn_for_eligible_node(
             pool,
@@ -4045,16 +4076,19 @@ async fn dispatch_turns_via_scheduler(
             continue;
         }
 
-        if !live.supports_backend(&run.harness) {
-            requeue_claimed_turn(pool, claimed.turn.id).await;
-            log_db_err(
-                "release node turn slot",
-                release_node_turn_slot(pool, &node_id).await,
-            );
-            log_db_err(
-                "clear run assigned node",
-                qr::set_run_assigned_node(pool, run.id, None).await,
-            );
+        // The scheduler already applied this predicate to the node's stored
+        // backends. A live session advertising fewer (it reconnected with a
+        // narrower set) skips the run for this tick without forgetting which
+        // node holds it. When the stored row can't run the harness either,
+        // the scheduler relaxed the requirement because no node can, and the
+        // turn goes ahead so the missing CLI fails it with its own error.
+        if !live.supports_backend(&run.harness)
+            && vesper_realtime::node_lease::backends_support_harness(
+                &claimed.decision.node.backends,
+                &run.harness,
+            )
+        {
+            rollback_unassigned_claim(pool, &claimed, &node_id).await;
             local_exclusions.push(run.id);
             continue;
         }
@@ -4145,11 +4179,21 @@ async fn dispatch_turns_via_scheduler(
                     local_exclusions.push(run.id);
                     continue;
                 }
+                NodeLeaseError::NoCapacity(_) => {
+                    tracing::debug!(
+                        node_id = %node_id,
+                        run_id = %run.id,
+                        turn_id = %claimed.turn.id,
+                        "runner node is full; requeuing until it frees a slot"
+                    );
+                    rollback_unassigned_claim(pool, &claimed, &node_id).await;
+                    full_nodes.insert(node_id.clone());
+                    continue;
+                }
                 NodeLeaseError::NodeNotConnected(_)
                 | NodeLeaseError::ChannelClosed(_)
                 | NodeLeaseError::NodeDraining(_)
-                | NodeLeaseError::NodeOnBattery(_)
-                | NodeLeaseError::NoCapacity(_) => {
+                | NodeLeaseError::NodeOnBattery(_) => {
                     tracing::warn!(
                         node_id = %node_id,
                         run_id = %run.id,
@@ -4205,26 +4249,15 @@ async fn goal_dispatch_guard(
     Ok(Some(tx))
 }
 
-/// Requeues a claimed turn that never reached `leases.assign_turn`, releasing
-/// its reserved node slot and restoring `runs.assigned_node_id` when the claim
-/// had tentatively placed or failed the run over to a new node.
+/// Requeues a claimed turn that never reached `leases.assign_turn` and
+/// releases its reserved node slot. The claim never moved
+/// `runs.assigned_node_id`, so there is nothing to restore.
 async fn rollback_unassigned_claim(
     pool: &PgPool,
     claimed: &vesper_runner::store::node_scheduler::ClaimedNodeTurn,
     node_id: &str,
 ) {
     requeue_claimed_turn(pool, claimed.turn.id).await;
-    if !claimed.decision.warm_affinity {
-        log_db_err(
-            "restore run assigned node after unaccepted claim",
-            qr::set_run_assigned_node(
-                pool,
-                claimed.turn.run_id,
-                claimed.decision.failover_from_node_id.as_deref(),
-            )
-            .await,
-        );
-    }
     log_db_err(
         "release node turn slot",
         release_node_turn_slot(pool, node_id).await,
@@ -4317,6 +4350,27 @@ mod tests {
             .await
             .expect("add node lease column");
         }
+    }
+
+    #[test]
+    fn pr_gate_policy_controls_respect_policy_clean_worktree_and_disabled_gates() {
+        let fast = json!({
+            "policy": {
+                "clean_worktree": false,
+                "build": false,
+                "lint": false,
+                "tests": false,
+                "codegen_sync": false
+            }
+        });
+        let (clean, disabled) = extract_pr_gate_policy_controls("run", &fast);
+        assert!(!clean);
+        assert_eq!(disabled, vec!["build", "lint", "tests", "codegen"]);
+
+        let infer = json!({});
+        let (infer_clean, infer_disabled) = extract_pr_gate_policy_controls("infer", &infer);
+        assert!(!infer_clean);
+        assert!(infer_disabled.is_empty());
     }
 
     #[test]

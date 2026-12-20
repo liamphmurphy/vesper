@@ -17,7 +17,7 @@ use vesper_harness::login_files::is_login_file;
 use vesper_node::turn_code::TurnCode;
 use vesper_node::{
     MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload,
-    parse_checks_from_gates_yaml, zeroize_bundle, zeroize_string,
+    parse_checks_from_gates_yaml_filtered, zeroize_bundle, zeroize_string,
 };
 use vesper_node_proto::{PreparedTurnSpec, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::backend::{ExecSpec, shell_quote};
@@ -27,7 +27,7 @@ use vesper_runner::engine::checkpoint::{
 };
 use vesper_runner::engine::codechanges::apply_code_change_budget;
 use vesper_runner::engine::codechanges_run::workspace_code_changes;
-use vesper_runner::engine::prepare::CHAT_BRANCH_CONFIG;
+use vesper_runner::engine::prepare::{CHAT_BRANCH_CONFIG, SSH_KEY_ENV};
 use vesper_runner::engine::runner_lifecycle::redact;
 
 use super::MicroVmNodeTurnExecutor;
@@ -380,6 +380,32 @@ fn push_fail_result(req: &TurnJobRequest, error: String) -> TurnJobResult {
     }
 }
 
+/// Builds the guest-VM environment and sensitive redaction list for a zero-DB
+/// `PushStage` job, including `SSH_KEY_ENV` when an SSH private key was brokered.
+fn build_push_stage_git_env(
+    payload_env: BTreeMap<String, String>,
+    creds: &vesper_node_proto::PreparedCredentialBundle,
+) -> (HashMap<String, String>, Vec<String>) {
+    let mut git_env: HashMap<String, String> = payload_env.into_iter().collect();
+    for (k, v) in &creds.env {
+        git_env.insert(k.clone(), v.clone());
+    }
+    if let Some(ssh_key) = creds
+        .ssh_private_key
+        .as_ref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        git_env.insert(SSH_KEY_ENV.to_string(), ssh_key.clone());
+    }
+    vesper_node::GitAuthor::from_bundle(creds).apply_env(&mut git_env);
+
+    let mut sensitive: Vec<String> = creds.env.values().cloned().collect();
+    if let Some(ref key) = creds.ssh_private_key {
+        sensitive.push(key.clone());
+    }
+    (git_env, sensitive)
+}
+
 impl MicroVmNodeTurnExecutor {
     /// Whether this executor runs on a zero-DB node (no embedded control service).
     pub(super) fn zero_db(&self) -> bool {
@@ -615,7 +641,55 @@ impl MicroVmNodeTurnExecutor {
         let redact_map = redact_env(&sensitive);
         let gate_env: HashMap<String, String> = payload.env.into_iter().collect();
 
-        let checks = if payload.checks.is_empty() && payload.op.as_deref() != Some("infer") {
+        // Inference runs on the control plane; the guest only supplies the files.
+        if payload.op.as_deref() == Some("infer") {
+            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+            let script = format!(
+                "cd -- {} || exit 1\npython3 -c {}\n",
+                shell_quote(cd_target),
+                shell_quote(&vesper_node::infer_scan::scan_script())
+            );
+            return match self
+                .git_step(
+                    &cancel,
+                    &req.run_id,
+                    "vesper-pr-gate-infer",
+                    script,
+                    HashMap::new(),
+                )
+                .await
+            {
+                Ok((0, out)) => {
+                    match out
+                        .trim()
+                        .lines()
+                        .next_back()
+                        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                        .filter(|v| v.get("infer_files").is_some())
+                    {
+                        Some(result) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PrGate,
+                            ok: true,
+                            result,
+                            error: None,
+                        },
+                        None => gate_fail_result(&req, "infer scan returned no files".into()),
+                    }
+                }
+                Ok((code, out)) => gate_fail_result(
+                    &req,
+                    format!(
+                        "infer scan exited {code}: {}",
+                        redact(out.trim(), &redact_map)
+                    ),
+                ),
+                Err(err) => gate_fail_result(&req, redact(&err, &redact_map)),
+            };
+        }
+
+        let checks = if payload.checks.is_empty() {
             let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
             let read_script = format!(
                 "cd -- {} 2>/dev/null || exit 0\n\
@@ -634,7 +708,9 @@ impl MicroVmNodeTurnExecutor {
                 )
                 .await
             {
-                Ok((0, raw)) => parse_checks_from_gates_yaml(&raw),
+                Ok((0, raw)) => {
+                    parse_checks_from_gates_yaml_filtered(&raw, &payload.disabled_gates)
+                }
                 Ok(_) | Err(_) => Vec::new(),
             }
         } else {
@@ -839,43 +915,7 @@ impl MicroVmNodeTurnExecutor {
             None => String::new(),
         };
 
-        let mut git_env: HashMap<String, String> = payload.env.into_iter().collect();
-        for (k, v) in &payload.credentials.env {
-            git_env.insert(k.clone(), v.clone());
-        }
-        if let Some(name) = payload
-            .credentials
-            .git_author_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            git_env
-                .entry("GIT_AUTHOR_NAME".to_string())
-                .or_insert_with(|| name.to_string());
-            git_env
-                .entry("GIT_COMMITTER_NAME".to_string())
-                .or_insert_with(|| name.to_string());
-        }
-        if let Some(email) = payload
-            .credentials
-            .git_author_email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            git_env
-                .entry("GIT_AUTHOR_EMAIL".to_string())
-                .or_insert_with(|| email.to_string());
-            git_env
-                .entry("GIT_COMMITTER_EMAIL".to_string())
-                .or_insert_with(|| email.to_string());
-        }
-
-        let mut sensitive: Vec<String> = payload.credentials.env.values().cloned().collect();
-        if let Some(ref key) = payload.credentials.ssh_private_key {
-            sensitive.push(key.clone());
-        }
+        let (mut git_env, sensitive) = build_push_stage_git_env(payload.env, &payload.credentials);
         let redact_map = redact_env(&sensitive);
         zeroize_bundle(&mut payload.credentials);
 
@@ -1193,5 +1233,39 @@ mod tests {
                 .as_str()
                 .is_some_and(|c| c.contains(&expected_sha))
         );
+    }
+
+    #[test]
+    fn remote_infer_scan_covers_every_candidate_glob() {
+        let expected: Vec<String> = vesper_runner::prgates::infer::CANDIDATE_GLOBS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(vesper_node::infer_scan::candidate_globs(), expected);
+    }
+
+    #[test]
+    fn push_stage_git_env_propagates_ssh_private_key_and_author() {
+        let mut creds = vesper_node_proto::PreparedCredentialBundle::default();
+        creds.env.insert("GH_TOKEN".into(), "ghp_secret123".into());
+        creds.ssh_private_key = Some("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n".into());
+        creds.git_author_name = Some("Judy".into());
+        creds.git_author_email = Some("judy@vesper.test".into());
+
+        let (git_env, sensitive) = build_push_stage_git_env(BTreeMap::new(), &creds);
+        assert_eq!(
+            git_env.get(SSH_KEY_ENV).map(String::as_str),
+            creds.ssh_private_key.as_deref()
+        );
+        assert_eq!(
+            git_env.get("GIT_AUTHOR_NAME").map(String::as_str),
+            Some("Judy")
+        );
+        assert_eq!(
+            git_env.get("GIT_COMMITTER_EMAIL").map(String::as_str),
+            Some("judy@vesper.test")
+        );
+        assert!(sensitive.iter().any(|s| s.contains("OPENSSH PRIVATE KEY")));
+        assert!(sensitive.iter().any(|s| s == "ghp_secret123"));
     }
 }

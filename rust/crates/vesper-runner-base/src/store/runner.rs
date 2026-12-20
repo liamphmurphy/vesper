@@ -1687,6 +1687,166 @@ pub async fn delete_stale_link_previews<'e>(
     .await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct EndedNodeRunCleanup {
+    pub run_id: Uuid,
+    pub workspace_id: Uuid,
+    pub node_id: String,
+}
+
+/// Ended Node Link runs whose workspace on one of `connected_node_ids` may be
+/// safely removed (`NodeJobKind::WorkspaceCleanup`): no pending/running turns,
+/// no push request still staging from the run, no checkpoint failure, either no
+/// attached repository or a checkpoint recorded at or after the last executed
+/// turn started, and not yet marked `workspace_cleaned` for that `node_id`.
+///
+/// Includes both `runs.assigned_node_id` and any earlier `run_turns.leased_node_id`
+/// so a failover source node's stale checkout is also reclaimed once online.
+pub async fn ended_node_runs_for_workspace_cleanup<'e>(
+    db: impl PgExecutor<'e>,
+    connected_node_ids: &[String],
+    failed_before: Option<DateTime<Utc>>,
+) -> sqlx::Result<Vec<EndedNodeRunCleanup>> {
+    if connected_node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"SELECT DISTINCT r.id AS run_id, r.workspace_id, n.node_id
+FROM runs r
+CROSS JOIN LATERAL (
+    SELECT r.assigned_node_id AS node_id
+    WHERE r.assigned_node_id IS NOT NULL
+    UNION
+    SELECT t.leased_node_id AS node_id
+    FROM run_turns t
+    WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+) n
+WHERE n.node_id = ANY($1::text[])
+  AND (
+      r.state = 'completed'
+      OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled'))
+      OR ($2::timestamptz IS NOT NULL
+          AND r.state IN ('failed', 'cancelled')
+          AND coalesce(r.ended_at, r.updated_at, r.created_at) <= $2::timestamptz)
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM run_turns t
+      WHERE t.run_id = r.id AND t.status IN ('pending', 'running')
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM push_requests pr
+      WHERE pr.state = 'staging'
+        AND (
+            pr.run_id = r.id
+            OR EXISTS (
+                SELECT 1 FROM chat_sessions cs
+                WHERE cs.id = pr.chat_id AND cs.current_run_id = r.id
+            )
+        )
+  )
+  AND r.checkpoint_error IS NULL
+  AND (
+      NOT (
+          r.checkpoint_branch IS NOT NULL
+          OR coalesce(r.resolved_spec #>> '{repository,url}', '') <> ''
+          OR EXISTS (
+              SELECT 1 FROM chat_sessions cs
+              JOIN chat_repositories cr ON cr.chat_id = cs.id
+              WHERE cs.current_run_id = r.id
+                 OR EXISTS (
+                     SELECT 1 FROM chat_messages cm
+                     WHERE cm.session_id = cs.id AND cm.run_id = r.id
+                 )
+          )
+      )
+      OR (
+          r.checkpoint_at IS NOT NULL
+          AND r.checkpoint_at >= coalesce(
+              (SELECT max(coalesce(t.process_started_at, t.started_at)) FROM run_turns t
+               WHERE t.run_id = r.id
+                 AND (t.exit_code IS NOT NULL OR t.leased_node_id IS NOT NULL)),
+              '-infinity'
+          )
+      )
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM run_events e
+      WHERE e.run_id = r.id
+        AND e.type = 'lifecycle'
+        AND e.payload->>'state' = 'workspace_cleaned'
+        AND e.payload->>'node_id' = n.node_id
+  )
+LIMIT 64"#,
+    )
+    .bind(connected_node_ids)
+    .bind(failed_before)
+    .fetch_all(db)
+    .await
+}
+
+/// Run IDs in `workspace_id` that must be preserved during an orphan-directory
+/// `StoragePrune` pass: every run still known to Postgres unless it is in a
+/// terminal state with no active turns, staging push requests, or checkpoint
+/// errors, AND every runner node that ever hosted it has recorded
+/// `workspace_cleaned`.
+pub async fn non_orphan_run_ids_for_workspace<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        r#"SELECT r.id::text
+FROM runs r
+WHERE r.workspace_id = $1
+  AND NOT (
+      r.state IN ('completed', 'failed', 'cancelled')
+      AND r.checkpoint_error IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM run_turns t
+          WHERE t.run_id = r.id AND t.status IN ('pending', 'running')
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM push_requests pr
+          WHERE pr.state = 'staging'
+            AND (
+                pr.run_id = r.id
+                OR EXISTS (
+                    SELECT 1 FROM chat_sessions cs
+                    WHERE cs.id = pr.chat_id AND cs.current_run_id = r.id
+                )
+            )
+      )
+      AND (
+          r.assigned_node_id IS NOT NULL
+          OR EXISTS (
+              SELECT 1 FROM run_turns t
+              WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+          )
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM (
+              SELECT r.assigned_node_id AS node_id
+              WHERE r.assigned_node_id IS NOT NULL
+              UNION
+              SELECT t.leased_node_id AS node_id
+              FROM run_turns t
+              WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+          ) hosted
+          WHERE NOT EXISTS (
+              SELECT 1 FROM run_events e
+              WHERE e.run_id = r.id
+                AND e.type = 'lifecycle'
+                AND e.payload->>'state' = 'workspace_cleaned'
+                AND e.payload->>'node_id' = hosted.node_id
+          )
+      )
+  )"#,
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await
+}
+
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;

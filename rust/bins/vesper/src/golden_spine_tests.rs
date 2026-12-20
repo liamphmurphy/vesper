@@ -661,13 +661,6 @@ impl Spine {
             std::fs::set_permissions(&git_ssh, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod loopback-git-ssh.sh");
         }
-        let executor: Arc<dyn TurnExecutor> = spec.custom_executor.unwrap_or_else(|| {
-            Arc::new(LoopbackGitTurnExecutor {
-                inner: Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
-                git_ssh,
-            })
-        });
-
         let mut job_registry = vesper_node::NodeJobRegistry::new();
         job_registry.register(
             vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
@@ -675,6 +668,22 @@ impl Spine {
                 data_dir.join("workspaces"),
             )),
         );
+        let executor: Arc<dyn TurnExecutor> = match spec.custom_executor {
+            Some(custom) => custom,
+            None => {
+                let proc_exec = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+                job_registry.register(
+                    vesper_node_proto::NodeJobKind::WorkspaceCleanup,
+                    Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
+                        Arc::clone(&proc_exec),
+                    )),
+                );
+                Arc::new(LoopbackGitTurnExecutor {
+                    inner: proc_exec as Arc<dyn TurnExecutor>,
+                    git_ssh,
+                })
+            }
+        };
 
         let mut link_cfg =
             vesper_node::NodeLinkConfig::new(&self.base_url, &node_token, &spec.node_id)
@@ -765,12 +774,27 @@ impl TurnExecutor for LoopbackGitTurnExecutor {
 
     fn execute_turn_job<'a>(
         &'a self,
-        req: vesper_node_proto::TurnJobRequest,
+        mut req: vesper_node_proto::TurnJobRequest,
         cancel: CancellationToken,
         event_tx: tokio::sync::mpsc::UnboundedSender<vesper_node_proto::RunnerTurnEvent>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = vesper_node_proto::TurnJobResult> + Send + 'a>,
     > {
+        if req.kind == vesper_node_proto::TurnJobKind::PushStage
+            && req
+                .payload
+                .get("repo_url")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|u| u.starts_with("ssh://127.0.0.1/"))
+            && let Some(obj) = req.payload.as_object_mut()
+        {
+            let env = obj.entry("env").or_insert_with(|| serde_json::json!({}));
+            if let Some(env_obj) = env.as_object_mut() {
+                env_obj
+                    .entry("GIT_SSH_COMMAND".to_owned())
+                    .or_insert_with(|| serde_json::json!(self.git_ssh.to_string_lossy()));
+            }
+        }
         self.inner.execute_turn_job(req, cancel, event_tx)
     }
 }

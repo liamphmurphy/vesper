@@ -10,6 +10,7 @@ pub mod git;
 pub mod helm;
 pub mod host_facts;
 pub mod images;
+pub mod infer_scan;
 pub mod instant;
 pub mod jobs;
 pub mod k8s_snapshot;
@@ -20,6 +21,7 @@ mod sandbox;
 pub mod timing;
 pub mod turn_code;
 pub mod turn_common;
+pub mod workspace_cleanup;
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +41,7 @@ pub use error::NodeError;
 pub use executor::{
     ContextTracker, MAX_GATE_CHECK_OUTPUT_BYTES, NodeSandboxMode, PrGateCheckSpec,
     PrGateJobPayload, PushStageJobPayload, SubagentJobPayload, parse_checks_from_gates_yaml,
-    stored_run_event,
+    parse_checks_from_gates_yaml_filtered, stored_run_event,
 };
 pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,
@@ -65,4 +67,8 @@ pub use timing::TurnTimer;
 pub use turn_common::{
     GitAuthor, HarnessOutputPump, TurnRedactor, harness_usage, map_harness_event,
     settled_session_id, steered_event, transcript_key, upload_transcript,
+};
+pub use workspace_cleanup::{
+    ProcessStoragePruneHandler, ProcessWorkspaceCleanupHandler, RunWorkspaceLocks,
+    RunWorkspaceRemoval, RunWorkspaceUse,
 };

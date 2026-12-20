@@ -799,3 +799,315 @@ async fn golden_spine_multi_node_revoke_active_node_orphans_turn_and_fails_over_
     let _ = node_b.disconnect(&spine).await;
     spine.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_multi_node_idle_chat_expiry_and_remote_workspace_cleanup_preserves_unpushed_failures()
+ {
+    let Some(spine) = Spine::start_mesh(false).await else {
+        return;
+    };
+    let node_a = spine
+        .spawn_node(SpineNodeSpec::microvm("node-a", 4).with_name("Node A"))
+        .await;
+    let node_b = spine
+        .spawn_node(SpineNodeSpec::microvm("node-b", 2).with_name("Node B"))
+        .await;
+
+    let bare = create_bare_origin_repo(spine._dir.path(), "cleanup-repo");
+    let repo_url = format!("ssh://127.0.0.1{}", bare.display());
+    let chat = spine.new_chat("Failover & Idle Cleanup").await;
+    attach_chat_repo(&spine.pool, chat, &repo_url).await;
+
+    // 1. Turn 1 runs on `node-a`, materializes its workspace, and checkpoints.
+    spine
+        .post(chat, "sh: printf 'saved\\n' > saved.txt && echo ok-a")
+        .await;
+    let run_id = spine.run_id(chat).await;
+    let _ = spine.settled_turn(run_id, 1).await;
+    let node_a_ws = node_a.workspace(run_id);
+    assert!(node_a_ws.is_dir());
+
+    // 2. `node-a` disconnects; Turn 2 fails over to `node-b`, materializes
+    //    `node-b`'s workspace, and checkpoints.
+    let tok_a = node_a.disconnect(&spine).await;
+    spine
+        .post(chat, "sh: printf 'saved-b\\n' >> saved.txt && echo ok-b")
+        .await;
+    let _ = spine.settled_turn(run_id, 2).await;
+    assert!(node_b.workspace(run_id).is_dir());
+
+    // 3. Also create a second chat on `node-b` whose checkpoint errored so
+    //    cleanup must NOT delete its workspace.
+    let err_chat = spine.new_chat("Unsaved Failure").await;
+    attach_chat_repo(&spine.pool, err_chat, &repo_url).await;
+    spine
+        .post(err_chat, "sh: printf 'precious\\n' > precious.txt")
+        .await;
+    let err_run = spine.run_id(err_chat).await;
+    let _ = spine.settled_turn(err_run, 1).await;
+    assert!(node_b.workspace(err_run).is_dir());
+    sqlx::query(
+        "UPDATE runs SET state = 'failed', checkpoint_error = 'remote rejected push' WHERE id = $1",
+    )
+    .bind(err_run)
+    .execute(&spine.pool)
+    .await
+    .expect("mark err_run failed with checkpoint_error");
+
+    // 4. Fresh waiting chats stay untouched; aging `run_id` past the 4h idle
+    //    TTL and running the control-plane expiry + workspace cleanup sweep
+    //    while `node-a` is still offline:
+    //    - `run_id` transitions `waiting` -> `completed`;
+    //    - `node-b`'s workspace for `run_id` is removed;
+    //    - `err_run`'s workspace on `node-b` is preserved;
+    //    - `node-a`'s workspace for `run_id` still exists on disk until `node-a` reconnects.
+    vesper_runner::engine::chat::expire_idle_chats_in_pool(
+        &spine.pool,
+        vesper_runner::engine::chat::DEFAULT_CHAT_IDLE_TTL,
+    )
+    .await;
+    let state_when_fresh: String = sqlx::query_scalar("SELECT state FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&spine.pool)
+        .await
+        .expect("query fresh state");
+    assert_eq!(state_when_fresh, "waiting");
+
+    let mut age_tx = spine.pool.begin().await.expect("begin age tx");
+    sqlx::query("ALTER TABLE runs DISABLE TRIGGER runs_touch")
+        .execute(&mut *age_tx)
+        .await
+        .expect("disable runs_touch");
+    sqlx::query("UPDATE runs SET updated_at = now() - interval '5 hours' WHERE id = $1")
+        .bind(run_id)
+        .execute(&mut *age_tx)
+        .await
+        .expect("age idle chat run");
+    sqlx::query("ALTER TABLE runs ENABLE TRIGGER runs_touch")
+        .execute(&mut *age_tx)
+        .await
+        .expect("enable runs_touch");
+    age_tx.commit().await.expect("commit age tx");
+
+    vesper_runner::engine::chat::expire_idle_chats_in_pool(
+        &spine.pool,
+        vesper_runner::engine::chat::DEFAULT_CHAT_IDLE_TTL,
+    )
+    .await;
+    let state_after_idle: String = sqlx::query_scalar("SELECT state FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&spine.pool)
+        .await
+        .expect("query state");
+    assert_eq!(state_after_idle, "completed");
+
+    crate::host_job_workers::tick_workspace_cleanup_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+    )
+    .await;
+    assert!(
+        !node_b.workspace(run_id).exists(),
+        "ended checkpointed run's workspace on node-b must be removed"
+    );
+    assert!(
+        node_b.workspace(err_run).is_dir(),
+        "run with checkpoint_error must keep its workspace"
+    );
+    assert!(
+        node_a_ws.is_dir(),
+        "offline failover source node-a still has its stale checkout on disk"
+    );
+
+    // 5. Reconnect `node-a`: the next cleanup sweep reclaims `node-a`'s stale
+    //    failover workspace too and records `workspace_cleaned` for both nodes.
+    let node_a = spine
+        .spawn_node(
+            SpineNodeSpec::microvm("node-a", 4)
+                .with_name("Node A")
+                .with_existing_token(tok_a),
+        )
+        .await;
+    crate::host_job_workers::tick_workspace_cleanup_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+    )
+    .await;
+    assert!(
+        !node_a.workspace(run_id).exists(),
+        "reconnected failover source node-a's stale workspace must also be removed"
+    );
+
+    let cleaned_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events \
+         WHERE run_id = $1 AND type = 'lifecycle' AND payload->>'state' = 'workspace_cleaned'",
+    )
+    .bind(run_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("count workspace_cleaned events");
+    assert_eq!(cleaned_count, 2);
+
+    let _ = node_a.disconnect(&spine).await;
+    let _ = node_b.disconnect(&spine).await;
+    spine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_multi_node_cancelled_turn_checkpoints_and_repo_cache_hit_steers_next_chat() {
+    let Some(spine) = Spine::start_mesh(false).await else {
+        return;
+    };
+    let node_a = spine
+        .spawn_node(SpineNodeSpec::microvm("node-a", 4).with_name("Primary A"))
+        .await;
+    let node_b = spine
+        .spawn_node(SpineNodeSpec::microvm("node-b", 2).with_name("Cold Peer B"))
+        .await;
+    let node_c = spine
+        .spawn_node(SpineNodeSpec::microvm("node-c", 2).with_name("Warm Peer C"))
+        .await;
+
+    let bare = create_bare_origin_repo(spine._dir.path(), "cancel-and-cache-repo");
+    let repo_url = format!("ssh://127.0.0.1{}", bare.display());
+    let chat = spine.new_chat("Cancel Then Drain Failover").await;
+    attach_chat_repo(&spine.pool, chat, &repo_url).await;
+
+    // 1. Turn 1 runs on 4-slot `node-a`, then Turn 2 writes dirty files on
+    //    `node-a` and is cancelled mid-turn via `runs.cancel_chat`.
+    spine.post(chat, "seed turn 1").await;
+    let run_id = spine.run_id(chat).await;
+    let _ = spine.settled_turn(run_id, 1).await;
+    assert_eq!(
+        assigned_node(&spine.pool, run_id).await.as_deref(),
+        Some("node-a")
+    );
+
+    let cp_after_t1: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT checkpoint_at FROM runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&spine.pool)
+            .await
+            .expect("query checkpoint_at after turn 1");
+
+    let dirty_flag = node_a.workspace(run_id).join("cancel-dirty.txt");
+    spine
+        .post(
+            chat,
+            "sh: printf 'saved-across-cancel\\n' > cancel-dirty.txt && sleep 30",
+        )
+        .await;
+    tokio::time::timeout(TURN_TIMEOUT, async {
+        while !dirty_flag.is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("turn 2 wrote dirty file on node-a before cancel");
+
+    spine
+        .runs
+        .cancel_chat(spine.workspace_id, spine.user_id, chat)
+        .await
+        .expect("cancel running chat turn");
+    let t2 = spine.terminal_turn(run_id, 2).await;
+    assert!(
+        matches!(t2.status.as_str(), "cancelled" | "done" | "failed"),
+        "cancelled turn 2 reached terminal status: {t2:?}"
+    );
+    // Wait for TurnCheckpoint + TurnComplete settlement to return the chat to idle
+    // and advance runs.checkpoint_at.
+    tokio::time::timeout(TURN_TIMEOUT, async {
+        loop {
+            let chat_state: String =
+                sqlx::query_scalar("SELECT state FROM chat_sessions WHERE id = $1")
+                    .bind(chat)
+                    .fetch_one(&spine.pool)
+                    .await
+                    .expect("query chat state");
+            let cp_now: Option<chrono::DateTime<chrono::Utc>> =
+                sqlx::query_scalar("SELECT checkpoint_at FROM runs WHERE id = $1")
+                    .bind(run_id)
+                    .fetch_one(&spine.pool)
+                    .await
+                    .expect("query checkpoint_at");
+            if chat_state == "idle"
+                && !spine
+                    .node_leases
+                    .node_holds_run("node-a", &run_id.to_string())
+                && cp_now > cp_after_t1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cancelled turn pushed shadow checkpoint and returned chat to idle");
+
+    // 2. Drain `node-a` and cordoning `node-b` temporarily so Turn 3 fails over
+    //    onto `node-c`, proving `node-c` hydrates the cancelled turn's dirty file!
+    let client = reqwest::Client::new();
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-a", spine.base_url))
+        .json(&json!({"state": "draining"}))
+        .send()
+        .await
+        .expect("drain node-a")
+        .error_for_status()
+        .expect("drain 200");
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-b", spine.base_url))
+        .json(&json!({"state": "cordoned"}))
+        .send()
+        .await
+        .expect("cordon node-b")
+        .error_for_status()
+        .expect("cordon 200");
+
+    spine.post(chat, "sh: cat cancel-dirty.txt").await;
+    let t3 = spine.settled_turn(run_id, 3).await;
+    assert_eq!(t3.exit_code, Some(0), "turn 3 on node-c: {t3:?}");
+    assert_eq!(
+        assigned_node(&spine.pool, run_id).await.as_deref(),
+        Some("node-c")
+    );
+    let r3 = spine.reply(t3.id).await;
+    assert!(
+        r3.contains("saved-across-cancel"),
+        "node-c must hydrate dirty file written during cancelled turn 2 on node-a: {r3}"
+    );
+
+    // 3. Re-activate `node-b` ( keeping `node-a` draining): `node-b` and `node-c`
+    //    now both have 2 free slots, where lexical tie-break alone would pick
+    //    `node-b`, but `node-c` has `repo_cache_hit = 1` for `repo_url`!
+    client
+        .patch(format!("{}/api/v1/runner-nodes/node-b", spine.base_url))
+        .json(&json!({"state": "active"}))
+        .send()
+        .await
+        .expect("activate node-b")
+        .error_for_status()
+        .expect("active 200");
+
+    let second_chat = spine.new_chat("Second Chat Same Repo").await;
+    attach_chat_repo(&spine.pool, second_chat, &repo_url).await;
+    spine.post(second_chat, "build with warm repo cache").await;
+    let second_run = spine.run_id(second_chat).await;
+    let s1 = spine.settled_turn(second_run, 1).await;
+    assert_eq!(s1.exit_code, Some(0));
+    assert_eq!(
+        assigned_node(&spine.pool, second_run).await.as_deref(),
+        Some("node-c"),
+        "new chat on same repo must prefer node-c (repo_cache_hit) over equal-slot lexical node-b"
+    );
+
+    let _ = node_a.disconnect(&spine).await;
+    let _ = node_b.disconnect(&spine).await;
+    let _ = node_c.disconnect(&spine).await;
+    spine.stop().await;
+}

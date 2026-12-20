@@ -42,7 +42,10 @@ use vesper_realtime::node_lease::{
     reported_running_leases,
 };
 use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message};
+use vesper_runner::engine::pr_gates::settle_remote_infer_result;
 use vesper_runner::engine::runner_session::session_gone;
+use vesper_runner::prgates::config::{RepoConfig, parse_repo_config_json};
+use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::{
     chat as qchat, chat_image_jobs as qimages, code_review as qcr, node_scheduler as qsched,
     repositories as qrepo, runner as qrunner, runs as qruns, subagent_jobs as qsub,
@@ -1464,8 +1467,17 @@ async fn handle_node_text_frame(
             capabilities,
             running_leases,
         } => {
+            // The node counts only turns it accepted. Keep the slots of
+            // turns assigned to it and not yet accepted, or the scheduler
+            // over-commits the node until its next heartbeat.
+            let reserved = state
+                .node_leases
+                .connected_node(authed_node_id)
+                .map_or(active_slots, |live| {
+                    active_slots.max(u32::try_from(live.leased_turns).unwrap_or(u32::MAX))
+                });
             let db_update = NodeHeartbeatUpdate {
-                active_slots: i32::try_from(active_slots).unwrap_or(i32::MAX),
+                active_slots: i32::try_from(reserved).unwrap_or(i32::MAX),
                 slot_limit: Some(i32::try_from(slot_limit).unwrap_or(i32::MAX)),
                 power_state: Some(power_state.as_str().to_owned()),
                 ac_only: None,
@@ -2095,6 +2107,41 @@ fn add_queue_wait(payload: &mut Value, queue_wait_ms: i64) {
     }
 }
 
+/// A node answers an `infer` job with the manifest files it read
+/// (`{"infer_files": ..}`); runs the inference on them here, with the saved
+/// storage state, so the stored result matches the embedded path's. Any other
+/// result is returned as is.
+async fn settle_remote_infer(pool: &PgPool, job_id: Uuid, result: &Value) -> Value {
+    if result.get("infer_files").is_none() {
+        return result.clone();
+    }
+    let params: Value = sqlx::query_scalar("SELECT params FROM pr_gate_jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let (mut storage, mut internal) = (String::new(), RepoConfig::default());
+    let repo = params
+        .get("repository")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if let Some(uid) = params
+        .get("user_id")
+        .and_then(Value::as_str)
+        .and_then(|u| Uuid::parse_str(u).ok())
+        .filter(|u| !u.is_nil())
+        && !repo.is_empty()
+        && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
+    {
+        storage = pol.gate_storage;
+        internal = parse_repo_config_json(&pol.gate_config);
+    }
+    settle_remote_infer_result(result, &storage, internal).unwrap_or_else(|| result.clone())
+}
+
 async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJobResult) {
     let Ok(job_uuid) = Uuid::parse_str(res.job_id.trim()) else {
         tracing::warn!(job_id = %res.job_id, kind = ?res.kind, "ignoring TurnJobResult with non-UUID job_id");
@@ -2304,6 +2351,7 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
         }
         TurnJobKind::PrGate => {
             if res.ok {
+                let result = settle_remote_infer(pool, job_uuid, &res.result).await;
                 if let Err(err) = sqlx::query(
                     "UPDATE pr_gate_jobs \
                      SET status = 'completed', \
@@ -2312,7 +2360,7 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
                 .bind(job_uuid)
-                .bind(&res.result)
+                .bind(&result)
                 .execute(pool)
                 .await
                 {
@@ -2506,9 +2554,9 @@ async fn persist_lease_rejection(
         {
             tracing::error!(turn = %tid, %err, "requeue rejected node turn");
         }
-        if let Some(rid) = run_uuid {
-            let _ = qrunner::set_run_assigned_node(pool, rid, None).await;
-        }
+        // Keep the run's assigned node: it still holds the run's checkout
+        // and harness session, and the scheduler fails the run over when
+        // that node can't take it, with the cold handoff that needs.
         return;
     }
 
@@ -3026,10 +3074,15 @@ async fn persist_turn_completion(
             qrunner::set_run_session(pool, rid, Some(sid)).await,
         );
     }
-    if let Some(branch) = settled
-        .checkpoint_branch
-        .as_deref()
-        .filter(|s| !s.is_empty())
+    let checkpoint_push_failed = run
+        .as_ref()
+        .and_then(|r| r.checkpoint_error.as_deref())
+        .is_some_and(|e| !e.trim().is_empty());
+    if !checkpoint_push_failed
+        && let Some(branch) = settled
+            .checkpoint_branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
     {
         log_write(
             "store run checkpoint",
@@ -4712,6 +4765,230 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retryable_lease_rejection_requeues_without_forgetting_the_owner() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg.body = "Second message".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Reject Test".into(),
+                    message: Some(msg),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        // node-a ran the earlier turns and holds the session; the turn now
+        // claimed for it is bounced (node-a is momentarily full).
+        sqlx::query("UPDATE runs SET state = 'running', assigned_node_id = 'node-a' WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(turn_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+
+        persist_lease_rejection(
+            &env.db.pool,
+            &vesper_realtime::node_lease::RejectedNodeTurn {
+                node_id: "node-a".into(),
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: None,
+                lease_id: "lease-1".into(),
+                reason: "node at slot_limit capacity".into(),
+                retryable: true,
+            },
+        )
+        .await;
+
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM run_turns WHERE id = $1")
+            .bind(turn_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT assigned_node_id FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(owner.as_deref(), Some("node-a"));
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn heartbeat_keeps_slots_of_turns_assigned_but_not_yet_accepted() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let post = |uri: &'static str, body: String| {
+            env.app.clone().oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let minted: MintEnrollmentTokenResponse = serde_json::from_slice(
+            &to_bytes(
+                post(
+                    "/api/v1/runner-nodes/enrollment-tokens",
+                    r#"{"label":"slots"}"#.into(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let enrolled: EnrollNodeResponse = serde_json::from_slice(
+            &to_bytes(
+                post(
+                    "/api/v1/runner-nodes/enroll",
+                    json!({
+                        "enrollment_token": minted.enrollment_token,
+                        "node_id": "node-slots",
+                        "name": "slots",
+                        "hostname": "slots.local",
+                        "os": "linux",
+                        "arch": "x86_64",
+                        "backends": ["microvm"],
+                        "slot_limit": 2,
+                        "power_state": "ac"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let app = env.app.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut ws_req = format!("ws://{addr}{RUNNER_NODE_WS_PATH}")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", enrolled.node_token).parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(ws_req).await.unwrap();
+        let hello = ClientFrame::NodeHello {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: "node-slots".into(),
+            name: "slots".into(),
+            hostname: "slots.local".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec!["microvm".into()],
+            capabilities: vec![],
+            slot_limit: 2,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            tailscale_addrs: vec![],
+            disk_stats: NodeDiskStats::default(),
+            sandbox_kind: Default::default(),
+            resources: Default::default(),
+            version: "0.2.0".into(),
+            pinned_chat_id: None,
+            running_leases: vec![],
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::Welcome { .. }
+        ));
+
+        // The dispatcher hands the node a turn; the node hasn't accepted it
+        // when its next heartbeat (counting only accepted turns) arrives.
+        env.state
+            .node_leases
+            .assign_turn(
+                "node-slots",
+                PreparedTurnSpec {
+                    run_id: Uuid::now_v7().to_string(),
+                    turn_id: Uuid::now_v7().to_string(),
+                    workspace_id: env.user.workspace_id.to_string(),
+                    seq: 1,
+                    ..Default::default()
+                },
+                60,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::AssignTurn { .. }
+        ));
+        let heartbeat = ClientFrame::Heartbeat {
+            node_id: "node-slots".into(),
+            active_slots: 0,
+            slot_limit: 2,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            disk_stats: NodeDiskStats::default(),
+            resources: Default::default(),
+            running_turn_ids: vec![],
+            tailscale_addrs: vec![],
+            capabilities: vec![],
+            running_leases: vec![],
+        };
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&heartbeat).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::HeartbeatAck { .. }
+        ));
+        let stored: i32 =
+            sqlx::query_scalar("SELECT active_slots FROM runner_nodes WHERE id = 'node-slots'")
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 1, "the heartbeat dropped the assigned turn's slot");
+
+        server.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
     async fn session_gone_chat_turn_auto_restarts_segment() {
         let Some(env) = setup_test_app(true).await else {
             return;
@@ -5644,6 +5921,44 @@ mod tests {
         assert_eq!(
             after.checkpoint_error.as_deref(),
             Some("remote rejected push")
+        );
+
+        // Non-chat runs must likewise preserve `checkpoint_error` rather than
+        // clearing it when `TurnComplete` echoes the unpushed `checkpoint_branch`.
+        let (wf_run, wf_turn) = running_turn(&env, "cp-err-workflow").await;
+        qrunner::set_run_checkpoint_error(&env.db.pool, Some("non-chat push failed"), wf_run)
+            .await
+            .unwrap();
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &env.state.blobs,
+            None,
+            &CompletedNodeTurn {
+                node_id: node.into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: wf_turn.to_string(),
+                run_id: wf_run.to_string(),
+                chat_id: None,
+                lease_id: "lease-wf-cp-err".into(),
+                session_id: Some("sess-wf".into()),
+                exit_code: Some(0),
+                usage: RunnerTurnUsage::default(),
+                final_text: "Workflow done.".into(),
+                checkpoint_branch: Some("refs/vesper/checkpoints/wf/unpushed".into()),
+                error: None,
+            },
+        )
+        .await
+        .unwrap();
+        let wf_after = qruns::get_run(&env.db.pool, wf_run, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(wf_after.checkpoint_branch.is_none());
+        assert_eq!(
+            wf_after.checkpoint_error.as_deref(),
+            Some("non-chat push failed")
         );
 
         server_task.abort();
