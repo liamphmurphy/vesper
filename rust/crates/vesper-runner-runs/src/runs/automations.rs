@@ -666,6 +666,14 @@ impl Service {
     /// Dispatches a typed event to every matching enabled trigger in its
     /// workspace and returns how many fired.
     pub async fn emit_event(&self, ev: AutomationEventInput) -> Result<usize, AppError> {
+        self.emit_event_at(ev, Utc::now()).await
+    }
+
+    pub(super) async fn emit_event_at(
+        &self,
+        ev: AutomationEventInput,
+        at: DateTime<Utc>,
+    ) -> Result<usize, AppError> {
         let triggers = qa::list_enabled_triggers_by_kind(&self.pool, ev.workspace_id, &ev.kind)
             .await
             .map_err(db)?;
@@ -693,7 +701,7 @@ impl Service {
         }
         // Standing goals (Wisps) listen to the same events through their own
         // wake sources; a failure there never fails the workflow triggers.
-        if let Err(e) = self.wake_goals_for_event(&ev).await {
+        if let Err(e) = self.wake_goals_for_event_at(&ev, at).await {
             tracing::warn!(kind = %ev.kind, error = %e, "waking standing goals failed");
         }
         Ok(fired)

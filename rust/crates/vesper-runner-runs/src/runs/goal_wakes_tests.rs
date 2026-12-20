@@ -22,6 +22,15 @@ struct Env {
 }
 
 async fn env() -> Option<Env> {
+    let e = disabled_env().await?;
+    e.svc
+        .update_wisp_settings(e.ws, e.user, true, 0)
+        .await
+        .unwrap();
+    Some(e)
+}
+
+async fn disabled_env() -> Option<Env> {
     let db = match testdb::new().await {
         Ok(db) => db,
         Err(e) if e.is_skip() => return None,
@@ -545,4 +554,146 @@ async fn a_standing_proposal_carries_the_wisp_contract() {
         )
         .await;
     assert!(err.is_err());
+}
+
+#[tokio::test]
+async fn disabled_by_default_before_creating_a_hidden_session() {
+    let Some(e) = disabled_env().await else {
+        return;
+    };
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_sessions").fetch_one(&e.svc.pool)
+    };
+    let before = count().await.unwrap();
+    assert!(e.svc.create_wisp(e.ws, e.user, ci_wisp()).await.is_err());
+    assert_eq!(count().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn opt_out_invalidates_queued_wakes_and_rejects_stale_clients() {
+    let Some(e) = env().await else { return };
+    let goal = e
+        .svc
+        .create_wisp(e.ws, e.user, ci_wisp())
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    assert_eq!(
+        e.svc
+            .wake_goal(e.ws, goal.id, e.manual("queued"))
+            .await
+            .unwrap(),
+        WakeOutcome::Queued
+    );
+    let turn = e.latest_iteration(goal.id).await.worker_turn_id.unwrap();
+    assert!(
+        qw::turn_permitted(&mut e.svc.pool.acquire().await.unwrap(), turn)
+            .await
+            .unwrap()
+    );
+    let disabled = e
+        .svc
+        .update_wisp_settings(e.ws, e.user, false, 1)
+        .await
+        .unwrap();
+    assert!(!disabled.enabled);
+    let while_off = Utc::now();
+    assert!(
+        !qw::turn_permitted(&mut e.svc.pool.acquire().await.unwrap(), turn)
+            .await
+            .unwrap()
+    );
+    assert!(
+        e.svc
+            .update_wisp_settings(e.ws, e.user, true, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        e.svc
+            .wake_goal_now(e.ws, goal.id, true, None)
+            .await
+            .is_err()
+    );
+    assert!(e.svc.continue_goal_run(e.ws, goal.id, None).await.is_err());
+    assert_eq!(e.goal(goal.id).await.status, GOAL_STATUS_PAUSED_USER);
+    assert!(
+        qw::list_goal_wake_events(&e.svc.pool, goal.id, 20)
+            .await
+            .unwrap()
+            .iter()
+            .all(|event| event.outcome != "queued")
+    );
+    e.svc
+        .update_wisp_settings(e.ws, e.user, true, disabled.revision)
+        .await
+        .unwrap();
+    assert_eq!(e.svc.advance_due_goal_wakes().await.unwrap(), 0);
+    assert_eq!(e.goal(goal.id).await.status, GOAL_STATUS_PAUSED_USER);
+    e.svc
+        .wake_goal_now(e.ws, goal.id, false, None)
+        .await
+        .unwrap();
+    assert_eq!(e.goal(goal.id).await.status, GOAL_STATUS_WAITING_WAKE);
+    assert_eq!(
+        e.svc
+            .wake_goals_for_event_at(&e.pr_event("ci_failed", "late"), while_off)
+            .await
+            .unwrap(),
+        0
+    );
+    // A new grant must not validate an old claim.
+    assert!(
+        !qw::turn_permitted(&mut e.svc.pool.acquire().await.unwrap(), turn)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn chat_standing_goal_requires_its_owners_grant() {
+    let Some(e) = disabled_env().await else {
+        return;
+    };
+    let chat = e
+        .svc
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                title: "Review CI".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (workspace_id,name,email,initials,role_title,password_hash)
+        VALUES ($1,'Peer','peer@example.test','P','Reviewer','x') RETURNING id",
+    )
+    .bind(e.ws)
+    .fetch_one(&e.svc.pool)
+    .await
+    .unwrap();
+    e.svc
+        .update_wisp_settings(e.ws, other, true, 0)
+        .await
+        .unwrap();
+    assert!(!e.svc.wisp_settings(e.ws, e.user).await.unwrap().enabled);
+    let mut input = ci_wisp().goal;
+    input.standing.lifetime = Some("standing".into());
+    let result = e.svc.create_and_start_goal_run(e.ws, chat.id, input).await;
+    assert!(
+        matches!(result,Err(AppError::Conflict{message,..}) if message.contains("wisps_disabled"))
+    );
+    let bounded = GoalRunCreateInput {
+        title: "Review the build".into(),
+        original_prompt: "Review the build".into(),
+        ..Default::default()
+    };
+    e.svc
+        .create_and_start_goal_run(e.ws, chat.id, bounded)
+        .await
+        .unwrap();
 }

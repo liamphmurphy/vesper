@@ -42,6 +42,11 @@ async fn seed_chat(pool: &sqlx::PgPool) -> (Uuid, Uuid, Uuid) {
     .fetch_one(pool)
     .await
     .unwrap();
+    assert!(!wisps_enabled(pool, ws, user).await.unwrap());
+    change_wisp_settings(pool, ws, user, true, 0)
+        .await
+        .unwrap()
+        .unwrap();
     (ws, user, chat)
 }
 

@@ -50,7 +50,7 @@ fn db(e: sqlx::Error) -> AppError {
 }
 
 /// The per-period spend cap a standing goal gets when none is given.
-pub const DEFAULT_STANDING_SPEND_USD: f64 = 5.0;
+pub const DEFAULT_STANDING_SPEND_USD: f64 = 2.0;
 /// Intervals shorter than this are refused (the schema enforces it too).
 pub const MIN_WAKE_INTERVAL_SEC: i32 = 300;
 /// Wake requests shown to the worker in full; older ones are only counted.
@@ -484,12 +484,23 @@ impl Service {
         goal_id: Uuid,
         req: WakeRequest,
     ) -> Result<WakeOutcome, AppError> {
+        self.wake_goal_at(workspace_id, goal_id, req, Utc::now())
+            .await
+    }
+
+    async fn wake_goal_at(
+        &self,
+        workspace_id: Uuid,
+        goal_id: Uuid,
+        req: WakeRequest,
+        at: DateTime<Utc>,
+    ) -> Result<WakeOutcome, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let goal = qg::lock_goal_run(&mut *tx, goal_id, workspace_id)
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
-        let outcome = self.wake_locked(&mut tx, goal, req).await?;
+        let outcome = self.wake_locked_at(&mut tx, goal, req, Some(at)).await?;
         tx.commit().await.map_err(db)?;
         Ok(outcome)
     }
@@ -501,8 +512,26 @@ impl Service {
         goal: GoalRun,
         req: WakeRequest,
     ) -> Result<WakeOutcome, AppError> {
+        self.wake_locked_at(conn, goal, req, None).await
+    }
+
+    async fn wake_locked_at(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        goal: GoalRun,
+        req: WakeRequest,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<WakeOutcome, AppError> {
         if !is_standing(&goal) {
             return Err(AppError::conflict("only a standing goal can be woken"));
+        }
+        if !qw::lock_wisp_permission_at(&mut *conn, goal.chat_id, at)
+            .await
+            .map_err(db)?
+        {
+            return Ok(WakeOutcome::Skipped {
+                reason: "wisps_disabled".into(),
+            });
         }
         if !req.dedup_key.is_empty()
             && qw::goal_wake_event_exists(&mut *conn, goal.id, &req.dedup_key)
@@ -598,6 +627,7 @@ impl Service {
         events: Vec<GoalWakeEvent>,
         wake_source: &str,
     ) -> Result<GoalRun, AppError> {
+        super::wisp_settings::require_permission(conn, goal.chat_id).await?;
         let mut all = qw::take_queued_goal_wake_events(&mut *conn, goal.id)
             .await
             .map_err(db)?;
@@ -664,6 +694,9 @@ impl Service {
         )
         .await
         .map_err(db)?;
+        qw::bind_wisp_grant(&mut *conn, iter.id, goal.chat_id)
+            .await
+            .map_err(db)?;
         for e in &all {
             qw::append_goal_iteration_wake_event(&mut *conn, iter.id, &wake_source, &event_json(e))
                 .await
@@ -782,7 +815,7 @@ impl Service {
         }
         let mut started = 0usize;
         for (ws, goal_id, req) in requests {
-            match self.wake_goal(ws, goal_id, req).await {
+            match self.wake_goal_at(ws, goal_id, req, now).await {
                 Ok(WakeOutcome::Started) => started += 1,
                 Ok(_) => {}
                 Err(err) => tracing::warn!(goal_id = %goal_id, %err, "goal wake failed"),
@@ -826,6 +859,14 @@ impl Service {
     /// Wakes every standing goal whose trigger source matches an automation
     /// event. Returns how many goals started or queued a wake.
     pub async fn wake_goals_for_event(&self, ev: &AutomationEventInput) -> Result<usize, AppError> {
+        self.wake_goals_for_event_at(ev, Utc::now()).await
+    }
+
+    pub(super) async fn wake_goals_for_event_at(
+        &self,
+        ev: &AutomationEventInput,
+        at: DateTime<Utc>,
+    ) -> Result<usize, AppError> {
         if ev.causation_depth >= MAX_AUTOMATION_CAUSATION_DEPTH || ev.kind == TRIGGER_WEBHOOK {
             return Ok(0);
         }
@@ -870,7 +911,10 @@ impl Service {
                 // worker always sees it fenced as data.
                 untrusted: true,
             };
-            match self.wake_goal(ev.workspace_id, s.goal_run_id, req).await {
+            match self
+                .wake_goal_at(ev.workspace_id, s.goal_run_id, req, at)
+                .await
+            {
                 Ok(WakeOutcome::Started | WakeOutcome::Queued) => {
                     woken += 1;
                     qw::mark_goal_wake_source_fired(&self.pool, s.id)
@@ -934,6 +978,27 @@ impl Service {
         if !is_standing(&goal) {
             return Err(AppError::conflict("only a standing goal can be woken"));
         }
+        super::wisp_settings::require_permission(&mut tx, goal.chat_id).await?;
+        if goal.status == GOAL_STATUS_PAUSED_USER {
+            let now = Utc::now();
+            for source in qw::list_goal_wake_sources(&mut *tx, goal.id)
+                .await
+                .map_err(db)?
+            {
+                if source.next_wake_at.is_some_and(|slot| slot <= now) {
+                    let next = if source.kind == WAKE_SOURCE_SCHEDULE {
+                        stored_schedule(&source).next(now)?
+                    } else {
+                        now + Duration::seconds(i64::from(
+                            source.interval_sec.max(MIN_WAKE_INTERVAL_SEC),
+                        ))
+                    };
+                    qw::advance_goal_wake_source(&mut *tx, source.id, Some(next), false)
+                        .await
+                        .map_err(db)?;
+                }
+            }
+        }
         match goal.status.as_str() {
             GOAL_STATUS_PAUSED_USER | GOAL_STATUS_PAUSED_NEEDS_YOU => {
                 goal = qg::transition_goal_run_status(
@@ -990,6 +1055,12 @@ impl Service {
         user_id: Uuid,
         mut input: WispCreateInput,
     ) -> Result<GoalStateBundle, AppError> {
+        if !qw::wisps_enabled(&self.pool, workspace_id, user_id)
+            .await
+            .map_err(db)?
+        {
+            return Err(super::wisp_settings::disabled());
+        }
         let standing = &mut input.goal.standing;
         standing.lifetime = Some(GOAL_LIFETIME_STANDING.to_owned());
         standing.surface = Some("wisp".to_owned());

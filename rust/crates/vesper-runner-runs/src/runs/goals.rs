@@ -1314,6 +1314,9 @@ impl Service {
 
         let shape = standing_shape(&input.standing)?;
         let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
+        if standing {
+            super::wisp_settings::require_permission(&mut tx, chat.id).await?;
+        }
         let personas = owner_personas(&mut tx, &chat).await?;
         let default_verifier =
             choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
@@ -1443,6 +1446,9 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        if standing {
+            super::wisp_settings::require_permission(&mut tx, chat.id).await?;
+        }
         if qg::get_active_goal_run_for_chat(&mut *tx, chat.id)
             .await
             .map_err(db)?
@@ -1902,6 +1908,9 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        if is_standing(&goal) {
+            super::wisp_settings::require_permission(&mut tx, goal.chat_id).await?;
+        }
         let updated = qg::set_goal_steer_note(&mut *tx, goal.id, trimmed)
             .await
             .map_err(db)?;
@@ -1953,6 +1962,33 @@ impl Service {
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
 
+        if is_standing(&goal)
+            && input.action.trim() == "dismiss"
+            && goal.status != GOAL_STATUS_PAUSED_NEEDS_YOU
+        {
+            return Err(AppError::conflict("No pending decision."));
+        }
+        if is_standing(&goal)
+            && !qw::lock_wisp_permission(&mut *tx, goal.chat_id)
+                .await
+                .map_err(db)?
+        {
+            if input.action.trim() != "dismiss" {
+                return Err(super::wisp_settings::disabled());
+            }
+            let paused = qg::transition_goal_run_status(
+                &mut *tx,
+                goal.id,
+                GOAL_STATUS_PAUSED_USER,
+                "wisps_disabled",
+                "Wisps turned off.",
+                &json!([]),
+            )
+            .await
+            .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            return Ok(GoalRunView::from(paused));
+        }
         match input.action.trim() {
             // A standing goal's Needs You was read and needs nothing more:
             // park it for its next wake.

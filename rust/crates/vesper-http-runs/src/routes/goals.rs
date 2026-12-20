@@ -34,6 +34,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/rewind"),
     ("GET", "/wisps"),
     ("POST", "/wisps"),
+    ("GET", "/wisps/settings"),
+    ("PUT", "/wisps/settings"),
     ("POST", "/goals/{goal_id}/sleep"),
     ("POST", "/goals/{goal_id}/wake"),
     ("POST", "/goal-proposals/{proposal_id}/dismiss"),
@@ -67,6 +69,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
         .route("/api/v1/wisps", get(list_wisps).post(create_wisp))
+        .route(
+            "/api/v1/wisps/settings",
+            get(get_wisp_settings).put(update_wisp_settings),
+        )
         .route("/api/v1/goals/{goal_id}/sleep", post(sleep_goal))
         .route("/api/v1/goals/{goal_id}/wake", post(wake_goal))
         .route(
@@ -119,6 +125,28 @@ fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, ApiError> {
     })
 }
 
+// Chat goals retain the workspace's normal sharing rules. A Wisp runs
+// under its creator's consent even if a teammate knows its goal ID.
+async fn owned_goal_id(
+    pool: &sqlx::PgPool,
+    workspace: Uuid,
+    actor: Uuid,
+    raw: &str,
+) -> Result<Uuid, ApiError> {
+    let id = parse_uuid(raw, "goal_id")?;
+    sqlx::query_scalar(
+        "SELECT g.id FROM goal_runs g JOIN chat_sessions c ON c.id=g.chat_id
+         WHERE g.id=$1 AND g.workspace_id=$2 AND (g.lifetime <> 'standing' OR c.created_by=$3)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(actor)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::internal("check goal owner", e))?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "goal not found"))
+}
+
 async fn get_chat_goal_state(
     State(state): State<AppState>,
     ext: Extensions,
@@ -142,6 +170,29 @@ async fn create_chat_goal(
     let u = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
     let input: GoalRunCreateInput = read_json(body).await?;
+    if input
+        .standing
+        .lifetime
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("standing"))
+    {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id=$1 AND workspace_id=$2 AND created_by=$3)",
+        )
+        .bind(chat_id)
+        .bind(u.workspace_id)
+        .bind(u.id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("check Wisp chat owner", e))?;
+        if !owned {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "chat not found",
+            ));
+        }
+    }
     let bundle = state
         .runs
         .create_and_start_goal_run(u.workspace_id, chat_id, input)
@@ -211,7 +262,7 @@ async fn pause_goal(
     Path(goal_id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let goal = state.runs.pause_goal_run(u.workspace_id, id).await?;
     Ok(json_response(StatusCode::OK, &goal))
 }
@@ -229,7 +280,7 @@ async fn continue_goal(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let req: ContinueGoalReq = read_optional_json(body).await?;
     let goal = state
         .runs
@@ -244,7 +295,7 @@ async fn stop_goal(
     Path(goal_id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let goal = state.runs.stop_goal_run(u.workspace_id, id).await?;
     Ok(json_response(StatusCode::OK, &goal))
 }
@@ -255,7 +306,7 @@ async fn accept_goal_done(
     Path(goal_id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let goal = state.runs.accept_goal_as_done(u.workspace_id, id).await?;
     Ok(json_response(StatusCode::OK, &goal))
 }
@@ -272,7 +323,7 @@ async fn steer_goal(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let req: SteerGoalReq = read_json(body).await?;
     let goal = state
         .runs
@@ -288,7 +339,7 @@ async fn resolve_goal_pause(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let req: ResolveGoalPauseInput = read_json(body).await?;
     let goal = state
         .runs
@@ -309,7 +360,7 @@ async fn rewind_goal(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let req: RewindGoalReq = read_json(body).await?;
     let goal = state
         .runs
@@ -366,13 +417,44 @@ async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body)
     Ok(json_response(StatusCode::CREATED, &bundle))
 }
 
+async fn get_wisp_settings(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let u = acting_user(&ext)?;
+    let settings = state.runs.wisp_settings(u.workspace_id, u.id).await?;
+    Ok(json_response(StatusCode::OK, &settings))
+}
+
+// An untagged struct variant only accepts an object, so positional arrays are rejected.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a Wisp settings object with enabled and revision"
+)]
+enum UpdateWispSettingsReq {
+    Settings { enabled: bool, revision: i64 },
+}
+
+async fn update_wisp_settings(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let UpdateWispSettingsReq::Settings { enabled, revision } = read_json(body).await?;
+    let settings = state
+        .runs
+        .update_wisp_settings(u.workspace_id, u.id, enabled, revision)
+        .await?;
+    Ok(json_response(StatusCode::OK, &settings))
+}
+
 async fn sleep_goal(
     State(state): State<AppState>,
     ext: Extensions,
     Path(goal_id): Path<String>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let goal = state.runs.sleep_goal(u.workspace_id, id).await?;
     Ok(json_response(StatusCode::OK, &goal))
 }
@@ -392,11 +474,180 @@ async fn wake_goal(
     body: Body,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let id = parse_uuid(&goal_id, "goal_id")?;
+    let id = owned_goal_id(&state.pool, u.workspace_id, u.id, &goal_id).await?;
     let req: WakeGoalReq = read_optional_json(body).await?;
     let goal = state
         .runs
         .wake_goal_now(u.workspace_id, id, req.run_now, req.note.as_deref())
         .await?;
     Ok(json_response(StatusCode::OK, &goal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{Request, header};
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+    use vesper_core::{auth, blob};
+    use vesper_realtime::hub::Hub;
+
+    const SETTINGS_PATH: &str = "/api/v1/wisps/settings";
+
+    fn settings_app(pool: sqlx::PgPool, blob_dir: &std::path::Path) -> Router {
+        let blobs = Arc::new(blob::Store::with_dir(blob_dir, Vec::new()));
+        let state = AppState::new(pool, Hub::new(), blobs, "test");
+        crate::assemble(state, router(), Vec::new())
+    }
+
+    #[tokio::test]
+    async fn wisp_settings_rejects_unsigned_requests() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = settings_app(pool, dir.path());
+
+        for method in ["GET", "PUT"] {
+            let req = Request::builder()
+                .method(method)
+                .uri(SETTINGS_PATH)
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn wisp_settings_update_requires_exact_fields() {
+        for payload in [
+            r#"{"enabled":true,"revision":0,"auto_release":true}"#,
+            r#"{"enabled":true,"revision":0,"user_id":"another-user"}"#,
+            r#"{"enabled":true,"revision":0,"workspace_id":"another-workspace"}"#,
+            r#"{"enabled":true,"revision":0,"extra":null}"#,
+            r#"{"enabled":true,"enabled":false,"revision":0}"#,
+            r#"{"enabled":true}"#,
+            r#"{"revision":0}"#,
+            r#"{"enabled":true,"revision":"0"}"#,
+            r#"[true,0]"#,
+        ] {
+            let result = read_json::<UpdateWispSettingsReq>(Body::from(payload)).await;
+            assert!(
+                matches!(result, Err(ref e) if e.status == StatusCode::BAD_REQUEST),
+                "{payload}"
+            );
+        }
+
+        let UpdateWispSettingsReq::Settings { enabled, revision } =
+            read_json(Body::from(r#"{"enabled":false,"revision":2147483648}"#))
+                .await
+                .unwrap();
+        assert!(!enabled);
+        assert_eq!(revision, 2_147_483_648);
+    }
+
+    #[tokio::test]
+    async fn wisp_settings_updates_and_recovers_from_a_stale_revision() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        vesper_db::seed::run(&db.pool, &Default::default(), auth::hash_password)
+            .await
+            .unwrap();
+        let token = crate::session::new_session(&db.pool).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = settings_app(db.pool.clone(), dir.path());
+        let request = async |method: &str, payload: Body| {
+            let req = Request::builder()
+                .method(method)
+                .uri(SETTINGS_PATH)
+                .header(header::COOKIE, format!("{}={token}", auth::SESSION_COOKIE))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(payload)
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), MAX_JSON_BODY).await.unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            )
+        };
+
+        let (status, initial) = request("GET", Body::empty()).await;
+        assert_eq!(status, StatusCode::OK);
+        let revision = initial["revision"].as_i64().unwrap();
+        assert_eq!(
+            initial,
+            json!({"enabled": false, "auto_release": false, "revision": revision})
+        );
+
+        let enable = json!({"enabled": true, "revision": revision}).to_string();
+        let (status, updated) = request("PUT", Body::from(enable)).await;
+        assert_eq!(status, StatusCode::OK);
+        let updated_revision = updated["revision"].as_i64().unwrap();
+        assert!(updated_revision > revision);
+        assert_eq!(
+            updated,
+            json!({"enabled": true, "auto_release": false, "revision": updated_revision})
+        );
+
+        let stale = json!({"enabled": false, "revision": revision}).to_string();
+        let (status, _) = request("PUT", Body::from(stale)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, current) = request("GET", Body::empty()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(current, updated);
+
+        let disable = json!({"enabled": false, "revision": updated_revision}).to_string();
+        let (status, disabled) = request("PUT", Body::from(disable)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["auto_release"], false);
+        assert!(disabled["revision"].as_i64().unwrap() > updated_revision);
+
+        // Another member's opt-in must not allow this session to wake their Wisp.
+        let (peer, ws): (Uuid, Uuid) = sqlx::query_as(
+            "INSERT INTO users (workspace_id,name,email,initials,role_title,password_hash)
+             SELECT workspace_id,'Peer','peer@example.test','P','Reviewer','x' FROM users LIMIT 1
+             RETURNING id,workspace_id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let runs = AppState::new(
+            db.pool.clone(),
+            Hub::new(),
+            Arc::new(blob::Store::with_dir(dir.path(), Vec::new())),
+            "test",
+        )
+        .runs;
+        runs.update_wisp_settings(ws, peer, true, 0).await.unwrap();
+        let input = serde_json::from_value(json!({"goal":{
+            "title":"Watch CI","original_prompt":"Watch CI",
+            "wake_sources":[{"kind":"interval","interval_sec":3600}]
+        }}))
+        .unwrap();
+        let goal = runs
+            .create_wisp(ws, peer, input)
+            .await
+            .unwrap()
+            .goal
+            .unwrap();
+        runs.sleep_goal(ws, goal.id).await.unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/goals/{}/wake", goal.id))
+            .header(header::COOKIE, format!("{}={token}", auth::SESSION_COOKIE))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(req).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        db.close().await;
+    }
 }

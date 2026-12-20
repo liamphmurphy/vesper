@@ -181,6 +181,7 @@ impl Workspace {
                             16.,
                         )),
                     )
+                    .debug_selector(move || format!("settings-pane-{key}"))
                     .min_h(rems(2.125))
                     .px(px(2.))
                     .accessibility_label(name)
@@ -300,6 +301,7 @@ impl Workspace {
                 "Reusable prompts   ·   Type / in the composer to insert a template"
             }
             "personas" => "Workspace personas   ·   Choose defaults and review permissions",
+            "wisps" => "Background errands   ·   Your account in this workspace",
             "secrets" => "Vesper workspace   ·   Access is limited by provider, Space and host.",
             "connectors" => "Vesper workspace   ·   Review which tools a persona can use.",
             "mail" => {
@@ -339,6 +341,7 @@ impl Workspace {
         let name = PANES.iter().find(|v| v.0 == page).unwrap().1;
         let palette = p.destination.as_deref() == Some("Palette");
         let content = match page {
+            "wisps" => self.wisps_pane(cx),
             "sign-in" => self.personal_pane(page, cx),
             "workspace" => self.workspace_settings(cx),
             "runners" => self.runner_settings(page, cx),
@@ -463,7 +466,7 @@ mod tests {
 
     #[test]
     fn groups_cover_the_inventory_and_search_opens_the_matching_tab() {
-        assert_eq!(groups().map(|g| g.len()).collect::<Vec<_>>(), [5, 6, 5, 10]);
+        assert_eq!(groups().map(|g| g.len()).collect::<Vec<_>>(), [6, 6, 5, 10]);
         for (i, g) in groups().enumerate() {
             assert!(g.iter().all(|(key, _, _)| group_index(key) == i));
         }
@@ -472,6 +475,7 @@ mod tests {
         assert!(hits.contains(&("appearance", "Palette", 0)));
         assert!(matches("privacy locks").contains(&("local-models", "Local-only rules", 1)));
         assert!(matches("media providers").contains(&("workspace", "Media providers", 1)));
+        assert!(matches("wisps").contains(&("wisps", "Wisps", 0)));
     }
 
     #[cfg(feature = "snapshots")]

@@ -18,6 +18,7 @@ pub(in crate::shell) use models::shared_picker as model_picker;
 mod privacy;
 mod profile;
 mod resources;
+mod wisps;
 mod workspace;
 use vesper_client_shell::settings::route_resolver::{
     ShSetSettingsDestination, sh_set_route_matches_pane, sh_set_route_resolve,
@@ -29,6 +30,7 @@ pub(super) struct Prefs {
     filters: HashMap<&'static str, Entity<InputState>>,
     expanded: [bool; 4],
     personal: personal::State,
+    wisps: wisps::State,
     integrations: integrations::State,
     mac: mac::State,
     harness: Option<String>,
@@ -52,6 +54,7 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("memory", "Memory", ""),
     ("prompt-templates", "Prompt Templates", ""),
     ("personas", "Personas", ""),
+    ("wisps", "Wisps", ""),
     ("secrets", "Credentials & API Secrets", "Integrations"),
     ("connectors", "Connectors & Plugins", ""),
     ("mail", "Mail Butler", ""),
@@ -95,6 +98,7 @@ impl Prefs {
             .collect(),
             expanded: [true, false, false, false],
             personal: Default::default(),
+            wisps: Default::default(),
             integrations: Default::default(),
             mac: mac::State::new(w, cx),
             harness: None,
@@ -132,6 +136,7 @@ impl Prefs {
     pub(super) fn keys(&self) -> Keys {
         let paths: &[(&str, &str)] = match self.page {
             "you" => &[("Profile", "me")],
+            "wisps" => &[(wisps::ERRANDS, "wisps")],
             "memory" => &[
                 ("Memory", "memories?limit=100"),
                 ("Recall sources", "search/source-settings"),
@@ -218,6 +223,7 @@ fn pane_icon(page: &str) -> Glyph {
         "memory" => Glyph::Brain,
         "prompt-templates" => Glyph::FileText,
         "personas" => Glyph::Users,
+        "wisps" => Glyph::Sparkles,
         "secrets" => Glyph::KeyRound,
         "connectors" => Glyph::Plug,
         "mail" => Glyph::Mail,

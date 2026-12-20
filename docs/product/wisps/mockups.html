@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wisps · Vesper design review</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--base:#15151e;--side:#101017;--top:#1a1a24;--panel:#1f1f2b;--raised:#292938;--rule:#353544;--ink:#f0eff8;--muted:#b1b1c7;--accent:#b7a6ff;--accent2:#cda5ff;--selected:#302b4b;--mint:#70dac1;--gold:#f5bf79;--rose:#ff95ab;--shade:#09091177;--line:#ffffff0c}
+.light{color-scheme:light;--base:#faf9ff;--side:#efeff7;--top:#f5f4fb;--panel:white;--raised:#f0eff8;--rule:#dcdbe8;--ink:#212034;--muted:#605e75;--accent:#5c43ac;--accent2:#7041ac;--selected:#e9e4ff;--mint:#08755f;--gold:#935400;--rose:#b22255;--shade:#23203d24;--line:#0001}
+body{margin:0;background:var(--base);color:var(--ink);font: .875rem/1.45 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif}
+button,input,select,textarea{color:inherit;font:inherit;min-width:0}
+button,.flex,.row,header,.status,.tab,.mark{display:flex;align-items:center;gap:9px}
+button{background:none;cursor:pointer;border:0;border-radius:7px;padding:7px 10px;justify-content:center;font-weight:500;line-height:1.3;text-align:left}
+button:hover{background-color:var(--raised);color:var(--ink)}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,h3,p{margin:0} h1{font-size:1.5rem;letter-spacing:-.04em}h2{font-size:1rem;letter-spacing:-.02em} h3{font-size:.91rem} p{margin:.32rem 0 .75rem}small,.meta,.status,.sub{font-size:.79rem;color:var(--muted)}small{display:block;margin-top:4px}
+svg{flex:none;vertical-align:middle}.mark{display:inline-flex;flex:none;justify-content:center}.grow{flex:1;min-width:0}.row{justify-content:space-between}.wrap{flex-wrap:wrap}.column{display:flex;flex-direction:column;gap:12px}.gap{height:18px}.accent{color:var(--accent)}.good{color:var(--mint)}.warn{color:var(--gold)}.danger{color:var(--rose)}
+.line{border-bottom:1px solid var(--rule)}.btn,input,select,textarea{border:1px solid var(--rule);background:var(--raised);border-radius:8px;padding:8px 11px}
+input,textarea{width:100%;background:var(--side)}textarea{resize:vertical}select{max-width:100%}
+.btn:hover{border-color:var(--accent)}.primary,.primary:hover{background:var(--accent);color:var(--side);font-weight:650}
+.primary:hover{filter:brightness(1.1)}.on,.on:hover{background:var(--selected);color:var(--accent)}
+.strip{padding:6px 12px;display:flex;align-items:center;gap:8px;background:var(--side);border-bottom:1px solid var(--rule);font-size:.8rem;flex-wrap:wrap}
+.strip nav{display:flex;flex-wrap:wrap;gap:2px}.strip nav button{white-space:nowrap}.strip b{margin:0 12px 0 2px}.strip .on{color:var(--ink);background:var(--raised)}.strip button{padding:7px 10px}
+.window{position:relative;isolation:isolate;min-height:calc(100dvh - 46px)}
+header{height:52px;background:var(--top);border-bottom:1px solid var(--rule);padding-right:14px;gap:14px;color:var(--muted);font-size:.82rem}
+.lefttop{width:220px;border-right:1px solid var(--rule);padding-right:16px;justify-content:flex-end;height:100%}
+.tab{padding:7px 13px;min-width:150px;border-bottom:2px solid var(--accent);background:var(--selected);color:var(--ink);border-radius:7px}
+.trayicon{border:1px solid var(--rule);padding:2px 9px;gap:5px;border-radius:18px;background:var(--panel)}
+.layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100dvh - 99px)}
+aside{background:var(--side);border-right:1px solid var(--rule);padding:12px;display:flex;flex-direction:column;gap:3px}
+aside .row{padding-bottom:10px;margin-bottom:11px}aside .row span{padding:6px 8px;border-radius:8px}
+aside button,.navrow{justify-content:flex-start;padding:9px 10px;width:100%;font-size:.845rem;display:flex;align-items:center;gap:10px}
+.navrow,.section{color:var(--muted)}.section{font-size:.78rem;font-weight:600;margin:18px 8px 5px}
+aside .on{box-shadow:inset 2px 0 var(--accent)}.profile button{width:auto}.profile{padding-top:14px;margin-top:36px;border-top:1px solid var(--rule)}
+.crumb{height:46px;border-bottom:1px solid var(--rule);padding:0 20px;font-size:.83rem}
+.content{padding:24px clamp(16px,3vw,42px) 36px;margin:auto;max-width:1050px}
+.feed{display:grid;grid-template-columns:minmax(0,1fr) 310px}.detail{background:var(--panel);border-left:1px solid var(--rule);padding:22px 19px}
+.pane{border:1px solid var(--rule);border-radius:13px;background:var(--panel);padding:16px 18px}
+.feed .content{width:100%;padding:24px clamp(15px,2.1vw,32px)}
+.sectiontitle{margin:25px 0 10px}.brief{padding:16px 0 0;color:var(--muted);font-size:.92rem;max-width:62ch}
+.pane p{color:var(--muted)}.request{border-left:3px solid var(--gold)}
+.avatar{background:#ff589d;color:#280b19;width:27px;height:27px;display:inline-grid;place-items:center;border-radius:100%;font-size:.8rem;font-weight:700;flex:none}
+.avatar.l{background:var(--selected);color:var(--accent)}
+.pill{font-size:.77rem;font-weight:600;border-radius:6px;background:var(--raised);padding:3px 7px;display:inline-flex;align-items:center;gap:5px}
+.entry{display:flex;justify-content:flex-start;width:100%;padding:14px 11px;gap:13px;border-radius:9px;border-bottom:1px solid var(--line)}
+.entry.on{box-shadow:inset 3px 0 var(--accent);color:var(--ink)}.entry b{font-size:.9rem;font-weight:600}
+.entry small{line-height:1.5}.entry .status{min-width:88px}.money{width:95px;text-align:right;font-size:.78rem;font-variant-numeric:tabular-nums}
+.meter{background:var(--rule);height:4px;border-radius:5px;margin-top:7px;overflow:hidden}.meter i{display:block;height:100%;background:var(--accent);border-radius:5px}
+.scene{position:relative;height:115px;display:grid;place-items:center;border-radius:10px;background:radial-gradient(ellipse at 50% 100%,#9374ff38,transparent 70%),radial-gradient(var(--rule) .9px,transparent 1px) 0 0/14px 14px,var(--base);overflow:hidden}
+.scene .mark{z-index:1;filter:drop-shadow(0 0 14px #a386ff45)}
+.orbit{position:absolute;inset:22% 9%;border:1px solid #ac98ff55;border-radius:100%;transform:rotate(-13deg)}.orbit:nth-child(2){transform:rotate(12deg);inset:23% 16%}.orbit:before{content:'';position:absolute;width:6px;height:6px;background:var(--accent);border-radius:50%;left:18%;top:8%}
+dl{margin:10px 0 13px;display:grid;grid-template-columns:auto 1fr;gap:10px 20px;font-size:.84rem}dt{color:var(--muted)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.log{padding:9px 0;font-size:.83rem;border-bottom:1px solid var(--rule);display:flex;gap:10px}
+.log time{font-size:.77rem;color:var(--muted);margin-left:auto}
+.toggle{width:39px;min-width:39px;border:1px solid var(--muted);border-radius:20px;padding:3px;justify-content:start;background:var(--raised)}
+.toggle i{height:15px;width:15px;border-radius:50%;background:var(--muted)}.toggle[aria-checked=true]{background:var(--accent);justify-content:end;border-color:transparent}.toggle[aria-checked=true] i{background:var(--side)}
+.setting{padding:15px 0;border-bottom:1px solid var(--rule);gap:22px}.setting small{max-width:58ch}
+.review{max-width:750px;margin:auto;padding:24px}.bubble{background:var(--selected);padding:11px 16px;border-radius:15px 15px 3px 15px;margin-left:auto;max-width:85%;width:fit-content;white-space:pre-wrap;overflow-wrap:anywhere}
+.composer{border-radius:15px;margin-top:24px;padding:13px 16px;background:var(--panel);border:1px solid var(--rule);font-size:.83rem}.composer textarea{background:none;border:0;padding:0}.composer .row{margin-top:6px}
+.tray{position:absolute;right:95px;top:48px;width:min(440px,calc(100% - 20px));max-height:min(645px,calc(100% - 56px));overflow:auto;z-index:3;background:var(--panel);border:1px solid var(--rule);border-radius:16px;padding:16px;box-shadow:0 14px 50px #05051055}
+.tray .entry{padding:11px 5px}.tray .pane,.tray .composer,.detail .pane{background:var(--base)}.tray .composer{margin-top:14px}
+.shade{position:absolute;inset:52px 0 0;background:var(--shade);z-index:2}
+dialog{color:inherit;background:var(--panel);border:1px solid var(--rule);border-radius:16px;padding:22px;width:min(450px,94vw);box-shadow:0 16px 64px var(--shade)}
+dialog::backdrop{background:#08081688}label{display:block;font-size:.84rem;margin:10px 0}label>*{display:block;margin-top:4px}
+.devices{display:flex;flex-wrap:wrap;gap:36px;justify-content:center;align-items:center;padding:28px 10px;min-height:calc(100dvh - 46px);background:radial-gradient(ellipse at 50% 60%,var(--selected),transparent 70%),var(--side)}
+.phone,.watch{background:var(--base);border:6px solid #393947;border-radius:42px;width:min(350px,100%);padding:15px 16px 24px;box-shadow:0 22px 60px #09091230}.watch{width:min(230px,100%);border-radius:43px;padding:18px 14px;background:#0c0c12;color:#f0eff8}
+.watch small{color:#b8b8cb}.watch .primary{background:#c0adff;color:#151520}.island{background:black;color:white;border-radius:28px;padding:4px 10px;min-width:105px;display:flex;align-items:center;justify-content:space-between}
+.macos{background:linear-gradient(145deg,#241f43,#765e94 60%,#cf9f9e);padding-bottom:35px;min-height:calc(100dvh - 45px)}
+.menu{width:min(380px,95%);margin:6px 6% 0 auto;background:var(--panel);border:1px solid var(--rule);border-radius:14px;box-shadow:0 16px 48px #09091255;padding:12px}
+.menu .entry,.phone .entry{padding:12px 4px}
+.notice{margin:10px 0;padding:10px 12px;background:var(--selected);border-radius:9px;color:var(--ink);font-size:.85rem}
+@media(min-width:1100px){.detail{min-height:calc(100dvh - 144px)}}
+@media(max-width:1150px){.money,.extra{display:none}.feed{grid-template-columns:minmax(0,1fr) 275px}}
+@media(max-width:990px){.layout{grid-template-columns:1fr}aside,.lefttop{display:none}.feed{grid-template-columns:minmax(0,1fr) 270px}header{padding-left:14px}}
+@media(max-width:790px){.feed{display:flex;flex-direction:column}.detail{border-left:none;border-top:1px solid var(--rule)}.tray{right:10px}.strip b,.minor{display:none}.review{padding:16px}.tab{min-width:0}header{gap:8px}.setting{flex-wrap:wrap;gap:9px}.setting>div:first-child{min-width:min(245px,100%)}.crumb{padding:6px 12px;height:auto;min-height:44px}.devices{gap:24px}}
+@media(max-width:550px){.strip{gap:2px;padding:5px}.strip nav{flex:1;min-width:220px}.strip button{padding:7px}.narrow{display:none}.entry{flex-wrap:wrap;padding:12px 7px;gap:9px}.entry .grow{min-width:62%}.entry .status{margin-left:43px}.tray .entry .status,.phone .entry .status,.menu .entry .status{margin-left:0}.content{padding:16px}.pane{padding:14px}dl{gap:9px;grid-template-columns:30% 1fr}.menu{margin:auto}.crumb{flex-wrap:wrap}.row{flex-wrap:wrap}.tray{max-height:none}h1{font-size:1.25rem}.tab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.profile{margin-top:12px}}
+@media(prefers-contrast:more){body{--muted:var(--ink);--rule:var(--ink)}button{outline:1px solid var(--muted)}}
+</style>
+<div id="root"></div><dialog id="modal"></dialog>
+<script>
+const $=s=>document.querySelector(s)
+const symbols={
+ home:'M3 10 12 3l9 7v11H3z M9 21v-8h6v8',
+ chat:'M3 4h18v13H8l-5 4z', spaces:'m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5',
+ book:'M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5q-6-2-10 1v15',
+ library:'M4 4h16v16H4z M4 16l5-5 5 5 3-3 3 3 M15 8h1v1h-1z',
+ inbox:'M3 14 6 5h12l3 9v5H3z M3 14h5l2 2h4l2-2h5',
+ star:'M12 2v20M2 12h20M5 5l14 14M5 19 19 5',
+ settings:'M9 4 10 2h4l1 2 3 2 2-.3 2 4L20 12l2 2.3-2 4-2-.3-3 2-1 2h-4l-1-2-3-2-2 .3-2-4L4 12 2 9.7l2-4L6 6z M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0',
+ search:'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0M15 15l6 6',
+ panel:'M2 4h20v16H2z M9 4v16', plus:'M12 4v16M4 12h16',right:'m9 5 7 7-7 7',left:'m15 5-7 7 7 7',
+ arrow:'M5 19 19 5M6 5h13v13',close:'M5 5l14 14M19 5 5 19',
+ check:'m4 12 5 5 11-11',time:'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0 M12 6v6l4 2',
+ moon:'M20 16A10 10 0 0 1 8 3a10 10 0 1 0 12 13Z', flag:'M5 22V3c5-4 9 4 15 0v11c-6 4-10-4-15 0',
+ eye:'M2 12Q12-3 22 12 12 27 2 12 M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
+ pulse:'M2 12h5l3-9 4 18 3-9h5',pause:'M8 5v14M16 5v14', send:'M12 20V4M5 11l7-7 7 7',
+ user:'M17 8a5 5 0 1 0-10 0 5 5 0 1 0 10 0 M3 21q9-12 18 0',
+ review:'M12 3 2 21h20zM12 10v4m0 3v.2'}
+const icon=(k,n=16)=>`<svg aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${symbols[k]}"/></svg>`
+function wisp(n=34,t=0){
+ const [light,mid,dark]=[['#eadfff','#a586ff','#6550da'],['#fff1bc','#ffb95c','#cf6934'],['#c6fff4','#65dbc3','#19889d'],['#dadbea','#9495b5','#555774']][t]
+ return `<span class="mark"><svg aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 64 64">
+ <path fill="${mid}" d="M42 2C44 21 18 12 11 36Q7 55 30 61C48 61 59 47 51 31L48 26 44 33C35 22 52 20 42 2Z"/>
+ <path fill="${light}" d="M42 2Q42 11 28 17L16 34 34 26Q48 16 42 2Z"/>
+ <path fill="${dark}" d="M11 36 23 49 48 26Q63 52 30 61 10 56 11 36"/>
+ <path fill="${mid}" d="M11 36 33 28 51 40 30 57Z"/>
+ <path fill="${light}" opacity=".58" d="M11 36 33 28 25 42zM51 40 30 57 42 41z"/>
+ <path d="${t===3?'M22 43q3 3 6 0m7 0q3 3 6 0':'M26 40v4m11-4v4'}" stroke="#242039" stroke-width="4" stroke-linecap="round" fill="none"/>
+ <path fill="${light}" d="m12 10 2 6 5 2-5 2-2 6-2-6-5-2 5-2zM54 10l1 3 4 1-4 2-1 3-1-3-4-2 4-1z"/>
+ </svg></span>`
+}
+const btn=(a,label,c='',aria='')=>`<button data-act="${a}" class="${c}" ${aria?`title="${aria}" aria-label="${aria}"`:''}>${label}</button>`
+const safe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const scenes=['Feed','Settings','Draft','Tray','Menu bar','iPhone + Watch']
+const originals=[
+ ['Build watch','Judy','On PR updates','46','Alert me when a required check fails on a Vesper pull request.','PR check failed · Vesper','6 checks passed quietly'],
+ ['London fares','Laura','Daily at 08:00','82','Let me know if the return fare to London falls below $500.','08:00 daily · local time','Fare unchanged at $548'],
+ ['Morning brief','Judy','Weekdays at 08:30','24','Summarize decisions waiting for me before my first meeting.','08:30 weekdays · local time','No new decisions'],
+ ['Reading list','Iris','Fridays at 17:00','12','Collect the articles I saved this week.','17:00 Fridays · local time','Last brief delivered']
+]
+const startPrompt='Watch my Vesper PRs and tell me when a required check fails.'
+const avatar=()=>`<span class="avatar">${owner[0]}</span>`
+let examples,scene,enabled,auto,sleeping,selected,tab,decision,overlay,notice,promptText,title,policy,budget,mode,steer,origin,savedModel,fail,owner
+function reset(i){
+ examples=originals.map(row=>row.slice());scene=i; enabled=i!==1;auto=false;sleeping=[false,false,false,true];selected=0;tab=1;decision=true
+ overlay=i===3;notice='';promptText=startPrompt;title='Build watch';policy=examples[0][4];budget=2;mode='review';steer='';origin=false;savedModel='Persona default';fail=false;owner='Judy'
+ paint();window.scrollTo(0,0)
+}
+function strip(){return `<div class="strip"><b>Wisps <span class="meta"> / Prototype</span></b>
+<nav aria-label="Sample scenes">${scenes.map((x,i)=>btn('scene'+i,x,scene===i?'on':'')).join('')}</nav>
+<span class="grow"></span><span class="meta extra">Independent examples</span>${btn('light',icon(document.body.className?'moon':'star'),'', 'Switch appearance')}${btn('reset','Reset')}</div>`}
+function toolbar(){
+ const page=scene===1?'Settings':scene===2||scene===3?'Release review':'Mission Control'
+ return `<header><div class="lefttop flex">${icon('panel')}</div><span class="minor">${icon('left')}　${icon('right')}</span>
+ <div class="tab">${icon(scene===1?'settings':scene===0?'inbox':'chat')}<b class="grow">${page}</b>${icon('close',13)}</div>
+ <span class="extra">${icon('book')}　Knowledge</span><span class="minor">${icon('plus')}</span>
+ <div class="grow"></div><span class="minor">${icon('pulse')}　Usage</span>
+ ${btn('tray',(enabled?wisp(24,decision?1:0):icon('inbox'))+(decision?' 1':''),'trayicon','Needs you · Mission Control')}
+ <span>${icon('search')}<span class="minor"> ⌘K</span></span><span class="minor">${icon('panel')}</span></header>`
+}
+function side(){
+ const item=(k,s)=>`<div class="navrow">${icon(k)} ${s}</div>`
+ const body=scene===1?`<h2>Settings</h2>${item('search','Search settings')}<div class="section">⌄　Personal</div>
+ ${item('user','You')+item('moon','Appearance')+item('book','Memory')+item('chat','Prompt Templates')+item('spaces','Personas')}
+ ${btn('settings',wisp(19)+' Wisps','on')}<div class="section">›　Integrations</div><div class="section">›　Workspace</div><div class="section">›　Mac App</div>`:
+ scene===0?`<h2>Mission Control</h2><div class="section">Requests</div>${item('inbox','All requests')+item('flag','Unblock agents')+item('check','Reviews')+item('chat','Mail triage')+item('time','Later')}<div class="section">Activity</div>${btn('feed',wisp(20)+' Wisps','on')+btn('updates',icon('pulse')+' Updates')}`:
+ `<h2>Chats</h2>${item('search','Search chats')}${btn('feed',wisp(19)+' Wisps')}<div class="section">Pinned</div><div class="navrow on">${icon('chat')} Release review</div>${item('chat','GPUI migration')}`
+ return `<aside><div class="row line">${['home','chat','spaces','book','library'].map(k=>`<span class="${scene>1&&k==='chat'?'on':''}">${icon(k)}</span>`).join('')}</div>${body}<div class="grow"></div><div class="flex profile"><span class="avatar l">L</span><b class="grow">Liam Murphy</b>${btn('settings',icon('settings'),'','Wisps settings')}</div></aside>`
+}
+const crumb=(x,y)=>`<div class="flex crumb"><span class="accent">${x}</span>${icon('right',13)}<b class="grow">${y}</b>${scene!==1?btn('settings',icon('settings'),'','Wisps settings'):''}</div>`
+const note=()=>notice?`<div role="status" class="notice">${safe(notice)}</div>`:''
+const pairs=data=>`<dl>${data.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`
+function entry(i,compact=false){
+ const [name,who,when,cost]=examples[i],off=sleeping[i]
+ return `<button data-act="select${i}" class="entry ${!compact&&selected===i?'on':''}">
+ ${wisp(34,off?3:i===1?2:0)}<span class="grow"><b>${name}</b><small>${who} · ${off?'Resume manually':when}</small></span>
+ ${compact?'':`<span class="money">$0.${cost} / $2<span class="meter" style="display:block"><i style="width:${cost/2}%"></i></span></span>`}
+ <span class="status ${off?'':'good'}">${icon(off?'moon':'eye',15)} ${off?'Asleep':'Watching'}</span></button>`
+}
+function request(){
+ if(!enabled)return decision?`<div class="pane"><h3>Release review</h3><p>Judy requested a review of the release checklist.</p>${btn('dismiss','Done','btn')}</div>`:''
+ return decision?`<div class="pane request"><div class="flex">${wisp(27,1)}<b class="grow">Review a calendar change</b><span class="meta">09:12</span></div>
+ <p>Laura suggests moving Design review to 14:30 to avoid a conflict. Two guests would be notified.</p>
+ <div class="flex wrap">${btn('review','Review change','btn primary')}${btn('dismiss','Dismiss','btn')}</div></div>`:''}
+function details(){
+ const [name,who,when,cost,why,source,last]=examples[selected],paused=sleeping[selected]
+ return `<div class="row"><h2>${name}</h2><span class="status ${paused?'':'good'}">${icon(paused?'moon':'eye')} ${paused?'Asleep':'Watching'}</span></div>
+ <div class="gap"></div><div class="scene"><i class="orbit"></i><i class="orbit"></i>${wisp(77,paused?3:selected===1?2:0)}</div>
+ <div class="sectiontitle row"><h2>Contract</h2>${btn('editActive','Edit','accent')}</div>
+ <p>${safe(why)}</p>${pairs([['Owner',who],['Wake',source],['Access','Read & notify'],['Lifetime','Until stopped']])}
+ <div class="row"><b>Weekly budget</b><span class="meta">$0.${cost} of $2</span></div>
+ <div class="meter"><i style="width:${cost/2}%"></i></div><small>Resets Monday at 00:00 UTC</small>
+ <h2 class="sectiontitle">Recent checks</h2><div class="log">${icon('check')} ${last}<time>08:36</time></div><div class="log">${icon('moon')} No alert needed<time>08:04</time></div>
+ <div class="gap"></div><div class="flex wrap">${btn('sleep',paused?'Resume':'Sleep','btn')}${btn('steer','Steer','btn')}${btn('thread','Open chat '+icon('arrow',13),'accent')}</div>`
+}
+function feed(){
+ return `${crumb('Mission Control','Wisps')}<div class="feed"><section class="content">
+ <div class="row"><h1>Wisps</h1>${btn('new',icon('plus')+' New Wisp','btn primary')}</div>
+ ${note()}<div class="brief">Good morning, Liam. ${decision?'One decision needs you.':'You’re all caught up.'} Your Wisps kept 12 routine checks quiet overnight.</div>
+ ${decision?`<h2 class="sectiontitle warn">Needs you · 1</h2>${request()}`:''}
+ <div class="row sectiontitle"><h2>Your Wisps</h2><span class="meta">${sleeping.filter(x=>!x).length} watching · ${sleeping.filter(Boolean).length} asleep</span></div>
+ ${examples.map((_,i)=>entry(i)).join('')}
+ <div class="row sectiontitle"><h2>Updates</h2>${btn('updates','View all '+icon('right',13),'accent')}</div>
+ <div class="flex">${icon('pulse')}<div class="grow">London fares dropped by $32<small>Still above your $500 target · Yesterday</small></div><span class="meta">Quiet</span></div>
+ </section><section class="detail" id="inspector" tabindex="-1">${details()}</section></div>`
+}
+const toggle=(a,on,name)=>`<div class="flex"><b class="${on?'accent':'meta'}">${on?'On':'Off'}</b><button role="switch" aria-label="${name}" aria-checked="${on}" data-act="${a}" class="toggle"><i></i></button></div>`
+const setting=(name,desc,value)=>`<div class="setting row"><div class="grow"><b>${name}</b><small>${desc}</small></div>${value}</div>`
+function settings(){
+ return `${crumb('Settings · Personal','Wisps')}<div class="content" style="max-width:830px">
+ <div class="flex">${wisp(46,enabled?0:3)}<div><h1>Wisps</h1><span class="meta">Background errands · Your account in this workspace</span></div></div>
+ <div class="gap"></div><div class="pane"><div class="row"><h2>Enable Wisps</h2>${toggle('toggle',enabled,'Enable Wisps')}</div>
+ <p>${enabled?'You can draft and release errands. Each active Wisp can use a model and spend against its budget.':'Wisps can’t draft, start or wake. Ordinary Chat goals and automations still work.'}</p>
+ ${enabled?btn('new','Draft a Wisp '+icon('arrow',14),'btn primary'):`<small>Turning this on won’t start or resume any errands.</small>`}</div>${note()}
+ ${origin?`<div class="row setting"><div class="grow"><b>Build watch</b><small>${sleeping[0]?'Asleep · No missed events will run':'Watching Vesper PRs'}</small></div>${enabled?btn('sleep',sleeping[0]?'Resume':'Sleep','btn'):''}${btn('stop','Stop','btn danger')}</div>`:''}
+ <h2 class="sectiontitle">Release</h2>
+ ${setting('Auto-release low-risk Wisps',enabled?'Only clear, read-only requests within budget, at most hourly, on a non-host runner. Other drafts need review.':'Enable Wisps to change this. Every draft starts with a preview.',enabled?toggle('auto',auto,'Auto-release low-risk Wisps'):'<b class="meta">Off</b>')}
+ <h2 class="sectiontitle">Defaults for new Wisps</h2>
+ ${setting('Worker model','Uses the owner’s selected harness.',`<select aria-label="Worker model" id="model"><option>Persona default</option><option ${savedModel==='Local model'?'selected':''}>Local model</option></select>`)}
+ ${setting('Effort','The verifier checks each result independently.','<b>Fast worker · High verifier</b>')}
+ ${setting('Spending limit','Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit.','<b>$2 weekly · $1 one-shot</b>')}
+ ${setting('Quiet hours','Push follows your notification preferences.','<b>Inherited</b>')}
+ <div class="gap"></div>${btn('error',fail?'Retry save':'Simulate save error','meta btn')}</div>`
+}
+function composer(){
+ return `<div class="composer"><textarea aria-label="New Wisp prompt" id="prompt" placeholder="What should I watch?" rows="2">${safe(promptText)}</textarea>
+ <div class="row"><div class="flex wrap">${avatar()}<b>${owner}</b><span class="meta">Standing · Fast</span></div>${btn('draft','Draft '+icon('arrow',14),'btn primary')}</div></div>`
+}
+function contract(){
+ const timeout=mode==='timeout'
+ return `<div class="pane">
+ <div class="flex wrap">${wisp(34)}<h2 class="grow">${safe(title)}</h2><span class="pill ${timeout?'warn':'accent'}">${timeout?'Draft timed out':'Preview · Not running'}</span></div>
+ ${timeout?'<p>The drafter didn’t respond in 30 seconds. Your request is saved.</p>':`
+ <p>${safe(policy)}</p>
+ ${pairs([['Owner',`${owner} · ${savedModel}`],['Wake','Required check fails · Vesper PRs'],['Duration','Standing · until stopped'],['Scope','Read GitHub status and notify only'],['Effort','Fast worker · High verifier'],['Estimate',`$0.05 per check · $${budget} / week`]])}
+ <div class="line"></div><p class="sub">The first check sets a silent baseline. The final check can take spending above the weekly limit. No repository changes.</p>`}
+ <div class="flex wrap">${btn(timeout?'draft':'release',timeout?'Retry':'Release Wisp','btn primary')}${btn('edit',timeout?'Edit by hand':'Edit contract','btn')}${btn('cancel','Cancel','meta')}</div>
+ </div>`
+}
+function chat(){
+ return `${crumb('Chats','Release review')}<div class="review">
+ <div class="bubble">${safe(promptText)}</div><div class="gap"></div>
+ <div class="flex wrap">${avatar()}<b>${owner}</b><span class="meta">09:21 · microVM · 44k / 500k</span></div>
+ <p>${mode==='released'?safe(title)+' is watching your Vesper PRs.':mode==='cancel'?'Draft cancelled. No Wisp was started.':mode==='thread'?safe(examples[selected][6]):'I’ll check required jobs and leave passing builds quiet. Review the scope before I start.'}</p>${note()}
+ ${['review','timeout'].includes(mode)?contract()+`<div class="gap"></div>${mode==='review'?btn('timeout','Simulate timeout','meta'):''}`:mode==='thread'?btn('feed','Back to Wisps','btn'):btn('draft','Draft again','btn')}
+ <div class="composer"><div class="meta">Message ${owner}…</div><div class="row"><div class="flex wrap">${icon('plus')}${avatar()}<b>${owner}</b><span class="meta">Persona default · High</span></div><span class="pill accent">${icon('time')} Queue　${icon('send')}</span></div></div></div>`
+}
+function tray(){
+ const tabs=enabled?['Needs you','Wisps','Updates']:['Needs you','','Updates']
+ return `<div class="shade" data-act="close"></div><section role="dialog" aria-label="Needs you tray" class="tray">
+ <div class="flex wrap">${enabled?wisp(30,decision?1:0):icon('inbox')}<h2 class="grow">${enabled?'Wisps':'Inbox'}</h2>${btn('settings',icon('settings'),'','Wisps settings')}${enabled?btn('feed',icon('arrow'),'','Open feed'):''}${btn('close',icon('close'),'','Close tray')}</div>
+ <div class="flex wrap line" style="padding:9px 0">${tabs.map((x,i)=>x?btn('tab'+i,x+(i===0&&decision?' · 1':''),i===tab?'on':'meta'):'').join('')}</div>
+ ${note()}${tab===0?`<div class="gap"></div>${request()||'<p>No decisions waiting.</p>'}<h3 class="sectiontitle">Everything else</h3><div class="flex">${icon('inbox')} No other requests</div>`:tab===1?examples.map((_,i)=>entry(i,true)).join(''):!enabled?'<p>Calendar sync finished.</p>':`
+ <div class="log">${icon('moon')} 12 checks stayed quiet overnight</div><div class="log">${icon('check')} Morning brief delivered <time>08:30</time></div><div class="log">${icon('pulse')} Calendar sync finished <time>08:19</time></div>`}
+ ${enabled?composer():''}</section>`
+}
+function devices(){
+ return `<div class="devices"><div class="phone"><div class="row"><b>9:41</b><span class="island">${wisp(19,1)} ${decision?'1':'✓'}</span>•••</div><div class="gap"></div>
+ <div class="row"><h1>Wisps</h1>${btn('new',icon('plus',20),'on','New Wisp')}</div>
+ ${note()}<p class="meta">12 checks stayed quiet overnight</p>${request()||'<p>All caught up.</p>'}
+ <h2 class="sectiontitle">Watching</h2>${[0,1,2].map(i=>entry(i,true)).join('')}
+ <div class="gap"></div>${btn('new','Draft a Wisp','btn primary')}</div>
+ <div class="column" style="align-items:center"><div class="watch"><div class="row">${wisp(31,1)}<b>9:41</b></div>
+ ${decision?`<h2>Design review</h2><p>Move to 14:30?</p><small>Laura · 2 guests</small><div class="gap"></div>${btn('review','Review change','btn primary')}`:'<p>All caught up.</p>'}</div>
+ <span class="meta">Watch · Shared decision</span></div></div>`
+}
+function menu(){
+ return `<div class="macos"><div class="row" style="background:#15151ecc;color:white;padding:6px 6%"><b>Vesper</b><div class="flex">${icon('star')}　${decision?'1':'0'}　 Sun 20 Dec　09:41</div></div>
+ <div class="menu"><div class="row">${wisp(31)}<h2 class="grow">Wisps</h2>${btn('settings',icon('settings'),'','Wisps settings')}</div>
+ ${note()}<div class="gap"></div>${request()}${[0,1].map(i=>entry(i,true)).join('')}
+ ${btn('new','Draft a Wisp　⌘⇧W','accent')}${btn('feed','Open Wisps '+icon('arrow'))}</div></div>`
+}
+function paint(){
+ const pos=window.scrollY, focus=document.activeElement?.dataset?.act
+ $('#root').innerHTML=strip()+(scene===5?devices():scene===4?menu():`<div class="window">${toolbar()}<div class="layout">${side()}<main>${scene===1?settings():scene===0?feed():chat()}</main></div>${overlay?tray():''}</div>`)
+ if(focus)document.querySelector(`[data-act="${focus}"]`)?.focus({preventScroll:true})
+ window.scrollTo(0,pos)
+}
+function ask(heading,body,action,label){
+ const dialog=$('#modal')
+ dialog.innerHTML=`<h2 id="question">${heading}</h2>${body}<div class="gap"></div><div class="flex wrap">${btn('back','Cancel','btn')}${btn(action,label,'btn primary')}</div>`
+ dialog.setAttribute('aria-labelledby','question')
+ dialog.showModal()
+}
+function navigate(id){
+ scene=id;overlay=false;window.scrollTo(0,0)
+}
+function edit(active){
+ ask(active?'Edit '+examples[selected][0]:'Edit contract',`
+ ${active?'':`<label>Title<input id="name" value="${safe(title)}"></label><label>Owner<select id="owner">${['Judy','Iris','Laura'].map(s=>`<option ${s===owner?'selected':''}>${s}</option>`).join('')}</select></label>`}
+ <label>Notify me when<textarea rows="3" id="policy">${safe(active?examples[selected][4]:policy)}</textarea></label>
+ ${active?'<small>The current contract stays in place until you approve the change.</small>':`<label>Weekly limit ($)<input type="number" min="0.01" step="0.01" id="budget" value="${budget}"></label>`}
+ <div role="alert" class="danger" id="validation"></div>`,active?'change':'save',active?'Review edit':'Update preview')
+}
+document.addEventListener('input',e=>{
+ if(e.target.id==='prompt')promptText=e.target.value
+ if(e.target.id==='model')savedModel=e.target.value
+})
+document.addEventListener('keydown',e=>{
+ if($('#modal').open)return
+ if(e.key==='Escape'&&overlay)$('[data-act=tray]').click()
+ if(e.key==='Enter'&&!e.shiftKey&&e.target.id==='prompt'){e.preventDefault();$('[data-act=draft]').click()}
+})
+document.addEventListener('click',e=>{
+ const action=e.target.closest('[data-act]')?.dataset.act
+ if(!action)return
+ const modal=$('#modal'),val=id=>$('#'+id)?.value.trim()
+ const form={name:val('name'),owner:val('owner'),policy:val('policy'),budget:Number(val('budget')),steer:val('steer')}
+ if((action==='save'&&(!form.name||!Number.isFinite(form.budget)||form.budget<=0))||(['save','change'].includes(action)&&!form.policy)){
+  $('#validation').textContent='Fill in each field and use a positive limit.';return
+ }
+ if(modal.open)modal.close()
+ if(action==='back')return
+ if(action.startsWith('scene'))return reset(+action.slice(-1))
+ if(action.startsWith('select')){
+  selected=+action.slice(-1);navigate(0);notice='';paint()
+  if(innerWidth<=790)$('#inspector').scrollIntoView()
+  return
+ }
+ if(action.startsWith('tab')){tab=+action.slice(-1);paint();return}
+ notice=''
+ switch(action){
+ case 'reset':return reset(scene)
+ case 'light':document.body.classList.toggle('light');break
+ case 'settings':origin=origin||scene!==1;navigate(1);break
+ case 'feed':if(!enabled){notice='Enable Wisps first.';navigate(1)}else navigate(0);break
+ case 'tray':case 'updates':overlay=action==='updates'||!overlay;tab=action==='updates'?2:enabled?1:0;break
+ case 'close':overlay=false;break
+ case 'review':return ask('Move Design review?',`<p>Laura wants to change one event today from 14:00 to 14:30. Your calendar will notify both guests.</p><small>This grants no permission to change future events.</small>`,'approve','Move once')
+ case 'approve':case 'dismiss':decision=false;notice=action==='approve'?'Sample decision approved once. No invitation was sent.':'Dismissed. The event is unchanged.';break
+ case 'toggle':
+  if(enabled)return ask('Turn off Wisps?',`<p>${origin?sleeping.filter(x=>!x).length+' watching. ':''}Queued checks will be dropped. Work already running may still cost money while it stops.</p><p>Drafts and history stay saved. You’ll need to resume each Wisp separately.</p>`,'disable','Turn off Wisps')
+  enabled=true;notice='Enabled in this example. No errands started.';break
+ case 'disable':enabled=auto=false;sleeping.fill(true);notice='Off. No new checks can start.';break
+ case 'stop':return ask('Stop Build watch?','<p>Remove its future checks and keep its history.</p>','stopped','Stop Build watch')
+ case 'stopped':origin=false;notice='Build watch stopped.';break
+ case 'auto':
+  if(!auto)return ask('Auto-release low-risk Wisps?',`<p>Clear read-only requests from trusted Vesper surfaces can start without review, at most hourly and within your limits. No host runs or external actions.</p><p>Each release has a 10-second Undo window before the first check.</p>`,'allow','Allow auto-release')
+  auto=false;break
+ case 'allow':auto=true;break
+ case 'error':fail=!fail;notice=fail?'Couldn’t save. Your last saved settings still apply. Retry below.':'Settings saved.';break
+ case 'sleep':{
+  const i=scene===1?0:selected;sleeping[i]=!sleeping[i];notice=sleeping[i]?'Asleep. No new checks.':'Resumed from now. Missed events won’t run.';break
+ }
+ case 'steer':return ask('Steer '+examples[selected][0],`<label>Note for the next check<textarea rows="3" id="steer">${safe(steer)}</textarea></label><small>Changes to scope still need review.</small>`,'send','Queue note')
+ case 'send':steer=form.steer;notice=steer?'Queued for the next check.':'No note added.';break
+ case 'thread':mode='thread';promptText=examples[selected][4];owner=examples[selected][1];navigate(2);break
+ case 'new':return ask('New Wisp',`<label>Describe the errand<textarea rows="3" id="prompt">${safe(promptText)}</textarea></label><p class="meta">Sample flow · Uses the Build watch example. You can edit the preview.</p>`,'draft','Draft with '+owner)
+ case 'draft':
+  if(!enabled){navigate(1);notice='Enable Wisps to draft.';break}
+  if(!promptText.trim()){notice='Enter a request to draft.';break}
+  mode='review';navigate(2);if(promptText!==startPrompt)notice='Example only. Edit this sample contract to match your request.';break
+ case 'edit':return edit(false)
+ case 'editActive':return edit(true)
+ case 'save':title=form.name;budget=form.budget;policy=form.policy;owner=form.owner;mode='review';break
+ case 'change':steer=form.policy;return ask('Approve updated policy?',`<p>${safe(steer)}</p><small>Applies to future checks of ${safe(examples[selected][0])} only.</small>`,'changed','Apply to this Wisp')
+ case 'changed':examples[selected][4]=steer;steer='';break
+ case 'cancel':mode='cancel';break
+ case 'timeout':mode='timeout';break
+ case 'release':mode='released';origin=true;notice='Sample release · Silent baseline recorded. No live work started.';break
+ }
+ paint()
+ if(overlay&&['tray','updates'].includes(action))$('.tray button').focus()
+ if(action==='close')$('[data-act=tray]').focus()
+})
+reset(0)
+</script>
+</html>
