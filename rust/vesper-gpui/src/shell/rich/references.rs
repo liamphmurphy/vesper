@@ -5,7 +5,9 @@ use gpui_kit_assets::IconName as Glyph;
 use source_editor::{Editor, Mode};
 use std::{cell::Cell, rc::Rc, time::Duration};
 use vesper_client_chat::chat::entity_ref::{CcChatEntityRef, cc_chat_entity_ref_extract};
-use vesper_client_store::chat_stream::transcript::cs_split_source_list;
+use vesper_client_store::chat_stream::transcript::{
+    cs_extract_gallery_sources, cs_split_source_list,
+};
 use vesper_transport::Method;
 
 type DismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -384,6 +386,17 @@ fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
             title: title.to_owned(),
             to,
         });
+    }
+    if text.contains("http") && (text.contains("```") || text.contains("~~~")) {
+        for source in cs_extract_gallery_sources(text.clone()) {
+            if safe_link(&source.url) {
+                refs.push(Reference {
+                    number: None,
+                    title: source.title,
+                    to: Destination::Web(source.url),
+                });
+            }
+        }
     }
     refs.sort_by_key(|r| r.number.is_none());
     let mut unique = Vec::new();
@@ -1716,6 +1729,38 @@ fn references_are_deduplicated_and_inert_in_code() {
         refs.iter().map(|r| r.number).collect::<Vec<_>>(),
         [Some(4), Some(7), None]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn gallery_publisher_urls_enter_sources_once_and_prefer_existing_citations() {
+    let url = "https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos";
+    let mut text = format!(
+        "Two premiere looks:\n\n~~~gallery\n{{\"items\":[{{\"image\":\"https://cdn.example.com/1.jpg\",\"url\":\"{url}\",\"source\":\"W Magazine\"}},{{\"image\":\"https://cdn.example.com/2.jpg\",\"url\":\"{url}\",\"source\":\"Jane Doe / W Magazine\"}}]}}\n~~~\n\n[Source — W Magazine]({url})"
+    );
+    let refs = collect(&mut text, &[]);
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].to, Destination::Web(url.into()));
+    assert_eq!(refs[0].number, None);
+
+    // Existing numbered citation takes precedence and prevents duplicate rows.
+    let mut with_numbered = format!(
+        "See [1].\n\n~~~gallery\n{{\"items\":[{{\"url\":\"{url}\",\"source\":\"W Magazine\"}}]}}\n~~~\n\nSources:\n1. [Florence Pugh Looks]({url})"
+    );
+    let refs = collect(&mut with_numbered, &[]);
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].number, Some(1));
+    assert_eq!(refs[0].title, "Florence Pugh Looks");
+
+    // Structured citations also take precedence over unnumbered gallery entries.
+    let mut with_structured =
+        format!("~~~gallery\n{{\"items\":[{{\"url\":\"{url}\",\"source\":\"W Magazine\"}}]}}\n~~~");
+    let refs = collect(
+        &mut with_structured,
+        &[serde_json::json!({"title":"Structured W","target":{"href":url}})],
+    );
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].title, "Structured W");
 }
 impl Reply {
     pub(super) fn save_link(&self, key: String, url: &str, cx: &App) -> Option<Button> {

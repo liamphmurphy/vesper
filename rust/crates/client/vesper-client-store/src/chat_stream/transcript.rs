@@ -269,6 +269,63 @@ pub fn cs_split_source_list(markdown: String) -> CsSplitSourceListResult {
     }
 }
 
+/// Extracts publisher URLs (`items[].url`, never direct CDN `items[].image`) from valid,
+/// closed top-level `gallery` fences in `markdown`, deduplicated in appearance order.
+#[uniffi::export]
+pub fn cs_extract_gallery_sources(markdown: String) -> Vec<CsListedSource> {
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let mut out: Vec<CsListedSource> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let Some(opener) = parse_fence_opener(lines[i]) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < lines.len() && !is_fence_closer(lines[j], opener.ch, opener.length) {
+            j += 1;
+        }
+        if j >= lines.len() {
+            break;
+        }
+        let info_trimmed = trim_whitespaces(opener.info);
+        if first_word((!info_trimmed.is_empty()).then_some(info_trimmed)) == "gallery"
+            && let Some(spec) = parse_rb_gallery(lines[i + 1..j].join("\n"))
+        {
+            for item in spec.items {
+                let Some(url) = item.url.map(|u| trim_ws_nl(&u).to_string()) else {
+                    continue;
+                };
+                if url.is_empty() {
+                    continue;
+                }
+                let credit = item
+                    .source
+                    .map(|s| trim_ws_nl(&s).to_string())
+                    .filter(|s| !s.is_empty());
+                if let Some(existing) = out.iter_mut().find(|s| s.url == url) {
+                    if existing.title == existing.url
+                        && let Some(title) = credit
+                    {
+                        existing.title = title;
+                    }
+                    continue;
+                }
+                out.push(CsListedSource {
+                    title: credit.unwrap_or_else(|| url.clone()),
+                    url,
+                    number: None,
+                    ref_name: None,
+                });
+            }
+        }
+        i = j + 1;
+    }
+
+    out
+}
+
 /// Splits a trailing `Sources:` section while streaming, hiding incomplete source headings and
 /// partial Markdown links/URLs outside code fences until settlement completes.
 #[uniffi::export]
@@ -1522,6 +1579,52 @@ mod tests {
             "Answer."
         );
         assert_eq!(cs_source_split_label(2, 3), "2 in Vesper · 3 from the web");
+    }
+
+    #[test]
+    fn extracts_deduped_gallery_publisher_urls_without_cdn_or_nested_fences() {
+        let md = "\
+Two premiere looks:
+
+```gallery
+{
+  \"title\": \"Dune: Part Three looks\",
+  \"items\": [
+    {\"image\": \"https://cdn.example.com/look1.jpg\", \"url\": \"https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos\", \"caption\": \"Look 1\"},
+    {\"image\": \"https://cdn.example.com/look2.jpg\", \"url\": \"https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos\", \"caption\": \"Look 2\", \"source\": \"W Magazine\"},
+    {\"image\": \"https://cdn.example.com/orphan.jpg\", \"caption\": \"CDN only\"},
+    {\"image\": \"https://cdn.example.com/vogue.jpg\", \"url\": \"https://www.vogue.com/article/example\", \"caption\": \"Look 3\", \"source\": \"Vogue\"}
+  ]
+}
+```
+
+````markdown
+```gallery
+{\"items\":[{\"url\":\"https://nested.example.com/ignored\",\"source\":\"Nested\"}]}
+```
+````
+
+[Source — W Magazine](https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos)";
+
+        let sources = cs_extract_gallery_sources(md.to_string());
+        assert_eq!(sources.len(), 2);
+        assert_eq!(
+            sources[0].url,
+            "https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos"
+        );
+        assert_eq!(sources[0].title, "W Magazine");
+        assert_eq!(sources[0].number, None);
+        assert_eq!(sources[1].url, "https://www.vogue.com/article/example");
+        assert_eq!(sources[1].title, "Vogue");
+
+        // Unclosed fence and invalid JSON are ignored.
+        assert!(
+            cs_extract_gallery_sources(
+                "```gallery\n{\"items\":[{\"url\":\"https://example.com\"}]}".to_string()
+            )
+            .is_empty()
+        );
+        assert!(cs_extract_gallery_sources("~~~gallery\nnot-json\n~~~".to_string()).is_empty());
     }
 
     #[test]
