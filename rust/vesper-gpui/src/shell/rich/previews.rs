@@ -30,6 +30,7 @@ struct Batch {
 
 struct Photo {
     value: PreviewImageLoad,
+    hashes: Vec<u64>,
     failed: Option<Instant>,
     presented: std::cell::Cell<Option<Instant>>,
 }
@@ -62,7 +63,63 @@ fn live_path(chat: &str, turn: &str) -> String {
     format!("/api/v1/chats/{chat}/turns/{turn}/link-previews")
 }
 
+// Compare brightness gradients at full frame and two modest center crops.
+// A flat tile doesn't have enough information to identify a photograph.
+fn fingerprints(bytes: &[u8]) -> Vec<u64> {
+    let Ok(frame) = image::load_from_memory_with_format(bytes, image::ImageFormat::Png) else {
+        return vec![];
+    };
+    let small = frame.thumbnail_exact(90, 80).into_luma8();
+    [0, 4, 8]
+        .into_iter()
+        .filter_map(|margin| {
+            let crop =
+                image::imageops::crop_imm(&small, margin, margin, 90 - 2 * margin, 80 - 2 * margin);
+            let grid = image::imageops::thumbnail(&*crop, 9, 8);
+            let mut hash = 0u64;
+            for row in grid.rows() {
+                let mut left = None;
+                for pixel in row {
+                    if let Some(previous) = left {
+                        hash = (hash << 1) | u64::from(previous > pixel[0]);
+                    }
+                    left = Some(pixel[0]);
+                }
+            }
+            (10..=54).contains(&hash.count_ones()).then_some(hash)
+        })
+        .collect()
+}
+
 impl PreviewCache {
+    pub(super) fn mark(
+        &self,
+        source: &str,
+        image: &Image,
+        cx: &App,
+    ) -> vesper_client_chat::chat::photos::Seen {
+        let hashes = self
+            .0
+            .borrow()
+            .images
+            .iter()
+            .map(|(_, v)| v.read(cx))
+            .find(|p| matches!(&p.value,PreviewImageLoad::Ready(im,_) if im.id()==image.id()))
+            .map(|p| p.hashes.clone())
+            .unwrap_or_default();
+        let source = source
+            .split('#')
+            .next()
+            .unwrap_or(source)
+            .trim_end_matches('/')
+            .to_owned();
+        vesper_client_chat::chat::photos::Seen {
+            source,
+            pixels: image.id(),
+            hashes,
+        }
+    }
+
     /// Preserve what is already visible while the final request refreshes
     /// the saved links. Only the same run with a matching prefix is adopted.
     pub(in crate::shell) fn adopt(
@@ -124,6 +181,7 @@ impl PreviewCache {
                 |cx| {
                     cx.new(|cx| {
                         let rx = client.preview(path.to_owned());
+                        let executor = cx.background_executor().clone();
                         cx.spawn_in(w, async move |this, cx| {
                             let value = match rx.recv().await {
                                 Ok(Ok(crate::live::media::Preview::Png(bytes))) => {
@@ -138,7 +196,15 @@ impl PreviewCache {
                                 }
                                 _ => PreviewImageLoad::Failed,
                             };
+                            let hashes = match &value {
+                                PreviewImageLoad::Ready(im, _) => {
+                                    let im = im.clone();
+                                    executor.spawn(async move { fingerprints(&im.bytes) }).await
+                                }
+                                _ => vec![],
+                            };
                             let _ = this.update_in(cx, |photo: &mut Photo, w, cx| {
+                                photo.hashes = hashes;
                                 photo.failed =
                                     matches!(value, PreviewImageLoad::Failed).then(Instant::now);
                                 photo.value = value;
@@ -149,6 +215,7 @@ impl PreviewCache {
                         .detach();
                         Photo {
                             value: PreviewImageLoad::Loading,
+                            hashes: vec![],
                             failed: None,
                             presented: Default::default(),
                         }
@@ -388,5 +455,29 @@ mod tests {
         ui.run_until_parked();
         assert_eq!(gets.get(), 2);
         assert!(!Arc::ptr_eq(&first, &cached(&mut ui)));
+    }
+
+    #[test]
+    fn fingerprints_match_resized_and_center_cropped_photos_but_skip_flat_tiles() {
+        use vesper_client_chat::chat::photos::Seen;
+        let mark = |frame: image::GrayImage, pixels| {
+            let mut bytes = std::io::Cursor::new(vec![]);
+            frame.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            Seen {
+                source: format!("source-{pixels}"),
+                pixels,
+                hashes: fingerprints(bytes.get_ref()),
+            }
+        };
+        let page = image::GrayImage::from_fn(900, 800, |x, y| {
+            image::Luma([((x / 97 + y / 81) % 3 * 100) as u8])
+        });
+        let original = mark(page.clone(), 0);
+        assert!(original.matches(&mark(image::imageops::thumbnail(&page, 450, 400), 1)));
+        assert!(original.matches(&mark(
+            image::imageops::crop_imm(&page, 40, 40, 820, 720).to_image(),
+            2
+        )));
+        assert!(mark(image::GrayImage::new(300, 300), 3).hashes.is_empty());
     }
 }
