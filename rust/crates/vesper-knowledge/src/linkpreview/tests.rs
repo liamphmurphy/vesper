@@ -109,47 +109,47 @@ fn redirect_to_unusable_url_stops() {
 
 // --- a tiny HTTP server standing in for httptest ---
 
-struct Req {
-    path: String,
-    query: String,
-    headers: HashMap<String, String>,
+pub(crate) struct Req {
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) headers: HashMap<String, String>,
 }
 
 impl Req {
-    fn h(&self, k: &str) -> &str {
+    pub(crate) fn h(&self, k: &str) -> &str {
         self.headers.get(k).map_or("", String::as_str)
     }
 }
 
-struct Resp {
+pub(crate) struct Resp {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
 impl Resp {
-    fn ok(ct: &str, body: &[u8]) -> Self {
+    pub(crate) fn ok(ct: &str, body: &[u8]) -> Self {
         Self {
             status: 200,
             headers: vec![("Content-Type".into(), ct.into())],
             body: body.to_vec(),
         }
     }
-    fn bare(body: &[u8]) -> Self {
+    pub(crate) fn bare(body: &[u8]) -> Self {
         Self {
             status: 200,
             headers: vec![],
             body: body.to_vec(),
         }
     }
-    fn status(status: u16) -> Self {
+    pub(crate) fn status(status: u16) -> Self {
         Self {
             status,
             headers: vec![],
             body: vec![],
         }
     }
-    fn redirect(to: &str) -> Self {
+    pub(crate) fn redirect(to: &str) -> Self {
         Self {
             status: 302,
             headers: vec![("Location".into(), to.into())],
@@ -160,7 +160,7 @@ impl Resp {
 
 type Hits = Arc<Mutex<Vec<String>>>;
 
-async fn serve<F>(handler: F) -> (String, Hits, tokio::task::JoinHandle<()>)
+pub(crate) async fn serve<F>(handler: F) -> (String, Hits, tokio::task::JoinHandle<()>)
 where
     F: Fn(Req) -> Resp + Send + Sync + 'static,
 {
@@ -499,7 +499,7 @@ async fn site_cross_host_redirect_uses_final_url_and_ephemeral_cookies() {
 }
 
 /// A real raster of the given size, so header parsing has something to read.
-fn raster(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+pub(crate) fn raster(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(w, h, image::Rgb([90, 120, 200]))
         .write_to(&mut out, format)

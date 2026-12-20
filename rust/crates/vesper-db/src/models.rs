@@ -2070,8 +2070,10 @@ pub struct LinkPreview {
     pub image_type: String,
     pub fetched_at: DateTime<Utc>,
     pub final_url: String,
+    pub image_source: String,
     pub image_width: Option<i32>,
     pub image_height: Option<i32>,
+    pub image_hashes: Vec<i64>,
 }
 
 /// A `local_model_providers` row.

@@ -123,10 +123,53 @@ pub struct Plan {
     supplied: Vec<String>,
 }
 
+/// What a caller that already knows the question's intent asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    /// One identity-checked portrait of the subject.
+    Portrait,
+    /// Clothing and red-carpet appearances: full-length publisher photos.
+    Outfits,
+    /// A particular event, place or moment the context names.
+    Event,
+    /// Posters, covers and stills of the subject's work.
+    Artwork,
+    /// Any clear, distinct photographs of the subject.
+    Photos,
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
+        .collect()
+}
+
+/// The words of a question that pin a photo to a moment: award shows and
+/// years. Anything looser would reject publishers for wording alone.
+fn moment_words(q: &[String]) -> Vec<String> {
+    q.iter()
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "oscars"
+                    | "oscar"
+                    | "cannes"
+                    | "bafta"
+                    | "grammys"
+                    | "grammy"
+                    | "gala"
+                    | "emmys"
+                    | "emmy"
+                    | "golden"
+                    | "globes"
+                    | "coachella"
+                    | "glastonbury"
+                    | "premiere"
+            ) || (s.len() == 4 && s.parse::<u16>().is_ok())
+        })
+        .cloned()
         .collect()
 }
 
@@ -252,16 +295,7 @@ impl Plan {
             })
             .map(words)
             .unwrap_or_default();
-        let context = q
-            .iter()
-            .filter(|s| {
-                matches!(
-                    s.as_str(),
-                    "oscars" | "oscar" | "cannes" | "bafta" | "grammys" | "gala" | "emmys"
-                ) || (s.len() == 4 && s.parse::<u16>().is_ok())
-            })
-            .cloned()
-            .collect();
+        let context = moment_words(&q);
         Self {
             limit,
             profile,
@@ -271,6 +305,48 @@ impl Plan {
             artwork,
             supplied,
         }
+    }
+
+    /// A plan for a caller that states its intent outright, such as the
+    /// `find_photos` tool. `context` names the moment ("Met Gala 2025"); only
+    /// its award-show and year words become requirements.
+    pub fn requested(subject: &str, intent: Intent, context: &str, limit: usize) -> Self {
+        let profile = intent == Intent::Portrait;
+        Self {
+            limit: if profile { 1 } else { limit.clamp(1, 6) },
+            profile,
+            identity: words(subject),
+            context: moment_words(&words(context)),
+            fashion: intent == Intent::Outfits,
+            artwork: intent == Intent::Artwork,
+            supplied: vec![],
+        }
+    }
+
+    /// Whether the question introduces a subject and wants one portrait.
+    pub fn is_profile(&self) -> bool {
+        self.profile
+    }
+
+    /// The lowercase words that must name the pictured subject.
+    pub fn identity(&self) -> &[String] {
+        &self.identity
+    }
+
+    /// The words to search a free photo archive with: the subject, the
+    /// moment, and the kind of picture. `None` when no subject is known.
+    pub fn search_query(&self) -> Option<String> {
+        if self.identity.is_empty() || self.limit == 0 {
+            return None;
+        }
+        let mut terms = self.identity.clone();
+        terms.extend(self.context.iter().cloned());
+        if self.fashion {
+            terms.push("dress".into());
+        } else if self.artwork {
+            terms.push("poster".into());
+        }
+        Some(terms.join(" "))
     }
 
     /// Rank publisher evidence and specific event matches before resolution.
@@ -487,6 +563,39 @@ mod tests {
             hashes: vec![0x8923edac],
             ..b
         }));
+    }
+
+    #[test]
+    fn requested_plans_follow_the_stated_intent() {
+        let portrait = Plan::requested("Alex Rivera", Intent::Portrait, "", 6);
+        assert!(portrait.is_profile() && portrait.limit == 1);
+        assert_eq!(portrait.search_query().as_deref(), Some("alex rivera"));
+        let outfits = Plan::requested("Alex Rivera", Intent::Outfits, "Met Gala 2025", 9);
+        assert_eq!(outfits.limit, 6);
+        assert_eq!(
+            outfits.search_query().as_deref(),
+            Some("alex rivera gala 2025 dress")
+        );
+        assert!(
+            outfits
+                .score(&sample("Alex Rivera Met Gala 2025 gown"), None, "")
+                .is_some()
+        );
+        assert!(
+            outfits
+                .score(&sample("Alex Rivera Oscars 2025 gown"), None, "")
+                .is_none(),
+            "a different event is not the requested moment"
+        );
+        assert!(
+            Plan::requested("Alex Rivera", Intent::Photos, "", 3)
+                .score(&sample("Alex Rivera in concert"), None, "")
+                .is_some()
+        );
+        assert_eq!(
+            Plan::new("Is she married?", None, None, false).search_query(),
+            None
+        );
     }
 
     #[test]

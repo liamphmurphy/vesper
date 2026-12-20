@@ -1,7 +1,7 @@
 //! The same narrow lookup intent on either side of the chat API. Clients
 //! request by message id only. The server always derives the subject again.
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     pub title: String,
     pub affiliation: Option<String>,

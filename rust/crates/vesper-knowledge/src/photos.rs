@@ -1,0 +1,704 @@
+//! The control plane's photo pass. Given a plan (what kind of picture the
+//! question wants), the pages a reply cites or a tool was handed, and what
+//! the conversation already showed, it fetches every candidate at once,
+//! keeps the ones the shared plan accepts, and returns them ranked with the
+//! fingerprints a later turn needs to avoid repeating them.
+//!
+//! Every harness reaches this through the same two doors: the `find_photos`
+//! MCP tool while a turn runs, and the settlement pass once it has replied.
+//! Neither depends on what the model can fetch or inspect itself.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+use vesper_core::blob;
+use vesper_db::models::LinkPreview;
+use vesper_proto::photos::{Plan, Seen, TopicImageCandidate, display_domain};
+use vesper_proto::subject::Subject;
+
+use crate::linkpreview::commons::{CommonsPhoto, Credit, MAX_SEARCH_RESULTS};
+use crate::linkpreview::{Fetcher, KIND_IMAGE, Preview};
+
+/// How long a fetch that found nothing waits before another try.
+const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
+/// A Commons lookup that found nothing is retried sooner: the archive and
+/// the question's wording both change.
+const COMMONS_RETRY: chrono::Duration = chrono::Duration::minutes(5);
+/// Pages one request may resolve.
+pub const MAX_CANDIDATE_URLS: usize = 12;
+/// Commons files downloaded beyond the plan's limit, so a thumbnail that
+/// fails to decode doesn't leave a gap.
+const COMMONS_SPARE: usize = 2;
+/// Outbound fetches in flight at once, across every open conversation.
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("photos: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("photos: {0}")]
+    Blob(#[from] blob::BlobError),
+}
+
+/// Cached previews and the photo pass over them.
+#[derive(Clone)]
+pub struct Service {
+    pool: PgPool,
+    blobs: Option<Arc<blob::Store>>,
+    bucket: String,
+    fetcher: Arc<Fetcher>,
+}
+
+/// A page or image URL a reply cited or a tool was handed, with the caption
+/// its author gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub url: String,
+    pub caption: Option<String>,
+}
+
+/// One photo pass.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub workspace_id: Uuid,
+    pub plan: Plan,
+    /// The named subject, for the identity-checked portrait a profile wants.
+    pub subject: Option<Subject>,
+    /// Words to search Commons with; `None` skips the archive.
+    pub search: Option<String>,
+    pub candidates: Vec<Candidate>,
+    /// Photos the conversation already showed.
+    pub history: Vec<Seen>,
+    /// Keep the candidates' own order (an author's numbered gallery) rather
+    /// than the ranking.
+    pub keep_order: bool,
+    /// How long the whole pass may take; slow sources are left out.
+    pub budget: Duration,
+}
+
+/// A photo the pass chose, as stored on the reply and shown by clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Photo {
+    pub preview_id: Uuid,
+    /// The authenticated Vesper route that serves the pixels.
+    pub image_url: String,
+    /// The page the photo stands for: the publisher's article or the Commons
+    /// file page.
+    pub page_url: String,
+    /// The public image URL, for a gallery fence an agent pastes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_source: String,
+    pub caption: String,
+    /// Who to credit: a publisher's domain, or a Commons author and license.
+    pub source: String,
+    pub width: u32,
+    pub height: u32,
+    /// The subject's introduction portrait rather than a topic photo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile: bool,
+    pub seen: Seen,
+}
+
+/// What the pass stored on a reply. `items` is empty when it ran and chose
+/// nothing, which clients must distinguish from a reply it never reached.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Resolved {
+    pub v: u8,
+    pub items: Vec<Photo>,
+}
+
+impl Resolved {
+    pub const VERSION: u8 = 1;
+
+    pub fn new(items: Vec<Photo>) -> Self {
+        Self {
+            v: Self::VERSION,
+            items,
+        }
+    }
+
+    /// The photos earlier replies showed, from their stored payloads.
+    pub fn history(payloads: &[Value]) -> Vec<Seen> {
+        payloads
+            .iter()
+            .filter_map(|p| serde_json::from_value::<Resolved>(p.clone()).ok())
+            .flat_map(|r| r.items.into_iter().map(|p| p.seen))
+            .collect()
+    }
+}
+
+/// The Vesper route that serves a stored preview image.
+pub fn image_route(id: Uuid) -> String {
+    format!("/api/v1/link-previews/{id}/image")
+}
+
+/// The cache key of a subject's Commons portrait. An internal namespace
+/// cannot collide with a user-supplied HTTP URL.
+pub fn portrait_key(subject: &Subject) -> String {
+    let mut key = format!("commons:v1:{}", subject.title);
+    if let Some(group) = &subject.affiliation {
+        key.push(':');
+        key.push_str(group);
+    }
+    key
+}
+
+fn commons_key(file: &str) -> String {
+    format!("commons:file:{file}")
+}
+
+fn blob_key(ws: Uuid, url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("link-previews/{ws}/{}", hex::encode(Sha256::digest(url)))
+}
+
+/// A page URL as history remembers it: no fragment, no trailing slash.
+fn page_id(url: &str) -> String {
+    url.split('#')
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Brightness gradients at full frame and two modest center crops, so a
+/// re-encoded, resized or lightly cropped copy still matches. A flat tile
+/// has too little structure to identify and gets no fingerprint.
+pub fn fingerprints(bytes: &[u8]) -> Vec<u64> {
+    let Ok(frame) = image::load_from_memory(bytes) else {
+        return vec![];
+    };
+    let small = frame.thumbnail_exact(90, 80).into_luma8();
+    [0, 4, 8]
+        .into_iter()
+        .filter_map(|margin| {
+            let crop =
+                image::imageops::crop_imm(&small, margin, margin, 90 - 2 * margin, 80 - 2 * margin);
+            let grid = image::imageops::thumbnail(&*crop, 9, 8);
+            let mut hash = 0u64;
+            for row in grid.rows() {
+                let mut left = None;
+                for pixel in row {
+                    if let Some(previous) = left {
+                        hash = (hash << 1) | u64::from(previous > pixel[0]);
+                    }
+                    left = Some(pixel[0]);
+                }
+            }
+            (10..=54).contains(&hash.count_ones()).then_some(hash)
+        })
+        .collect()
+}
+
+fn dimensions(row: &LinkPreview) -> Option<(u32, u32)> {
+    let w = u32::try_from(row.image_width?).ok()?;
+    let h = u32::try_from(row.image_height?).ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn hashes_of(row: &LinkPreview) -> Vec<u64> {
+    row.image_hashes.iter().map(|h| *h as u64).collect()
+}
+
+fn credit_label(credit: &Credit) -> String {
+    format!("{} · Wikimedia Commons · {}", credit.author, credit.license)
+}
+
+/// "Alex_Rivera_at_the_2024_gala_(cropped).jpg" → "Alex Rivera at the 2024 gala".
+fn commons_caption(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let spaced = stem.replace('_', " ");
+    spaced
+        .split(" (")
+        .next()
+        .unwrap_or(&spaced)
+        .trim()
+        .to_owned()
+}
+
+/// A scored candidate before history is applied.
+struct Pick {
+    score: (usize, bool, u64),
+    order: usize,
+    photo: Photo,
+}
+
+impl Service {
+    pub fn new(
+        pool: PgPool,
+        blobs: Option<Arc<blob::Store>>,
+        bucket: String,
+        fetcher: Arc<Fetcher>,
+    ) -> Self {
+        Self {
+            pool,
+            blobs,
+            bucket,
+            fetcher,
+        }
+    }
+
+    pub fn fetcher(&self) -> &Fetcher {
+        &self.fetcher
+    }
+
+    /// The stored preview of `url`, fetched the first time.
+    pub async fn preview(&self, ws: Uuid, url: &str) -> Result<LinkPreview, Error> {
+        let row = sqlx::query_as::<_, LinkPreview>(
+            "SELECT * FROM link_previews WHERE workspace_id = $1 AND url = $2",
+        )
+        .bind(ws)
+        .bind(url)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(r) = row
+            && (!r.blob_key.is_empty() || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
+        {
+            return Ok(r);
+        }
+        let p = {
+            let _permit = SLOTS.acquire().await;
+            self.fetcher.fetch(url).await
+        };
+        let row = self.store_preview(ws, url, p).await?;
+        // The publisher a redirect stood for, and the image itself, are now
+        // known under their own URLs too, so a gallery naming them is served
+        // from the cache.
+        for alias in [&row.final_url, &row.image_source] {
+            if !alias.is_empty() && alias != url {
+                self.alias_preview(ws, alias, &row).await?;
+            }
+        }
+        Ok(row)
+    }
+
+    /// Stores a fetched preview under `url`, image bytes in the blob store.
+    pub async fn store_preview(
+        &self,
+        ws: Uuid,
+        url: &str,
+        p: Preview,
+    ) -> Result<LinkPreview, Error> {
+        let mut key = String::new();
+        let mut hashes: Vec<i64> = vec![];
+        if let (Some(img), Some(blobs)) = (&p.image, &self.blobs) {
+            key = blob_key(ws, url);
+            blobs
+                .put(
+                    &self.bucket,
+                    &key,
+                    std::io::Cursor::new(img.clone()),
+                    img.len() as u64,
+                    &p.image_type,
+                )
+                .await?;
+            let bytes = img.clone();
+            hashes = tokio::task::spawn_blocking(move || fingerprints(&bytes))
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| h as i64)
+                .collect();
+        }
+        let (width, height) = p.dimensions.map_or((None, None), |(w, h)| {
+            (i32::try_from(w).ok(), i32::try_from(h).ok())
+        });
+        Ok(sqlx::query_as::<_, LinkPreview>(
+            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height, image_hashes) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = COALESCE(NULLIF(EXCLUDED.title,''),link_previews.title), \
+               description = COALESCE(NULLIF(EXCLUDED.description,''),link_previews.description), site = COALESCE(NULLIF(EXCLUDED.site,''),link_previews.site), video_id = COALESCE(NULLIF(EXCLUDED.video_id,''),link_previews.video_id), \
+               blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), \
+               final_url = COALESCE(NULLIF(EXCLUDED.final_url,''),link_previews.final_url), image_source = COALESCE(NULLIF(EXCLUDED.image_source,''),link_previews.image_source), \
+               image_width = COALESCE(EXCLUDED.image_width,link_previews.image_width), image_height = COALESCE(EXCLUDED.image_height,link_previews.image_height), \
+               image_hashes = CASE WHEN cardinality(EXCLUDED.image_hashes) > 0 THEN EXCLUDED.image_hashes ELSE link_previews.image_hashes END, fetched_at = now() \
+             RETURNING *",
+        )
+        .bind(ws)
+        .bind(url)
+        .bind(p.kind)
+        .bind(&p.title)
+        .bind(&p.description)
+        .bind(&p.site)
+        .bind(&p.video_id)
+        .bind(&key)
+        .bind(&p.image_type)
+        .bind(&p.final_url)
+        .bind(&p.image_url)
+        .bind(width)
+        .bind(height)
+        .bind(&hashes)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Records `row`'s preview under another URL it answers for, sharing
+    /// the stored image. An existing row for that URL is left alone.
+    async fn alias_preview(&self, ws: Uuid, url: &str, row: &LinkPreview) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height, image_hashes) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             ON CONFLICT (workspace_id, url) DO NOTHING",
+        )
+        .bind(ws)
+        .bind(url)
+        .bind(&row.kind)
+        .bind(&row.title)
+        .bind(&row.description)
+        .bind(&row.site)
+        .bind(&row.video_id)
+        .bind(&row.blob_key)
+        .bind(&row.image_type)
+        .bind(&row.final_url)
+        .bind(&row.image_source)
+        .bind(row.image_width)
+        .bind(row.image_height)
+        .bind(&row.image_hashes)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The subject's identity-checked Commons portrait, looked up once per
+    /// workspace. `None` when Commons has no eligible photo (remembered for
+    /// a few minutes) or the lookup ran out of time.
+    pub async fn subject_portrait(
+        &self,
+        ws: Uuid,
+        subject: &Subject,
+    ) -> Result<Option<LinkPreview>, Error> {
+        let key = portrait_key(subject);
+        let cached = sqlx::query_as::<_, LinkPreview>(
+            "SELECT * FROM link_previews WHERE workspace_id=$1 AND url=$2
+             AND (blob_key<>'' OR fetched_at > $3)",
+        )
+        .bind(ws)
+        .bind(&key)
+        .bind(Utc::now() - COMMONS_RETRY)
+        .fetch_optional(&self.pool)
+        .await?;
+        let row = if let Some(row) = cached {
+            row
+        } else {
+            let Ok(_permit) = SLOTS.acquire().await else {
+                return Ok(None);
+            };
+            let discovery = self.fetcher.subject_photo(subject);
+            let Ok(result) = tokio::time::timeout(Duration::from_secs(6), discovery).await else {
+                return Ok(None);
+            };
+            let mut p = Preview {
+                kind: KIND_IMAGE,
+                ..Default::default()
+            };
+            if let Some((credit, bytes)) = result {
+                p.title = subject.title.clone();
+                p.site = "Wikimedia Commons".into();
+                p.final_url = credit.source.clone();
+                p.dimensions = credit.dimensions;
+                p.description = serde_json::to_string(&credit).unwrap_or_default();
+                p.image = Some(bytes);
+                p.image_type = "image/jpeg".into();
+            }
+            self.store_preview(ws, &key, p).await?
+        };
+        Ok(Some(row).filter(|r| !r.blob_key.is_empty()))
+    }
+
+    /// Commons files matching `search` that the plan accepts, downloaded
+    /// (or served from the cache) in parallel.
+    async fn commons_candidates(
+        &self,
+        ws: Uuid,
+        search: &str,
+        plan: &Plan,
+    ) -> Vec<(CommonsPhoto, LinkPreview)> {
+        let found = {
+            let Ok(_permit) = SLOTS.acquire().await else {
+                return vec![];
+            };
+            self.fetcher
+                .commons_search(search, MAX_SEARCH_RESULTS)
+                .await
+        };
+        let keep: Vec<CommonsPhoto> = found
+            .into_iter()
+            .filter(|p| {
+                let probe = TopicImageCandidate {
+                    source_url: p.credit.source.clone(),
+                    image_path: String::new(),
+                    title: commons_caption(&p.file),
+                    site: "Wikimedia Commons".into(),
+                    width: Some(p.width),
+                    height: Some(p.height),
+                };
+                plan.score(&probe, Some(search), &p.description).is_some()
+            })
+            .take(plan.limit + COMMONS_SPARE)
+            .collect();
+        join_all(keep.into_iter().map(|photo| async move {
+            let row = self.commons_preview(ws, &photo).await.ok()?;
+            (!row.blob_key.is_empty()).then_some((photo, row))
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    async fn commons_preview(&self, ws: Uuid, photo: &CommonsPhoto) -> Result<LinkPreview, Error> {
+        let key = commons_key(&photo.file);
+        let cached = sqlx::query_as::<_, LinkPreview>(
+            "SELECT * FROM link_previews WHERE workspace_id=$1 AND url=$2
+             AND (blob_key<>'' OR fetched_at > $3)",
+        )
+        .bind(ws)
+        .bind(&key)
+        .bind(Utc::now() - COMMONS_RETRY)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = cached {
+            return Ok(row);
+        }
+        let thumbnail = {
+            let _permit = SLOTS.acquire().await;
+            self.fetcher.commons_thumbnail(&photo.thumb_url).await
+        };
+        let mut p = Preview {
+            kind: KIND_IMAGE,
+            ..Default::default()
+        };
+        if let Some((bytes, dims)) = thumbnail {
+            let mut credit = photo.credit.clone();
+            credit.dimensions = Some(dims);
+            p.title = commons_caption(&photo.file);
+            p.site = "Wikimedia Commons".into();
+            p.final_url = photo.credit.source.clone();
+            p.image_url = photo.thumb_url.clone();
+            p.dimensions = Some(dims);
+            p.description = serde_json::to_string(&credit).unwrap_or_default();
+            p.image = Some(bytes);
+            p.image_type = "image/jpeg".into();
+        }
+        let row = self.store_preview(ws, &key, p).await?;
+        if !row.blob_key.is_empty() {
+            self.alias_preview(ws, &photo.thumb_url, &row).await?;
+        }
+        Ok(row)
+    }
+
+    /// What history remembers of a stored preview. Rows cached before
+    /// fingerprints existed get theirs from the stored image, once.
+    async fn seen(&self, row: &LinkPreview, page_url: &str) -> Seen {
+        let mut hashes = hashes_of(row);
+        if hashes.is_empty()
+            && !row.blob_key.is_empty()
+            && let Some(blobs) = &self.blobs
+            && let Ok(mut obj) = blobs.get(&self.bucket, &row.blob_key).await
+        {
+            let mut bytes = Vec::new();
+            if tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut bytes)
+                .await
+                .is_ok()
+            {
+                hashes = tokio::task::spawn_blocking(move || fingerprints(&bytes))
+                    .await
+                    .unwrap_or_default();
+                if !hashes.is_empty() {
+                    let stored: Vec<i64> = hashes.iter().map(|h| *h as i64).collect();
+                    let _ = sqlx::query("UPDATE link_previews SET image_hashes = $2 WHERE id = $1")
+                        .bind(row.id)
+                        .bind(&stored)
+                        .execute(&self.pool)
+                        .await;
+                }
+            }
+        }
+        let (w, h) = dimensions(row).unwrap_or_default();
+        Seen {
+            source: page_id(page_url),
+            pixels: u64::from(w) * u64::from(h),
+            hashes,
+        }
+    }
+
+    /// Runs the pass: everything the plan allows is fetched at once within
+    /// the budget, scored, and reduced to what the conversation hasn't shown.
+    pub async fn resolve(&self, req: Request) -> Result<Resolved, Error> {
+        if req.plan.limit == 0 {
+            return Ok(Resolved::new(vec![]));
+        }
+        let ws = req.workspace_id;
+        let deadline = tokio::time::Instant::now() + req.budget;
+        let candidates: Vec<&Candidate> = req.candidates.iter().take(MAX_CANDIDATE_URLS).collect();
+        let pages = join_all(candidates.iter().map(|c| async {
+            tokio::time::timeout_at(deadline, self.preview(ws, &c.url))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }));
+        let portrait = async {
+            match &req.subject {
+                Some(subject) if req.plan.is_profile() => {
+                    tokio::time::timeout_at(deadline, self.subject_portrait(ws, subject))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                }
+                _ => None,
+            }
+        };
+        let commons = async {
+            match &req.search {
+                Some(query) if !req.plan.is_profile() => {
+                    tokio::time::timeout_at(deadline, self.commons_candidates(ws, query, &req.plan))
+                        .await
+                        .unwrap_or_default()
+                }
+                _ => vec![],
+            }
+        };
+        let (pages, portrait, commons) = tokio::join!(pages, portrait, commons);
+
+        let mut picks: Vec<Pick> = vec![];
+        for (order, (candidate, row)) in candidates.iter().zip(pages).enumerate() {
+            let Some(row) = row else { continue };
+            let Some((w, h)) = dimensions(&row).filter(|_| !row.blob_key.is_empty()) else {
+                continue;
+            };
+            let page_url = if row.final_url.is_empty() {
+                row.url.clone()
+            } else {
+                row.final_url.clone()
+            };
+            let item = TopicImageCandidate {
+                source_url: page_url.clone(),
+                image_path: image_route(row.id),
+                title: row.title.clone(),
+                site: row.site.clone(),
+                width: Some(w),
+                height: Some(h),
+            };
+            let caption = candidate
+                .caption
+                .as_deref()
+                .filter(|c| !c.trim().is_empty());
+            let Some(score) = req.plan.score(&item, caption, &row.description) else {
+                continue;
+            };
+            let seen = self.seen(&row, &page_url).await;
+            picks.push(Pick {
+                score,
+                order,
+                photo: Photo {
+                    preview_id: row.id,
+                    image_url: image_route(row.id),
+                    page_url,
+                    image_source: row.image_source.clone(),
+                    caption: caption
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| row.title.clone()),
+                    source: display_domain(&item.source_url, &row.site),
+                    width: w,
+                    height: h,
+                    profile: false,
+                    seen,
+                },
+            });
+        }
+        for (i, (photo, row)) in commons.into_iter().enumerate() {
+            let Some((w, h)) = dimensions(&row) else {
+                continue;
+            };
+            let credit: Credit = match serde_json::from_str(&row.description) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let item = TopicImageCandidate {
+                source_url: credit.source.clone(),
+                image_path: image_route(row.id),
+                title: row.title.clone(),
+                site: row.site.clone(),
+                width: Some(w),
+                height: Some(h),
+            };
+            let Some(score) = req
+                .plan
+                .score(&item, req.search.as_deref(), &photo.description)
+            else {
+                continue;
+            };
+            let seen = self.seen(&row, &credit.source).await;
+            picks.push(Pick {
+                score,
+                order: MAX_CANDIDATE_URLS + i,
+                photo: Photo {
+                    preview_id: row.id,
+                    image_url: image_route(row.id),
+                    page_url: credit.source.clone(),
+                    image_source: row.image_source.clone(),
+                    caption: row.title.clone(),
+                    source: credit_label(&credit),
+                    width: w,
+                    height: h,
+                    profile: false,
+                    seen,
+                },
+            });
+        }
+        picks.sort_by(|a, b| b.score.cmp(&a.score).then(a.order.cmp(&b.order)));
+
+        let mut shown = req.history.clone();
+        let mut chosen: Vec<(usize, Photo)> = vec![];
+        if let Some(row) = portrait
+            && let Some((w, h)) = dimensions(&row)
+            && let Ok(credit) = serde_json::from_str::<Credit>(&row.description)
+        {
+            let seen = self.seen(&row, &credit.source).await;
+            if !shown.iter().any(|s| s.matches(&seen)) {
+                shown.push(seen.clone());
+                chosen.push((
+                    0,
+                    Photo {
+                        preview_id: row.id,
+                        image_url: image_route(row.id),
+                        page_url: credit.source.clone(),
+                        image_source: row.image_source.clone(),
+                        caption: row.title.clone(),
+                        source: credit_label(&credit),
+                        width: w,
+                        height: h,
+                        profile: true,
+                        seen,
+                    },
+                ));
+            }
+        }
+        for pick in picks {
+            if chosen.len() >= req.plan.limit {
+                break;
+            }
+            if shown.iter().any(|s| s.matches(&pick.photo.seen)) {
+                continue;
+            }
+            shown.push(pick.photo.seen.clone());
+            chosen.push((pick.order, pick.photo));
+        }
+        if req.keep_order {
+            chosen.sort_by_key(|(order, _)| *order);
+        }
+        Ok(Resolved::new(
+            chosen.into_iter().map(|(_, photo)| photo).collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

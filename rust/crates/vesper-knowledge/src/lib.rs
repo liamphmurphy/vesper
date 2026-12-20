@@ -10,6 +10,7 @@ pub mod home;
 pub mod linkpreview;
 pub mod links;
 pub mod memory;
+pub mod photos;
 pub mod retention;
 pub mod semantic;
 pub mod sheets;

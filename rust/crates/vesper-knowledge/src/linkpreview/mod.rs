@@ -27,7 +27,7 @@ pub mod pagetext;
 pub use pagetext::PageTextError;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Bounds the outbound fetches one reply's recommend fences can cause.
 pub const MAX_PER_MESSAGE: usize = 4;
@@ -322,6 +322,9 @@ pub struct Preview {
     pub final_url: String,
     /// The image's pixel size, read from its header.
     pub dimensions: Option<(u32, u32)>,
+    /// The public URL the image was downloaded from, so a gallery can name
+    /// it and a later preview of that URL needs no second download.
+    pub image_url: String,
 }
 
 impl Preview {
@@ -332,10 +335,11 @@ impl Preview {
         }
     }
 
-    fn set_image(&mut self, bytes: Vec<u8>, ty: &str) {
+    fn set_image(&mut self, bytes: Vec<u8>, ty: &str, source: &str) {
         self.dimensions = image_dimensions(&bytes);
         self.image = Some(bytes);
         self.image_type = ty.to_string();
+        self.image_url = source.to_string();
     }
 }
 
@@ -635,11 +639,9 @@ impl Fetcher {
         p.title = clean(o.title.as_deref().unwrap_or(""), MAX_TITLE);
         p.site = clean(o.author_name.as_deref().unwrap_or(""), MAX_TITLE);
         p.final_url = target.clone();
-        if let Some((img, ty)) = self
-            .image(&mut jar, o.thumbnail_url.as_deref().unwrap_or(""), &target)
-            .await
-        {
-            p.set_image(img, ty);
+        let thumbnail = o.thumbnail_url.as_deref().unwrap_or("");
+        if let Some((img, ty)) = self.image(&mut jar, thumbnail, &target).await {
+            p.set_image(img, ty, thumbnail);
         }
         p
     }
@@ -667,7 +669,7 @@ impl Fetcher {
             let mut img = Preview::of(KIND_IMAGE);
             img.site = host_label(&[&final_url, raw]);
             img.final_url = first(&[&final_url, raw]);
-            img.set_image(body, detected);
+            img.set_image(body, detected, raw);
             return img;
         }
         body.truncate(MAX_PAGE_BYTES);
@@ -717,7 +719,7 @@ impl Fetcher {
                 }
                 seen.push(target.clone());
                 if let Some((img, ty)) = self.image(&mut jar, &target, &page_url).await {
-                    p.set_image(img, ty);
+                    p.set_image(img, ty, &target);
                     break;
                 }
                 tried += 1;
