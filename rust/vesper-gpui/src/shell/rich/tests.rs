@@ -844,6 +844,76 @@ fn personal_facts_collapse_authored_photos_until_requested(cx: &mut TestAppConte
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
+fn explicit_look_and_contextual_gallery_requests_render_inline_unless_vetoed(
+    cx: &mut TestAppContext,
+) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    let url = "https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos";
+    let answer = format!(
+        "Two premiere looks:\n\n~~~gallery\n{{\"title\":\"Dune: Part Three looks\",\"items\":[{{\"image\":\"https://cdn.example.com/look1.jpg\",\"url\":\"{url}\",\"caption\":\"Custom Valentino\",\"source\":\"W Magazine\"}},{{\"image\":\"https://cdn.example.com/look2.jpg\",\"url\":\"{url}\",\"caption\":\"Archival McQueen\",\"source\":\"Jane Doe / W Magazine\"}}]}}\n~~~\n\n[Source — W Magazine]({url})"
+    );
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        for (question, inline) in [
+            ("Show me the two looks", true),
+            ("Show me both", true),
+            ("Text only, show me the two looks", false),
+        ] {
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counter = calls.clone();
+            let answer_body = answer.clone();
+            let url_copy = url.to_owned();
+            let handle = cx.open_window(size(px(960.), px(920.)), |w, cx| {
+                let view = cx.new(|cx| {
+                    let mut ws = Workspace::new(w, cx);
+                    ws.reference(false, w, cx);
+                    ws.area = sidebar::Area::Chats;
+                    let doc = &mut ws.pages[0];
+                    doc.options.harness = Some(harness.into());
+                    doc.space_id = None;
+                    doc.pushes.clear();
+                    for (i, body) in [question, answer_body.as_str()].iter().enumerate() {
+                        doc.items[i].run_id = Some("run".into());
+                        doc.items[i].body_md = (*body).to_string();
+                        doc.page.messages[i].body = (*body).to_string();
+                        doc.meta[i]["body_md"] = json!(body);
+                    }
+                    let (client, _) =
+                        crate::live::review_fixture_with_image_size(cx, 480, 720, move |_| {
+                            counter.set(counter.get() + 1);
+                            json!({"previews":[
+                                {"url":"https://cdn.example.com/look1.jpg","image_url":"/api/v1/link-previews/look1/image"},
+                                {"url":"https://cdn.example.com/look2.jpg","image_url":"/api/v1/link-previews/look2/image"},
+                                {"url":url_copy,"title":"Florence Pugh Dune Looks"}
+                            ]})
+                        });
+                    ws.client = Some(client);
+                    ws
+                });
+                gpui_component::Root::new(view, w, cx)
+            });
+            let mut ui = VisualTestContext::from_window(handle.into(), cx);
+            ui.run_until_parked();
+            assert_eq!(
+                ui.debug_bounds("gallery-count-2").is_some(),
+                inline,
+                "{harness}: {question}"
+            );
+            assert_eq!(
+                ui.debug_bounds("view-photos").is_none(),
+                inline,
+                "{harness}: {question}"
+            );
+            if !inline {
+                assert_eq!(calls.get(), 0, "{harness}: {question}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
 fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut TestAppContext) {
     use serde_json::json;
     cx.update(gpui_component::init);

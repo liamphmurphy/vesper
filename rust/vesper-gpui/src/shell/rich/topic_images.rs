@@ -118,11 +118,36 @@ pub(super) fn select(
             });
             continue;
         };
-        let Some(score) = context.plan.score(
-            &candidate,
-            caption,
-            row["description"].as_str().unwrap_or_default(),
-        ) else {
+        let mut description = row["description"].as_str().unwrap_or_default().to_owned();
+        if let (Some(a), Some(g_item)) = (album, &item) {
+            if let Some(title) = &a.title {
+                description.push(' ');
+                description.push_str(title);
+            }
+            if let Some(subtitle) = &a.subtitle {
+                description.push(' ');
+                description.push_str(subtitle);
+            }
+            if let Some(publisher_url) = &g_item.url
+                && let Some(path) = publisher_url
+                    .split(['?', '#'])
+                    .next()
+                    .and_then(|s| s.split_once("://"))
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .map(|(_, path)| path)
+            {
+                description.push(' ');
+                description.push_str(path);
+            }
+        }
+        let score = if album.is_some() {
+            context
+                .plan
+                .score_for_gallery(&candidate, caption, &description)
+        } else {
+            context.plan.score(&candidate, caption, &description)
+        };
+        let Some(score) = score else {
             continue;
         };
         if let Some(label) = caption {
@@ -164,6 +189,11 @@ pub(super) fn select(
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let mut seen = vec![];
     let mut images = vec![];
+    let limit = if album.is_some() {
+        context.plan.gallery_limit()
+    } else {
+        context.plan.limit
+    };
     for (_, image) in ranked {
         let mark = cache.mark(&image.candidate.source_url, &image.image, cx);
         if seen.iter().any(|s| mark.matches(s)) || context.shown(doc, &mark) {
@@ -178,7 +208,7 @@ pub(super) fn select(
         }
         images.push(image);
         seen.push(mark);
-        if images.len() >= context.plan.limit {
+        if images.len() >= limit {
             break;
         }
     }

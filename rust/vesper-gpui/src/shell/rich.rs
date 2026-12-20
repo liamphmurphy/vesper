@@ -167,6 +167,9 @@ impl MarkdownPlugin for ImageLabel {
     fn name(&self) -> &str {
         "image-label"
     }
+    fn is_block(&self) -> bool {
+        true
+    }
     fn parse(&self, node: &Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let alt = match node {
             Node::Image(image) => &image.alt,
@@ -678,9 +681,11 @@ impl RenderOnce for Body {
         let profile = subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
         if let Some(context) = &mut photos {
             if profile.is_some() {
-                context.plan.limit = 0;
+                context.plan.suppress();
             }
-            if context.plan.limit == 0 && pending.as_ref().is_some_and(|p| p.kind == "gallery") {
+            if context.plan.gallery_limit() == 0
+                && pending.as_ref().is_some_and(|p| p.kind == "gallery")
+            {
                 pending = None;
             }
         }
