@@ -145,7 +145,10 @@ mod tests {
         let (total, avail) = parse_linux_meminfo(meminfo);
         assert_eq!(total, Some(16_384_000 * 1024));
         assert_eq!(avail, Some(8_192_000 * 1024));
-        assert_eq!(parse_linux_loadavg("1.42 0.98 0.55 2/412 9912\n"), Some(1.42));
+        assert_eq!(
+            parse_linux_loadavg("1.42 0.98 0.55 2/412 9912\n"),
+            Some(1.42)
+        );
         assert_eq!(parse_linux_loadavg(""), None);
     }
 
@@ -169,7 +172,13 @@ Pages speculative:                         500.
     #[test]
     fn sandbox_kind_distinguishes_vm_bwrap_and_none() {
         assert_eq!(detect_node_sandbox_kind(true, false), NodeSandboxKind::Vm);
-        assert_eq!(detect_node_sandbox_kind(false, true), NodeSandboxKind::Bwrap);
-        assert_eq!(detect_node_sandbox_kind(false, false), NodeSandboxKind::None);
+        assert_eq!(
+            detect_node_sandbox_kind(false, true),
+            NodeSandboxKind::Bwrap
+        );
+        assert_eq!(
+            detect_node_sandbox_kind(false, false),
+            NodeSandboxKind::None
+        );
     }
 }

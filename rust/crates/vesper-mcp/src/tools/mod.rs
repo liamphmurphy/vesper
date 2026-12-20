@@ -12,9 +12,9 @@ pub mod dev_tools;
 pub mod dev_workbench;
 pub mod goals;
 pub mod k8s;
-pub mod runners;
 pub mod knowledge;
 pub mod parity;
+pub mod runners;
 pub mod runs_coord;
 
 use std::collections::{BTreeMap, HashMap};

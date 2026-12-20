@@ -432,17 +432,16 @@ pub(super) fn runner_chip_info(execution: &Value) -> Option<(String, String)> {
     let assigned = &execution["assigned_node"];
     let alt_count = execution["alternatives"]
         .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item["online"] == true)
-                .count()
-        })
+        .map(|items| items.iter().filter(|item| item["online"] == true).count())
         .unwrap_or(0);
     let name = assigned["name"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| execution["host_node"]["name"].as_str().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            execution["host_node"]["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        })
         .or_else(|| {
             execution["alternatives"]
                 .as_array()
@@ -517,7 +516,11 @@ pub(super) fn runner_wait_notice(execution: &Value) -> Option<RunnerWaitNotice> 
 }
 
 impl Workspace {
-    pub(super) fn runner_chip(&self, i: usize, _cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn runner_chip(
+        &self,
+        i: usize,
+        _cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let (label, tooltip) = runner_chip_info(&self.pages[i].execution)?;
         Some(
             Button::new("runner-chip")

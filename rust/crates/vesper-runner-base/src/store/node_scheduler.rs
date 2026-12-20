@@ -684,8 +684,9 @@ pub struct RunnerChoice {
 impl RunnerChoice {
     #[must_use]
     pub fn from_node(node: &RunnerNode, now: DateTime<Utc>) -> Self {
-        let online =
-            node.revoked_at.is_none() && node.state.trim() == "active" && is_node_heartbeat_fresh(node, now);
+        let online = node.revoked_at.is_none()
+            && node.state.trim() == "active"
+            && is_node_heartbeat_fresh(node, now);
         let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
         Self {
             id: node.id.clone(),
@@ -758,9 +759,7 @@ pub fn evaluate_runner_visibility(
 ) -> RunnerVisibility {
     let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
     let placement_settings_visible = has_multi_runner_choice(nodes, pinned_node_ids);
-    let assigned_id = assigned_node_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let assigned_id = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
     let assigned_row = assigned_id.and_then(|id| nodes.iter().find(|n| n.id.trim() == id));
     let assigned_node = assigned_row.map(|n| RunnerChoice::from_node(n, now));
 
@@ -820,7 +819,9 @@ pub async fn list_workspace_runner_nodes(
     conn: &mut sqlx::PgConnection,
     workspace_id: Uuid,
 ) -> sqlx::Result<(Vec<RunnerNode>, DateTime<Utc>)> {
-    let db_now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *conn).await?;
+    let db_now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *conn)
+        .await?;
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
          WHERE workspace_id = $1 ORDER BY id"
@@ -1588,8 +1589,8 @@ mod tests {
             state: "active".into(),
             tailscale_addrs: vec!["100.64.0.1".into()],
             disk_stats: json!({ "available_bytes": 100_000_000_000_u64 }),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
             token_hash: vec![0_u8; 32],
             enrolled_at: now - Duration::minutes(10),
@@ -1852,8 +1853,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.10".into()],
                 disk_stats: json!({"available_bytes": 900_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1875,8 +1876,8 @@ mod tests {
                 ac_only: true,
                 tailscale_addrs: vec!["100.64.0.11".into()],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1898,8 +1899,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.12".into()],
                 disk_stats: json!({"available_bytes": 800_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -2114,8 +2115,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -2240,8 +2241,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -2500,8 +2501,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll("vm-node", vec!["microvm".into()])).await;
@@ -2622,8 +2623,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll_1slot("node-a")).await;
@@ -2785,20 +2786,59 @@ mod tests {
             ScheduleOutcome::Unplaced(UnplacedReason::NoNodes)
         );
 
-        let mut revoked = make_node(ws, "n1", "macos", "aarch64", &["microvm"], &[], 2, 0, "ac", false, "active", now);
+        let mut revoked = make_node(
+            ws,
+            "n1",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
         revoked.revoked_at = Some(now);
         assert_eq!(
             evaluate_schedule_outcome(&[revoked], None, &reqs, now),
             ScheduleOutcome::Unplaced(UnplacedReason::AllRevoked)
         );
 
-        let host_only = make_node(ws, "h1", "macos", "aarch64", &["host"], &[], 2, 0, "ac", false, "active", now);
+        let host_only = make_node(
+            ws,
+            "h1",
+            "macos",
+            "aarch64",
+            &["host"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
         assert_eq!(
             evaluate_schedule_outcome(&[host_only], None, &reqs, now),
             ScheduleOutcome::Unplaced(UnplacedReason::IsolationMismatch)
         );
 
-        let linux = make_node(ws, "l1", "linux", "x86_64", &["microvm"], &[], 2, 0, "ac", false, "active", now);
+        let linux = make_node(
+            ws,
+            "l1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
         assert_eq!(
             evaluate_schedule_outcome(
                 std::slice::from_ref(&linux),
@@ -2846,19 +2886,58 @@ mod tests {
             ScheduleOutcome::Unplaced(UnplacedReason::AllOffline)
         );
 
-        let draining = make_node(ws, "d1", "linux", "x86_64", &["microvm"], &[], 2, 0, "ac", false, "draining", now);
+        let draining = make_node(
+            ws,
+            "d1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "draining",
+            now,
+        );
         assert_eq!(
             evaluate_schedule_outcome(&[draining], None, &reqs, now),
             ScheduleOutcome::Unplaced(UnplacedReason::AllDrainingOrCordoned)
         );
 
-        let battery = make_node(ws, "b1", "macos", "aarch64", &["microvm"], &[], 2, 0, "battery", true, "active", now);
+        let battery = make_node(
+            ws,
+            "b1",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "battery",
+            true,
+            "active",
+            now,
+        );
         assert_eq!(
             evaluate_schedule_outcome(&[battery], None, &reqs, now),
             ScheduleOutcome::Unplaced(UnplacedReason::AllBatteryPaused)
         );
 
-        let full = make_node(ws, "f1", "linux", "x86_64", &["microvm"], &[], 2, 2, "ac", false, "active", now);
+        let full = make_node(
+            ws,
+            "f1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            2,
+            "ac",
+            false,
+            "active",
+            now,
+        );
         assert_eq!(
             evaluate_schedule_outcome(std::slice::from_ref(&full), None, &reqs, now),
             ScheduleOutcome::Unplaced(UnplacedReason::AllFull)
@@ -2875,16 +2954,87 @@ mod tests {
         let stale = now - Duration::seconds(NODE_HEARTBEAT_STALE_SECS + 10);
         let ws = Uuid::now_v7();
 
-        let vm_a = make_node(ws, "vm-a", "macos", "aarch64", &["microvm"], &[], 2, 0, "ac", false, "active", now);
-        let vm_b_on = make_node(ws, "vm-b", "linux", "x86_64", &["microvm"], &[], 2, 0, "ac", false, "active", now);
-        let vm_b_off = make_node(ws, "vm-b", "linux", "x86_64", &["microvm"], &[], 2, 0, "ac", false, "active", stale);
-        let vm_a_off = make_node(ws, "vm-a", "macos", "aarch64", &["microvm"], &[], 2, 0, "ac", false, "active", stale);
-        let host_a = make_node(ws, "host-a", "macos", "aarch64", &["host"], &[], 2, 0, "ac", false, "active", now);
+        let vm_a = make_node(
+            ws,
+            "vm-a",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        let vm_b_on = make_node(
+            ws,
+            "vm-b",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        let vm_b_off = make_node(
+            ws,
+            "vm-b",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            stale,
+        );
+        let vm_a_off = make_node(
+            ws,
+            "vm-a",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            stale,
+        );
+        let host_a = make_node(
+            ws,
+            "host-a",
+            "macos",
+            "aarch64",
+            &["host"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
         let vm_reqs = NodeScheduleRequirements::new().with_isolation("microvm");
         let host_reqs = NodeScheduleRequirements::new().with_isolation("host");
 
         // 1. Single node: everything hidden.
-        let v = evaluate_runner_visibility(std::slice::from_ref(&vm_a), &vm_reqs, Some("vm-a"), now, &[]);
+        let v = evaluate_runner_visibility(
+            std::slice::from_ref(&vm_a),
+            &vm_reqs,
+            Some("vm-a"),
+            now,
+            &[],
+        );
         assert!(!v.placement_settings_visible);
         assert!(!v.show_runner_chip);
         assert!(v.alternatives.is_empty());

@@ -1292,12 +1292,9 @@ pub async fn chat_execution_view_with_pinned(
                     waiting_since = Some(started_at);
                 }
             }
-            if let ScheduleOutcome::Unplaced(reason) = evaluate_schedule_outcome(
-                &all_nodes,
-                assigned_node_id.as_deref(),
-                &vis_reqs,
-                now,
-            ) {
+            if let ScheduleOutcome::Unplaced(reason) =
+                evaluate_schedule_outcome(&all_nodes, assigned_node_id.as_deref(), &vis_reqs, now)
+            {
                 waiting_for_runner = true;
                 if waiting_since.is_none() {
                     waiting_since = Some(started_at);

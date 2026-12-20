@@ -2644,7 +2644,10 @@ mod execution_tests {
         let host_a = make("mac-host", "host", "none");
         let vm_b = make("gke-0", "microvm", "bwrap");
 
-        assert_eq!(runner_summary_line(std::slice::from_ref(&vm_a), now, &[]), None);
+        assert_eq!(
+            runner_summary_line(std::slice::from_ref(&vm_a), now, &[]),
+            None
+        );
         assert_eq!(runner_summary_line(&[vm_a.clone(), host_a], now, &[]), None);
 
         let line = runner_summary_line(&[vm_a, vm_b], now, &[]).expect("two microvm runners");

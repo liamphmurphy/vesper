@@ -672,10 +672,8 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.capabilities.extend(capabilities);
     link_cfg.capabilities.extend(harness_caps);
     link_cfg.isolation = mode.isolation.to_string();
-    link_cfg.sandbox_kind = vesper_node::detect_node_sandbox_kind(
-        mode.driver == "microvm",
-        mode.driver == "bwrap",
-    );
+    link_cfg.sandbox_kind =
+        vesper_node::detect_node_sandbox_kind(mode.driver == "microvm", mode.driver == "bwrap");
     link_cfg.resources = vesper_node::collect_host_resources();
     link_cfg.auto_refresh_resources = true;
 

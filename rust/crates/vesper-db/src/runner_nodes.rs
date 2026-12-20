@@ -90,9 +90,7 @@ fn validate_sandbox_kind(kind: &str) -> Result<&str, RunnerNodeError> {
     } else {
         Err(RunnerNodeError::InvalidField {
             field: "sandbox_kind",
-            reason: format!(
-                "expected 'vm', 'bwrap', 'seatbelt', 'none', or 'unknown', got {s:?}"
-            ),
+            reason: format!("expected 'vm', 'bwrap', 'seatbelt', 'none', or 'unknown', got {s:?}"),
         })
     }
 }
@@ -584,8 +582,8 @@ mod tests {
             ac_only: true,
             tailscale_addrs: vec!["100.64.0.1".into()],
             disk_stats: serde_json::json!({"total_bytes": 1000, "available_bytes": 800}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         }
     }

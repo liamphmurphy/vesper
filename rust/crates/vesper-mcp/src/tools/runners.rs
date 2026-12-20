@@ -131,8 +131,8 @@ async fn list_runners_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpE
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
     use super::*;
+    use chrono::Duration;
 
     fn node(id: &str, backends: &[&str], sandbox: &str, now: DateTime<Utc>) -> RunnerNode {
         RunnerNode {
@@ -191,11 +191,7 @@ mod tests {
         revoked.revoked_at = Some(now);
         let pinned = node("vm-p", &["microvm"], "vm", now);
 
-        let out = build_list_runners_payload(
-            &[vm_b, vm_a, revoked, pinned],
-            now,
-            &["vm-p".into()],
-        );
+        let out = build_list_runners_payload(&[vm_b, vm_a, revoked, pinned], now, &["vm-p".into()]);
         assert_eq!(out["visible"], json!(true));
         let list = out["runners"].as_array().unwrap();
         assert_eq!(list.len(), 2);

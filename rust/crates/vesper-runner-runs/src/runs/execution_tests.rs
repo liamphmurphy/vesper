@@ -263,8 +263,8 @@ impl Env {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({}),
-        sandbox_kind: "unknown".into(),
-        resource_stats: serde_json::json!({}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
