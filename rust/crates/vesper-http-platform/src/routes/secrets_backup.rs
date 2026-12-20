@@ -1954,6 +1954,50 @@ async fn handle_clear_backup_encryption(State(state): State<AppState>, ext: Exte
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+// Zip and encryption use synchronous Write. Bound backpressure to four
+// chunks and keep compression and password derivation off the async workers.
+struct ExportSink(flume::Sender<Vec<u8>>);
+
+impl std::io::Write for ExportSink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let len = bytes.len().min(64 * 1024);
+        self.0
+            .send_timeout(bytes[..len].to_vec(), std::time::Duration::from_secs(60))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn export_body(exporter: Exporter, password: String) -> Body {
+    use std::io::Write;
+    let (tx, rx) = flume::bounded(4);
+    let runtime = tokio::runtime::Handle::current();
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, ExportSink(tx));
+        runtime.block_on(exporter.export_with_password(&mut writer, &password))?;
+        writer.flush()?;
+        Ok::<_, vesper_dev::transfer::TransferError>(())
+    });
+    // Verify worker completion even if it produced a partial ZIP before
+    // failing. Never signal a successful EOF or expose internal DB errors.
+    Body::from_stream(futures_util::stream::try_unfold(
+        (rx, worker),
+        |(rx, worker)| async move {
+            if let Ok(chunk) = rx.recv_async().await {
+                return Ok(Some((chunk, (rx, worker))));
+            }
+            match worker.await {
+                Ok(Ok(())) => Ok(None),
+                _ => Err(std::io::Error::other("instance export interrupted")),
+            }
+        },
+    ))
+}
+
 async fn handle_export_instance(State(state): State<AppState>, ext: Extensions) -> Handled {
     if is_companion_auth(&ext) {
         return Err(ApiError::new(
@@ -2002,11 +2046,6 @@ async fn handle_export_instance(State(state): State<AppState>, ext: Extensions) 
         known_buckets: blob_buckets_from_env(),
     };
 
-    let mut archive = Vec::new();
-    if let Err(err) = exporter.export_with_password(&mut archive, &password).await {
-        return Err(ApiError::internal("instance export", err));
-    }
-
     let date = Utc::now().format("%Y-%m-%d");
     let encrypted = !password.is_empty();
     let filename = if encrypted {
@@ -2022,7 +2061,7 @@ async fn handle_export_instance(State(state): State<AppState>, ext: Extensions) 
         HeaderValue::from_static("application/zip")
     };
 
-    let mut resp = Response::new(Body::from(archive));
+    let mut resp = Response::new(export_body(exporter, password));
     *resp.status_mut() = StatusCode::OK;
     let headers = resp.headers_mut();
     headers.insert(header::CONTENT_TYPE, content_type);
@@ -2044,6 +2083,81 @@ async fn handle_export_instance(State(state): State<AppState>, ext: Extensions) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    async fn export_body_streams_an_importable_multi_chunk_archive() {
+        use std::io::{Cursor, Read};
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = blob::Store::with_dir(dir.path(), vec!["uploads".into()]);
+        blobs.ensure_buckets().await.unwrap();
+        let bytes = vec![42u8; 512 * 1024];
+        blobs
+            .put(
+                "uploads",
+                "large",
+                Cursor::new(&bytes),
+                bytes.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .unwrap();
+        let body = export_body(
+            Exporter {
+                pool: db.pool.clone(),
+                blobs,
+                app_version: String::new(),
+                secrets_key: String::new(),
+                known_buckets: vec![],
+            },
+            String::new(),
+        );
+        let archive = to_bytes(body, 4 * 1024 * 1024).await.unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+        let mut restored = Vec::new();
+        zip.by_name("blobs/0000000")
+            .unwrap()
+            .read_to_end(&mut restored)
+            .unwrap();
+        assert_eq!(restored, bytes);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn export_stops_on_disconnect_and_propagates_producer_failure() {
+        use std::io::Write;
+        let (tx, rx) = flume::bounded(1);
+        let task =
+            tokio::task::spawn_blocking(move || ExportSink(tx).write_all(&vec![42; 256 * 1024]));
+        assert_eq!(rx.recv_async().await.unwrap().len(), 64 * 1024);
+        drop(rx);
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        pool.close().await;
+        let failed = export_body(
+            Exporter {
+                pool,
+                blobs: blob::Store::with_dir(std::env::temp_dir(), vec![]),
+                app_version: String::new(),
+                secrets_key: String::new(),
+                known_buckets: vec![],
+            },
+            String::new(),
+        );
+        assert!(to_bytes(failed, usize::MAX).await.is_err());
+    }
 
     #[test]
     fn openapi_routes_cover_all_16_endpoints() {

@@ -1,6 +1,6 @@
 //! Catalog-driven Postgres + blob archive exporter.
 
-use std::io::{Cursor, Write};
+use std::io::Write;
 
 use chrono::Utc;
 use futures_util::StreamExt;
@@ -54,11 +54,22 @@ impl Exporter {
     /// `password` when non-empty.
     pub async fn export_with_password<W: Write>(
         &self,
-        mut w: W,
+        w: W,
         password: &str,
     ) -> Result<Manifest, TransferError> {
-        let mut zip_buf = Cursor::new(Vec::new());
-        let mut zw = ZipWriter::new(&mut zip_buf);
+        if password.is_empty() {
+            return self.write_zip(w).await;
+        }
+        let mut encrypted = EncryptWriter::new(w, password)?;
+        let manifest = self.write_zip(&mut encrypted).await?;
+        encrypted.finish()?;
+        Ok(manifest)
+    }
+
+    async fn write_zip<W: Write>(&self, w: W) -> Result<Manifest, TransferError> {
+        // Non-seekable ZIP data descriptors let us encrypt and deliver each
+        // chunk without retaining a second copy of the complete archive.
+        let mut zw = ZipWriter::new_stream(w);
         let mut m = Manifest {
             format: FORMAT_VERSION,
             exported_at: Utc::now(),
@@ -75,18 +86,8 @@ impl Exporter {
         let manifest_opts =
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zw.start_file(MANIFEST_NAME, manifest_opts)?;
-        let manifest_bytes = serde_json::to_vec_pretty(&m)?;
-        zw.write_all(&manifest_bytes)?;
+        serde_json::to_writer_pretty(&mut zw, &m)?;
         zw.finish()?;
-
-        let raw_zip = zip_buf.into_inner();
-        if password.is_empty() {
-            w.write_all(&raw_zip)?;
-        } else {
-            let mut ew = EncryptWriter::new(w, password)?;
-            ew.write_all(&raw_zip)?;
-            let _ = ew.finish()?;
-        }
         Ok(m)
     }
 
@@ -108,7 +109,9 @@ impl Exporter {
         m.schema_version = schema_version;
 
         let schema = discover(&mut tx).await?;
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let opts = SimpleFileOptions::default()
+            .large_file(true)
+            .compression_method(CompressionMethod::Deflated);
 
         for t in &schema.tables {
             let row_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -200,8 +203,6 @@ impl Exporter {
         n: usize,
     ) -> Result<ObjectEntry, TransferError> {
         let mut obj = self.blobs.get(bucket, key).await?;
-        let mut data = Vec::new();
-        obj.body.read_to_end(&mut data).await?;
 
         let entry = format!("blobs/{n:07}");
         let method = if compressible(&obj.content_type) {
@@ -209,14 +210,32 @@ impl Exporter {
         } else {
             CompressionMethod::Stored
         };
-        let opts = SimpleFileOptions::default().compression_method(method);
+        let opts = SimpleFileOptions::default()
+            .large_file(true)
+            .compression_method(method);
         zw.start_file(&entry, opts)?;
-        zw.write_all(&data)?;
-        let sha256 = hex::encode(Sha256::digest(&data));
+        let mut buf = vec![0; 64 * 1024];
+        let mut digest = Sha256::new();
+        let mut size = 0_i64;
+        loop {
+            let read = obj.body.read(&mut buf).await?;
+            if read == 0 {
+                break;
+            }
+            zw.write_all(&buf[..read])?;
+            digest.update(&buf[..read]);
+            size += read as i64;
+        }
+        if size as u64 != obj.content_length {
+            return Err(TransferError::Message(
+                "blob size changed during export".into(),
+            ));
+        }
+        let sha256 = hex::encode(digest.finalize());
 
         Ok(ObjectEntry {
             key: key.to_string(),
-            size: data.len() as i64,
+            size,
             sha256,
             content_type: obj.content_type,
             entry,
