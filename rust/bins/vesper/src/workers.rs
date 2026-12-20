@@ -3964,9 +3964,12 @@ async fn dispatch_turns_via_scheduler(
             .filter_map(|raw| Uuid::parse_str(raw.trim()).ok()),
     );
 
-    // Nodes that refused a turn this tick (draining, full, on battery,
+    // Nodes that refused a turn this tick (draining, on battery,
     // disconnected): later claims go to other nodes instead of ending the tick.
     let mut skipped_nodes: HashSet<String> = HashSet::new();
+    // Nodes that refused a turn for lack of a slot. They stay connected
+    // owners: their warm runs wait for them, only new runs go elsewhere.
+    let mut full_nodes: HashSet<String> = HashSet::new();
 
     while !cancel.is_cancelled() {
         let exec_token = Uuid::now_v7();
@@ -3979,7 +3982,8 @@ async fn dispatch_turns_via_scheduler(
                     .cloned(),
             )
             .with_excluded_run_ids(local_exclusions.iter().copied())
-            .with_excluded_chat_ids(pinned_chat_ids.iter().copied());
+            .with_excluded_chat_ids(pinned_chat_ids.iter().copied())
+            .with_full_node_ids(full_nodes.iter().cloned());
 
         let claimed = match claim_turn_for_eligible_node(
             pool,
@@ -4148,11 +4152,21 @@ async fn dispatch_turns_via_scheduler(
                     local_exclusions.push(run.id);
                     continue;
                 }
+                NodeLeaseError::NoCapacity(_) => {
+                    tracing::debug!(
+                        node_id = %node_id,
+                        run_id = %run.id,
+                        turn_id = %claimed.turn.id,
+                        "runner node is full; requeuing until it frees a slot"
+                    );
+                    rollback_unassigned_claim(pool, &claimed, &node_id).await;
+                    full_nodes.insert(node_id.clone());
+                    continue;
+                }
                 NodeLeaseError::NodeNotConnected(_)
                 | NodeLeaseError::ChannelClosed(_)
                 | NodeLeaseError::NodeDraining(_)
-                | NodeLeaseError::NodeOnBattery(_)
-                | NodeLeaseError::NoCapacity(_) => {
+                | NodeLeaseError::NodeOnBattery(_) => {
                     tracing::warn!(
                         node_id = %node_id,
                         run_id = %run.id,

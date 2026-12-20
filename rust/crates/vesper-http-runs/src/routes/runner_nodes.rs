@@ -1464,8 +1464,17 @@ async fn handle_node_text_frame(
             capabilities,
             running_leases,
         } => {
+            // The node counts only turns it accepted. Keep the slots of
+            // turns assigned to it and not yet accepted, or the scheduler
+            // over-commits the node until its next heartbeat.
+            let reserved = state
+                .node_leases
+                .connected_node(authed_node_id)
+                .map_or(active_slots, |live| {
+                    active_slots.max(u32::try_from(live.leased_turns).unwrap_or(u32::MAX))
+                });
             let db_update = NodeHeartbeatUpdate {
-                active_slots: i32::try_from(active_slots).unwrap_or(i32::MAX),
+                active_slots: i32::try_from(reserved).unwrap_or(i32::MAX),
                 slot_limit: Some(i32::try_from(slot_limit).unwrap_or(i32::MAX)),
                 power_state: Some(power_state.as_str().to_owned()),
                 ac_only: None,
@@ -4778,6 +4787,160 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(owner.as_deref(), Some("node-a"));
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn heartbeat_keeps_slots_of_turns_assigned_but_not_yet_accepted() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let post = |uri: &'static str, body: String| {
+            env.app.clone().oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let minted: MintEnrollmentTokenResponse = serde_json::from_slice(
+            &to_bytes(
+                post(
+                    "/api/v1/runner-nodes/enrollment-tokens",
+                    r#"{"label":"slots"}"#.into(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let enrolled: EnrollNodeResponse = serde_json::from_slice(
+            &to_bytes(
+                post(
+                    "/api/v1/runner-nodes/enroll",
+                    json!({
+                        "enrollment_token": minted.enrollment_token,
+                        "node_id": "node-slots",
+                        "name": "slots",
+                        "hostname": "slots.local",
+                        "os": "linux",
+                        "arch": "x86_64",
+                        "backends": ["microvm"],
+                        "slot_limit": 2,
+                        "power_state": "ac"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+                16 * 1024,
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let app = env.app.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut ws_req = format!("ws://{addr}{RUNNER_NODE_WS_PATH}")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", enrolled.node_token).parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(ws_req).await.unwrap();
+        let hello = ClientFrame::NodeHello {
+            protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+            node_id: "node-slots".into(),
+            name: "slots".into(),
+            hostname: "slots.local".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec!["microvm".into()],
+            capabilities: vec![],
+            slot_limit: 2,
+            active_slots: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            tailscale_addrs: vec![],
+            disk_stats: NodeDiskStats::default(),
+            sandbox_kind: Default::default(),
+            resources: Default::default(),
+            version: "0.2.0".into(),
+            pinned_chat_id: None,
+            running_leases: vec![],
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::Welcome { .. }
+        ));
+
+        // The dispatcher hands the node a turn; the node hasn't accepted it
+        // when its next heartbeat (counting only accepted turns) arrives.
+        env.state
+            .node_leases
+            .assign_turn(
+                "node-slots",
+                PreparedTurnSpec {
+                    run_id: Uuid::now_v7().to_string(),
+                    turn_id: Uuid::now_v7().to_string(),
+                    workspace_id: env.user.workspace_id.to_string(),
+                    seq: 1,
+                    ..Default::default()
+                },
+                60,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::AssignTurn { .. }
+        ));
+        let heartbeat = ClientFrame::Heartbeat {
+            node_id: "node-slots".into(),
+            active_slots: 0,
+            slot_limit: 2,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            disk_stats: NodeDiskStats::default(),
+            resources: Default::default(),
+            running_turn_ids: vec![],
+            tailscale_addrs: vec![],
+            capabilities: vec![],
+            running_leases: vec![],
+        };
+        ws.send(WsMsg::Text(
+            serde_json::to_string(&heartbeat).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::HeartbeatAck { .. }
+        ));
+        let stored: i32 =
+            sqlx::query_scalar("SELECT active_slots FROM runner_nodes WHERE id = 'node-slots'")
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 1, "the heartbeat dropped the assigned turn's slot");
+
+        server.abort();
         env.db.close().await;
     }
 

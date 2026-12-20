@@ -63,6 +63,12 @@ pub struct NodeScheduleRequirements {
     /// cold failover to an idle peer instead of waiting for a slot on the warm node.
     #[serde(default)]
     pub failover_when_full: bool,
+    /// Nodes that refused a turn for lack of a slot this dispatch tick. The
+    /// scheduler treats them as full whatever `active_slots` says (the stored
+    /// count can trail the node's own), so their warm runs wait as for any
+    /// full owner and new runs go to peers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub full_node_ids: Vec<String>,
     /// Where the turn must run: `"microvm"`, `"host"` or `"contained"`. A
     /// host-class node (one advertising the `host` backend) only takes host
     /// and contained turns, and every other node only microVM turns. `None`
@@ -97,6 +103,7 @@ impl Default for NodeScheduleRequirements {
             excluded_chat_ids: Vec::new(),
             allow_cordoned_warm_affinity: true,
             failover_when_full: false,
+            full_node_ids: Vec::new(),
             required_isolation: None,
             pinned_node_id: None,
             required_harness: None,
@@ -174,6 +181,16 @@ impl NodeScheduleRequirements {
                 .filter(|s| !s.is_empty())
                 .collect(),
         );
+        self
+    }
+
+    #[must_use]
+    pub fn with_full_node_ids<I, S>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.full_node_ids = ids.into_iter().map(Into::into).collect();
         self
     }
 
@@ -588,6 +605,15 @@ fn is_node_id_allowed(node_id: &str, reqs: &NodeScheduleRequirements) -> bool {
     }
 }
 
+/// Whether `node` can take one more turn, counting this tick's refusals.
+fn has_free_slot(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
+    node.active_slots < node.slot_limit
+        && !reqs
+            .full_node_ids
+            .iter()
+            .any(|full| full.trim() == node.id.trim())
+}
+
 fn is_eligible_new_or_failover_peer(
     node: &RunnerNode,
     reqs: &NodeScheduleRequirements,
@@ -598,7 +624,7 @@ fn is_eligible_new_or_failover_peer(
         && node.state.trim() == "active"
         && is_node_heartbeat_fresh(node, now)
         && !is_node_battery_paused(node)
-        && node.active_slots < node.slot_limit
+        && has_free_slot(node, reqs)
         && node_satisfies_requirements(node, reqs)
 }
 
@@ -977,7 +1003,7 @@ pub fn evaluate_schedule_outcome(
                 && node_satisfies_requirements(prev, reqs);
 
             if healthy_for_warm {
-                if prev.active_slots < prev.slot_limit {
+                if has_free_slot(prev, reqs) {
                     let score = score_candidate_node(prev, Some(prev));
                     return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                         node: prev.clone(),
@@ -1657,6 +1683,26 @@ mod tests {
             "inference:ollama:llama3.3:70b"
         ));
         assert!(!node_matches_capability(&linux_node, "inference:ollama:*"));
+    }
+
+    #[test]
+    fn a_node_that_refused_for_capacity_keeps_its_warm_runs() {
+        let now = Utc::now();
+        // node-a's stored count says it has room, but it just refused a
+        // turn as full this tick.
+        let owner = sample_node("node-a", now);
+        let peer = sample_node("node-b", now);
+        let nodes = [owner, peer];
+        let reqs = NodeScheduleRequirements::new().with_full_node_ids(["node-a"]);
+
+        // Its warm run waits for it instead of cold-failing over.
+        assert_eq!(
+            evaluate_schedule_outcome(&nodes, Some("node-a"), &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllFull)
+        );
+        // A new run goes to the idle peer.
+        let pick = evaluate_schedule_decision(&nodes, None, &reqs, now).expect("peer");
+        assert_eq!(pick.node.id, "node-b");
     }
 
     #[test]
