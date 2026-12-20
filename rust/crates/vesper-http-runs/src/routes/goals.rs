@@ -34,6 +34,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/rewind"),
     ("GET", "/wisps"),
     ("POST", "/wisps"),
+    ("POST", "/wisps/draft"),
+    ("GET", "/wisps/drafts/{id}"),
     ("GET", "/wisps/settings"),
     ("PUT", "/wisps/settings"),
     ("POST", "/goals/{goal_id}/sleep"),
@@ -68,6 +70,8 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
+        .route("/api/v1/wisps/draft", post(draft_wisp))
+        .route("/api/v1/wisps/drafts/{id}", get(get_wisp_draft))
         .route("/api/v1/wisps", get(list_wisps).post(create_wisp))
         .route(
             "/api/v1/wisps/settings",
@@ -417,6 +421,25 @@ async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body)
     Ok(json_response(StatusCode::CREATED, &bundle))
 }
 
+async fn draft_wisp(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
+    let u = acting_user(&ext)?;
+    let draft = state
+        .runs
+        .draft_wisp(u.workspace_id, u.id, read_json(body).await?)
+        .await?;
+    Ok(json_response(StatusCode::ACCEPTED, &draft))
+}
+
+async fn get_wisp_draft(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<Uuid>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let draft = state.runs.wisp_draft(u.workspace_id, u.id, id).await?;
+    Ok(json_response(StatusCode::OK, &draft))
+}
+
 async fn get_wisp_settings(State(state): State<AppState>, ext: Extensions) -> Handled {
     let u = acting_user(&ext)?;
     let settings = state.runs.wisp_settings(u.workspace_id, u.id).await?;
@@ -508,10 +531,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = settings_app(pool, dir.path());
 
-        for method in ["GET", "PUT"] {
+        for (method, path) in [
+            ("GET", SETTINGS_PATH),
+            ("PUT", SETTINGS_PATH),
+            ("POST", "/api/v1/wisps/draft"),
+            (
+                "GET",
+                "/api/v1/wisps/drafts/00000000-0000-0000-0000-000000000000",
+            ),
+        ] {
             let req = Request::builder()
                 .method(method)
-                .uri(SETTINGS_PATH)
+                .uri(path)
                 .body(Body::empty())
                 .unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();

@@ -358,7 +358,7 @@ pub async fn append_goal_iteration_wake_event<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(iteration_id)
     .bind(wake_source)

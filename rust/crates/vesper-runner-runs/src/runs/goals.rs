@@ -1296,6 +1296,21 @@ impl Service {
         input: GoalProposalInput,
     ) -> Result<Option<GoalProposalView>, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        let staged =
+            Self::stage_proposal(&mut tx, workspace_id, chat_id, turn_id, persona_id, input)
+                .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(staged)
+    }
+
+    pub(super) async fn stage_proposal(
+        tx: &mut PgConnection,
+        workspace_id: Uuid,
+        chat_id: Uuid,
+        turn_id: Option<Uuid>,
+        persona_id: Option<Uuid>,
+        input: GoalProposalInput,
+    ) -> Result<Option<GoalProposalView>, AppError> {
         let chat = qc::lock_chat_session(&mut *tx, chat_id, workspace_id)
             .await
             .map_err(db)?
@@ -1308,7 +1323,6 @@ impl Service {
             .await
             .map_err(db)?;
         if suppressed && mode == GOAL_PROPOSAL_MODE_SUGGESTION && !input.explicit_user_request {
-            tx.commit().await.map_err(db)?;
             return Ok(None);
         }
         if qg::get_active_goal_run_for_chat(&mut *tx, chat.id)
@@ -1324,9 +1338,9 @@ impl Service {
         let shape = standing_shape(&input.standing)?;
         let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
         if standing {
-            super::wisp_settings::require_permission(&mut tx, chat.id).await?;
+            super::wisp_settings::require_permission(tx, chat.id).await?;
         }
-        let personas = owner_personas(&mut tx, &chat).await?;
+        let personas = owner_personas(tx, &chat).await?;
         let default_verifier =
             choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
         let chosen_verifier = input
@@ -1451,7 +1465,6 @@ impl Service {
         )
         .await
         .map_err(db)?;
-        tx.commit().await.map_err(db)?;
         Ok(Some(GoalProposalView::from(proposal)))
     }
 

@@ -820,3 +820,152 @@ async fn wisp_character_is_validated_at_release_and_survives_a_reload() {
     assert!(!listed[0].original_prompt.contains("<svg"));
     e._db.close().await;
 }
+
+fn draft_input(key: Uuid) -> crate::runs::wisp_drafts::DraftInput {
+    serde_json::from_value(json!({"request_key":key,"prompt":"Watch my PRs for CI failures. A little owl, please.","timezone":"America/Toronto"})).unwrap()
+}
+
+#[tokio::test]
+async fn wisp_drafting_is_owner_scoped_idempotent_and_never_releases() {
+    use crate::runs::wisp_drafts::{guard, settle};
+    let Some(e) = disabled_env().await else {
+        return;
+    };
+    let key = Uuid::now_v7();
+    let post = || e.svc.draft_wisp(e.ws, e.user, draft_input(key));
+    assert!(post().await.is_err());
+    e.svc
+        .update_wisp_settings(e.ws, e.user, true, 0)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(post(), post());
+    let draft = a.unwrap();
+    assert_eq!(draft.id, b.unwrap().id);
+    assert_eq!(draft.status, "pending");
+    let mut changed = draft_input(key);
+    changed.prompt = "Watch another project".into();
+    assert!(e.svc.draft_wisp(e.ws, e.user, changed).await.is_err());
+    let pool = &e.svc.pool;
+    let (hidden,repo,spec):(bool,Option<String>,Value)=sqlx::query_as("SELECT c.hidden,c.repo_url,r.resolved_spec FROM chat_sessions c JOIN runs r ON r.id=$1 WHERE c.id=$2")
+       .bind(draft.id).bind(draft.chat_id).fetch_one(pool).await.unwrap();
+    assert!(hidden && repo.is_none());
+    assert_eq!(spec["harness_options"]["no_tools"], "true");
+    assert_eq!(spec["harness_options"]["sandbox"], "read-only");
+    assert_eq!(spec["control_plane_job"]["kind"], "wisp_draft");
+    guard(&mut pool.acquire().await.unwrap(), draft.id)
+        .await
+        .unwrap();
+    assert!(
+        e.svc
+            .wisp_draft(e.ws, Uuid::now_v7(), draft.id)
+            .await
+            .is_err()
+    );
+    let art = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='24'/></svg>";
+    let reply=json!({"title":"Build watch","instructions":"Check CI on my PRs","notify_policy":"Only failures","wake_sources":[{"kind":"trigger","trigger_kind":"pr_event","filter":{"event_type":"ci_failed"}}],"character_svg":art}).to_string();
+    settle(pool, draft.id, Some(&reply)).await.unwrap();
+    settle(pool, draft.id, None).await.unwrap();
+    let ready = post().await.unwrap();
+    assert_eq!(ready.status, "ready");
+    let state = e
+        .svc
+        .get_goal_state_for_chat(e.ws, draft.chat_id)
+        .await
+        .unwrap();
+    assert!(state.goal.is_none() && state.wake_sources.is_empty() && state.wake_events.is_empty());
+    assert_eq!(state.proposals.len(), 1);
+    let p = &state.proposals[0];
+    assert_eq!(Some(p.id), ready.proposal_id);
+    assert_eq!(p.draft_contract["character_svg"], art);
+    assert_eq!(p.draft_contract["max_spend_usd"], 2.);
+    assert_eq!(p.draft_contract["surface"], "wisp");
+    let mut redraw = draft_input(Uuid::now_v7());
+    redraw.character_for_chat_id = Some(draft.chat_id);
+    let redo = e.svc.draft_wisp(e.ws, e.user, redraw).await.unwrap();
+    settle(pool, redo.id, Some(&reply)).await.unwrap();
+    let result = e.svc.wisp_draft(e.ws, e.user, redo.id).await.unwrap();
+    assert_eq!(result.character_svg.as_deref(), Some(art));
+    assert!(result.proposal_id.is_none());
+    assert_eq!(
+        e.svc
+            .get_goal_state_for_chat(e.ws, draft.chat_id)
+            .await
+            .unwrap()
+            .proposals[0]
+            .status,
+        "pending"
+    );
+    e._db.close().await;
+}
+
+#[tokio::test]
+async fn wisp_drafts_fail_closed_after_timeout_bad_output_or_disable() {
+    use crate::runs::wisp_drafts::{expire, guard, settle};
+    let Some(e) = env().await else { return };
+    let post = || e.svc.draft_wisp(e.ws, e.user, draft_input(Uuid::now_v7()));
+    let pool = &e.svc.pool;
+    let reply = json!({"title":"Watch","instructions":"Check status","notify_policy":"Changes","wake_sources":[]});
+    for bad in [
+        json!([reply.clone()]),
+        json!({"lifetime":"bounded","release":true}),
+        {
+            let mut v = reply.clone();
+            v["wake_sources"] = json!([{"kind":"interval","interval_sec":2}]);
+            v
+        },
+    ] {
+        let d = post().await.unwrap();
+        settle(pool, d.id, Some(&bad.to_string())).await.unwrap();
+        assert_eq!(
+            e.svc.wisp_draft(e.ws, e.user, d.id).await.unwrap().status,
+            "failed"
+        );
+    }
+    let slow = post().await.unwrap();
+    sqlx::query("UPDATE wisp_drafts SET deadline=now()-interval '1 minute' WHERE run_id=$1")
+        .bind(slow.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    expire(pool).await.unwrap();
+    assert_eq!(
+        e.svc
+            .wisp_draft(e.ws, e.user, slow.id)
+            .await
+            .unwrap()
+            .status,
+        "expired"
+    );
+    let pending = post().await.unwrap();
+    e.svc
+        .update_wisp_settings(e.ws, e.user, false, 1)
+        .await
+        .unwrap();
+    e.svc
+        .update_wisp_settings(e.ws, e.user, true, 2)
+        .await
+        .unwrap();
+    for d in [slow, pending] {
+        assert!(
+            guard(&mut pool.acquire().await.unwrap(), d.id)
+                .await
+                .is_err()
+        );
+        settle(pool, d.id, Some(&reply.to_string())).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM runs WHERE id=$1")
+            .bind(d.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "cancelled");
+        assert!(
+            e.svc
+                .get_goal_state_for_chat(e.ws, d.chat_id)
+                .await
+                .unwrap()
+                .proposals
+                .is_empty()
+        );
+    }
+    e._db.close().await;
+}

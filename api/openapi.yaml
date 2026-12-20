@@ -6953,6 +6953,48 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /wisps/draft:
+    post:
+      operationId: draftWisp
+      summary: Draft a standing errand or redraw a character without starting any checks
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, prompt, timezone]
+              additionalProperties: false
+              properties:
+                request_key: { type: string, format: uuid, description: Reuse for retries of the same request }
+                prompt: { type: string, minLength: 1, maxLength: 4000 }
+                timezone: { type: string, description: IANA timezone }
+                persona_id: { type: string, format: uuid, nullable: true }
+                harness: { type: string }
+                model: { type: string }
+                character_for_chat_id: { type: string, format: uuid, nullable: true, description: Return only artwork using this owned chat's model }
+      responses:
+        "202":
+          description: Draft queued or existing request returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispDraft" }
+        default: { $ref: "#/components/responses/Error" }
+  /wisps/drafts/{id}:
+    get:
+      operationId: getWispDraft
+      summary: Check the status of a draft for the current person and consent period
+      tags: [chats]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: A ready draft has a proposal in the indicated chat or replacement artwork
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispDraft" }
+        default: { $ref: "#/components/responses/Error" }
   /wisps/settings:
     get:
       operationId: getWispSettings
@@ -13138,6 +13180,15 @@ components:
           enum: [recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated]
           description: For kind trigger
         filter: { type: object, additionalProperties: { type: string }, description: The same filter keys a workflow trigger of that kind takes }
+    WispDraft:
+      type: object
+      required: [id, chat_id, status]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        status: { type: string, enum: [pending, ready, failed, expired] }
+        proposal_id: { type: string, format: uuid, nullable: true }
+        character_svg: { type: string, nullable: true }
     WispCreateInput:
       type: object
       required: [goal]
