@@ -683,7 +683,7 @@ impl RenderOnce for Body {
             let profile = served::profile(served, id, window, cx);
             let strip = reply
                 .as_ref()
-                .filter(|_| vesper_proto::photos::visual_fence(&text).is_none())
+                .filter(|_| vesper_client_chat::chat::photos::visual_fence(&text).is_none())
                 .and_then(|r| served::strip(served, id, r, window, cx));
             (profile, strip)
         } else {
@@ -692,9 +692,9 @@ impl RenderOnce for Body {
                 subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
             if let Some(context) = &mut photos {
                 if profile.is_some() {
-                    context.plan.limit = 0;
+                    context.plan.suppress();
                 }
-                if context.plan.limit == 0
+                if context.plan.gallery_limit() == 0
                     && pending.as_ref().is_some_and(|p| p.kind == "gallery")
                 {
                     pending = None;

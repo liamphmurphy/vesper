@@ -115,6 +115,9 @@ pub fn is_noisy_source(url: &str, site: &str) -> bool {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Plan {
     pub limit: usize,
+    veto: bool,
+    contextual: bool,
+    requested: Option<usize>,
     profile: bool,
     identity: Vec<String>,
     context: Vec<String>,
@@ -177,6 +180,57 @@ const STYLE: &[&str] = &[
     "outfit", "outfits", "dress", "dresses", "fashion", "looks", "style", "gown", "gowns", "wore",
     "wear", "wearing", "carpet", "couture", "look",
 ];
+const LOOK_PRECEDERS: &[&str] = &[
+    "two",
+    "three",
+    "four",
+    "five",
+    "2",
+    "3",
+    "4",
+    "5",
+    "the",
+    "her",
+    "his",
+    "their",
+    "those",
+    "these",
+    "both",
+    "best",
+    "top",
+    "more",
+    "other",
+    "new",
+    "latest",
+    "recent",
+    "iconic",
+    "favorite",
+    "favourite",
+    "striking",
+    "memorable",
+    "signature",
+    "different",
+    "featured",
+    "mentioned",
+    "same",
+    "carpet",
+    "premiere",
+    "gala",
+    "oscar",
+    "oscars",
+    "cannes",
+    "bafta",
+    "grammy",
+    "grammys",
+    "emmy",
+    "emmys",
+    "fashion",
+    "style",
+    "runway",
+    "editorial",
+    "street",
+    "festival",
+];
 const ART: &[&str] = &[
     "film", "films", "movie", "movies", "poster", "posters", "artwork", "album", "albums", "cover",
     "covers", "still", "stills",
@@ -220,6 +274,33 @@ impl Plan {
         ]
         .iter()
         .any(|s| phrase(s));
+        // Require a noun-phrase preceder so verb uses ("it looks great",
+        // "which one looks better") don't trigger visual fetching.
+        let looks = q
+            .windows(2)
+            .any(|w| w[1] == "looks" && LOOK_PRECEDERS.contains(&w[0].as_str()));
+        let contextual = [
+            "show me both",
+            "show me them",
+            "show me those",
+            "show me these",
+            "show me the two",
+            "show me the three",
+            "show me the four",
+            "show me the five",
+            "show me all of them",
+            "let me see them",
+            "let me see both",
+            "let me see those",
+            "let me see these",
+            "let me see the two",
+            "can i see them",
+            "can i see both",
+            "can i see those",
+            "can i see these",
+        ]
+        .iter()
+        .any(|s| phrase(s));
         let explicit = has(&[
             "photos",
             "photographs",
@@ -234,7 +315,7 @@ impl Plan {
             "gowns",
             "landscapes",
             "screenshots",
-        ]);
+        ]) || looks;
         let single = has(&[
             "photo",
             "picture",
@@ -252,7 +333,8 @@ impl Plan {
             "outfit", "outfits", "dress", "dresses", "fashion", "gown", "gowns", "wore", "wear",
             "wearing", "carpet", "couture",
         ]) || phrase("style evolved")
-            || phrase("best looks");
+            || phrase("best looks")
+            || looks;
         let artwork = has(ART)
             && (has(&[
                 "best",
@@ -271,7 +353,7 @@ impl Plan {
         let profile = subject.is_some() && !visual && !repeated && !veto;
         let requested = q.iter().find_map(|s| match s.as_str() {
             "one" | "1" => Some(1),
-            "two" | "2" => Some(2),
+            "two" | "2" | "both" => Some(2),
             "three" | "3" => Some(3),
             "four" | "4" => Some(4),
             "five" | "5" => Some(5),
@@ -298,6 +380,9 @@ impl Plan {
         let context = moment_words(&q);
         Self {
             limit,
+            veto,
+            contextual,
+            requested,
             profile,
             identity,
             context,
@@ -315,6 +400,9 @@ impl Plan {
         Self {
             limit: if profile { 1 } else { limit.clamp(1, 6) },
             profile,
+            veto: false,
+            contextual: false,
+            requested: None,
             identity: words(subject),
             context: moment_words(&words(context)),
             fashion: intent == Intent::Outfits,
@@ -349,6 +437,29 @@ impl Plan {
         Some(terms.join(" "))
     }
 
+    /// Limit for an explicitly authored `gallery` block. Keeps factual
+    /// follow-ups and explicit text-only vetoes collapsed, while allowing
+    /// contextual deictic follow-ups ("show me both", "let me see them") to
+    /// display an authored gallery inline without broadening auto-discovery.
+    pub fn gallery_limit(&self) -> usize {
+        if self.veto {
+            0
+        } else if self.limit > 0 {
+            self.limit
+        } else if self.contextual {
+            self.requested.unwrap_or(6)
+        } else {
+            0
+        }
+    }
+
+    /// Suppresses both automatic images and authored gallery auto-expansion
+    /// (for example when a subject profile photo already answered the turn).
+    pub fn suppress(&mut self) {
+        self.limit = 0;
+        self.contextual = false;
+    }
+
     /// Rank publisher evidence and specific event matches before resolution.
     /// An authored caption can establish the context of an opaque CDN URL.
     pub fn score(
@@ -357,8 +468,29 @@ impl Plan {
         caption: Option<&str>,
         description: &str,
     ) -> Option<(usize, bool, u64)> {
+        self.score_with_limit(self.limit, item, caption, description)
+    }
+
+    /// Same safety and relevance scoring as [`Self::score`], scoped to an
+    /// explicitly authored gallery's [`Self::gallery_limit`].
+    pub fn score_for_gallery(
+        &self,
+        item: &TopicImageCandidate,
+        caption: Option<&str>,
+        description: &str,
+    ) -> Option<(usize, bool, u64)> {
+        self.score_with_limit(self.gallery_limit(), item, caption, description)
+    }
+
+    fn score_with_limit(
+        &self,
+        limit: usize,
+        item: &TopicImageCandidate,
+        caption: Option<&str>,
+        description: &str,
+    ) -> Option<(usize, bool, u64)> {
         let (w, h) = item.width.zip(item.height)?;
-        if self.limit == 0
+        if limit == 0
             || w.min(h) < MIN_IMAGE_DIMENSION
             || !(1. / MAX_ASPECT_RATIO..=MAX_ASPECT_RATIO).contains(&item.aspect_ratio()?)
             || is_noisy_source(&item.source_url, &item.site)
@@ -666,5 +798,118 @@ mod tests {
         assert_eq!(display_domain("https://www.vogue.com/a", ""), "vogue.com");
         assert_eq!(display_domain("not a url", " Vogue "), "Vogue");
         assert_eq!(host_of("https://user@[::1]:8080/p"), Some("::1".into()));
+    }
+
+    #[test]
+    fn contextual_look_requests_and_gallery_followups() {
+        let previous = Some("Florence Pugh");
+        let two_looks = Plan::new("Show me the two looks", None, previous, false);
+        assert_eq!(two_looks.limit, 2);
+        assert_eq!(two_looks.gallery_limit(), 2);
+
+        assert_eq!(
+            Plan::new("Show me her looks", None, previous, false).limit,
+            6
+        );
+        assert_eq!(
+            Plan::new("Show me three red carpet looks", None, previous, false).limit,
+            3
+        );
+        assert_eq!(
+            Plan::new("Show me both photos", None, previous, false).limit,
+            2
+        );
+
+        // Verb uses of "looks" stay non-visual.
+        for q in [
+            "It looks great",
+            "She looks happy",
+            "Which one looks better?",
+            "That looks broken",
+            "All looks good",
+        ] {
+            let plan = Plan::new(q, None, previous, false);
+            assert_eq!(plan.limit, 0, "{q}");
+            assert_eq!(plan.gallery_limit(), 0, "{q}");
+        }
+
+        // Contextual deictic requests stay conservative for automatic image search
+        // while allowing an explicitly authored gallery to open inline.
+        for (q, expected) in [
+            ("Show me both", 2),
+            ("Let me see both", 2),
+            ("Show me the two", 2),
+            ("Let me see them", 6),
+            ("Show me those", 6),
+            ("Can I see them?", 6),
+        ] {
+            let plan = Plan::new(q, None, previous, false);
+            assert_eq!(plan.limit, 0, "{q}");
+            assert_eq!(plan.gallery_limit(), expected, "{q}");
+        }
+
+        // Explicit text-only preferences veto both automatic and authored galleries.
+        for q in [
+            "Text only, show me the two looks",
+            "No photos, show me both",
+            "Don't show them",
+        ] {
+            let plan = Plan::new(q, None, previous, false);
+            assert_eq!(plan.limit, 0, "{q}");
+            assert_eq!(plan.gallery_limit(), 0, "{q}");
+        }
+
+        // Factual follow-ups stay suppressed for both automatic and authored galleries.
+        let factual = Plan::new("What was her first movie?", None, previous, false);
+        assert_eq!(factual.limit, 0);
+        assert_eq!(factual.gallery_limit(), 0);
+        assert!(
+            factual
+                .score_for_gallery(&sample("Florence Pugh debut"), None, "")
+                .is_none()
+        );
+
+        // score_for_gallery admits valid authored gallery candidates for contextual
+        // follow-ups while score keeps auto-discovery suppressed.
+        let both = Plan::new("Show me both", None, previous, false);
+        let candidate = sample("Florence Pugh premiere");
+        assert!(both.score(&candidate, None, "").is_none());
+        assert!(both.score_for_gallery(&candidate, None, "").is_some());
+
+        // Text-only veto blocks score_for_gallery too.
+        let vetoed = Plan::new("Text only, show me both", None, previous, false);
+        assert!(vetoed.score_for_gallery(&candidate, None, "").is_none());
+
+        // suppress() clears both auto-discovery and contextual gallery expansion.
+        let mut suppressed = both.clone();
+        suppressed.suppress();
+        assert_eq!(suppressed.limit, 0);
+        assert_eq!(suppressed.gallery_limit(), 0);
+
+        // Looks follow-up sets fashion filtering while keeping valid style evidence.
+        let look_photo = sample("Florence Pugh Dune premiere look");
+        assert!(two_looks.score(&look_photo, None, "").is_some());
+        assert!(two_looks.score_for_gallery(&look_photo, None, "").is_some());
+        let cropped = sample("Florence Pugh cropped");
+        assert!(
+            two_looks
+                .score_for_gallery(&cropped, Some("green dress"), "")
+                .is_none()
+        );
+        // Opaque CDN URL passes when authored gallery description/title supplies style context.
+        let cdn = TopicImageCandidate {
+            source_url: "https://cdn.example.com/uploads/12345.jpg".into(),
+            ..sample("")
+        };
+        assert!(
+            two_looks
+                .score_for_gallery(&cdn, Some("Custom Valentino"), "")
+                .is_none()
+        );
+        assert!(
+            two_looks
+                .score_for_gallery(&cdn, Some("Custom Valentino"), "Dune premiere looks")
+                .is_some()
+        );
     }
 }

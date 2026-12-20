@@ -607,7 +607,7 @@ pub(super) fn gallery(
             return base.child(gallery_links(v, state));
         }
         if let Some(context) = &reply.photos {
-            if context.plan.limit > 0 {
+            if context.plan.gallery_limit() > 0 {
                 let previews = reply.previews(w, cx);
                 let images = topic_images::select(reply, "", Some(v), &previews, w, cx);
                 if !images.is_empty() {

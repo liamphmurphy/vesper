@@ -155,13 +155,17 @@ impl PhotoPass {
         let repeated = subject
             .as_ref()
             .is_some_and(|s| previous.as_ref() == Some(s) || history.any(|old| old == *s));
-        let plan = Plan::new(
+        let mut plan = Plan::new(
             question,
             subject.as_ref().map(|s| s.title.as_str()),
             previous.as_ref().map(|s| s.title.as_str()),
             repeated,
         );
         let fence = visual_fence(&reply.body_md);
+        let contextual = fence == Some("gallery") && plan.limit == 0;
+        if contextual {
+            plan.limit = plan.gallery_limit();
+        }
         // A briefing, hero or recommend fence is the reply's own visual.
         if plan.limit == 0 || matches!(fence, Some("briefing" | "hero" | "recommend")) {
             return Ok(Resolved::new(vec![]));
@@ -183,8 +187,10 @@ impl PhotoPass {
         for item in gallery_candidates(&reply.body_md) {
             add(&item.url, item.caption);
         }
+        if !contextual {
         for cited in previewable(&reply.body_md) {
             add(&cited.url, None);
+        }
         }
         let ambiguous = subject.as_ref().is_some_and(|s| s.affiliation.is_some());
         if ambiguous {
@@ -200,7 +206,7 @@ impl PhotoPass {
         );
         let request = Request {
             workspace_id,
-            search: if ambiguous { None } else { plan.search_query() },
+            search: if ambiguous || contextual { None } else { plan.search_query() },
             plan,
             subject: portrait,
             candidates,
