@@ -31,6 +31,7 @@ const MAX_EVENT_RESULT_BYTES: usize = 8 << 10;
 const UNTRUSTED_SCRIPT_TOOLS: &[&str] = &[
     "web_search",
     "fetch_url",
+    "find_photos",
     "get_pr_diff",
     "get_pr_review_guide",
     "list_pr_checks",

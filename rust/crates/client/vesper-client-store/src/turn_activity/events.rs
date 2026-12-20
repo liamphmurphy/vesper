@@ -299,6 +299,7 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         // Web and browser
         "WebSearch" | "web_search" | "websearch" => TaStatusInfo::new("web", "searching the web"),
         "WebFetch" | "webfetch" | "fetch_url" => TaStatusInfo::new("web-page", "reading a page"),
+        "find_photos" => TaStatusInfo::new("image-view", "finding photos"),
         "browser_snapshot" => TaStatusInfo::new("web-page", "reading the browser tab you shared"),
         "browser_observe" => TaStatusInfo::new("copilot", "looking over the browser tab"),
         "browser_act" => TaStatusInfo::new("copilot", "driving the browser"),

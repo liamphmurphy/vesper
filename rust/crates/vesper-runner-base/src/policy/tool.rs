@@ -89,7 +89,7 @@ pub fn tool_scopes(tool: &str, input: &Map<String, Value>) -> Option<Vec<String>
         "Edit" | "Write" | "NotebookEdit" | "apply_patch" => {
             return Some(vec!["repo:write".into()]);
         }
-        "WebFetch" | "WebSearch" | "webfetch" | "websearch" | "web_search" => {
+        "WebFetch" | "WebSearch" | "webfetch" | "websearch" | "web_search" | "find_photos" => {
             return Some(vec!["web:read".into()]);
         }
         "Bash" | "shell" | "exec_command" | "shell_command" => {
@@ -1427,6 +1427,7 @@ mod tests {
             "webfetch",
             "websearch",
             "web_search",
+            "find_photos",
         ] {
             let got = tool_scopes(tool, &map_of(json!({"url": "https://example.com"})));
             assert_eq!(got, Some(vec!["web:read".to_string()]), "tool {tool}");
