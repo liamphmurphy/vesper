@@ -1237,6 +1237,12 @@ pub async fn spawn_local_host_node(
 }
 
 fn maybe_register_k8s_snapshot(registry: &mut vesper_node::NodeJobRegistry, path_env: &str) {
+    if let Some(handler) = vesper_node::helm::HelmReviewHandler::discover(path_env) {
+        registry.register(
+            vesper_node_proto::NodeJobKind::HelmReview,
+            Arc::new(handler),
+        );
+    }
     if let Some(handler) = vesper_node::KubectlSnapshotHandler::discover(path_env) {
         registry.register(
             vesper_node_proto::NodeJobKind::K8sSnapshot,
@@ -1642,5 +1648,10 @@ mod tests {
         std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
         maybe_register_k8s_snapshot(&mut reg, &bin_dir.path().display().to_string());
         assert!(reg.capabilities().contains(&"job:k8s_snapshot".to_string()));
+        assert!(!reg.capabilities().contains(&"job:helm_review".to_string()));
+        std::fs::copy(&kubectl, bin_dir.path().join("helm")).unwrap();
+        let mut reg = vesper_node::NodeJobRegistry::new();
+        maybe_register_k8s_snapshot(&mut reg, &bin_dir.path().display().to_string());
+        assert!(reg.capabilities().contains(&"job:helm_review".to_string()));
     }
 }

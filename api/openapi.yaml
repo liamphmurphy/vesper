@@ -6553,6 +6553,24 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /k8s/releases:
+    get:
+      operationId: getK8sReleases
+      summary: Inspect Vesper Helm releases or preview a chart on a specific runner
+      tags: [chats]
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+        - { name: context, in: query, required: true, schema: { type: string } }
+        - { name: release, in: query, schema: { type: string, enum: [vesper, vesper-runner] } }
+        - { name: version, in: query, description: "Optional stable chart version for a preview. Defaults to latest.", schema: { type: string } }
+      responses:
+        "200":
+          description: Read-only review or an actionable reason the runner cannot perform it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HelmReviewResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
   /k8s/snapshot:
     get:
       operationId: getK8sSnapshot
@@ -13263,6 +13281,49 @@ components:
         total_pods: { type: integer }
         truncated: { type: boolean }
         warnings: { type: array, items: { type: string } }
+    HelmReviewResponse:
+      type: object
+      required: [tainted, node_id, context, namespace]
+      properties:
+        tainted: { type: boolean }
+        node_id: { type: string }
+        context: { type: string }
+        namespace: { type: string }
+        reason: { type: string, nullable: true }
+        review:
+          type: object
+          nullable: true
+          required: [installed]
+          properties:
+            installed:
+              type: array
+              items:
+                type: object
+                required: [release, version, revision, status]
+                properties:
+                  release: { type: string }
+                  version: { type: string }
+                  revision: { type: integer, format: int64 }
+                  status: { type: string }
+            preview:
+              type: object
+              nullable: true
+              required: [release, version, chart_sha256, values_sha256, changes, secrets_omitted]
+              properties:
+                release: { type: string }
+                version: { type: string }
+                chart_sha256: { type: string }
+                values_sha256: { type: string }
+                secrets_omitted: { type: boolean }
+                changes:
+                  type: array
+                  items:
+                    type: object
+                    required: [action, kind, name]
+                    properties:
+                      action: { type: string, enum: [add, change, remove] }
+                      kind: { type: string }
+                      name: { type: string }
     K8sSnapshotResponse:
       type: object
       required: [available, capable_runner_nodes, tainted]
