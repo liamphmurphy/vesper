@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const MIN_IMAGE_DIMENSION: u32 = 200;
+pub const MIN_IMAGE_DIMENSION: u32 = 320;
 pub const MAX_ASPECT_RATIO: f32 = 3.0;
 pub const COMPACT_WIDTH_THRESHOLD: f32 = 520.0;
 pub const SINGLE_BANNER_MIN_HEIGHT: f32 = 140.0;
@@ -218,54 +218,137 @@ pub fn is_noisy_source(url: &str, site: &str) -> bool {
         .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
 }
 
-/// Filters, deduplicates, caps, and orders preview images for display.
-///
-/// When 3 or more images qualify, the lead slot prefers a portrait photo (for
-/// people/entity subjects) and breaks ties by highest pixel area so the bento's
-/// tall left cell stays sharp and well-framed.
-pub fn select_topic_images(candidates: &[TopicImageCandidate]) -> Vec<TopicImageCandidate> {
-    let mut seen_paths = HashSet::new();
-    let mut out = Vec::new();
-    for item in candidates {
-        if item.image_path.trim().is_empty() {
-            continue;
-        }
-        if is_noisy_source(&item.source_url, &item.site) {
-            continue;
-        }
-        if let (Some(w), Some(h)) = (item.width, item.height) {
-            if w < MIN_IMAGE_DIMENSION || h < MIN_IMAGE_DIMENSION {
-                continue;
-            }
-            let ratio = w as f32 / h as f32;
-            if ratio > MAX_ASPECT_RATIO || ratio < 1.0 / MAX_ASPECT_RATIO {
-                continue;
-            }
-        }
-        if !seen_paths.insert(item.image_path.trim().to_owned()) {
-            continue;
-        }
-        out.push(item.clone());
-        if out.len() >= MAX_TOPIC_IMAGES {
-            break;
-        }
-    }
-
-    if out.len() >= 3
-        && let Some((lead_ix, _)) = out.iter().enumerate().max_by_key(|(ix, item)| {
-            (
-                u8::from(item.is_portrait()),
-                item.pixel_area(),
-                std::cmp::Reverse(*ix),
-            )
-        })
-        && lead_ix != 0
+/// Look for a single named subject introducing the reply. Stay neutral on
+/// comparisons, lists and general prose. A biography may include middle
+/// names that publishers omit in headlines.
+fn opening_subject(markdown: &str) -> Option<(String, String)> {
+    let line = markdown
+        .trim_start()
+        .lines()
+        .next()?
+        .trim_start_matches('#')
+        .trim();
+    let (name, tail) = if let Some(bold) = line.strip_prefix("**") {
+        bold.split_once("**")?
+    } else {
+        let end = [" is ", " was ", " (", " — "]
+            .iter()
+            .filter_map(|sep| line.find(sep))
+            .min()
+            .unwrap_or(line.len());
+        line.split_at(end)
+    };
+    let tail = tail.trim_start();
+    if !tail.is_empty()
+        && !tail.starts_with(['(', '—'])
+        && !tail.starts_with("is ")
+        && !tail.starts_with("was ")
     {
-        let lead = out.remove(lead_ix);
-        out.insert(0, lead);
+        return None;
     }
+    let words: Vec<_> = name.split_whitespace().take(5).collect();
+    if !(2..=4).contains(&words.len())
+        || !words
+            .iter()
+            .all(|word| word.starts_with(char::is_uppercase))
+    {
+        return None;
+    }
+    let first = name.split(|c: char| !c.is_alphanumeric()).next()?;
+    let last = name.rsplit(|c: char| !c.is_alphanumeric()).next()?;
+    (!first.is_empty() && !last.is_empty()).then(|| (first.to_lowercase(), last.to_lowercase()))
+}
 
-    out
+fn matches_subject(item: &TopicImageCandidate, (first, last): &(String, String)) -> bool {
+    // Use the actual publisher title and slug. Other links, query strings
+    // and a model-written citation label do not identify the pictured person.
+    let path = item
+        .source_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map_or("", |(_, path)| path);
+    let mut matched = false;
+    for source in [item.title.as_str(), path] {
+        let lower = source.to_lowercase();
+        let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+        if words.iter().any(|s| {
+            matches!(
+                *s,
+                "spouse" | "husband" | "wife" | "boyfriend" | "girlfriend"
+            )
+        }) {
+            return false;
+        }
+        matched |= words.contains(&first.as_str()) && words.contains(&last.as_str());
+    }
+    matched
+}
+
+/// Filter automatic previews by publisher metadata. Only an agent with
+/// image access can also inspect the actual content of a photograph.
+pub fn select_topic_images_for_reply(
+    markdown: &str,
+    candidates: &[TopicImageCandidate],
+) -> Vec<TopicImageCandidate> {
+    let subject = opening_subject(markdown);
+    let mut out: Vec<_> = candidates
+        .iter()
+        .filter(|item| {
+            !item.image_path.trim().is_empty()
+                && !is_noisy_source(&item.source_url, &item.site)
+                && item
+                    .width
+                    .zip(item.height)
+                    .is_some_and(|(w, h)| w.min(h) >= MIN_IMAGE_DIMENSION)
+                && item
+                    .aspect_ratio()
+                    .is_some_and(|r| (1.0 / MAX_ASPECT_RATIO..=MAX_ASPECT_RATIO).contains(&r))
+                && subject.as_ref().is_none_or(|s| matches_subject(item, s))
+        })
+        .collect();
+    // Rank before capping or deduplication. A small portrait should never
+    // displace a sharp original. Prefer landscape images for the side tiles.
+    out.sort_by_key(|item| std::cmp::Reverse(item.pixel_area()));
+    let mut seen_paths = HashSet::new();
+    let mut seen_urls = HashSet::new();
+    out.retain(|item| {
+        let url = item
+            .source_url
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        if seen_paths.contains(&item.image_path) || seen_urls.contains(url) {
+            return false;
+        }
+        seen_paths.insert(&item.image_path);
+        seen_urls.insert(url);
+        true
+    });
+    if let Some((lead, _)) = out.iter().enumerate().max_by_key(|(ix, item)| {
+        (
+            item.width
+                .zip(item.height)
+                .is_some_and(|(w, h)| w.min(h) >= 480),
+            out.len() >= 3 && item.is_portrait(),
+            item.pixel_area(),
+            std::cmp::Reverse(*ix),
+        )
+    }) {
+        out[..=lead].rotate_right(1);
+    }
+    if out.len() >= 3 {
+        out[1..].sort_by_key(|item| item.is_portrait());
+    }
+    out.into_iter().take(MAX_TOPIC_IMAGES).cloned().collect()
+}
+
+/// Select by image quality alone when there is no reply text.
+pub fn select_topic_images(candidates: &[TopicImageCandidate]) -> Vec<TopicImageCandidate> {
+    select_topic_images_for_reply("", candidates)
 }
 
 /// Computes the adaptive layout for a pre-filtered slice of topic images at
@@ -436,6 +519,107 @@ mod tests {
         assert_eq!(selected[0].image_path, "/api/v1/link-previews/wiki/image");
         assert_eq!(selected[1].image_path, "/api/v1/link-previews/stage/image");
         assert_eq!(selected[2].image_path, "/api/v1/link-previews/album/image");
+    }
+
+    #[test]
+    fn biography_uses_the_subject_in_publisher_titles_or_slugs() {
+        let mut main = img(
+            "https://press.example/story",
+            "portrait",
+            Some(700),
+            Some(850),
+        );
+        main.title = "Courtney Miller on comedy".into();
+        let mut spouse = img(
+            "https://press.example/spouse",
+            "partner",
+            Some(900),
+            Some(1200),
+        );
+        spouse.title = "Who is Courtney Miller’s husband?".into();
+        let article = img(
+            "https://news.example/Courtney_Miller",
+            "live",
+            Some(900),
+            Some(500),
+        );
+        let other = img(
+            "https://example.org/Another_Person?tag=Courtney_Miller",
+            "other",
+            Some(900),
+            Some(1500),
+        );
+        let body = "**Courtney Ruth Miller** (born June 19, 1995) is an actor.";
+        assert_eq!(
+            select_topic_images_for_reply(
+                body,
+                &[spouse, main.clone(), article.clone(), other.clone()]
+            ),
+            [main, article]
+        );
+        assert!(select_topic_images_for_reply(body, std::slice::from_ref(&other)).is_empty());
+        // Mixed-topic prose must not be narrowed to the first named person.
+        assert_eq!(
+            select_topic_images_for_reply(
+                "**Two People** and **Another Person** performed.",
+                std::slice::from_ref(&other)
+            ),
+            [other]
+        );
+    }
+
+    #[test]
+    fn rank_sharp_matches_before_deduplication_and_reject_unreadable_previews() {
+        let large = img(
+            "https://example.org/florence-pugh",
+            "sharp",
+            Some(1280),
+            Some(800),
+        );
+        let small = img(
+            "https://example.org/florence-pugh#bio",
+            "small",
+            Some(500),
+            Some(500),
+        );
+        let portrait = img(
+            "https://example.org/portrait-florence-pugh",
+            "portrait",
+            Some(320),
+            Some(470),
+        );
+        let scene = img(
+            "https://example.org/florence-pugh-film",
+            "scene",
+            Some(640),
+            Some(480),
+        );
+        let tiny = img(
+            "https://example.org/florence-pugh-thumbnail",
+            "tiny",
+            Some(280),
+            Some(280),
+        );
+        let unknown = img(
+            "https://example.org/florence-pugh-cast",
+            "unknown",
+            None,
+            None,
+        );
+        assert_eq!(
+            select_topic_images_for_reply(
+                "Florence Pugh is an actor.",
+                &[
+                    small,
+                    tiny,
+                    unknown,
+                    scene.clone(),
+                    portrait.clone(),
+                    large.clone()
+                ]
+            ),
+            [large, scene, portrait]
+        );
     }
 
     #[test]
