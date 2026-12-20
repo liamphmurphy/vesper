@@ -4,8 +4,6 @@
 //! Uses only stdlib APIs, Linux procfs, and standard macOS `sysctl` / `vm_stat`
 //! commands so no `unsafe` code or platform-specific crates are required.
 
-use std::process::Command;
-
 use vesper_node_proto::{NodeResourceStats, NodeSandboxKind};
 
 /// Collects a best-effort snapshot of CPU cores, memory, and 1-minute load average.
@@ -62,7 +60,10 @@ fn detect_memory_and_load() -> (Option<u64>, Option<u64>, Option<f64>) {
 
 #[cfg(target_os = "macos")]
 fn run_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
