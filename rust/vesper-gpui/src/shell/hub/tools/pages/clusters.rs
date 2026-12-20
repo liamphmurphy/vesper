@@ -2104,7 +2104,16 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                             }else if path.contains("release=vesper-runner"){
                                 data["review"]=Value::Null;
                                 data["reason"]=json!("Cannot fetch the chart.");
-                            }else if path.contains("release=vesper"){
+                            } else if path.contains("release=vesper") {
+                                // An older host lacks readiness. The next review returns partial evidence.
+                                if req_log.borrow().iter().filter(|p| p.contains("release=vesper&")).count() > 1 {
+                                    data["review"]["readiness"] = json!({
+                                        "checked_at": 1, "deployment":"passed", "permissions":"unknown",
+                                        "migration":"init_container","target_schema":289,
+                                        "storage":"passed","backup":"failed",
+                                        "chart_signature":"unknown","image_signature":"unknown"
+                                    });
+                                }
                                 data["review"]["preview"]=json!({"release":"vesper","version":"0.9.10","changes":[{"action":"change","kind":"Deployment","name":"vesper"}]});
                             }
                             return Ok(data);
@@ -2329,6 +2338,60 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             )
         });
         assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        assert!(ui.debug_bounds("hub-Check again").is_some());
+        // Rechecking a preview must stay on the version being reviewed.
+        ui.update(|w, cx| {
+            let input = ws
+                .read(cx)
+                .hub
+                .tools
+                .pages
+                .clusters
+                .chart_version
+                .clone()
+                .unwrap();
+            input.update(cx, |v, cx| v.set_value("0.9.11", w, cx));
+        });
+        ui.run_until_parked();
+        click(&mut ui, "hub-Check again");
+        assert_eq!(
+            requested
+                .borrow()
+                .iter()
+                .filter(|p| p.contains("release=vesper&"))
+                .count(),
+            2,
+            "width mode {i}"
+        );
+        assert!(
+            requested
+                .borrow()
+                .last()
+                .unwrap()
+                .ends_with("&release=vesper&version=0.9.10")
+        );
+        ui.read(|cx| {
+            assert_eq!(
+                ws.read(cx).hub.data("Helm review")["review"]["readiness"]["backup"],
+                "failed"
+            )
+        });
+        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        ui.update(|w, cx| {
+            let input = ws
+                .read(cx)
+                .hub
+                .tools
+                .pages
+                .clusters
+                .chart_version
+                .clone()
+                .unwrap();
+            assert_eq!(input.read(cx).value().to_string(), "0.9.11");
+            input.update(cx, |v, cx| v.set_value("0.9.10", w, cx));
+        });
+        ui.run_until_parked();
+        click(&mut ui, "hub-Back to releases");
         click(&mut ui, "hub-Preview runner");
         assert!(ui.debug_bounds("hub-Preview control plane").is_none());
         click(&mut ui, "hub-Reload releases");

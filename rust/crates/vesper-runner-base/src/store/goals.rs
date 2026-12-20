@@ -710,7 +710,7 @@ pub async fn create_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(goal_run_id)
     .bind(iteration_num)
@@ -732,7 +732,7 @@ pub async fn get_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant
          FROM goal_iterations
          WHERE goal_run_id = $1 AND iteration_num = $2",
     )
@@ -752,7 +752,7 @@ pub async fn get_latest_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant
          FROM goal_iterations
          WHERE goal_run_id = $1 AND rewound_at IS NULL
          ORDER BY iteration_num DESC LIMIT 1",
@@ -772,7 +772,7 @@ pub async fn list_goal_iterations<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant
          FROM goal_iterations
          WHERE goal_run_id = $1
          ORDER BY iteration_num ASC",
@@ -796,7 +796,7 @@ pub async fn update_goal_iteration_progress<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(id)
     .bind(progress_json)
@@ -835,7 +835,7 @@ pub async fn update_goal_iteration_worker_done<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(arg.id)
     .bind(arg.checkpoint_sha)
@@ -863,7 +863,7 @@ pub async fn set_goal_iteration_verifier_turn<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(id)
     .bind(verifier_turn_id)
@@ -908,7 +908,7 @@ pub async fn update_goal_iteration_verdict<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(arg.id)
     .bind(arg.criteria_met_count)
@@ -940,7 +940,7 @@ pub async fn update_goal_iteration_next_brief<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at, wake_source, wake_events_json, verdict",
+            completed_at, wake_source, wake_events_json, verdict, wisp_grant",
     )
     .bind(id)
     .bind(next_brief)

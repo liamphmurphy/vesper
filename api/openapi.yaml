@@ -6630,6 +6630,10 @@ paths:
     get:
       operationId: getK8sReleases
       summary: Inspect Vesper Helm releases or preview a chart on a specific runner
+      description: >
+        Control-plane previews include read-only readiness evidence on supported hosts.
+        Activity is scoped to the signed-in workspace and only included for a matching
+        control-plane pod. No result grants permission to upgrade.
       tags: [chats]
       parameters:
         - { name: node_id, in: query, required: true, schema: { type: string } }
@@ -6953,6 +6957,48 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /wisps/draft:
+    post:
+      operationId: draftWisp
+      summary: Draft a standing errand or redraw a character without starting any checks
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, prompt, timezone]
+              additionalProperties: false
+              properties:
+                request_key: { type: string, format: uuid, description: Reuse for retries of the same request }
+                prompt: { type: string, minLength: 1, maxLength: 4000 }
+                timezone: { type: string, description: IANA timezone }
+                persona_id: { type: string, format: uuid, nullable: true }
+                harness: { type: string }
+                model: { type: string }
+                character_for_chat_id: { type: string, format: uuid, nullable: true, description: Return only artwork using this owned chat's model }
+      responses:
+        "202":
+          description: Draft queued or existing request returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispDraft" }
+        default: { $ref: "#/components/responses/Error" }
+  /wisps/drafts/{id}:
+    get:
+      operationId: getWispDraft
+      summary: Check the status of a draft for the current person and consent period
+      tags: [chats]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: A ready draft has a proposal in the indicated chat or replacement artwork
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispDraft" }
+        default: { $ref: "#/components/responses/Error" }
   /wisps/settings:
     get:
       operationId: getWispSettings
@@ -12999,6 +13045,7 @@ components:
         worker_speed: { type: string, enum: [fast, standard] }
         source: { type: string, description: Where the goal was created (chat, flyout, hotkey...) }
         quiet_wakes: { type: integer, description: Consecutive wakes that ended with a quiet verdict }
+        character_svg: { type: string, nullable: true, description: Optional validated 64×64 Wisp artwork }
         last_wake_at: { type: string, format: date-time, nullable: true }
     GoalIteration:
       type: object
@@ -13137,6 +13184,15 @@ components:
           enum: [recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated]
           description: For kind trigger
         filter: { type: object, additionalProperties: { type: string }, description: The same filter keys a workflow trigger of that kind takes }
+    WispDraft:
+      type: object
+      required: [id, chat_id, status]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        status: { type: string, enum: [pending, ready, failed, expired] }
+        proposal_id: { type: string, format: uuid, nullable: true }
+        character_svg: { type: string, nullable: true }
     WispCreateInput:
       type: object
       required: [goal]
@@ -13209,6 +13265,7 @@ components:
         max_wall_clock_sec: { type: integer, nullable: true }
         stall_threshold: { type: integer, nullable: true }
         auto_continue_sec: { type: integer, nullable: true }
+        character_svg: { type: string, nullable: true, description: Optional validated 64×64 Wisp artwork }
         proposal_id: { type: string, format: uuid, nullable: true }
         lifetime: { type: string, enum: [bounded, standing], nullable: true, description: Defaults to bounded. The fields below apply only when lifetime is standing }
         surface: { type: string, enum: [chat, wisp], nullable: true, description: A Wisp is a standing goal in a hidden chat }
@@ -13463,11 +13520,41 @@ components:
               action: { type: string, enum: [add, change, remove] }
               kind: { type: string }
               name: { type: string }
+    ControlPlaneReadiness:
+      type: object
+      description: Advisory snapshot for the selected control-plane release. Times are Unix seconds.
+      required: [checked_at, deployment, storage, permissions, backup, migration, chart_signature, image_signature]
+      properties:
+        checked_at: { type: integer, format: int64 }
+        deployment: { $ref: "#/components/schemas/ReadinessCheck" }
+        storage: { $ref: "#/components/schemas/ReadinessCheck" }
+        permissions: { $ref: "#/components/schemas/ReadinessCheck" }
+        backup: { $ref: "#/components/schemas/ReadinessCheck" }
+        backup_at: { type: integer, format: int64, nullable: true }
+        migration: { type: string, enum: [init_container, hook, disabled, unknown] }
+        target_schema: { type: integer, format: int64, nullable: true }
+        chart_signature: { $ref: "#/components/schemas/ReadinessCheck" }
+        image_signature: { $ref: "#/components/schemas/ReadinessCheck" }
+    ReadinessCheck:
+      type: string
+      enum: [passed, failed, unknown]
     HelmReviewResponse:
       type: object
       required: [tainted, node_id, context, namespace]
       properties:
         runner_deployment_available: { type: boolean }
+        control_plane_activity:
+          type: object
+          nullable: true
+          required: [importing]
+          description: Counts can overlap. They are omitted during an instance import.
+          properties:
+            importing: { type: boolean }
+            schema_version: { type: integer, format: int64 }
+            turns: { type: integer, format: int64 }
+            background_runs: { type: integer, format: int64 }
+            workflows: { type: integer, format: int64 }
+            scheduled_tasks: { type: integer, format: int64 }
         tainted: { type: boolean }
         node_id: { type: string }
         context: { type: string }
@@ -13489,6 +13576,7 @@ components:
                   revision: { type: integer, format: int64 }
                   status: { type: string }
             preview: { $ref: "#/components/schemas/HelmChartPreview" }
+            readiness: { $ref: "#/components/schemas/ControlPlaneReadiness" }
     K8sSnapshotResponse:
       type: object
       required: [available, capable_runner_nodes, tainted]

@@ -150,6 +150,7 @@ chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 csv = "1"
 flate2 = "1"
+flume = { version = "0.12", default-features = false, features = ["async"] }
 futures-util = "0.3"
 hex = "0.4"
 http = "1"

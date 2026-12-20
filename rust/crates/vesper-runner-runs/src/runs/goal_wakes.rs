@@ -1104,14 +1104,16 @@ impl Service {
         user_id: Uuid,
         include_finished: bool,
     ) -> Result<Vec<GoalRunView>, AppError> {
-        Ok(
-            qw::list_standing_goal_runs(&self.pool, workspace_id, user_id, include_finished, 100)
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let mut views: Vec<_> =
+            qw::list_standing_goal_runs(&mut *conn, workspace_id, user_id, include_finished, 100)
                 .await
                 .map_err(db)?
                 .into_iter()
                 .map(GoalRunView::from)
-                .collect(),
-        )
+                .collect();
+        super::goals::attach_characters(&mut conn, &mut views).await?;
+        Ok(views)
     }
 }
 

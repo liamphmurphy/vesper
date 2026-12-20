@@ -43,6 +43,77 @@ actual result. A digest identifies the reviewed bytes and does not verify publis
 Before upgrading the single control plane, check backups, database migrations and the impact
 of the Recreate rollout. Control-plane deployment still uses the existing infrastructure workflow.
 
+### Check control-plane readiness
+
+Select **Preview control plane** to review a proposed upgrade of release `vesper` in
+namespace `vesper`. **Check again** repeats the review for that exact chart version.
+**Back to releases** returns to the version field and preserves your edits. A check is
+a point-in-time observation. This screen cannot deploy or roll back the control plane.
+
+| Check | Evidence and limits |
+| --- | --- |
+| Rollout | Helm reports a deployed release. The live Deployment belongs to that release and has one updated, ready, available replica at the observed generation. The current and proposed deployments use one replica and `Recreate`. |
+| Blob storage | The installed, live and proposed Deployment refer to the same blob PVC and the claim is bound. Check capacity and storage provider health separately. |
+| Host access | The host asks `kubectl auth can-i` about patching Deployments and creating, getting, listing and updating Helm release Secrets. This samples upgrade permissions. Additional chart resources and admission policies may require more. Do not widen permissions to clear a warning. |
+| Backup | A trusted operator has reported a successful test restore from a recent backup of this target. See the receipt format below. |
+| Chart and image signatures | Install `crane` and `cosign` on the host PATH. The host resolves the official GHCR tags, verifies the pinned OCI digests against the exact GitHub release workflow and version, and checks the signed chart layer against the downloaded archive. An image override outside that release remains unverified. A later deployment must check the digests again. |
+| Migrations | The review inspects the rendered migration init container and pre-upgrade hooks separately from the resource diff. Release packaging stamps the highest bundled migration number on the Deployment for the matching app version. Compare it with the applied database version. Review the actual SQL for compatibility before proceeding. |
+| Workspace | Counts pending and running turns, starting and running background runs, running workflows and running scheduled tasks in the signed-in workspace. Counts can overlap. Check other workspaces separately. An instance import blocks review of database activity. |
+
+The host needs read access to the namespace, Deployment, PVC and control-plane pods.
+It sends a hash of the single selected pod UID to the API. The server only adds local
+schema and activity data if that matches its own downward-API `VESPER_CONTROL_PLANE_POD_UID`.
+Older charts, another cluster, multiple matching pods, missing tools and insufficient
+access can leave checks **Unknown**. Treat missing evidence as unresolved. No raw pod
+data, backup paths, credentials or verification logs appear in the response.
+
+#### Restore receipt for the infrastructure operator
+
+Set `RUNNER_VESPER_BACKUP_RECEIPT` on the trusted host to the absolute path of a
+regular JSON file outside the checkout. Protect the file and parent directory from
+untrusted writers. Have the backup system replace it atomically **only after testing
+a restore**. The file is an operator attestation. Vesper does not execute a restore
+or contact the backup provider during preview.
+
+Use the selected context, the UID of namespace `vesper`, the UID of the bound blob PVC
+and the installed Helm revision. Times are UTC Unix seconds. The backup must be no
+more than 24 hours old and the restore must have completed after capture. Example
+values below are illustrative.
+
+```json
+{
+  "context": "example-production",
+  "namespace_uid": "example-namespace-uid",
+  "claim_uid": "example-pvc-uid",
+  "release_revision": 4,
+  "captured_at": 1797746400,
+  "restored_at": 1797748200,
+  "database_restored": true,
+  "blobs_restored": true,
+  "secrets_key_verified": true
+}
+```
+
+Never put a key, password, archive or database URL in the receipt. A completed download
+alone cannot establish recoverability. For Vesper instance exports, keep the original
+`SECRETS_KEY` and any backup password separately. Test the archive on an isolated,
+empty instance. The HTTP export streams the ZIP and optional encryption in bounded
+chunks. Discard interrupted downloads. Large archives still need memory for the
+manifest and ZIP directory.
+
+#### Recovery during a control-plane upgrade
+
+1. Record the installed revision, image, context and verified restore point. Wait for
+   active work to settle. Keep a host shell with independent cluster access available.
+2. Expect the API and Node Link to disconnect during `Recreate`. If they stay offline,
+   inspect Helm history, rollout status, pod events and migration logs on the host.
+   Check for a failed migration or detached volume before retrying.
+3. Only roll back an application revision if it can read the current schema. Helm cannot
+   undo SQL changes. If restoration is necessary, stop writers, restore PostgreSQL and
+   blobs from the same recovery point and use the original secrets key.
+4. Verify the expected version and checks at `/api/v1/health`, runner reconnection and a
+   test turn before resuming work.
+
 ### Deploy the in-cluster runner from Clusters
 
 Deployment is optional. Only a trusted external host runner can advertise

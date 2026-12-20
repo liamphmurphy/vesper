@@ -102,6 +102,9 @@ pub fn register(reg: &mut ToolRegistry) {
                     "enum": ["bounded", "standing"],
                     "description": "'standing' for an ongoing errand (a Wisp), available when list_wisps returns enabled=true. Defaults to 'bounded'."
                 },
+                "character_svg": {
+                    "type":"string", "description":"Optional standing errand character. Use the vesper-persona-character skill for a safe animated 64×64 SVG. Omit for the flame."
+                },
                 "instructions": {
                     "type": "string",
                     "description": "Standing: self-contained instructions for each wake. Preserve the person's scope, limits and exclusions. The title alone may omit them."
@@ -356,6 +359,8 @@ struct ProposeGoalArgs {
     #[serde(default)]
     lifetime: Option<String>,
     #[serde(default)]
+    character_svg: Option<String>,
+    #[serde(default)]
     instructions: String,
     #[serde(default)]
     notify_policy: Option<String>,
@@ -432,6 +437,7 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                 estimate_summary: input.estimate_summary,
                 explicit_user_request: input.explicit_user_request,
                 standing: StandingGoalInput {
+                    character_svg: input.character_svg,
                     lifetime: input.lifetime,
                     notify_policy: input.notify_policy.map(Value::String),
                     budget_period: input.budget_period,
@@ -611,11 +617,15 @@ async fn list_wisps_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErro
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
     let workspace_id = ctx.caller.agent.workspace_id;
     let enabled = wisps_enabled(&ctx.deps.pool, workspace_id, scope.user_id).await?;
-    let wisps = ctx
+    let mut wisps = ctx
         .deps
         .runs
         .list_standing_goals(workspace_id, scope.user_id, input.include_finished)
         .await?;
+    // Keep artwork out of model context.
+    for goal in &mut wisps {
+        goal.character_svg = None;
+    }
     Ok(json!({ "enabled": enabled, "wisps": wisps }))
 }
 

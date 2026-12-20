@@ -179,6 +179,63 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
         )
 }
 
+pub(super) fn art_controls(
+    i: usize,
+    key: &str,
+    editor: &goal::Editor,
+    locked: bool,
+    cx: &Context<Workspace>,
+) -> Div {
+    let target = editor.source.clone();
+    let chat = field(target.data(), "chat_id").to_owned();
+    let reset = target.clone();
+    let draw = Button::new(format!("{key}-draw"))
+        .small()
+        .ghost()
+        .disabled(locked)
+        .label("Describe character…")
+        .on_click(cx.listener(move |ws, _, w, cx| {
+            if !ws.card_allowed(i, &target) {
+                return;
+            }
+            let target = target.clone();
+            let description = "Describe a companion, such as a little owl with a welding mask. This uses one model call and keeps your contract edits.";
+            let sheet = hub::Sheet::new("Wisp character", description).area("Appearance", "", w, cx);
+            ws.wisp_prompt(sheet, Some(chat.clone()), w, cx, move |s, v, _, cx| {
+                if !s.card_allowed(i, &target) {
+                    s.close_sheet(cx);
+                    return;
+                }
+                let Some(art) = v["character_svg"].as_str().filter(|s| !s.is_empty()) else {
+                    s.sheet_error("Couldn’t draw that character. Try another description.", cx);
+                    return;
+                };
+                if let Some(editor) = s.pages[i].proposals.goal_editor.as_mut().filter(|e| e.source == target) {
+                    editor.artwork = Some(art.to_owned());
+                }
+                s.close_sheet(cx);
+            });
+        }));
+    let flame = Button::new(format!("{key}-flame"))
+        .small()
+        .ghost()
+        .disabled(locked || editor.artwork.is_none())
+        .label("Use default flame")
+        .on_click(cx.listener(move |ws, _, _, cx| {
+            if ws.card_allowed(i, &reset)
+                && let Some(e) = ws.pages[i]
+                    .proposals
+                    .goal_editor
+                    .as_mut()
+                    .filter(|e| e.source == reset)
+            {
+                e.artwork = None;
+                cx.notify();
+            }
+        }));
+    div().flex().flex_wrap().gap_2().child(draw).child(flame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

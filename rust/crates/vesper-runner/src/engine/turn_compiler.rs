@@ -1013,10 +1013,33 @@ impl TurnCompiler {
 
         // 0. Enforce Local-Only privacy locks fail-closed before minting tokens or brokering secrets.
         let lm = LocalModels::new(self.pool.clone());
-        let space_id = chat_session.as_ref().and_then(|c| c.space_id);
-        let session_id = chat_session.as_ref().map(|c| c.id);
-        let speaker_persona_id = chat_session
-            .as_ref()
+        // A draft job uses its owner's privacy settings without inheriting
+        // chat context, repositories, connectors or a resumable session.
+        let wisp_draft = loaded_run.as_ref().is_some_and(|r| {
+            r.purpose == "workflow" && r.resolved_spec["control_plane_job"]["kind"] == "wisp_draft"
+        });
+        let draft_chat = if wisp_draft {
+            let id: Uuid = sqlx::query_scalar(
+                "SELECT chat_id FROM wisp_drafts WHERE run_id=$1 AND workspace_id=$2",
+            )
+            .bind(input.run_id)
+            .bind(input.workspace_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+            Some(
+                qc::get_chat_session(&self.pool, id, input.workspace_id)
+                    .await
+                    .map_err(db)?
+                    .ok_or(AppError::NotFound)?,
+            )
+        } else {
+            None
+        };
+        let privacy_chat = draft_chat.as_ref().or(chat_session.as_ref());
+        let space_id = privacy_chat.and_then(|c| c.space_id);
+        let session_id = privacy_chat.map(|c| c.id);
+        let speaker_persona_id = privacy_chat
             .and_then(chat_speaker_id)
             .filter(|id| !id.is_nil());
         let agent_persona_id = (!agent_id.is_nil()).then_some(agent_id);
@@ -1406,6 +1429,16 @@ impl TurnCompiler {
         // one-shot chat, an automatic follow-up, or a non-chat run.
         if input.node_changed {
             spec.resume_session_id = None;
+        }
+        if wisp_draft {
+            spec.policy_mode = RunnerPolicyMode::NoTools;
+            spec.mcp_token = None;
+            spec.mcp_servers.clear();
+            spec.scopes.clear();
+            spec.effort = Some("low".into());
+            spec.timeout_secs = Some(30);
+            spec.resume_session_id = None;
+            return Ok((spec, context_versions));
         }
         spec.mcp_token = Some(
             self.run_grant(

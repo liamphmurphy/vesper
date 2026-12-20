@@ -19,6 +19,7 @@ use tokio::{process::Command, sync::Semaphore};
 use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult, helm::*};
 
 mod deploy;
+mod readiness;
 pub use deploy::RunnerDeployHandler;
 
 const LIMIT: usize = 8 * 1024 * 1024;
@@ -42,6 +43,7 @@ struct PolicyInputs {
 }
 
 struct Prepared {
+    readiness: Option<ControlPlaneReadiness>,
     preview: HelmPreview,
     chart: PathBuf,
     policy: Option<PolicyInputs>,
@@ -94,13 +96,18 @@ impl HelmReviewHandler {
     async fn review(&self, req: &HelmReviewRequest) -> Result<HelmReview> {
         let _slot = self.slots.acquire().await.map_err(|_| "busy")?;
         let installed = self.list(req).await?;
-        let preview = if let Some(release) = req.release {
+        let (preview, readiness) = if let Some(release) = req.release {
             let current = installed.iter().find(|i| i.release == release);
-            Some(self.prepare(req, release, current, None).await?.preview)
+            let package = self.prepare(req, release, current, None).await?;
+            (Some(package.preview), package.readiness)
         } else {
-            None
+            (None, None)
         };
-        let result = HelmReview { installed, preview };
+        let result = HelmReview {
+            installed,
+            preview,
+            readiness,
+        };
         if !result.valid_for(req) {
             return Err("invalid");
         }
@@ -187,7 +194,8 @@ impl HelmReviewHandler {
         } else {
             Objects::new()
         };
-        let mut after = manifests(&output(&mut render, "render").await?, &mut omitted)?;
+        let rendered = output(&mut render, "render").await?;
+        let mut after = manifests(&rendered, &mut omitted)?;
         let mut policy_inputs = None;
         // deploy-runner applies a separate policy before invoking Helm.
         if release == HelmRelease::Runner {
@@ -259,7 +267,13 @@ impl HelmReviewHandler {
             changes: diff(&before, &after),
             secrets_omitted: omitted,
         };
+        let readiness = if release == HelmRelease::ControlPlane {
+            Some(Box::pin(self.readiness(req, current, &preview, &before, &after, &rendered)).await)
+        } else {
+            None
+        };
         Ok(Prepared {
+            readiness,
             preview,
             chart,
             policy: policy_inputs,
