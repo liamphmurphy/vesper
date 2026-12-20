@@ -127,6 +127,10 @@ impl Workspace {
     }
 
     pub(super) fn wisp_undo(&mut self, draft: Value, ready: Ready, w: &mut Window, cx: &mut Cx) {
+        if !w.is_window_active() {
+            ready(self, draft, w, cx);
+            return;
+        }
         let epoch = self.account.epoch;
         let path = format!("/api/v1/wisps/drafts/{}/release", field(&draft, "id"));
         let cancel_path = path.clone();
@@ -154,7 +158,21 @@ impl Workspace {
         });
         let pending = sheet.token.clone();
         self.show_sheet(sheet, w, cx);
+        // Undo must be available for the entire countdown, even if focus returns before expiry.
+        let visible = pending.clone();
+        let activation = cx.observe_window_activation(w, move |s, w, cx| {
+            if !w.is_window_active()
+                && s.hub
+                    .tools
+                    .sheet
+                    .as_ref()
+                    .is_some_and(|sh| Rc::ptr_eq(&sh.token, &visible))
+            {
+                s.dismiss_sheet(w, cx);
+            }
+        });
         cx.spawn_in(w, async move |weak, cx| {
+            let _activation = activation;
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(10))
                 .await;
@@ -167,6 +185,10 @@ impl Workspace {
                         .as_ref()
                         .is_some_and(|v| Rc::ptr_eq(&v.token, &pending))
                 {
+                    return;
+                }
+                if !w.is_window_active() {
+                    s.dismiss_sheet(w, cx);
                     return;
                 }
                 // The decision is in flight. Never expose an Undo that can no longer win.

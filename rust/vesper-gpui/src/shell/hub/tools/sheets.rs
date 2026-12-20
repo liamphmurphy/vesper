@@ -141,7 +141,7 @@ impl Workspace {
         self.hub.tools.sheet = None;
         cx.notify()
     }
-    fn dismiss_sheet(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn dismiss_sheet(&mut self, w: &mut Window, cx: &mut Cx) {
         let cancel = self.hub.tools.sheet.take().and_then(|sh| sh.cancel);
         w.focus(&self.focus, cx);
         if let Some((_, cancel)) = cancel {

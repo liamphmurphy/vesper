@@ -228,7 +228,9 @@ fn wisp_undo_replaces_the_countdown_and_prevents_a_late_release(cx: &mut TestApp
         }
         Ok(response(true, 1))
     });
-    for cancel in [true, false] {
+    for (index, action) in ["undo", "switch apps", "release"].into_iter().enumerate() {
+        ui.update(|w, _| w.activate_window());
+        ui.run_until_parked();
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
                 s.wisp_undo(
@@ -242,16 +244,25 @@ fn wisp_undo_replaces_the_countdown_and_prevents_a_late_release(cx: &mut TestApp
         ui.run_until_parked();
         clock.advance_clock(std::time::Duration::from_secs(9));
         ui.run_until_parked();
-        if cancel {
-            assert!(decisions.borrow().is_empty());
+        assert_eq!(decisions.borrow().len(), index);
+        if action == "undo" {
             click(&mut ui, "hub-Undo");
+        } else if action == "switch apps" {
+            ui.deactivate_window();
+            ui.run_until_parked();
+            ui.update(|w, _| w.activate_window());
+            ui.run_until_parked();
         }
         clock.advance_clock(std::time::Duration::from_secs(1));
         ui.run_until_parked();
-        assert_eq!(decisions.borrow().len(), if cancel { 1 } else { 2 });
+        assert_eq!(decisions.borrow().len(), index + 1);
     }
     assert_eq!(
         *decisions.borrow(),
-        [json!({"undo":true}), json!({"undo":false})]
+        [
+            json!({"undo":true}),
+            json!({"undo":true}),
+            json!({"undo":false})
+        ]
     );
 }
