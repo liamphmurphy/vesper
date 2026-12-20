@@ -6,21 +6,23 @@ Open the [interactive mockups](mockups.html) offline. Each scene uses independen
 
 ## Phase 3 · Opt in, draft and release
 
-**20 December 2026.** The desktop implementation covers opt-in, standalone drafting, custom character previews and contract review in Chat. One-shots and automatic release with Undo remain planned. The mockups illustrate the intended end state.
+**20 December 2026.** Wisps and automatic release each start off. A one-shot has a $1 total default. A standing errand defaults to $2 per week. You can create, review and steer errands from the desktop and review them on paired devices.
 
 ### Draft from Settings
 
-Open **Settings → Personal → Wisps**, turn Wisps on and choose **New Wisp**. Pick the Persona and describe the errand. For example, “Watch my pull requests and tell me when a build fails twice. Give it a tiny purple owl.”
+Open **Settings → Personal → Wisps**, turn Wisps on and choose **New Wisp**. Pick the Persona and duration, then describe the errand. For example, “Watch my pull requests and tell me when a build fails twice. Give it a tiny purple owl.”
 
-Drafting costs one model call. The server queues a tool-free turn with a 30-second deadline. It checks permission before creating a hidden chat, before dispatch and again before saving the result. A successful draft opens the existing contract card in that chat. No check runs until release. A failed request keeps the description in the open sheet. Retrying an uncertain delivery uses the same request key.
+Drafting costs one model call. The server queues a tool-free turn with a 30-second deadline. It checks permission before creating a hidden chat, before dispatch and again before saving the result. A successful draft opens the existing contract card in that chat. No check runs until release. A failed request keeps the description in the open sheet. Retrying an uncertain delivery uses the same request key. **Edit by hand** skips generation.
+
+With automatic release enabled, an eligible desktop draft shows **Undo** for ten seconds. Undo or switching away keeps it for manual review. Closing the app leaves no server timer to start a check. Only a read-only draft in a dedicated microVM session with explicit empty action, setup and ambiguity lists qualifies. A standing draft needs a single daily, weekly, monthly or hourly-or-slower interval source. Event filters, cron, combined schedules and higher budgets go to review. One-shots must have no wake sources. The server rechecks the grant, proposal and runner before release.
 
 Choose **Edit Wisp → Describe character** to redraw only the artwork or **Use default flame** to reset it. Redrawing uses another model call. The choice stays in the editor until release. The Settings list shows the saved companion with a written status.
 
-[New Wisp](wisp-composer.png) · [Review with an owl](wisp-owl.png) · Linux GPUI captures with sample data
+[Previous composer](wisp-composer.png) · [New Wisp](wisp-duration.png) · [Review with an owl](wisp-owl.png) · Linux GPUI captures with sample data
 
 ### Review an errand in Chat
 
-With Wisps enabled, ask a Persona to watch for a recurring event. The Persona stages a contract through `propose_goal`. Review the wake rules, assumptions, setup, notification policy and proposed external actions. Choose **Edit Wisp** to adjust the instructions, title, notification rule, budget, worker speed or verifier. Ask for a new draft to change the wake sources.
+With Wisps enabled, ask a Persona to watch for a recurring event. The Persona stages a contract through `propose_goal`. Review the wake rules, assumptions, setup, notification policy and proposed external actions. Choose **Edit Wisp** to adjust the instructions, title, notification rule, budget, worker speed or verifier. To revise a released standing errand, ask the Persona to change its instructions, notification rule or wake sources. The `update_wisp_contract` tool stages a replacement. The current rules stay in effect until the owner accepts.
 
 Choose **Review contract** and then **Release Wisp**. Confirming starts the first check immediately. The accepted proposal keeps its original review notes. External changes require their own approval. Turning Wisps off retires pending Wisp proposals, so ask for a fresh draft after enabling again.
 
@@ -31,6 +33,10 @@ Choose **Review contract** and then **Release Wisp**. Confirming starts the firs
 People can describe a companion when asking for an errand. A sleepy fox can watch builds and a tiny robot can check the calendar. Keep the flame as the default and the shared toolbar symbol. A Persona determines who does the work. The contract determines what it can do. Changing the artwork changes neither.
 
 Preview the artwork alongside the contract. Let the person regenerate it or restore the default without losing edits. Reuse the existing animated SVG support and show the same six activity states across characters. Keep status legible in text and use a still pose with reduced motion. Keep the existing harness characters and tool activity scenes. A Wisp has no care requirements or rewards for checking in.
+
+## Phase 3 design and acceptance targets
+
+The following sections preserve the design targets for regression review. The walkthrough above describes the implemented flow.
 
 ### 1. Enforce Off on the server
 
@@ -73,10 +79,20 @@ Require both opt-ins plus all six checks.
 - Test draft errors, edited placeholders, stale approvals, duplicate release, every automatic-release disqualifier in isolation, acceptance and Undo. Exercise silent baseline, queued events, budget reset, notification deduplication and disable during worker or verifier in Golden Spine with Postgres.
 - Exercise Claude Code, Codex, Antigravity and Local via registry fixtures. Report live and simulated results separately. Run targeted GPUI interaction tests, vendor and GPUI lints and PR gates. Verify keyboard, focus return, draft recovery, 760 and 1280 pt, both appearances, 175% text, high contrast and reduced motion. Capture before and after.
 
-## Phase 4 · Interface previews
+## Phase 4 · Desktop and companion walkthrough
 
-**GPUI handoff · 20 December 2026.** Use the connected 52 pt toolbar’s Needs you button next to usage and global search. Keep the ordinary inbox glyph when Off. When enabled, use one aggregate Wisp with the unresolved decision count. Keep Needs you and Updates, add Wisps between them, and retain non-Wisp requests. Fit the fly-out to the viewport. Leave the Chat inspector and the five global destinations intact.
+Use **Needs you** next to usage and global search. When enabled, the shared flame opens a fly-out with **Needs you**, **Wisps** and **Updates**. The ordinary inbox stays available with Wisps off. On Mac, use the menu bar or ⌥⇧⌘W to draft. Adding Option preserves the existing Close Window shortcut.
 
-Open the full feed under Mission Control. Keep a Chats filter for hidden Wisp threads. Use the selected row’s inspector for the contract, budget and recent checks. Reuse the anchored composer and scoped approval controls. Menu bar, shortcut, iPhone and Watch share the same contracts and decision IDs. Preserve explicit persona and model selection, activity scenes, keyboard focus and drafts.
+Open **Mission Control → Wisps**, select an errand and inspect the contract, budget and checks. Use the editor to send instructions. Switch the Chats filter to Wisps to find its thread.
 
-References include the [toolbar](../../../rust/vesper-gpui/src/shell/toolbar.rs), [Mission Control tray](../../../rust/vesper-gpui/src/shell/hub/mission/tray.rs), [Settings navigation](../../../rust/vesper-gpui/src/shell/hub/tools/settings.rs) and [desktop standard](../../../rust/vesper-gpui/DESIGN.md). Phase 5 covers remaining integration gaps.
+[Desktop feed](wisp-feed.png) · [Compact feed](wisp-compact.png) · Linux GPUI captures with sample data
+
+On iPhone open Wisps from Activity or More, or use the shortcut to draft. Review and release explicitly. The [paired Watch and Lock Screen](../../../ios/README.md#wisps-on-apple-watch-and-the-lock-screen) show status. The Watch can answer specific run approvals through the phone. Other requests open on the phone.
+
+References include the [toolbar](../../../rust/vesper-gpui/src/shell/toolbar.rs), [Mission Control tray](../../../rust/vesper-gpui/src/shell/hub/mission/tray.rs), [Settings navigation](../../../rust/vesper-gpui/src/shell/hub/tools/settings.rs) and [desktop standard](../../../rust/vesper-gpui/DESIGN.md).
+
+## Phase 5 · Integration boundaries
+
+Standing baselines stay silent. After baseline, a current grant and a verifier decision of `needs_you` or `blocked` can produce an informational APNs alert that opens the chat. `notify` stays in the feed. External approvals keep their own decision IDs. The Wisp Live Activity refreshes through the active iPhone app.
+
+The draft uses the available integrations. GitHub changes arrive through polling. Calendar writes require EventKit on the Mac, public web checks use `fetch_url`, and Co-Pilot requires a shared tab. Outbound messaging depends on the connected Mac’s iMessage capability. Requests outside these capabilities need setup or manual review. There is no standalone browser, webhook receiver or new messaging provider in this release.
