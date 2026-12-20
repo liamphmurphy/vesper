@@ -318,6 +318,24 @@ if command -v helm >/dev/null 2>&1; then
     fail "helm lint failed"
   fi
 
+  DIGEST="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  PINNED=$(helm template vesper "$CHART_DIR" --is-upgrade \
+    --set database.existingSecret=vesper-db --set auth.existingSecret=vesper-auth \
+    --set-string image.tag=1.2.3 --set-string image.digest="$DIGEST")
+  if [ "$(printf '%s\n' "$PINNED" | grep -Fc "vesper@$DIGEST")" = 2 ] && \
+     printf '%s\n' "$PINNED" | grep -Fq 'value: "1.2.3"'; then
+    pass "pinned API and migration images retain the advertised version"
+  else
+    fail "pinned API and migration images"
+  fi
+  if helm template vesper "$CHART_DIR" --is-upgrade --set postgresql.enabled=true \
+      --set auth.existingSecret=vesper-auth --set-string image.digest="$DIGEST" 2>&1 | \
+      grep -Fq 'Pinned upgrades require the existing PostgreSQL password'; then
+    pass "missing PostgreSQL password blocks a pinned upgrade"
+  else
+    fail "pinned upgrade must stop before generating a PostgreSQL password"
+  fi
+
   DEFAULT_RENDER=$(helm template vesper "$CHART_DIR" \
     --set database.existingSecret=vesper-db \
     --set auth.existingSecret=vesper-auth \

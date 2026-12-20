@@ -20,6 +20,8 @@ image:
   pullPolicy: IfNotPresent
   # Defaults to Chart.appVersion when empty.
   tag: ""
+  # Optional verified digest. The tag still identifies the running version.
+  digest: ""
 
 imagePullSecrets: []
 

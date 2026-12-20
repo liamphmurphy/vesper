@@ -53,8 +53,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Container image reference.
 */}}
 {{- define "vesper-control-plane.image" -}}
+{{- if .Values.image.digest }}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- else }}
 {{- $tag := default .Chart.AppVersion .Values.image.tag }}
 {{- printf "%s:%s" .Values.image.repository $tag }}
+{{- end }}
 {{- end }}
 
 {{/*

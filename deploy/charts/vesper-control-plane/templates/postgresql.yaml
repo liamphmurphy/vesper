@@ -9,6 +9,9 @@
 {{- if and $existingSecret (hasKey $existingSecret.data .Values.postgresql.auth.passwordKey) -}}
 {{- $pgPassword = index $existingSecret.data .Values.postgresql.auth.passwordKey | b64dec -}}
 {{- else -}}
+{{- if and .Release.IsUpgrade .Values.image.digest -}}
+{{- fail "Pinned upgrades require the existing PostgreSQL password" -}}
+{{- end -}}
 {{- $pgPassword = randAlphaNum 32 -}}
 {{- end -}}
 {{- $dbUrl := printf "postgres://%s:%s@%s.%s.svc.cluster.local:%d/%s?sslmode=disable" .Values.postgresql.auth.username $pgPassword $pgFullname .Release.Namespace $pgPort .Values.postgresql.auth.database -}}
