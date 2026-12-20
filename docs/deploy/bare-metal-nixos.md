@@ -313,7 +313,7 @@ RUNNER_ENROLL_TOKEN="vre_one_time_token_here" \
   --data-dir "$HOME/Library/Application Support/vesper-runner"
 ```
 
-A microVM node with no database of its own runs each turn in the run's VM, records the turn's code changes and pushes its checkpoint to `refs/vesper/checkpoints/…` on `origin`, like other remote nodes. The recipe's test services and playground join that `vesper app` starts beside a turn need the server's database, so they don't run there. PR gates and push staging don't run on it yet: switch the chat to Host to run them on the Mac.
+A microVM node with no database of its own runs each turn in the run's VM, records the turn's code changes, pushes its checkpoint to `refs/vesper/checkpoints/…` on `origin`, and runs `run_pr_gates` (stack inference and check execution) and branch push staging inside the run's VM, like other remote nodes (remote staged pushes wait for your approval on the push card rather than auto-pushing). The recipe's test services and playground join that `vesper app` starts beside a turn still need the server's database, so they don't run there.
 
 Because the Mac connects outbound over WebSocket Node Link, playgrounds and preview ports started inside a run tunnel back through Plane 1 automatically without inbound port forwarding on your Mac.
 
