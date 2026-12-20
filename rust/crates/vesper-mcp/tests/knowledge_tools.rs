@@ -799,3 +799,277 @@ async fn source_path_uploads_work_across_large_payload_mcp_tools() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn search_and_read_library_file_items() {
+    let Some(mut h) = Harness::new().await else {
+        return;
+    };
+    let blob_dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(vesper_core::blob::Store::with_dir(
+        blob_dir.path(),
+        vec!["artifacts".to_owned(), "knowledge".to_owned()],
+    ));
+    blobs.ensure_buckets().await.unwrap();
+    let services = Arc::new(vesper_mcp::ApplicationServices::new(
+        vesper_mcp::ApplicationServicesConfig::new(h.pool.clone())
+            .with_blobs(Some(Arc::clone(&blobs))),
+    ));
+    h.deps = Deps::new_with_services(
+        h.pool.clone(),
+        Arc::clone(&h.deps.runs),
+        h.deps.hub.clone(),
+        services,
+    )
+    .with_registry(h.reg.clone())
+    .with_blobs(Arc::clone(&blobs));
+
+    // Round-trip a UTF-8 text file through save_file -> search_library -> read_library_item.
+    let text_payload = "col1,col2\nalpha,42\n";
+    let saved = h
+        .call(
+            "save_file",
+            json!({
+                "filename": "chunk-1.txt",
+                "title": "Bundle chunk 1",
+                "text": text_payload,
+            }),
+        )
+        .await
+        .expect("save_file text");
+    let text_id = saved["library_item_id"].as_str().unwrap().to_owned();
+
+    let found = h
+        .call("search_library", json!({ "q": "chunk-1", "kind": "file" }))
+        .await
+        .expect("search_library kind=file");
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+    assert_eq!(found["items"][0]["item_id"], text_id);
+    assert_eq!(found["items"][0]["kind"], "file");
+
+    assert!(
+        h.call("search_library", json!({ "kind": "document" }))
+            .await
+            .is_err(),
+        "documents must remain excluded from search_library kind filter"
+    );
+
+    // Metadata-only read omits content/encoding while surfacing file metadata.
+    let meta = h
+        .call("read_library_item", json!({ "item_id": text_id }))
+        .await
+        .expect("read_library_item metadata");
+    assert_eq!(meta["item"]["kind"], "file");
+    assert_eq!(meta["item"]["filename"], "chunk-1.txt");
+    assert_eq!(meta["item"]["size_bytes"], text_payload.len() as i64);
+    assert!(meta.get("content").is_none());
+    assert!(meta.get("encoding").is_none());
+
+    // include_content auto-detects UTF-8 text and supports explicit base64.
+    let with_text = h
+        .call(
+            "read_library_item",
+            json!({ "item_id": text_id, "include_content": true }),
+        )
+        .await
+        .expect("read_library_item include_content text");
+    assert_eq!(with_text["encoding"], "text");
+    assert_eq!(with_text["content"], text_payload);
+    assert_eq!(with_text["content_bytes"], text_payload.len() as i64);
+
+    let with_b64 = h
+        .call(
+            "read_library_item",
+            json!({ "item_id": text_id, "include_content": true, "encoding": "base64" }),
+        )
+        .await
+        .expect("read_library_item include_content base64");
+    assert_eq!(with_b64["encoding"], "base64");
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        with_b64["content"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decoded, text_payload.as_bytes());
+
+    assert!(
+        h.call(
+            "read_library_item",
+            json!({ "item_id": text_id, "include_content": true, "encoding": "utf16" }),
+        )
+        .await
+        .is_err(),
+        "invalid encoding must be rejected"
+    );
+
+    // Binary file auto-encodes as base64 and rejects encoding="text".
+    let binary = vec![0x89u8, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x01];
+    let bin_key = format!("library-files/{}/{}/bin", h.ws, h.user);
+    blobs
+        .put(
+            "artifacts",
+            &bin_key,
+            std::io::Cursor::new(binary.clone()),
+            binary.len() as u64,
+            "application/octet-stream",
+        )
+        .await
+        .unwrap();
+    let bin_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, source) \
+         VALUES ($1, $2, 'file', 'Binary fixture', 'raw.bin', 'application/octet-stream', $3, $4, 'generated') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(binary.len() as i64)
+    .bind(&bin_key)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+
+    let bin_auto = h
+        .call(
+            "read_library_item",
+            json!({ "item_id": bin_id, "include_content": true }),
+        )
+        .await
+        .expect("binary auto base64");
+    assert_eq!(bin_auto["encoding"], "base64");
+    assert_eq!(
+        base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            bin_auto["content"].as_str().unwrap(),
+        )
+        .unwrap(),
+        binary
+    );
+    assert!(
+        h.call(
+            "read_library_item",
+            json!({ "item_id": bin_id, "include_content": true, "encoding": "text" }),
+        )
+        .await
+        .is_err(),
+        "binary bytes must reject encoding=text"
+    );
+
+    // Oversized file (> 1 MiB) still returns metadata, but rejects inline content reads.
+    let big_bytes = vec![b'a'; (1 << 20) + 1];
+    let big_key = format!("library-files/{}/{}/big", h.ws, h.user);
+    blobs
+        .put(
+            "artifacts",
+            &big_key,
+            std::io::Cursor::new(big_bytes.clone()),
+            big_bytes.len() as u64,
+            "text/plain",
+        )
+        .await
+        .unwrap();
+    let big_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, source) \
+         VALUES ($1, $2, 'file', 'Oversized', 'big.txt', 'text/plain', $3, $4, 'generated') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(big_bytes.len() as i64)
+    .bind(&big_key)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        h.call("read_library_item", json!({ "item_id": big_id }))
+            .await
+            .is_ok()
+    );
+    let big_err = h
+        .call(
+            "read_library_item",
+            json!({ "item_id": big_id, "include_content": true }),
+        )
+        .await
+        .unwrap_err()
+        .mcp_message();
+    assert!(
+        big_err.contains("1 MiB"),
+        "expected 1 MiB limit error, got: {big_err}"
+    );
+
+    // Link with no blob rejects include_content cleanly.
+    let link_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, url, source) \
+         VALUES ($1, $2, 'link', 'Saved link', 'saved-link', '', 0, '', 'https://example.com', 'generated') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        h.call("read_library_item", json!({ "item_id": link_id }))
+            .await
+            .is_ok()
+    );
+    let link_err = h
+        .call(
+            "read_library_item",
+            json!({ "item_id": link_id, "include_content": true }),
+        )
+        .await
+        .unwrap_err()
+        .mcp_message();
+    assert!(
+        link_err.contains("no stored file"),
+        "expected no stored file error, got: {link_err}"
+    );
+
+    // Private document and another user's file remain inaccessible.
+    let doc_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, source) \
+         VALUES ($1, $2, 'document', 'Private doc', 'doc.pdf', 'application/pdf', 4, 'k', 'upload') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        h.call("read_library_item", json!({ "item_id": doc_id }))
+            .await
+            .is_err()
+    );
+
+    let other_user: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (workspace_id, name, email, initials, password_hash) \
+         VALUES ($1, 'Other', 'other-lib@example.com', 'OT', 'x') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let other_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, source) \
+         VALUES ($1, $2, 'file', 'Other file', 'secret.txt', 'text/plain', $3, $4, 'generated') \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(other_user)
+    .bind(binary.len() as i64)
+    .bind(&bin_key)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        h.call(
+            "read_library_item",
+            json!({ "item_id": other_id, "include_content": true }),
+        )
+        .await
+        .is_err()
+    );
+}

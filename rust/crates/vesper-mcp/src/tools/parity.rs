@@ -17,11 +17,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use vesper_core::error::AppError;
+use vesper_knowledge::wiki::assets::AssetError;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::automations::{TriggerCreateInput, automation_templates};
@@ -111,7 +113,7 @@ pub fn register(reg: &mut ToolRegistry) {
     // ---- Library ----
     reg.register(ToolDef::new(
         "search_library",
-        "Find things in the person's Library made with their personas: images, videos, diagrams and saved links, newest first. Shows what each is and where it came from, not its file; their documents aren't searched.",
+        "Find things in the person's Library made with their personas: images, videos, diagrams, saved links, files, audio and exports, newest first. Shows what each is and where it came from, not its file; their documents aren't searched.",
         json!({
             "type": "object",
             "properties": {
@@ -121,7 +123,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "kind": {
                     "type": "string",
-                    "description": "Only one kind: image, video, diagram or link"
+                    "description": "Only one kind: image, video, diagram, link, file, audio or export"
                 },
                 "limit": {
                     "type": "integer",
@@ -135,13 +137,21 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "read_library_item",
-        "One Library item in full: a saved link's note and summary, and the chat and persona it came from.",
+        "One Library item in full: metadata (including filename, content_type, size_bytes and detail for stored files), a saved link's note and summary, and the chat and persona it came from. Pass include_content: true to read a stored file's bytes (up to 1 MiB) as UTF-8 text or base64.",
         json!({
             "type": "object",
             "properties": {
                 "item_id": {
                     "type": "string",
                     "description": "Item id from search_library"
+                },
+                "include_content": {
+                    "type": "boolean",
+                    "description": "When true, include the stored file's bytes (up to 1 MiB) as content, encoding and content_bytes"
+                },
+                "encoding": {
+                    "type": "string",
+                    "description": "With include_content: 'text', 'base64', or omit to auto-detect UTF-8 text vs base64"
                 }
             },
             "required": ["item_id"]
@@ -577,7 +587,10 @@ async fn person_chat_scope(
 // Library
 // ---------------------------------------------------------------------------
 
-const LIBRARY_KINDS: &[&str] = &["image", "video", "diagram", "link"];
+const LIBRARY_KINDS: &[&str] = &[
+    "image", "video", "diagram", "link", "file", "audio", "export",
+];
+const READ_LIBRARY_CONTENT_MAX_BYTES: i64 = 1 << 20;
 const SEARCH_LIBRARY_DEFAULT: i64 = 20;
 const SEARCH_LIBRARY_MAX: i64 = 50;
 const SEARCH_LIBRARY_WORDS: usize = 10;
@@ -597,6 +610,14 @@ struct LibraryItemOut {
     item_id: Uuid,
     kind: String,
     title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    filename: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    content_type: String,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    size_bytes: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    detail: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -622,6 +643,57 @@ struct LibraryItemOut {
 
 fn is_zero_i32(v: &i32) -> bool {
     *v == 0
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibraryContentEncoding {
+    Auto,
+    Text,
+    Base64,
+}
+
+fn parse_library_content_encoding(raw: &str) -> Result<LibraryContentEncoding, AppError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(LibraryContentEncoding::Auto),
+        "text" => Ok(LibraryContentEncoding::Text),
+        "base64" => Ok(LibraryContentEncoding::Base64),
+        _ => Err(AppError::invalid("encoding", "text, base64 or empty")),
+    }
+}
+
+fn encode_library_content(
+    bytes: &[u8],
+    requested: LibraryContentEncoding,
+) -> Result<(&'static str, String), AppError> {
+    let as_utf8 = || {
+        (!bytes.contains(&0))
+            .then(|| std::str::from_utf8(bytes).ok())
+            .flatten()
+    };
+    match requested {
+        LibraryContentEncoding::Base64 => Ok((
+            "base64",
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        )),
+        LibraryContentEncoding::Text => match as_utf8() {
+            Some(text) => Ok(("text", text.to_owned())),
+            None => Err(AppError::invalid(
+                "encoding",
+                "file is not valid UTF-8 text; use encoding \"base64\"",
+            )),
+        },
+        LibraryContentEncoding::Auto => match as_utf8() {
+            Some(text) => Ok(("text", text.to_owned())),
+            None => Ok((
+                "base64",
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            )),
+        },
+    }
 }
 
 impl LibraryItemOut {
@@ -676,7 +748,11 @@ async fn search_library_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
         } else if LIBRARY_KINDS.contains(&k.as_str()) {
             Some(k)
         } else {
-            return Err(AppError::invalid("kind", "image, video, diagram or link").into());
+            return Err(AppError::invalid(
+                "kind",
+                "image, video, diagram, link, file, audio or export",
+            )
+            .into());
         }
     };
 
@@ -715,6 +791,10 @@ async fn search_library_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
             item_id: r.id,
             kind: r.kind,
             title: r.title,
+            filename: String::new(),
+            content_type: String::new(),
+            size_bytes: 0,
+            detail: String::new(),
             url: r.url,
             site: r.site,
             note: String::new(),
@@ -737,10 +817,15 @@ async fn search_library_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
 #[derive(Deserialize)]
 struct ReadLibraryItemIn {
     item_id: Uuid,
+    #[serde(default)]
+    include_content: bool,
+    #[serde(default)]
+    encoding: String,
 }
 
 async fn read_library_item_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ReadLibraryItemIn = parse_args(args)?;
+    let encoding = parse_library_content_encoding(&input.encoding)?;
     let s = person_chat_scope(&ctx.deps, &ctx.caller, "read_library_item").await?;
     let ws = ctx.caller.agent.workspace_id;
 
@@ -768,6 +853,10 @@ async fn read_library_item_tool(ctx: ToolContext, args: Value) -> Result<Value, 
         item_id: l.id,
         kind: l.kind,
         title: l.title,
+        filename: l.filename,
+        content_type: l.content_type,
+        size_bytes: l.size_bytes,
+        detail: l.detail,
         url: l.url,
         site: l.site,
         note: l.note,
@@ -795,7 +884,37 @@ async fn read_library_item_tool(ctx: ToolContext, args: Value) -> Result<Value, 
         out.chat_href = format!("/chat/{}", chat.id);
     }
 
-    Ok(json!({ "item": out, "href": "/library" }))
+    let mut response = json!({ "item": out, "href": "/library" });
+    if input.include_content {
+        let (_, bytes) = ctx
+            .deps
+            .services
+            .wiki
+            .read_library_item(ws, s.user_id, input.item_id, READ_LIBRARY_CONTENT_MAX_BYTES)
+            .await
+            .map_err(|err| match err {
+                AssetError::NoFile => McpError::from(AppError::invalid(
+                    "include_content",
+                    "this Library item has no stored file to read",
+                )),
+                AssetError::TooLarge => McpError::from(AppError::invalid(
+                    "include_content",
+                    "file exceeds the 1 MiB limit for inline reads",
+                )),
+                AssetError::AttachmentForbidden | AssetError::App(AppError::NotFound) => {
+                    McpError::from(AppError::invalid(
+                        "item_id",
+                        format!("no Library item {}", input.item_id),
+                    ))
+                }
+                AssetError::App(app) => McpError::from(app),
+            })?;
+        let (enc, content) = encode_library_content(&bytes, encoding)?;
+        response["content"] = json!(content);
+        response["encoding"] = json!(enc);
+        response["content_bytes"] = json!(bytes.len());
+    }
+    Ok(response)
 }
 
 // ---------------------------------------------------------------------------
@@ -1813,5 +1932,73 @@ mod tests {
         }
         let unique: HashSet<&str> = reg.all().iter().map(|t| t.name.as_str()).collect();
         assert_eq!(unique.len(), reg.len());
+    }
+
+    #[test]
+    fn library_kinds_include_file_audio_and_export_but_not_document() {
+        for kind in [
+            "image", "video", "diagram", "link", "file", "audio", "export",
+        ] {
+            assert!(LIBRARY_KINDS.contains(&kind), "missing kind {kind}");
+        }
+        assert!(!LIBRARY_KINDS.contains(&"document"));
+    }
+
+    #[test]
+    fn read_library_item_schema_exposes_include_content_and_encoding() {
+        let mut reg = ToolRegistry::new();
+        register(&mut reg);
+        let search = reg.get("search_library").expect("search_library");
+        assert!(
+            search.input_schema["properties"]["kind"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("file")
+        );
+        let read = reg.get("read_library_item").expect("read_library_item");
+        assert_eq!(
+            read.input_schema["properties"]["include_content"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            read.input_schema["properties"]["encoding"]["type"],
+            "string"
+        );
+    }
+
+    #[test]
+    fn parse_and_encode_library_content_handles_text_binary_and_invalid_encoding() {
+        assert_eq!(
+            parse_library_content_encoding("").unwrap(),
+            LibraryContentEncoding::Auto
+        );
+        assert_eq!(
+            parse_library_content_encoding(" TEXT ").unwrap(),
+            LibraryContentEncoding::Text
+        );
+        assert_eq!(
+            parse_library_content_encoding("Base64").unwrap(),
+            LibraryContentEncoding::Base64
+        );
+        assert!(parse_library_content_encoding("utf16").is_err());
+
+        assert_eq!(
+            encode_library_content(b"hello\nworld", LibraryContentEncoding::Auto).unwrap(),
+            ("text", "hello\nworld".to_owned())
+        );
+        assert_eq!(
+            encode_library_content(b"hello", LibraryContentEncoding::Base64).unwrap(),
+            ("base64", "aGVsbG8=".to_owned())
+        );
+
+        let binary = [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff];
+        assert_eq!(
+            encode_library_content(&binary, LibraryContentEncoding::Auto).unwrap(),
+            (
+                "base64",
+                base64::engine::general_purpose::STANDARD.encode(binary)
+            )
+        );
+        assert!(encode_library_content(&binary, LibraryContentEncoding::Text).is_err());
     }
 }
