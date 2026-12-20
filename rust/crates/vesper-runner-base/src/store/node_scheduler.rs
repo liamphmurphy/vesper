@@ -85,6 +85,16 @@ pub struct NodeScheduleRequirements {
     /// waiting forever.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_harness: Option<String>,
+    /// Node IDs known to hold a warm git/build cache for one of the run's
+    /// repositories (from prior runs on the same normalized repository or
+    /// node inventory). Used as a soft scoring hint, never a hard filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_cached_node_ids: Vec<String>,
+    /// Normalized canonical repository keys (e.g. `"github.com/owner/repo"`)
+    /// attached to the run, matched against optional `repo_cache:<key>`
+    /// capabilities or `disk_stats.cached_repos` entries advertised by nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_keys: Vec<String>,
 }
 
 const fn default_true() -> bool {
@@ -107,6 +117,8 @@ impl Default for NodeScheduleRequirements {
             required_isolation: None,
             pinned_node_id: None,
             required_harness: None,
+            repo_cached_node_ids: Vec::new(),
+            repo_keys: Vec::new(),
         }
     }
 }
@@ -242,6 +254,38 @@ impl NodeScheduleRequirements {
         self
     }
 
+    #[must_use]
+    pub fn with_repo_cached_node_ids<I, S>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for id in ids {
+            let trimmed = id.into().trim().to_owned();
+            if !trimmed.is_empty() && !self.repo_cached_node_ids.iter().any(|e| e == &trimmed) {
+                self.repo_cached_node_ids.push(trimmed);
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_repo_keys<I, S>(mut self, urls_or_keys: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for raw in urls_or_keys {
+            let raw = raw.into();
+            if let Some(key) = normalize_repo_cache_key(&raw)
+                && !self.repo_keys.iter().any(|e| e == &key)
+            {
+                self.repo_keys.push(key);
+            }
+        }
+        self
+    }
+
     /// Merges explicit requirements with fallback constraints declared in `runs.resolved_spec`.
     /// The run's isolation (missing means microVM) always becomes a
     /// requirement, and a host or contained run's chosen machine pins it.
@@ -347,16 +391,108 @@ impl NodeScheduleRequirements {
     }
 }
 
+/// Minimum free disk bytes (`5 GiB`) below which a >95%-full disk suppresses
+/// the `repo_cache_hit` bonus so critically full nodes shed work to peers.
+pub const MIN_REPO_CACHE_DISK_FLOOR_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Normalizes a Git clone URL or repository identifier (`https://`, `ssh://`,
+/// SCP-style `git@host:owner/repo.git`, or local path) into a canonical
+/// lowercase cache key (e.g. `"github.com/owner/repo"`).
+#[must_use]
+pub fn normalize_repo_cache_key(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((_, after_scheme)) = s.split_once("://") {
+        s = after_scheme;
+        // Strip optional `user[:pass]@` authority userinfo before the first `/`.
+        let slash = s.find('/').unwrap_or(s.len());
+        if let Some(at) = s[..slash].rfind('@') {
+            s = &s[at + 1..];
+        }
+    } else if !s.starts_with('/')
+        && let Some((lhs, rhs)) = s.split_once(':')
+        && !lhs.contains('/')
+        && !rhs.is_empty()
+    {
+        // SCP-style `git@github.com:owner/repo.git` -> `github.com/owner/repo`.
+        let host = lhs.rsplit_once('@').map_or(lhs, |(_, h)| h);
+        let mut combined = format!("{host}/{}", rhs.trim_start_matches('/'));
+        while combined.ends_with('/') {
+            combined.pop();
+        }
+        if let Some(stripped) = combined.strip_suffix(".git") {
+            combined.truncate(stripped.len());
+        }
+        while combined.ends_with('/') {
+            combined.pop();
+        }
+        let lower = combined.trim().to_ascii_lowercase();
+        return (!lower.is_empty()).then_some(lower);
+    }
+
+    let mut trimmed = s.trim_end_matches('/');
+    if let Some(stripped) = trimmed.strip_suffix(".git") {
+        trimmed = stripped.trim_end_matches('/');
+    }
+    let lower = trimmed.trim().to_ascii_lowercase();
+    (!lower.is_empty()).then_some(lower)
+}
+
+/// Extracts normalized repository cache keys declared directly in `runs.resolved_spec`.
+#[must_use]
+pub fn extract_spec_repo_cache_keys(resolved_spec: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut push_url = |raw: &str| {
+        if let Some(k) = normalize_repo_cache_key(raw)
+            && !keys.contains(&k)
+        {
+            keys.push(k);
+        }
+    };
+    if let Some(url) = resolved_spec.get("repo_url").and_then(Value::as_str) {
+        push_url(url);
+    }
+    if let Some(url) = resolved_spec.get("repository").and_then(|r| {
+        r.as_str().or_else(|| {
+            r.get("url")
+                .or_else(|| r.get("repo_url"))
+                .and_then(Value::as_str)
+        })
+    }) {
+        push_url(url);
+    }
+    if let Some(arr) = resolved_spec.get("repositories").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                push_url(s);
+            } else if let Some(u) = item
+                .get("clone_url")
+                .or_else(|| item.get("repo_url"))
+                .or_else(|| item.get("url"))
+                .and_then(Value::as_str)
+            {
+                push_url(u);
+            }
+        }
+    }
+    keys
+}
+
 /// Ranking score for comparing eligible peer compute nodes.
 ///
 /// Ordered lexicographically by:
 /// 1. `free_slots` (`slot_limit - active_slots`),
 /// 2. `platform_affinity` (`2` = matching `os` + `arch`, `1` = matching `os`, `0` = otherwise),
-/// 3. `available_disk_bytes` (extracted from `disk_stats`).
+/// 3. `repo_cache_hit` (`1` when the node already holds a warm cache for the run's repository
+///    and is not critically low on disk, `0` otherwise),
+/// 4. `available_disk_bytes` (extracted from `disk_stats`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NodeCandidateScore {
     pub free_slots: i32,
     pub platform_affinity: u8,
+    pub repo_cache_hit: u8,
     pub available_disk_bytes: u64,
 }
 
@@ -567,11 +703,70 @@ fn relax_unservable_harness<'a>(
     }
 }
 
-/// Computes the headroom and platform-affinity score for `node`.
+/// Computes the headroom and platform-affinity score for `node` without
+/// repository cache-hit hints.
 #[must_use]
 pub fn score_candidate_node(
     node: &RunnerNode,
     reference_node: Option<&RunnerNode>,
+) -> NodeCandidateScore {
+    score_candidate_node_for_reqs(node, reference_node, &NodeScheduleRequirements::default())
+}
+
+fn is_disk_critically_low(disk_stats: &Value, available_bytes: u64) -> bool {
+    let Some(total) = disk_stats
+        .get("total_bytes")
+        .and_then(Value::as_u64)
+        .filter(|&t| t > 0)
+    else {
+        return false;
+    };
+    available_bytes < MIN_REPO_CACHE_DISK_FLOOR_BYTES && available_bytes.saturating_mul(20) < total
+}
+
+fn node_has_repo_cache_hit(node: &RunnerNode, reqs: &NodeScheduleRequirements) -> bool {
+    let node_id = node.id.trim();
+    if reqs
+        .repo_cached_node_ids
+        .iter()
+        .any(|id| id.trim() == node_id)
+    {
+        return true;
+    }
+    if reqs.repo_keys.is_empty() {
+        return false;
+    }
+    for cap in &node.capabilities {
+        if let Some(raw) = cap.trim().strip_prefix("repo_cache:")
+            && let Some(key) = normalize_repo_cache_key(raw)
+            && reqs.repo_keys.iter().any(|k| k == &key)
+        {
+            return true;
+        }
+    }
+    if let Some(arr) = node
+        .disk_stats
+        .get("cached_repos")
+        .and_then(Value::as_array)
+    {
+        for entry in arr.iter().filter_map(Value::as_str) {
+            if let Some(key) = normalize_repo_cache_key(entry)
+                && reqs.repo_keys.iter().any(|k| k == &key)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Computes the headroom, platform-affinity, and repository cache-hit score
+/// for `node` under `reqs`.
+#[must_use]
+pub fn score_candidate_node_for_reqs(
+    node: &RunnerNode,
+    reference_node: Option<&RunnerNode>,
+    reqs: &NodeScheduleRequirements,
 ) -> NodeCandidateScore {
     let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
     let platform_affinity = match reference_node {
@@ -591,9 +786,14 @@ pub fn score_candidate_node(
         None => 0,
     };
     let available_disk_bytes = extract_available_disk_bytes(&node.disk_stats);
+    let repo_cache_hit = u8::from(
+        node_has_repo_cache_hit(node, reqs)
+            && !is_disk_critically_low(&node.disk_stats, available_disk_bytes),
+    );
     NodeCandidateScore {
         free_slots,
         platform_affinity,
+        repo_cache_hit,
         available_disk_bytes,
     }
 }
@@ -1004,7 +1204,7 @@ pub fn evaluate_schedule_outcome(
 
             if healthy_for_warm {
                 if has_free_slot(prev, reqs) {
-                    let score = score_candidate_node(prev, Some(prev));
+                    let score = score_candidate_node_for_reqs(prev, Some(prev), reqs);
                     return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                         node: prev.clone(),
                         warm_affinity: true,
@@ -1025,7 +1225,7 @@ pub fn evaluate_schedule_outcome(
         if let Some((best, score)) = nodes
             .iter()
             .filter(|n| n.id != prev_id && is_eligible_new_or_failover_peer(n, reqs, now))
-            .map(|n| (n, score_candidate_node(n, prev_node)))
+            .map(|n| (n, score_candidate_node_for_reqs(n, prev_node, reqs)))
             .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
         {
             return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
@@ -1042,7 +1242,7 @@ pub fn evaluate_schedule_outcome(
     match nodes
         .iter()
         .filter(|n| is_eligible_new_or_failover_peer(n, reqs, now))
-        .map(|n| (n, score_candidate_node(n, None)))
+        .map(|n| (n, score_candidate_node_for_reqs(n, None, reqs)))
         .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
     {
         Some((best, score)) => ScheduleOutcome::Placed(Box::new(ScheduleDecision {
@@ -1084,6 +1284,166 @@ pub fn evaluate_schedule_decision(
 /// A run's workspace, assigned node, spec, harness and the database's clock.
 type RunPlacementRow = (Uuid, Option<String>, Value, String, DateTime<Utc>);
 
+fn warm_owner_takes_fast_path(
+    nodes: &[RunnerNode],
+    assigned_node_id: Option<&str>,
+    reqs: &NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(prev_id) = assigned_node_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let reqs = &*relax_unservable_harness(nodes, reqs, now);
+    let Some(prev) = nodes.iter().find(|n| n.id == prev_id) else {
+        return false;
+    };
+    let state = prev.state.trim();
+    let admin_ok = state == "active" || (state == "cordoned" && reqs.allow_cordoned_warm_affinity);
+    let healthy = is_node_id_allowed(&prev.id, reqs)
+        && prev.revoked_at.is_none()
+        && admin_ok
+        && is_node_heartbeat_fresh(prev, now)
+        && !is_node_battery_paused(prev)
+        && node_satisfies_requirements(prev, reqs);
+    healthy && (has_free_slot(prev, reqs) || !reqs.failover_when_full)
+}
+
+async fn populate_repo_cache_hints(
+    conn: &mut sqlx::PgConnection,
+    workspace_id: Uuid,
+    run_id: Uuid,
+    resolved_spec: &Value,
+    nodes: &[RunnerNode],
+    assigned_node_id: Option<&str>,
+    reqs: &mut NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    if nodes.len() < 2 || warm_owner_takes_fast_path(nodes, assigned_node_id, reqs, now) {
+        return Ok(());
+    }
+
+    for k in extract_spec_repo_cache_keys(resolved_spec) {
+        if !reqs.repo_keys.contains(&k) {
+            reqs.repo_keys.push(k);
+        }
+    }
+
+    let attached_urls: Vec<String> = sqlx::query_scalar(
+        r#"SELECT cr.repo_url
+           FROM chat_repositories cr
+           JOIN chat_sessions cs ON cs.id = cr.chat_id
+           WHERE cs.current_run_id = $1
+              OR EXISTS (
+                  SELECT 1 FROM chat_messages cm
+                  WHERE cm.session_id = cs.id AND cm.run_id = $1
+              )
+           UNION
+           SELECT cs.repo_url
+           FROM chat_sessions cs
+           WHERE cs.repo_url IS NOT NULL
+             AND (
+                 cs.current_run_id = $1
+                 OR EXISTS (
+                     SELECT 1 FROM chat_messages cm
+                     WHERE cm.session_id = cs.id AND cm.run_id = $1
+                 )
+             )"#,
+    )
+    .bind(run_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    for url in attached_urls {
+        if let Some(k) = normalize_repo_cache_key(&url)
+            && !reqs.repo_keys.contains(&k)
+        {
+            reqs.repo_keys.push(k);
+        }
+    }
+
+    if reqs.repo_keys.is_empty() {
+        return Ok(());
+    }
+
+    let rows: Vec<(String, Value, Option<String>)> = sqlx::query_as(
+        r#"SELECT DISTINCT hosted.node_id,
+                  r.resolved_spec,
+                  repo.repo_url
+           FROM (
+               SELECT id, assigned_node_id, resolved_spec, updated_at
+               FROM runs
+               WHERE workspace_id = $1
+                 AND id <> $2
+                 AND (
+                     assigned_node_id IS NOT NULL
+                     OR EXISTS (
+                         SELECT 1 FROM run_turns t
+                         WHERE t.run_id = runs.id AND t.leased_node_id IS NOT NULL
+                     )
+                 )
+               ORDER BY updated_at DESC
+               LIMIT 256
+           ) r
+           CROSS JOIN LATERAL (
+               SELECT r.assigned_node_id AS node_id
+               WHERE r.assigned_node_id IS NOT NULL
+               UNION
+               SELECT t.leased_node_id AS node_id
+               FROM run_turns t
+               WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+           ) hosted
+           LEFT JOIN LATERAL (
+               SELECT cr.repo_url
+               FROM chat_sessions cs
+               JOIN chat_repositories cr ON cr.chat_id = cs.id
+               WHERE cs.current_run_id = r.id
+                  OR EXISTS (
+                      SELECT 1 FROM chat_messages cm
+                      WHERE cm.session_id = cs.id AND cm.run_id = r.id
+                  )
+               UNION
+               SELECT cs.repo_url
+               FROM chat_sessions cs
+               WHERE cs.repo_url IS NOT NULL
+                 AND (
+                     cs.current_run_id = r.id
+                     OR EXISTS (
+                         SELECT 1 FROM chat_messages cm
+                         WHERE cm.session_id = cs.id AND cm.run_id = r.id
+                     )
+                 )
+           ) repo ON TRUE"#,
+    )
+    .bind(workspace_id)
+    .bind(run_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    for (node_id, past_spec, maybe_url) in rows {
+        let trimmed_node = node_id.trim();
+        if trimmed_node.is_empty()
+            || reqs
+                .repo_cached_node_ids
+                .iter()
+                .any(|id| id == trimmed_node)
+        {
+            continue;
+        }
+        let url_hit = maybe_url
+            .as_deref()
+            .and_then(normalize_repo_cache_key)
+            .is_some_and(|k| reqs.repo_keys.contains(&k));
+        let spec_hit = !url_hit
+            && extract_spec_repo_cache_keys(&past_spec)
+                .iter()
+                .any(|k| reqs.repo_keys.contains(k));
+        if url_hit || spec_hit {
+            reqs.repo_cached_node_ids.push(trimmed_node.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Evaluates whether an eligible [`RunnerNode`] currently exists for `run_id`
 /// without mutating `runs.assigned_node_id`, so pre-dispatch run promotion does
 /// not erase sticky affinity or cold-failover detection before
@@ -1093,19 +1453,20 @@ pub async fn peek_runner_node_for_turn(
     run_id: Uuid,
     reqs: &NodeScheduleRequirements,
 ) -> sqlx::Result<Option<ScheduleDecision>> {
+    let mut conn = pool.acquire().await?;
     let run_row: Option<RunPlacementRow> = sqlx::query_as(
         "SELECT workspace_id, assigned_node_id, resolved_spec, COALESCE(harness, ''), now() \
          FROM runs WHERE id = $1",
     )
     .bind(run_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let Some((workspace_id, assigned_node_id, resolved_spec, harness, db_now)) = run_row else {
         return Ok(None);
     };
 
-    let effective_reqs = reqs
+    let mut effective_reqs = reqs
         .merged_with_resolved_spec(&resolved_spec)
         .with_harness(harness);
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -1113,7 +1474,18 @@ pub async fn peek_runner_node_for_turn(
          WHERE workspace_id = $1 ORDER BY id"
     )))
     .bind(workspace_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
+    .await?;
+    populate_repo_cache_hints(
+        &mut conn,
+        workspace_id,
+        run_id,
+        &resolved_spec,
+        &nodes,
+        assigned_node_id.as_deref(),
+        &mut effective_reqs,
+        db_now,
+    )
     .await?;
 
     Ok(evaluate_schedule_decision(
@@ -1145,7 +1517,7 @@ pub async fn select_runner_node_for_turn(
         return Ok(None);
     };
 
-    let effective_reqs = reqs
+    let mut effective_reqs = reqs
         .merged_with_resolved_spec(&resolved_spec)
         .with_harness(harness);
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -1154,6 +1526,17 @@ pub async fn select_runner_node_for_turn(
     )))
     .bind(workspace_id)
     .fetch_all(&mut *tx)
+    .await?;
+    populate_repo_cache_hints(
+        &mut tx,
+        workspace_id,
+        run_id,
+        &resolved_spec,
+        &nodes,
+        assigned_node_id.as_deref(),
+        &mut effective_reqs,
+        db_now,
+    )
     .await?;
 
     let Some(decision) =
@@ -1189,6 +1572,7 @@ pub const WARM_OWNER_WAIT_SECS: i64 = 120;
 #[derive(sqlx::FromRow)]
 struct PendingTurnCandidate {
     turn_id: Uuid,
+    run_id: Uuid,
     workspace_id: Uuid,
     assigned_node_id: Option<String>,
     checkpoint_branch: Option<String>,
@@ -1219,6 +1603,7 @@ pub async fn claim_turn_for_eligible_node(
     for _ in 0..MAX_CLAIM_PAGES {
         let candidates: Vec<PendingTurnCandidate> = sqlx::query_as(
             r#"SELECT t.id AS turn_id,
+                  r.id AS run_id,
                   r.workspace_id,
                   r.assigned_node_id,
                   r.checkpoint_branch,
@@ -1274,6 +1659,17 @@ pub async fn claim_turn_for_eligible_node(
             )))
             .bind(candidate.workspace_id)
             .fetch_all(&mut *tx)
+            .await?;
+            populate_repo_cache_hints(
+                &mut tx,
+                candidate.workspace_id,
+                candidate.run_id,
+                &candidate.resolved_spec,
+                &nodes,
+                candidate.assigned_node_id.as_deref(),
+                &mut effective_reqs,
+                candidate.db_now,
+            )
             .await?;
 
             let Some(mut decision) = evaluate_schedule_decision(
@@ -2780,8 +3176,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_oldest_queued_turn_is_claimed_first_across_runs() {
-        let Some(db) = testdb::new().await.ok() else {
-            return;
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
         };
         let pool = &db.pool;
         let ids = one_slot_nodes(pool, &["node-a"]).await;
@@ -2801,8 +3199,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_waits_for_its_full_warm_owner_only_so_long() {
-        let Some(db) = testdb::new().await.ok() else {
-            return;
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
         };
         let pool = &db.pool;
         let ids = one_slot_nodes(pool, &["node-a", "node-b"]).await;
@@ -2846,8 +3246,10 @@ mod tests {
 
     #[tokio::test]
     async fn failover_claim_the_new_node_never_accepts_keeps_the_previous_owner() {
-        let Some(db) = testdb::new().await.ok() else {
-            return;
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
         };
         let pool = &db.pool;
         vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
@@ -3458,5 +3860,225 @@ mod tests {
         assert!(!v.placement_settings_visible);
         assert!(!v.show_runner_chip);
         assert!(v.alternatives.is_empty());
+    }
+
+    #[test]
+    fn repo_cache_key_normalizes_https_ssh_scp_and_local_paths() {
+        assert_eq!(
+            normalize_repo_cache_key("https://github.com/LiamPhMurphy/Vesper.git").as_deref(),
+            Some("github.com/liamphmurphy/vesper")
+        );
+        assert_eq!(
+            normalize_repo_cache_key("git@github.com:LiamPhMurphy/Vesper.git").as_deref(),
+            Some("github.com/liamphmurphy/vesper")
+        );
+        assert_eq!(
+            normalize_repo_cache_key("ssh://git@github.com/LiamPhMurphy/Vesper/").as_deref(),
+            Some("github.com/liamphmurphy/vesper")
+        );
+        assert_eq!(
+            normalize_repo_cache_key("https://x-access-token:tok@github.com/acme/app.git")
+                .as_deref(),
+            Some("github.com/acme/app")
+        );
+        assert_eq!(normalize_repo_cache_key("   "), None);
+    }
+
+    #[test]
+    fn repo_cache_hit_breaks_equal_slot_ties_unless_disk_is_critically_full() {
+        let now = Utc::now();
+        let mut cold = sample_node("node-a-cold", now);
+        cold.slot_limit = 4;
+        cold.active_slots = 1;
+        // Empty cold node has slightly more free bytes because it holds no build cache.
+        cold.disk_stats = json!({
+            "total_bytes": 500_000_000_000_u64,
+            "available_bytes": 220_000_000_000_u64,
+        });
+
+        let mut warm = sample_node("node-b-warm", now);
+        warm.slot_limit = 4;
+        warm.active_slots = 1;
+        warm.disk_stats = json!({
+            "total_bytes": 500_000_000_000_u64,
+            "available_bytes": 200_000_000_000_u64,
+        });
+
+        // Without cache hint, higher free disk (and lower node id) picks node-a-cold.
+        let pick_no_hint = evaluate_schedule_decision(
+            &[cold.clone(), warm.clone()],
+            None,
+            &NodeScheduleRequirements::new(),
+            now,
+        )
+        .unwrap();
+        assert_eq!(pick_no_hint.node.id, "node-a-cold");
+
+        // With repo cache hint on node-b-warm, warm cache wins at equal free slots!
+        let reqs = NodeScheduleRequirements::new().with_repo_cached_node_ids(["node-b-warm"]);
+        let pick_warm =
+            evaluate_schedule_decision(&[cold.clone(), warm.clone()], None, &reqs, now).unwrap();
+        assert_eq!(pick_warm.node.id, "node-b-warm");
+        assert_eq!(pick_warm.score.repo_cache_hit, 1);
+
+        // Node-advertised cached_repos also triggers repo_cache_hit across URL schemes.
+        let mut adv_warm = warm.clone();
+        adv_warm.disk_stats = json!({
+            "total_bytes": 500_000_000_000_u64,
+            "available_bytes": 200_000_000_000_u64,
+            "cached_repos": ["git@github.com:Acme/Monorepo.git"],
+        });
+        let key_reqs =
+            NodeScheduleRequirements::new().with_repo_keys(["https://github.com/acme/monorepo"]);
+        let pick_adv =
+            evaluate_schedule_decision(&[cold.clone(), adv_warm], None, &key_reqs, now).unwrap();
+        assert_eq!(pick_adv.node.id, "node-b-warm");
+        assert_eq!(pick_adv.score.repo_cache_hit, 1);
+
+        // Critically full disk (<5 GiB and <5% of total_bytes) suppresses repo_cache_hit
+        // so work sheds to the healthy-disk peer.
+        let mut nearly_full = warm;
+        nearly_full.disk_stats = json!({
+            "total_bytes": 500_000_000_000_u64,
+            "available_bytes": 1_000_000_000_u64,
+        });
+        let pick_shed = evaluate_schedule_decision(&[cold, nearly_full], None, &reqs, now).unwrap();
+        assert_eq!(pick_shed.node.id, "node-a-cold");
+    }
+
+    #[tokio::test]
+    async fn db_scheduler_prefers_peer_that_previously_built_the_same_repository() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        let (ws, agent) = one_slot_nodes(pool, &["node-a", "node-b", "node-c"]).await;
+        let me = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Earlier chat ran `git@github.com:Acme/Widget.git` on `node-c` and finished.
+        let prior_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+             VALUES ($1, $2, 'managed', 'completed', '{}'::jsonb, 'claude-code', 'test', 'chat', 'node-c') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let prior_chat: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state) \
+             VALUES ($1, 'Prior Widget Chat', $2, $3, 'claude-code', 'test', $4, 'idle') RETURNING id",
+        )
+        .bind(ws)
+        .bind(me.id)
+        .bind(agent)
+        .bind(prior_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) \
+             VALUES ($1, 'git@github.com:Acme/Widget.git', '.')",
+        )
+        .bind(prior_chat)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        // New chat attaches the HTTPS URL of the SAME repo: among three 1-slot
+        // idle peers, initial placement must pick `node-c` (not lexical `node-a`)!
+        let new_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'claude-code', 'test', 'chat') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let new_chat: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state) \
+             VALUES ($1, 'New Widget Chat', $2, $3, 'claude-code', 'test', $4, 'running') RETURNING id",
+        )
+        .bind(ws)
+        .bind(me.id)
+        .bind(agent)
+        .bind(new_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) \
+             VALUES ($1, 'https://github.com/acme/widget.git', '.')",
+        )
+        .bind(new_chat)
+        .execute(pool)
+        .await
+        .unwrap();
+        let _t1: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 1, 'comment', 'build widget', 'pending') RETURNING id",
+        )
+        .bind(new_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let claimed =
+            claim_turn_for_eligible_node(pool, &NodeScheduleRequirements::new(), None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            claimed.decision.node.id, "node-c",
+            "initial placement must prefer node-c holding warm repo cache over lexical node-a"
+        );
+        assert_eq!(claimed.decision.score.repo_cache_hit, 1);
+
+        // Similarly, if a chat on `node-a` drains, cold failover prefers `node-c` over `node-b`.
+        release_node_turn_slot(pool, "node-c").await.unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'done' WHERE run_id = $1")
+            .bind(new_run)
+            .execute(pool)
+            .await
+            .unwrap();
+        let failover_run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+             VALUES ($1, $2, 'managed', 'running', '{\"repository\":{\"url\":\"https://github.com/acme/widget\"}}'::jsonb, 'claude-code', 'test', 'chat', 'node-a') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        set_node_admin_state(pool, ws, "node-a", "draining")
+            .await
+            .unwrap();
+        let _tf: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 2, 'comment', 'after drain', 'pending') RETURNING id",
+        )
+        .bind(failover_run)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let failed_over =
+            claim_turn_for_eligible_node(pool, &NodeScheduleRequirements::new(), None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            failed_over.decision.node.id, "node-c",
+            "cold failover must prefer node-c holding warm repo cache over cold node-b"
+        );
+        assert!(failed_over.decision.hydrate_from_checkpoint);
+        assert_eq!(failed_over.decision.score.repo_cache_hit, 1);
+
+        db.close().await;
     }
 }
