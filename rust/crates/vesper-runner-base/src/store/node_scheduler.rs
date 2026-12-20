@@ -1308,21 +1308,27 @@ fn warm_owner_takes_fast_path(
     healthy && (has_free_slot(prev, reqs) || !reqs.failover_when_full)
 }
 
-async fn populate_repo_cache_hints(
-    conn: &mut sqlx::PgConnection,
+struct RepoCacheLookup<'a> {
     workspace_id: Uuid,
     run_id: Uuid,
-    resolved_spec: &Value,
-    nodes: &[RunnerNode],
-    assigned_node_id: Option<&str>,
-    reqs: &mut NodeScheduleRequirements,
+    resolved_spec: &'a Value,
+    nodes: &'a [RunnerNode],
+    assigned_node_id: Option<&'a str>,
     now: DateTime<Utc>,
+}
+
+async fn populate_repo_cache_hints(
+    conn: &mut sqlx::PgConnection,
+    lookup: &RepoCacheLookup<'_>,
+    reqs: &mut NodeScheduleRequirements,
 ) -> sqlx::Result<()> {
-    if nodes.len() < 2 || warm_owner_takes_fast_path(nodes, assigned_node_id, reqs, now) {
+    if lookup.nodes.len() < 2
+        || warm_owner_takes_fast_path(lookup.nodes, lookup.assigned_node_id, reqs, lookup.now)
+    {
         return Ok(());
     }
 
-    for k in extract_spec_repo_cache_keys(resolved_spec) {
+    for k in extract_spec_repo_cache_keys(lookup.resolved_spec) {
         if !reqs.repo_keys.contains(&k) {
             reqs.repo_keys.push(k);
         }
@@ -1349,7 +1355,7 @@ async fn populate_repo_cache_hints(
                  )
              )"#,
     )
-    .bind(run_id)
+    .bind(lookup.run_id)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -1414,8 +1420,8 @@ async fn populate_repo_cache_hints(
                  )
            ) repo ON TRUE"#,
     )
-    .bind(workspace_id)
-    .bind(run_id)
+    .bind(lookup.workspace_id)
+    .bind(lookup.run_id)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -1478,13 +1484,15 @@ pub async fn peek_runner_node_for_turn(
     .await?;
     populate_repo_cache_hints(
         &mut conn,
-        workspace_id,
-        run_id,
-        &resolved_spec,
-        &nodes,
-        assigned_node_id.as_deref(),
+        &RepoCacheLookup {
+            workspace_id,
+            run_id,
+            resolved_spec: &resolved_spec,
+            nodes: &nodes,
+            assigned_node_id: assigned_node_id.as_deref(),
+            now: db_now,
+        },
         &mut effective_reqs,
-        db_now,
     )
     .await?;
 
@@ -1529,13 +1537,15 @@ pub async fn select_runner_node_for_turn(
     .await?;
     populate_repo_cache_hints(
         &mut tx,
-        workspace_id,
-        run_id,
-        &resolved_spec,
-        &nodes,
-        assigned_node_id.as_deref(),
+        &RepoCacheLookup {
+            workspace_id,
+            run_id,
+            resolved_spec: &resolved_spec,
+            nodes: &nodes,
+            assigned_node_id: assigned_node_id.as_deref(),
+            now: db_now,
+        },
         &mut effective_reqs,
-        db_now,
     )
     .await?;
 
@@ -1662,13 +1672,15 @@ pub async fn claim_turn_for_eligible_node(
             .await?;
             populate_repo_cache_hints(
                 &mut tx,
-                candidate.workspace_id,
-                candidate.run_id,
-                &candidate.resolved_spec,
-                &nodes,
-                candidate.assigned_node_id.as_deref(),
+                &RepoCacheLookup {
+                    workspace_id: candidate.workspace_id,
+                    run_id: candidate.run_id,
+                    resolved_spec: &candidate.resolved_spec,
+                    nodes: &nodes,
+                    assigned_node_id: candidate.assigned_node_id.as_deref(),
+                    now: candidate.db_now,
+                },
                 &mut effective_reqs,
-                candidate.db_now,
             )
             .await?;
 
