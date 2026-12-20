@@ -6,7 +6,17 @@ Open the [interactive mockups](mockups.html) offline. Each scene uses independen
 
 ## Phase 3 · Opt in, draft and release
 
-**20 December 2026.** The desktop implementation covers the master switch, server-side owner checks and contract review in Chat. Standalone drafting, custom artwork, one-shots and automatic release with Undo remain planned. The mockups illustrate the intended end state.
+**20 December 2026.** The desktop implementation covers opt-in, standalone drafting, custom character previews and contract review in Chat. One-shots and automatic release with Undo remain planned. The mockups illustrate the intended end state.
+
+### Draft from Settings
+
+Open **Settings → Personal → Wisps**, turn Wisps on and choose **New Wisp**. Pick the Persona and describe the errand. For example, “Watch my pull requests and tell me when a build fails twice. Give it a tiny purple owl.”
+
+Drafting costs one model call. The server queues a tool-free turn with a 30-second deadline. It checks permission before creating a hidden chat, before dispatch and again before saving the result. A successful draft opens the existing contract card in that chat. No check runs until release. A failed request keeps the description in the open sheet. Retrying an uncertain delivery uses the same request key.
+
+Choose **Edit Wisp → Describe character** to redraw only the artwork or **Use default flame** to reset it. Redrawing uses another model call. The choice stays in the editor until release. The Settings list shows the saved companion with a written status.
+
+[New Wisp](wisp-composer.png) · [Review with an owl](wisp-owl.png) · Linux GPUI captures with sample data
 
 ### Review an errand in Chat
 
