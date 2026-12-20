@@ -445,6 +445,13 @@ impl Workspace {
         if tab.deleted {
             return;
         }
+        if let Update::Title(title) = update {
+            if !tab.mutating && !title.trim().is_empty() && tab.page.title != title {
+                tab.page.title = title;
+                cx.notify();
+            }
+            return;
+        }
         if let Update::Opened(chat) = update {
             let first = tab.existing.is_none();
             if let Some(session) = &mut tab.session {
@@ -502,7 +509,7 @@ impl Workspace {
                     session.submit(Intent::Refresh);
                 }
             }
-            Update::Opened(_) => unreachable!(),
+            Update::Opened(_) | Update::Title(_) => unreachable!(),
             Update::Invalidated => {
                 if !tab.deleted
                     && !tab.mutating

@@ -566,6 +566,10 @@ impl Workspace {
             .iter()
             .position(|p| p.existing.as_ref() == Some(&chat.id))
         {
+            let d = &mut self.pages[i];
+            if !d.mutating && !chat.title.trim().is_empty() && d.page.title != chat.title {
+                d.page.title = chat.title;
+            }
             return i;
         }
         let mut doc = Document::new(Page::chat(&chat.title), false, w, cx);
@@ -642,7 +646,9 @@ impl Document {
         self.current_harness = chat.harness;
         self.current_model = chat.model;
         self.current_repo = chat.repository_url;
-        self.page.title = chat.title;
+        if !chat.title.trim().is_empty() {
+            self.page.title = chat.title;
+        }
     }
 }
 

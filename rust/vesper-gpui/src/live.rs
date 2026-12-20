@@ -140,6 +140,7 @@ pub enum Update {
     Connection(bool),
     Invalidated,
     Opened(ChatSummary),
+    Title(String),
     Uploading {
         index: usize,
         bytes: usize,
@@ -786,15 +787,6 @@ async fn run(
         if let Some(id) = reservation {
             payload["prepared_chat_id"] = json!(id);
         }
-        payload["title"] = json!(
-            text.trim()
-                .lines()
-                .next()
-                .unwrap_or("Chat")
-                .chars()
-                .take(64)
-                .collect::<String>()
-        );
         let val = request(app, Method::POST, "/api/v1/chats", Some(&payload)).await?;
         let chat = parse_chat_summary(val.get("chat").unwrap_or(&val).clone())
             .ok_or("Could not identify chat")?;
@@ -972,7 +964,7 @@ async fn observe_with_grace(
 ) -> Result<()> {
     // Poll independently. A slow GET (including the final transcript fetch)
     // must never hold up the first word or prevent the SSE queue draining.
-    let settlement = wait_for_reply(app, chat, hints);
+    let settlement = wait_for_reply(app, chat, events, hints);
     tokio::pin!(settlement);
     let mut offline_at: Option<tokio::time::Instant> = (*online
         && app.chat().snapshot().connection != RuntimeConnectionState::Connected)
@@ -1049,16 +1041,22 @@ async fn observe_with_grace(
 async fn wait_for_reply(
     app: &VesperAppRuntime,
     chat: &str,
+    events: &Sender<Update>,
     hints: &mut tokio::sync::broadcast::Receiver<SseEvent>,
 ) -> Result<(Transcript, Option<Proposal>)> {
     let mut refresh = tokio::time::interval(Duration::from_millis(650));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut failures = 0;
+    let mut last_title = String::new();
     loop {
         refresh.tick().await;
         match timeout(Duration::from_secs(8), app.api().get_chat(chat)).await {
             Ok(Ok(Some(summary))) => {
                 failures = 0;
+                if !summary.title.trim().is_empty() && summary.title != last_title {
+                    last_title = summary.title.clone();
+                    events.send(Update::Title(summary.title)).await.ok();
+                }
                 if summary.active_run_id.is_none() {
                     // Earlier hints are covered by the snapshot. A later one
                     // (e.g. photos finishing while we load proposals) must
