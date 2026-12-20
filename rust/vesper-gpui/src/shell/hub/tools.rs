@@ -685,6 +685,9 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_tool(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
+        if r == Route::Settings && self.hub.tools.prefs.page == "wisps" {
+            self.load_wisp_settings(w, cx);
+        }
         if let Route::Page(
             p @ (Destination::Artifacts | Destination::Canvases | Destination::Scheduled),
         ) = r
