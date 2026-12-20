@@ -70,6 +70,7 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Skill if skill(v).is_curator_cleanup => "Approve removal",
             Skill => "Approve skill",
             Push => "Push once",
+            Goal if wisp::is_draft(v) => "Release Wisp",
             Goal => "Start goal",
             Secret => "Save secret",
             Connector if v["auth_kind"] == "oauth" => "Connect with OAuth",
@@ -319,6 +320,19 @@ pub(super) fn summary(t: &Ticket) -> String {
             v["current_iteration"],
             v["max_iterations"]
         )),
+        Goal if wisp::is_draft(v) => {
+            let draft = &v["draft_contract"];
+            parts.push(field(draft, "title").into());
+            parts.push(wisp::budget(draft));
+            parts.push(
+                if draft["worker_speed"] == "fast" {
+                    "Fast"
+                } else {
+                    "Standard"
+                }
+                .into(),
+            );
+        }
         Goal => {
             let draft = &v["draft_contract"];
             parts.push(field(draft, "title").into());
@@ -622,12 +636,14 @@ impl Workspace {
             rows: vec![v.clone()],
         };
         let locked = p.busy || d.archived || p.failures.contains(&kind);
+        let is_wisp = kind == Goal && wisp::is_draft(v);
         let has_preview = kind != Mining;
         let expanded = has_preview && p.expanded.contains(&(kind, id.clone()));
         let needs_review = has_preview && !expanded && matches!(kind, Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
         let glyph = match kind {
+            Goal if is_wisp => Glyph::Sparkles,
             Skill | Mining | Character | Persona => Glyph::Sparkles,
             Push | Gate | Workflow => Glyph::GitBranch,
             _ => Glyph::CircleAlert,
@@ -642,7 +658,7 @@ impl Workspace {
                         div()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(kind.title()),
+                            .child(if is_wisp { "Wisp draft" } else { kind.title() }),
                     )
                     .child(
                         div()
@@ -762,6 +778,15 @@ impl Workspace {
                 panel = panel.child(stage.to_owned())
             }
         }
+        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
+        if is_wisp {
+            panel = panel.child(wisp::details(
+                &v["draft_contract"],
+                expanded,
+                goal_editor.is_some(),
+                self.interface_scale > 1.2,
+            ));
+        }
         if kind == Goal {
             let contract = if v["draft_contract"].is_object() {
                 &v["draft_contract"]
@@ -792,7 +817,9 @@ impl Workspace {
                 }
             }
 
-            panel = panel.child(lines(v, "rationale_bullets"))
+            if !array(v, "rationale_bullets").is_empty() {
+                panel = panel.child(lines(v, "rationale_bullets"))
+            }
         }
         if kind == Workflow {
             for step in array(v, "steps") {
@@ -869,7 +896,7 @@ impl Workspace {
                 );
             }
         }
-        if expanded {
+        if expanded && !is_wisp {
             let (body, lang) = if kind == Skill {
                 (field(v, "body").to_owned(), "markdown")
             } else {
@@ -882,7 +909,7 @@ impl Workspace {
             panel = panel.child(Input::new(input))
         }
         let mut bar = div().flex().flex_wrap().items_center().gap_2();
-        if needs_review {
+        if needs_review && !is_wisp {
             panel = panel.child(
                 div()
                     .text_xs()
@@ -890,7 +917,6 @@ impl Workspace {
                     .child("Review details before approving."),
             );
         }
-        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         if kind == Goal && v["draft_contract"].is_object() {
             let target = t.clone();
             let editing = goal_editor.is_some();
@@ -903,6 +929,8 @@ impl Workspace {
                     .disabled(locked)
                     .label(if editing {
                         "Discard edits"
+                    } else if is_wisp {
+                        "Edit Wisp"
                     } else if v["mode"] == "contract" {
                         "Edit goal"
                     } else {
@@ -943,7 +971,7 @@ impl Workspace {
                     cx.notify()
                 })));
         }
-        if has_preview {
+        if has_preview && !(is_wisp && goal_editor.is_some()) {
             let preview = Button::new(format!("{key}-preview"));
             #[cfg(all(test, feature = "snapshots"))]
             let preview = preview.debug_selector(move || format!("{kind:?}-details"));
@@ -954,6 +982,7 @@ impl Workspace {
                     .label(match (kind, expanded) {
                         (Skill, false) => "Preview SKILL.md",
                         (Skill, true) => "Hide SKILL.md",
+                        (Goal, false) if is_wisp => "Review contract",
                         (_, true) => "Less",
                         _ => "Details",
                     })
