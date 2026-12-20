@@ -134,6 +134,18 @@ impl NodeJobDispatcher {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Returns IDs of connected nodes in `workspace_id` that are pinned to a
+    /// `vesper-tui --local` chat and therefore excluded from multi-runner choice.
+    #[must_use]
+    pub fn pinned_node_ids(&self, workspace_id: Uuid) -> Vec<String> {
+        self.leases
+            .connected_nodes(workspace_id)
+            .into_iter()
+            .filter(|n| n.pinned_chat_id.is_some())
+            .map(|n| n.node_id)
+            .collect()
+    }
+
     /// Selects a connected, non-draining, non-chat-pinned node in `workspace_id`
     /// that advertises `kind.capability()` (or wildcard `"job:*"`).
     #[must_use]

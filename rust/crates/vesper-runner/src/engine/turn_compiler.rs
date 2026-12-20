@@ -554,6 +554,48 @@ pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
     (iso.to_owned(), wait)
 }
 
+/// Compact one-line summary of workspace runner nodes appended to
+/// `## Where you run` only when any isolation class has ≥2 enrolled non-pinned
+/// nodes.
+#[must_use]
+pub fn runner_summary_line(
+    nodes: &[vesper_db::models::RunnerNode],
+    now: chrono::DateTime<chrono::Utc>,
+    pinned_node_ids: &[String],
+) -> Option<String> {
+    use vesper_runner_base::store::node_scheduler::{RunnerChoice, has_multi_runner_choice};
+
+    if !has_multi_runner_choice(nodes, pinned_node_ids) {
+        return None;
+    }
+    let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
+    let mut items: Vec<RunnerChoice> = nodes
+        .iter()
+        .filter(|n| n.revoked_at.is_none() && !is_pinned(&n.id))
+        .map(|n| RunnerChoice::from_node(n, now))
+        .collect();
+    items.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.id.cmp(&b.id)));
+    let summary: Vec<String> = items
+        .iter()
+        .map(|r| {
+            let status = if r.online { "online" } else { "offline" };
+            let kind = if r.sandbox_kind.is_empty() || r.sandbox_kind == "unknown" {
+                r.isolation.as_str()
+            } else {
+                r.sandbox_kind.as_str()
+            };
+            format!(
+                "{} ({}, {}, {status}, {}/{} free)",
+                r.name, r.isolation, kind, r.free_slots, r.slot_limit
+            )
+        })
+        .collect();
+    Some(format!(
+        "Available runners (call `list_runners` for full specs): {}.",
+        summary.join(", ")
+    ))
+}
+
 /// The "## Where you run" note a chat turn's instructions end with.
 /// `host_names` are the workspace's host machines (the chat's chosen one
 /// first, or only it); `this_host` names the machine a host or contained
@@ -1612,19 +1654,36 @@ impl TurnCompiler {
             .map_err(db)?;
         let name_of = |id: &str| nodes.iter().find(|n| n.id == id).map(|n| n.name.clone());
         let iso = run_isolation(&run.resolved_spec);
-        if is_host_class(iso) {
+        let mut base = if is_host_class(iso) {
             let this = run
                 .assigned_node_id
                 .as_deref()
                 .and_then(name_of)
                 .or_else(|| run_host_node(&run.resolved_spec).and_then(name_of));
-            return Ok(execution_note(iso, resolved.locked, &[], this.as_deref()));
-        }
-        let names: Vec<String> = match resolved.host_node_id.as_deref().and_then(name_of) {
-            Some(n) => vec![n],
-            None => nodes.iter().map(|n| n.name.clone()).collect(),
+            execution_note(iso, resolved.locked, &[], this.as_deref())
+        } else {
+            let names: Vec<String> = match resolved.host_node_id.as_deref().and_then(name_of) {
+                Some(n) => vec![n],
+                None => nodes.iter().map(|n| n.name.clone()).collect(),
+            };
+            execution_note(iso, resolved.locked, &names, None)
         };
-        Ok(execution_note(iso, resolved.locked, &names, None))
+        if let Ok(mut conn) = self.pool.acquire().await
+            && let Ok((all_nodes, db_now)) =
+                vesper_runner_base::store::node_scheduler::list_workspace_runner_nodes(
+                    &mut conn,
+                    chat.workspace_id,
+                )
+                .await
+            && let Some(line) = runner_summary_line(&all_nodes, db_now, &[])
+        {
+            if base.is_empty() {
+                base = format!("\n\n## Where you run\n\n{line}\n");
+            } else {
+                base.push_str(&format!("\n{line}\n"));
+            }
+        }
+        Ok(base)
     }
 
     async fn resolve_repositories(
@@ -2551,5 +2610,46 @@ mod execution_tests {
         assert!(contained.contains("backend `host`"));
         assert!(contained.contains("backend `microvm` (it applies without approval)"));
         assert!(!contained.contains("runs directly on"));
+    }
+
+    #[test]
+    fn runner_summary_line_respects_multi_runner_gate() {
+        use super::runner_summary_line;
+        let now = chrono::Utc::now();
+        let make = |id: &str, backend: &str, sandbox: &str| vesper_db::models::RunnerNode {
+            id: id.into(),
+            workspace_id: uuid::Uuid::nil(),
+            name: id.into(),
+            hostname: format!("{id}.local"),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec![backend.into()],
+            capabilities: vec![],
+            slot_limit: 2,
+            active_slots: 1,
+            power_state: "ac".into(),
+            ac_only: false,
+            state: "active".into(),
+            tailscale_addrs: vec![],
+            disk_stats: json!({}),
+            sandbox_kind: sandbox.into(),
+            resource_stats: json!({}),
+            version: "0.9.9".into(),
+            token_hash: vec![0; 32],
+            enrolled_at: now,
+            last_heartbeat_at: Some(now),
+            revoked_at: None,
+        };
+        let vm_a = make("mac-m5", "microvm", "vm");
+        let host_a = make("mac-host", "host", "none");
+        let vm_b = make("gke-0", "microvm", "bwrap");
+
+        assert_eq!(runner_summary_line(std::slice::from_ref(&vm_a), now, &[]), None);
+        assert_eq!(runner_summary_line(&[vm_a.clone(), host_a], now, &[]), None);
+
+        let line = runner_summary_line(&[vm_a, vm_b], now, &[]).expect("two microvm runners");
+        assert!(line.contains("`list_runners`"));
+        assert!(line.contains("mac-m5 (microvm, vm, online, 1/2 free)"));
+        assert!(line.contains("gke-0 (microvm, bwrap, online, 1/2 free)"));
     }
 }

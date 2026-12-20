@@ -537,8 +537,11 @@ async fn handle_tools_list(deps: &Deps, caller: &Caller, id: Value) -> Value {
     };
     let profile = run.as_ref().map_or(PROFILE_FULL, profile_for);
     let eager_code = profile_eager_code(profile);
+    let runners_visible =
+        crate::tools::runners::is_visible_for_workspace(deps, caller.agent.workspace_id).await;
     let tools: Vec<Value> = allowed_tools_for_run(&deps.registry, run.as_ref())
         .into_iter()
+        .filter(|t| runners_visible || t.name != crate::tools::runners::TOOL_NAME)
         .map(|t| {
             let mut obj = Map::new();
             obj.insert("name".into(), json!(t.name));
