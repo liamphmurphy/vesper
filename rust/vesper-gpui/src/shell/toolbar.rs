@@ -3,7 +3,7 @@ use crate::shell::style as hig;
 pub(super) mod palette;
 use gpui_component::{
     Icon,
-    menu::{ContextMenuExt, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
 };
 
 pub(super) const SIDEBAR: f32 = 220.;
@@ -861,94 +861,48 @@ impl Workspace {
             .children((0..self.nav.len()).map(|i| self.tab(i, cx)))
     }
 
-    fn chat_title(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn chat_tab_tools(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         use Command::*;
-        let doc = &self.pages[i];
-        let title = &doc.page.title;
-        let trigger = Button::new("chat-title")
-            .debug_selector(|| "chat-title".into())
-            .ghost()
-            .small()
-            .min_w_0()
-            .flex_shrink_1()
-            .accessibility_label(format!("{title} · Tabs and tools"))
-            .tooltip(format!("{title} · Tabs and tools"))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.clone()),
-            )
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(12.))
-                    .text_color(rgb(MUTED)),
-            );
-        let tabs = self.tabs(cx);
         let owner = cx.weak_entity();
         let split = self.split.is_some();
-        let pinned = doc.saved;
-        bubble::popup(
-            ("chat-tools", i),
-            false,
-            trigger,
-            self.hub.appearance.still,
-            move |state, w, _| {
-                let mut content = div()
-                    .w((w.viewport_size().width - px(48.)).min(px(416.)))
-                    .child(bubble::header("Tabs and tools", state.clone()))
-                    .child(tabs);
+        let pinned = self.pages[i].saved;
+        tool("Tab tools", IconName::ChevronDown)
+            .debug_selector(|| "chat-tab-tools".into())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 for (label, command) in [
-                    ("New tab", Some(New)),
-                    ("All tabs…", Some(AllTabs)),
-                    ("Split pane right", Some(Split(false))),
-                    ("Split pane below", Some(Split(true))),
-                    ("Close split", Some(Unsplit)),
+                    ("All tabs…", AllTabs),
+                    ("Split pane right", Split(false)),
+                    ("Split pane below", Split(true)),
+                    ("Close split", Unsplit),
                     (
                         "Toggle host terminal",
-                        Some(HostTerminal(terminal::Shortcut::Toggle)),
-                    ),
-                    (
-                        if pinned {
-                            "Unpin from saved pages"
-                        } else {
-                            "Pin to saved pages"
-                        },
-                        None,
+                        HostTerminal(terminal::Shortcut::Toggle),
                     ),
                 ] {
-                    if command == Some(Unsplit) && !split {
+                    if command == Unsplit && !split {
                         continue;
                     }
                     let owner = owner.clone();
-                    let popup = state.clone();
-                    content = content.child(
-                        Button::new(label)
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .label(label)
-                            .on_click(move |_, w, cx| {
-                                bubble::dismiss(&popup, w, cx);
-                                let _ = owner.update(cx, |ws, cx| {
-                                    if let Some(command) = command {
-                                        ws.command(command, w, cx);
-                                    } else if ws.nav.current() == i {
-                                        ws.pages[i].saved = !ws.pages[i].saved;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        let _ = owner.update(cx, |ws, cx| ws.command(command, w, cx));
+                    }));
                 }
-                content
-            },
-        )
-        .min_w_0()
-        .flex_shrink_1()
+                let owner = owner.clone();
+                let label = if pinned {
+                    "Unpin from saved pages"
+                } else {
+                    "Pin to saved pages"
+                };
+                menu.separator()
+                    .item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |ws, cx| {
+                            if ws.nav.current() == i {
+                                ws.pages[i].saved = !ws.pages[i].saved;
+                                cx.notify();
+                            }
+                        });
+                    }))
+            })
     }
 
     pub(super) fn navbar(
@@ -976,22 +930,8 @@ impl Workspace {
         };
         let i = self.nav.current();
         let personal = self.personal_chat_view(i);
-        // The Mac traffic lights occupy the leading part of the title bar,
-        // even when the sidebar is collapsed or overlaid.
-        let mac = cfg!(target_os = "macos");
-        let nav_width = if personal && mac {
-            side_width.max(170.)
-        } else {
-            side_width
-        };
-        let show_brand = personal && nav_width >= if mac { 254. } else { 210. };
-        static LOGO: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
-            std::sync::Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                include_bytes!("../../../../assets/logo.svg").to_vec(),
-            ))
-        });
-        let chrome = div()
+        let toggle_inspector = button("Toggle Inspector", IconName::PanelRight, Inspector);
+        div()
             .flex()
             .items_center()
             .h(px(52.))
@@ -1005,75 +945,20 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(if !personal && (tight || wide_tool) {
+                    .w(px(if tight || wide_tool {
                         side_width.min(128.)
                     } else {
-                        nav_width
+                        side_width
                     }))
                     .flex_shrink_0()
                     .pr_3()
                     .mr_2()
                     .border_r_1()
                     .border_color(rgb(BORDER))
-                    .when(personal && mac, |v| v.pl(px(90.)))
-                    .when(show_brand, |v| {
-                        v.when(!mac, |v| v.pl_4())
-                            .gap_1()
-                            .child(img(LOGO.clone()).size(px(24.)).flex_none())
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Vesper"),
-                            )
-                    })
                     .child(drag())
-                    .when(personal, |v| {
-                        v.child(
-                            button("Command palette", IconName::Search, Search)
-                                .debug_selector(|| "chat-global-search".into()),
-                        )
-                    })
                     .child(button("Toggle Sidebar", IconName::PanelLeft, Sidebar)),
             )
-            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)));
-        if personal {
-            let doc = &self.pages[i];
-            let toggle_inspector = button("Toggle Inspector", IconName::PanelRight, Inspector);
-            return chrome
-                .when(self.nav.can_step(false), |v| {
-                    v.child(button("Forward", IconName::ChevronRight, Forward))
-                })
-                .child(self.chat_title(i, cx))
-                .child(drag())
-                .when(self.client.is_some() && self.inspector, |v| {
-                    v.child(self.usage_button(viewport, cx))
-                        .child(self.needs_button(cx))
-                })
-                .when(!doc.deleted, |v| {
-                    v.children(self.permission_warning(i, cx))
-                        .child(self.chat_info(i, true, cx))
-                        .child(
-                            tool("Share conversation", gpui_kit_assets::IconName::Share2)
-                                .disabled(doc.existing.is_none())
-                                .on_click(
-                                    cx.listener(move |ws, _, w, cx| ws.share_chat(i, None, w, cx)),
-                                ),
-                        )
-                        .child(self.action_menu(i, cx))
-                })
-                .child(divider())
-                .child(
-                    div()
-                        .w(px(self.inspector_rail_width() - 8.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            toggle_inspector.debug_selector(|| "topbar-inspector-toggle".into()),
-                        ),
-                );
-        }
-        chrome
+            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)))
             .child(
                 button("Forward", IconName::ChevronRight, Forward)
                     .disabled(!self.nav.can_step(false)),
@@ -1083,16 +968,21 @@ impl Workspace {
             .when(!wide_tool, |v| {
                 v.child(button("New Tab", IconName::Plus, New))
             })
+            .when(personal, |v| v.child(self.chat_tab_tools(i, cx)))
             .child(drag())
-            .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
+            .when(i == NOTE && self.client.is_some(), |v| {
                 v.child(self.note_actions(cx))
             })
-            .when(self.client.is_some(), |v| {
-                v.child(self.usage_button(viewport, cx))
-                    .child(self.needs_button(cx))
-            })
+            .when(
+                self.client.is_some() && (!personal || self.inspector),
+                |v| {
+                    v.child(self.usage_button(viewport, cx))
+                        .child(self.needs_button(cx))
+                },
+            )
             .child(
                 Button::new("global-search")
+                    .debug_selector(|| "global-search".into())
                     .ghost()
                     .small()
                     .accessibility_label("Command palette")
@@ -1116,7 +1006,7 @@ impl Workspace {
                                     .child("Search everywhere"),
                             )
                     })
-                    .when(!tight, |b| {
+                    .when(!tight && (!personal || viewport.width >= px(920.)), |b| {
                         b.child(
                             div()
                                 .text_xs()
@@ -1137,18 +1027,32 @@ impl Workspace {
                 v.child(drag())
                     .child(button("New Tab", IconName::Plus, New))
             })
-            .child(
-                tool(
-                    "Toggle host terminal",
-                    gpui_kit_assets::IconName::SquareTerminal,
+            .when(personal && !self.pages[i].deleted, |v| {
+                v.children(self.permission_warning(i, cx))
+                    .child(self.chat_info(i, true, cx))
+                    .child(
+                        tool("Share conversation", gpui_kit_assets::IconName::Share2)
+                            .disabled(self.pages[i].existing.is_none())
+                            .on_click(
+                                cx.listener(move |ws, _, w, cx| ws.share_chat(i, None, w, cx)),
+                            ),
+                    )
+                    .child(self.action_menu(i, cx))
+            })
+            .when(!personal, |v| {
+                v.child(
+                    tool(
+                        "Toggle host terminal",
+                        gpui_kit_assets::IconName::SquareTerminal,
+                    )
+                    .when(self.terminal.read(cx).visible, |b| {
+                        b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                    })
+                    .on_click(cx.listener(|ws, _, w, cx| {
+                        ws.command(HostTerminal(terminal::Shortcut::Toggle), w, cx)
+                    })),
                 )
-                .when(self.terminal.read(cx).visible, |b| {
-                    b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
-                })
-                .on_click(cx.listener(|ws, _, w, cx| {
-                    ws.command(HostTerminal(terminal::Shortcut::Toggle), w, cx)
-                })),
-            )
+            })
             .when(workspace_tool && !tight, |v| {
                 v.child(
                     Button::new("split-tool")
@@ -1173,10 +1077,14 @@ impl Workspace {
             .child(divider())
             .when(
                 workspace_tool
-                    || self.pages[self.nav.current()].route.is_none()
+                    || self.pages[i].route.is_none()
                     || self.in_app()
                     || self.has_doc_inspector(),
-                |v| v.child(button("Toggle Inspector", IconName::PanelRight, Inspector)),
+                |v| {
+                    v.child(toggle_inspector.when(personal, |b| {
+                        b.debug_selector(|| "topbar-inspector-toggle".into())
+                    }))
+                },
             )
     }
 

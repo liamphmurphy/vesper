@@ -591,9 +591,7 @@ impl Render for Workspace {
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
         let personal = self.personal_chat_view(index);
-        let side_width = if personal && width > 1250. {
-            264.
-        } else if route == Some(Route::Settings) {
+        let side_width = if route == Some(Route::Settings) {
             220.
         } else if width <= 1250. {
             196.
@@ -614,11 +612,7 @@ impl Render for Workspace {
                     .pushes
                     .iter()
                     .any(|q| q["state"] == "pending"));
-        let rail_width = if show_rail {
-            self.inspector_rail_width()
-        } else {
-            0.
-        };
+        let rail_width = if show_rail { inspector::RAIL_WIDTH } else { 0. };
         let enlarged = chat && self.inspector && self.pages[index].review.enlarged_capture();
         let base = if width <= 1250. { 386. } else { 431. };
         let right_width = (if enlarged {
@@ -680,6 +674,7 @@ impl Render for Workspace {
                         .items_center()
                         .gap_2()
                         .h(px(46.))
+                        .debug_selector(|| "document-subheader".into())
                         .flex_shrink_0()
                         .px_4()
                         .border_b_1()
@@ -1359,11 +1354,8 @@ mod tests {
             visual.simulate_keystrokes("secondary-t");
             visual.run_until_parked();
         }
-        // Personal Chats place the existing tab strip in the title menu.
+        // Switching to personal Chat keeps the active tab in the same strip.
         for id in ["tab-8", "tab-0"] {
-            let title = visual.debug_bounds("chat-title").unwrap();
-            visual.simulate_click(title.center(), Default::default());
-            visual.run_until_parked();
             let strip = visual.debug_bounds("open-tabs").unwrap();
             let tab = visual.debug_bounds(id).unwrap();
             assert!(
@@ -1371,8 +1363,6 @@ mod tests {
                 "selected tab was clipped: {tab:?} in {strip:?}"
             );
             if id == "tab-8" {
-                visual.simulate_keystrokes("escape");
-                visual.run_until_parked();
                 visual.simulate_keystrokes("secondary-1");
                 visual.run_until_parked();
                 assert_eq!(cx.read(|cx| view.read(cx).nav.active()), 0);

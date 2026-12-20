@@ -227,3 +227,110 @@ fn closing_a_chart_preserves_the_readers_position_and_tail_following(cx: &mut Te
     assert!(ui.debug_bounds("result-resize").is_none());
     assert_eq!(scroll.state.logical_scroll_top().item_ix, 50);
 }
+
+#[gpui::test]
+fn live_media_and_mixed_fences_mount_before_settlement_on_every_harness(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let mut workspace = None;
+        let artifact = "12345678-1234-4012-8111-123456789012";
+        let version = "22222222-1234-4012-8111-123456789012";
+        let gets = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = gets.clone();
+        let handle = cx.open_window(size(px(1280.), px(1200.)), |w,cx| {
+            let view = cx.new(|cx| {
+                let mut ws=Workspace::new(w,cx);
+                ws.area=sidebar::Area::Chats;
+                let d=&mut ws.pages[0];
+                d.existing=Some("chat".into());
+                d.page.messages.clear();
+                d.items.clear();
+                d.options.harness=Some(harness.into());
+                d.session=Some(Session{busy:true,..Session::fixture()});
+                let (client,_)=crate::live::review_fixture_with_image_size(cx,640,480,move |path|{
+                    if path == format!("/api/v1/artifacts/{artifact}") {
+                        return json!({"type":"mockup","id":artifact,"title":"Review","current_version":{"id":version},
+                            "versions":[{"id":version,"label":"v1","review":{"state":"pending"}}]});
+                    }
+                    assert_eq!(path, "/api/v1/chats/chat/turns/turn/link-previews");
+                    count.set(count.get()+1);
+                    json!({"previews":[{"url":"https://example.org/story","image_url":"/api/v1/link-previews/cover/image"}]})
+                });
+                ws.client=Some(client);
+                ws
+            });
+            workspace=Some(view.clone());
+            Root::new(view,w,cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let append = |ui: &mut VisualTestContext, seq, chunk: &str| {
+            ui.update(|w, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.receive(
+                        0,
+                        Update::Text(CsDeltaInput {
+                            chat_id: "chat".into(),
+                            run_id: "run".into(),
+                            turn_id: "turn".into(),
+                            seq,
+                            delta: chunk.into(),
+                            reset: seq == 1,
+                            done: false,
+                        }),
+                        w,
+                        cx,
+                    )
+                })
+            });
+            ui.run_until_parked();
+        };
+        append(
+            &mut ui,
+            1,
+            "~~~gallery\n{\"items\":[{\"url\":\"https://example.org/story\"}",
+        );
+        assert!(ui.debug_bounds("pending-photo-0").is_some(), "{harness}");
+        assert_eq!(gets.get(), 0);
+        append(&mut ui, 2, "]}\n~~");
+        append(&mut ui, 3, "~\n\nMore to come");
+        assert!(ui.debug_bounds("media-photo-0").is_some(), "{harness}");
+        assert_eq!(gets.get(), 1);
+        append(
+            &mut ui,
+            4,
+            ".\n\n~~~stats\n[{\"label\":\"Songs\",\"value\":3},",
+        );
+        assert!(ui.debug_bounds("stat-0").is_some());
+        assert!(ui.debug_bounds("media-photo-0").is_some());
+        append(
+            &mut ui,
+            5,
+            "{\"label\":\"Albums\",\"value\":2}]\n~~~\n\nContinuing...",
+        );
+        assert!(ui.debug_bounds("stat-1").is_some());
+        assert!(ui.debug_bounds("pending-visual").is_none());
+        append(
+            &mut ui,
+            6,
+            "\n\n~~~app\n<div>Test</div>\n~~~\n\nStill going",
+        );
+        assert!(ui.debug_bounds("pending-app").is_some());
+        let card = json!({"artifact_id":artifact,"version_id":version});
+        append(
+            &mut ui,
+            7,
+            &format!("\n\n~~~mockup\n{card}\n~~~\n\nHere is the design."),
+        );
+        assert!(ui.debug_bounds("mockup-sheet").is_some());
+        assert!(ui.debug_bounds("mockup-approve").is_none());
+        assert_eq!(
+            gets.get(),
+            1,
+            "later prose, stats and apps reuse the same preview"
+        );
+        assert!(ui.read(|cx| view.read(cx).pages[0].session.as_ref().unwrap().busy));
+    }
+}
