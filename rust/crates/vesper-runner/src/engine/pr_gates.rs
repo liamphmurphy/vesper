@@ -586,6 +586,33 @@ struct PrGateExecInput<'a> {
 // ---------------------------------------------------------------------------
 // The worker
 
+/// The `infer` job result for `files` and the saved storage state: what the
+/// embedded path stores, and what settling a remote node's `infer_files` yields.
+pub fn inference_result_value(
+    files: &BTreeMap<String, Vec<u8>>,
+    storage: &str,
+    internal: RepoConfig,
+) -> Value {
+    let mut inf = crate::prgates::infer::infer(files);
+    inf.apply_storage_state(storage, internal);
+    serde_json::to_value(inf).unwrap_or(Value::Null)
+}
+
+/// Turns a remote node's `{"infer_files": {path: text}}` result into the
+/// embedded path's `InferenceResult` JSON. `None` when `result` isn't one.
+pub fn settle_remote_infer_result(
+    result: &Value,
+    storage: &str,
+    internal: RepoConfig,
+) -> Option<Value> {
+    let raw = result.get("infer_files")?.as_object()?;
+    let files: BTreeMap<String, Vec<u8>> = raw
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.as_bytes().to_vec())))
+        .collect();
+    Some(inference_result_value(&files, storage, internal))
+}
+
 impl Runner {
     /// Evaluates one in-turn `pr_gate_jobs` request (`infer` or `run`) and
     /// returns the serialized JSON payload (`InferenceResult` or `Report`).
@@ -611,7 +638,6 @@ impl Runner {
                     .scan_repo_gate_files_in_workdir(ctx, c.run.id, target)
                     .await
                     .unwrap_or_default();
-                let mut inf = crate::prgates::infer::infer(&files);
                 let (mut storage, mut internal) = (String::new(), RepoConfig::default());
                 let repo = params.repository.trim();
                 if let Ok(uid) = Uuid::parse_str(&params.user_id)
@@ -627,8 +653,7 @@ impl Runner {
                     storage = pol.gate_storage;
                     internal = parse_repo_config_json(&pol.gate_config);
                 }
-                inf.apply_storage_state(&storage, internal);
-                serde_json::to_value(inf)
+                Ok(inference_result_value(&files, &storage, internal))
             }
             "run" => {
                 let params: PrGateRunJobParams = decode_job_params(params)

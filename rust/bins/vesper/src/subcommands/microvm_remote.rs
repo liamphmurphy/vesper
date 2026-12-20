@@ -17,7 +17,7 @@ use vesper_harness::login_files::is_login_file;
 use vesper_node::turn_code::TurnCode;
 use vesper_node::{
     MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload,
-    parse_checks_from_gates_yaml, zeroize_bundle, zeroize_string,
+    parse_checks_from_gates_yaml_filtered, zeroize_bundle, zeroize_string,
 };
 use vesper_node_proto::{PreparedTurnSpec, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::backend::{ExecSpec, shell_quote};
@@ -615,7 +615,55 @@ impl MicroVmNodeTurnExecutor {
         let redact_map = redact_env(&sensitive);
         let gate_env: HashMap<String, String> = payload.env.into_iter().collect();
 
-        let checks = if payload.checks.is_empty() && payload.op.as_deref() != Some("infer") {
+        // Inference runs on the control plane; the guest only supplies the files.
+        if payload.op.as_deref() == Some("infer") {
+            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+            let script = format!(
+                "cd -- {} || exit 1\npython3 -c {}\n",
+                shell_quote(cd_target),
+                shell_quote(&vesper_node::infer_scan::scan_script())
+            );
+            return match self
+                .git_step(
+                    &cancel,
+                    &req.run_id,
+                    "vesper-pr-gate-infer",
+                    script,
+                    HashMap::new(),
+                )
+                .await
+            {
+                Ok((0, out)) => {
+                    match out
+                        .trim()
+                        .lines()
+                        .next_back()
+                        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                        .filter(|v| v.get("infer_files").is_some())
+                    {
+                        Some(result) => TurnJobResult {
+                            job_id: req.job_id,
+                            run_id: req.run_id,
+                            kind: TurnJobKind::PrGate,
+                            ok: true,
+                            result,
+                            error: None,
+                        },
+                        None => gate_fail_result(&req, "infer scan returned no files".into()),
+                    }
+                }
+                Ok((code, out)) => gate_fail_result(
+                    &req,
+                    format!(
+                        "infer scan exited {code}: {}",
+                        redact(out.trim(), &redact_map)
+                    ),
+                ),
+                Err(err) => gate_fail_result(&req, redact(&err, &redact_map)),
+            };
+        }
+
+        let checks = if payload.checks.is_empty() {
             let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
             let read_script = format!(
                 "cd -- {} 2>/dev/null || exit 0\n\
@@ -634,7 +682,9 @@ impl MicroVmNodeTurnExecutor {
                 )
                 .await
             {
-                Ok((0, raw)) => parse_checks_from_gates_yaml(&raw),
+                Ok((0, raw)) => {
+                    parse_checks_from_gates_yaml_filtered(&raw, &payload.disabled_gates)
+                }
                 Ok(_) | Err(_) => Vec::new(),
             }
         } else {
@@ -1193,5 +1243,14 @@ mod tests {
                 .as_str()
                 .is_some_and(|c| c.contains(&expected_sha))
         );
+    }
+
+    #[test]
+    fn remote_infer_scan_covers_every_candidate_glob() {
+        let expected: Vec<String> = vesper_runner::prgates::infer::CANDIDATE_GLOBS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(vesper_node::infer_scan::candidate_globs(), expected);
     }
 }

@@ -2212,6 +2212,77 @@ commands:
     assert_eq!(checks_v1[0].timeout_secs, Some(120));
     assert_eq!(checks_v1[1].name, "tests-1");
     assert_eq!(checks_v1[1].command, "cargo test");
+
+    let v2_with_gates = r#"
+version: 2
+checks:
+  - id: rust-lint
+    name: Rust fmt & clippy
+    gate: lint
+    run: make lint-rust
+  - id: rust-tests
+    name: Rust tests
+    gate: tests
+    run: make test-rust
+"#;
+    let only_lint = crate::executor::parse_checks_from_gates_yaml_filtered(
+        v2_with_gates,
+        &["tests".to_string()],
+    );
+    assert_eq!(only_lint.len(), 1);
+    assert_eq!(only_lint[0].name, "Rust fmt & clippy");
+
+    let fast_preset = crate::executor::parse_checks_from_gates_yaml_filtered(
+        v2_with_gates,
+        &[
+            "build".into(),
+            "lint".into(),
+            "tests".into(),
+            "codegen".into(),
+        ],
+    );
+    assert!(fast_preset.is_empty());
+
+    let v1_no_lint =
+        crate::executor::parse_checks_from_gates_yaml_filtered(v1, &["lint".to_string()]);
+    assert_eq!(v1_no_lint.len(), 1);
+    assert_eq!(v1_no_lint[0].name, "tests-1");
+}
+
+#[tokio::test]
+async fn pr_gate_infer_job_returns_scanned_manifest_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec_cfg = ProcessTurnExecutorConfig::from_env(tmp.path().join("node-data"));
+    let executor = ProcessTurnExecutor::new(exec_cfg, None);
+    let ws = executor.workspace_dir_for_run("run-infer-1").expect("ws");
+    std::fs::create_dir_all(ws.join(".vesper")).expect("mkdir .vesper");
+    std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(ws.join(".vesper/gates.yaml"), "version: 2\nchecks: []\n").unwrap();
+
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let res = executor
+        .execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-infer-1".into(),
+                run_id: "run-infer-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PrGate,
+                isolation: String::new(),
+                payload: serde_json::json!({ "op": "infer" }),
+            },
+            CancellationToken::new(),
+            ev_tx,
+        )
+        .await;
+    assert!(res.ok, "infer job failed: {:?}", res.error);
+    assert_eq!(
+        res.result["infer_files"]["Cargo.toml"],
+        "[package]\nname = \"demo\"\n"
+    );
+    assert_eq!(
+        res.result["infer_files"][".vesper/gates.yaml"],
+        "version: 2\nchecks: []\n"
+    );
 }
 
 #[tokio::test]

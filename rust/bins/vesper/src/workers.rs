@@ -2432,16 +2432,38 @@ async fn fail_undispatched_subagent(
     let _ = qruns::add_run_event(pool, job.run_id, "lifecycle", &Value::Object(pl)).await;
 }
 
+fn extract_pr_gate_policy_controls(op: &str, params: &Value) -> (bool, Vec<String>) {
+    let policy_flag = |key: &str| -> Option<bool> {
+        params
+            .pointer(&format!("/policy/{key}"))
+            .and_then(Value::as_bool)
+    };
+    let clean_worktree = params
+        .get("clean_worktree")
+        .and_then(Value::as_bool)
+        .or_else(|| policy_flag("clean_worktree"))
+        .unwrap_or(op != "infer");
+    let mut disabled_gates = Vec::new();
+    for (policy_key, group) in [
+        ("build", "build"),
+        ("lint", "lint"),
+        ("tests", "tests"),
+        ("codegen_sync", "codegen"),
+    ] {
+        if policy_flag(policy_key) == Some(false) {
+            disabled_gates.push(group.to_owned());
+        }
+    }
+    (clean_worktree, disabled_gates)
+}
+
 async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> Value {
     if let Some(checks) = params.get("checks").and_then(Value::as_array)
         && !checks.is_empty()
     {
         return params.clone();
     }
-    let clean_worktree = params
-        .get("clean_worktree")
-        .and_then(Value::as_bool)
-        .unwrap_or(op != "infer");
+    let (clean_worktree, disabled_gates) = extract_pr_gate_policy_controls(op, params);
     let base_dir = params
         .get("directory")
         .and_then(Value::as_str)
@@ -2449,11 +2471,12 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
         .filter(|d| !d.is_empty() && *d != ".");
     let mut checks = Vec::new();
 
-    if let Some(repo) = params
-        .get("repository")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if op != "infer"
+        && let Some(repo) = params
+            .get("repository")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         && let Some(uid_str) = params.get("user_id").and_then(Value::as_str)
         && let Ok(uid) = Uuid::parse_str(uid_str.trim())
         && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
@@ -2465,6 +2488,9 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
             ("tests", &cfg.commands.tests),
             ("codegen", &cfg.commands.codegen),
         ] {
+            if disabled_gates.iter().any(|g| g == group) {
+                continue;
+            }
             for (idx, cmd) in specs.iter().enumerate() {
                 let run_cmd = cmd.run.trim();
                 if run_cmd.is_empty() {
@@ -2500,6 +2526,7 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
         "directory": base_dir,
         "clean_worktree": clean_worktree,
         "checks": checks,
+        "disabled_gates": disabled_gates,
         "env": BTreeMap::<String, String>::new(),
     })
 }
@@ -4323,6 +4350,27 @@ mod tests {
             .await
             .expect("add node lease column");
         }
+    }
+
+    #[test]
+    fn pr_gate_policy_controls_respect_policy_clean_worktree_and_disabled_gates() {
+        let fast = json!({
+            "policy": {
+                "clean_worktree": false,
+                "build": false,
+                "lint": false,
+                "tests": false,
+                "codegen_sync": false
+            }
+        });
+        let (clean, disabled) = extract_pr_gate_policy_controls("run", &fast);
+        assert!(!clean);
+        assert_eq!(disabled, vec!["build", "lint", "tests", "codegen"]);
+
+        let infer = json!({});
+        let (infer_clean, infer_disabled) = extract_pr_gate_policy_controls("infer", &infer);
+        assert!(!infer_clean);
+        assert!(infer_disabled.is_empty());
     }
 
     #[test]

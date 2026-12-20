@@ -10,6 +10,7 @@ pub mod git;
 pub mod helm;
 pub mod host_facts;
 pub mod images;
+pub mod infer_scan;
 pub mod instant;
 pub mod jobs;
 pub mod k8s_snapshot;
@@ -39,7 +40,7 @@ pub use error::NodeError;
 pub use executor::{
     ContextTracker, MAX_GATE_CHECK_OUTPUT_BYTES, NodeSandboxMode, PrGateCheckSpec,
     PrGateJobPayload, PushStageJobPayload, SubagentJobPayload, parse_checks_from_gates_yaml,
-    stored_run_event,
+    parse_checks_from_gates_yaml_filtered, stored_run_event,
 };
 pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,

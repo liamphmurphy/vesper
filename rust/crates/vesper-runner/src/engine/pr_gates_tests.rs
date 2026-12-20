@@ -1599,3 +1599,32 @@ fn generated_rules_files_are_recognized() {
         assert!(!is_generated_rules_file(p), "{p}");
     }
 }
+
+#[test]
+fn remote_infer_files_settle_to_the_embedded_result_shape() {
+    let manifest = "[package]\nname = \"x\"\n";
+    let remote = serde_json::json!({ "infer_files": { "Cargo.toml": manifest } });
+    let settled = settle_remote_infer_result(&remote, "", RepoConfig::default())
+        .expect("infer_files result settles");
+
+    let mut files = BTreeMap::new();
+    files.insert("Cargo.toml".to_string(), manifest.as_bytes().to_vec());
+    let embedded = inference_result_value(&files, "", RepoConfig::default());
+
+    assert_eq!(settled, embedded);
+    assert!(
+        settled["stacks"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v == "rust")),
+        "{settled}"
+    );
+    // Results that aren't a node's raw inputs pass through untouched.
+    assert!(
+        settle_remote_infer_result(
+            &serde_json::json!({"passed": true, "checks": []}),
+            "",
+            RepoConfig::default()
+        )
+        .is_none()
+    );
+}

@@ -1737,6 +1737,16 @@ async fn run_pr_gate_job<T: Serialize>(
                 return Ok(cur.result.unwrap_or(Value::Null));
             }
             "failed" | "canceled" => {
+                // Zero-DB remote nodes mark a gate run with failing checks as
+                // `ok: false` while populating `result.checks` with each check's
+                // exit code and output. Return those receipts like the embedded
+                // path's failed Report so the caller can read why the check failed.
+                if cur.status == "failed"
+                    && op == "run"
+                    && let Some(receipts) = cur.result.filter(|v| v.get("checks").is_some())
+                {
+                    return Ok(receipts);
+                }
                 let msg = if cur.error.is_empty() {
                     format!("PR gate job {}", cur.status)
                 } else {

@@ -42,7 +42,10 @@ use vesper_realtime::node_lease::{
     reported_running_leases,
 };
 use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message};
+use vesper_runner::engine::pr_gates::settle_remote_infer_result;
 use vesper_runner::engine::runner_session::session_gone;
+use vesper_runner::prgates::config::{RepoConfig, parse_repo_config_json};
+use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::{
     chat as qchat, chat_image_jobs as qimages, code_review as qcr, node_scheduler as qsched,
     repositories as qrepo, runner as qrunner, runs as qruns, subagent_jobs as qsub,
@@ -2104,6 +2107,41 @@ fn add_queue_wait(payload: &mut Value, queue_wait_ms: i64) {
     }
 }
 
+/// A node answers an `infer` job with the manifest files it read
+/// (`{"infer_files": ..}`); runs the inference on them here, with the saved
+/// storage state, so the stored result matches the embedded path's. Any other
+/// result is returned as is.
+async fn settle_remote_infer(pool: &PgPool, job_id: Uuid, result: &Value) -> Value {
+    if result.get("infer_files").is_none() {
+        return result.clone();
+    }
+    let params: Value = sqlx::query_scalar("SELECT params FROM pr_gate_jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let (mut storage, mut internal) = (String::new(), RepoConfig::default());
+    let repo = params
+        .get("repository")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if let Some(uid) = params
+        .get("user_id")
+        .and_then(Value::as_str)
+        .and_then(|u| Uuid::parse_str(u).ok())
+        .filter(|u| !u.is_nil())
+        && !repo.is_empty()
+        && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
+    {
+        storage = pol.gate_storage;
+        internal = parse_repo_config_json(&pol.gate_config);
+    }
+    settle_remote_infer_result(result, &storage, internal).unwrap_or_else(|| result.clone())
+}
+
 async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJobResult) {
     let Ok(job_uuid) = Uuid::parse_str(res.job_id.trim()) else {
         tracing::warn!(job_id = %res.job_id, kind = ?res.kind, "ignoring TurnJobResult with non-UUID job_id");
@@ -2313,6 +2351,7 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
         }
         TurnJobKind::PrGate => {
             if res.ok {
+                let result = settle_remote_infer(pool, job_uuid, &res.result).await;
                 if let Err(err) = sqlx::query(
                     "UPDATE pr_gate_jobs \
                      SET status = 'completed', \
@@ -2321,7 +2360,7 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
                      WHERE id = $1 AND status NOT IN ('completed', 'failed', 'canceled')",
                 )
                 .bind(job_uuid)
-                .bind(&res.result)
+                .bind(&result)
                 .execute(pool)
                 .await
                 {

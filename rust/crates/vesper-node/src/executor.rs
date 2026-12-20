@@ -1619,8 +1619,25 @@ impl ProcessTurnExecutor {
             None => workspace_dir.clone(),
         };
 
-        let checks = if payload.checks.is_empty() && payload.op.as_deref() != Some("infer") {
-            load_checks_from_gates_yaml(&repo_dir).await
+        // Inference runs on the control plane; the node only supplies the files.
+        if payload.op.as_deref() == Some("infer") {
+            let dir = repo_dir.clone();
+            let result =
+                tokio::task::spawn_blocking(move || crate::infer_scan::infer_job_result(&dir))
+                    .await
+                    .unwrap_or(serde_json::Value::Null);
+            return TurnJobResult {
+                job_id: req.job_id,
+                run_id: req.run_id,
+                kind: TurnJobKind::PrGate,
+                ok: !result.is_null(),
+                error: result.is_null().then(|| "infer scan failed".to_string()),
+                result,
+            };
+        }
+
+        let checks = if payload.checks.is_empty() {
+            load_checks_from_gates_yaml(&repo_dir, &payload.disabled_gates).await
         } else {
             payload.checks
         };
@@ -2123,6 +2140,8 @@ pub struct PrGateJobPayload {
     #[serde(default)]
     pub checks: Vec<PrGateCheckSpec>,
     #[serde(default)]
+    pub disabled_gates: Vec<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
@@ -2166,7 +2185,27 @@ fn parse_simple_timeout_secs(raw: &str) -> Option<u64> {
     None
 }
 
-async fn load_checks_from_gates_yaml(repo_dir: &Path) -> Vec<PrGateCheckSpec> {
+fn normalize_gate_category(raw: &str) -> &str {
+    match raw.trim() {
+        "codegen_sync" | "codegen" => "codegen",
+        "test" | "tests" => "tests",
+        "build" => "build",
+        "lint" => "lint",
+        other => other,
+    }
+}
+
+fn is_gate_category_disabled(category: &str, disabled_gates: &[String]) -> bool {
+    let want = normalize_gate_category(category);
+    disabled_gates
+        .iter()
+        .any(|d| normalize_gate_category(d).eq_ignore_ascii_case(want))
+}
+
+async fn load_checks_from_gates_yaml(
+    repo_dir: &Path,
+    disabled_gates: &[String],
+) -> Vec<PrGateCheckSpec> {
     let path = repo_dir.join(".vesper/gates.yaml");
     let raw = match fs::read_to_string(&path).await {
         Ok(s) => s,
@@ -2175,16 +2214,30 @@ async fn load_checks_from_gates_yaml(repo_dir: &Path) -> Vec<PrGateCheckSpec> {
             Err(_) => return Vec::new(),
         },
     };
-    parse_checks_from_gates_yaml(&raw)
+    parse_checks_from_gates_yaml_filtered(&raw, disabled_gates)
 }
 
 pub fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
+    parse_checks_from_gates_yaml_filtered(raw, &[])
+}
+
+pub fn parse_checks_from_gates_yaml_filtered(
+    raw: &str,
+    disabled_gates: &[String],
+) -> Vec<PrGateCheckSpec> {
+    if ["build", "lint", "tests", "codegen"]
+        .iter()
+        .all(|g| is_gate_category_disabled(g, disabled_gates))
+    {
+        return Vec::new();
+    }
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    // Schema v2: top-level `checks: [{ id, name, run, dir, timeout }]`
+    // Schema v2: top-level `checks: [{ id, name, gate, run, dir, timeout }]`
     if let Some(checks) = doc.get("checks").and_then(serde_yaml::Value::as_sequence) {
+        let mut saw_any = false;
         for (idx, item) in checks.iter().enumerate() {
             let run_cmd = item
                 .get("run")
@@ -2192,6 +2245,15 @@ pub fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
                 .map(str::trim)
                 .unwrap_or("");
             if run_cmd.is_empty() {
+                continue;
+            }
+            saw_any = true;
+            if let Some(gate) = item
+                .get("gate")
+                .or_else(|| item.get("category"))
+                .and_then(serde_yaml::Value::as_str)
+                && is_gate_category_disabled(gate, disabled_gates)
+            {
                 continue;
             }
             let name = item
@@ -2226,13 +2288,16 @@ pub fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
                 timeout_secs,
             });
         }
-        if !out.is_empty() {
+        if saw_any {
             return out;
         }
     }
     // Schema v1: `commands: { build, lint, tests, codegen }`
     if let Some(commands) = doc.get("commands").and_then(serde_yaml::Value::as_mapping) {
         for group in ["build", "lint", "tests", "codegen"] {
+            if is_gate_category_disabled(group, disabled_gates) {
+                continue;
+            }
             let Some(seq) = commands
                 .get(serde_yaml::Value::String(group.to_string()))
                 .and_then(serde_yaml::Value::as_sequence)

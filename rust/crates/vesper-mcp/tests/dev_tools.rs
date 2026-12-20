@@ -707,3 +707,123 @@ async fn codegraph_symbols_and_grep_round_trip() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn run_pr_gates_returns_remote_failing_check_receipts_and_errors_on_infra_fault() {
+    let Some(env) = setup_env().await else {
+        return;
+    };
+    let (_chat, caller) = env.create_coding_chat(true, None).await;
+    let run_id = caller.run_id.unwrap();
+
+    sqlx::query(
+        "INSERT INTO repository_sources (workspace_id, user_id, kind, name) \
+         VALUES ($1, $2, 'repository', $3)",
+    )
+    .bind(env.ws)
+    .bind(env.user)
+    .bind(TEST_REPO)
+    .execute(&env.deps.pool)
+    .await
+    .unwrap();
+    env.call(
+        &caller,
+        "use_repository",
+        json!({ "repository": "acme/alpha" }),
+    )
+    .await
+    .unwrap();
+
+    // 1. Remote zero-DB node settles a failing check with status='failed' and result.checks:
+    // run_pr_gates must return those structured receipts instead of stripping the check logs.
+    let pool = env.deps.pool.clone();
+    let responder = tokio::spawn(async move {
+        for _ in 0..200 {
+            let row: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM pr_gate_jobs WHERE run_id = $1 AND status = 'queued' LIMIT 1",
+            )
+            .bind(run_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if let Some((id,)) = row {
+                sqlx::query(
+                    "UPDATE pr_gate_jobs \
+                     SET status = 'failed', \
+                         result = $2::jsonb, \
+                         error = 'PR gates failed: rust-lint', \
+                         completed_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(json!({
+                    "passed": false,
+                    "checks": [{
+                        "name": "rust-lint",
+                        "passed": false,
+                        "exit_code": 101,
+                        "duration_ms": 420,
+                        "output": "error: unused variable `x`"
+                    }]
+                }))
+                .execute(&pool)
+                .await
+                .unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for pr_gate_jobs row");
+    });
+
+    let gate_out = env
+        .call(&caller, "run_pr_gates", json!({}))
+        .await
+        .expect("failing check receipts returned as structured result");
+    responder.await.unwrap();
+    assert_eq!(gate_out["passed"], false);
+    assert_eq!(
+        gate_out["checks"][0]["output"],
+        "error: unused variable `x`"
+    );
+
+    // 2. An infrastructure fault (status='failed' with null result) still surfaces as an error.
+    let pool = env.deps.pool.clone();
+    let responder_err = tokio::spawn(async move {
+        for _ in 0..200 {
+            let row: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM pr_gate_jobs WHERE run_id = $1 AND status = 'queued' LIMIT 1",
+            )
+            .bind(run_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if let Some((id,)) = row {
+                sqlx::query(
+                    "UPDATE pr_gate_jobs \
+                     SET status = 'failed', \
+                         error = 'workspace directory does not exist', \
+                         completed_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for second pr_gate_jobs row");
+    });
+
+    let err = env
+        .call(&caller, "run_pr_gates", json!({}))
+        .await
+        .expect_err("infra failure without receipts must error");
+    responder_err.await.unwrap();
+    assert!(
+        err.to_string()
+            .contains("workspace directory does not exist")
+    );
+}
