@@ -87,7 +87,7 @@ Open **Mission Control → Wisps**, select an errand and inspect the contract, b
 
 [Desktop feed](wisp-feed.png) · [Compact feed](wisp-compact.png) · Linux GPUI captures with sample data
 
-On iPhone open Wisps from Activity or More, or use the shortcut to draft. Review and release explicitly. The [paired Watch and Lock Screen](../../../ios/README.md#wisps-on-apple-watch-and-the-lock-screen) show status. The Watch can answer specific run approvals through the phone. Other requests open on the phone.
+On iPhone open Wisps from Activity or More, or use the shortcut to draft. Review and release explicitly. The [paired Watch and Lock Screen](../../../ios/README.md#wisps-on-apple-watch-and-the-lock-screen) show status. Use **New Wisp** on Watch to dictate an errand and finish it in the iPhone composer. The Watch can answer specific run approvals through the phone. Other requests open on the phone.
 
 References include the [toolbar](../../../rust/vesper-gpui/src/shell/toolbar.rs), [Mission Control tray](../../../rust/vesper-gpui/src/shell/hub/mission/tray.rs), [Settings navigation](../../../rust/vesper-gpui/src/shell/hub/tools/settings.rs) and [desktop standard](../../../rust/vesper-gpui/DESIGN.md).
 

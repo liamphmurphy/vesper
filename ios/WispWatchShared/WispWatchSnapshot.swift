@@ -33,11 +33,13 @@ struct WispWatchDecision: Codable, Equatable, Identifiable, Sendable {
 
 enum WispWatchRequest: Codable, Sendable {
     case review
+    case draft(String)
     case decide(WispWatchDecision, WispWatchAction)
 }
 
 struct WispWatchReply: Codable, Sendable {
     var decisions: [WispWatchDecision] = []
     var status: WispWatchSnapshot?
+    var draftOpened: Bool?
     var error: String?
 }

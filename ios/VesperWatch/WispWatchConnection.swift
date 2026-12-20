@@ -19,6 +19,14 @@ final class WispWatchConnection: NSObject, WCSessionDelegate {
         session.activate()
     }
 
+    var prompt = ""
+    private(set) var draftOpened = false
+
+    func handOffDraft() {
+        draftOpened = false
+        send(.draft(prompt))
+    }
+
     func refresh() { send(.review) }
 
     func decide(_ decision: WispWatchDecision, _ action: WispWatchAction) {
@@ -43,6 +51,15 @@ final class WispWatchConnection: NSObject, WCSessionDelegate {
                     return
                 }
                 self.error = reply.error
+                if case .draft = request {
+                    if reply.draftOpened == true {
+                        self.prompt = ""
+                        self.draftOpened = true
+                    } else if reply.error == nil {
+                        self.error = "Update Vesper on iPhone to send an errand."
+                    }
+                    return
+                }
                 if reply.error == nil {
                     self.loaded = true
                     self.decisions = reply.decisions

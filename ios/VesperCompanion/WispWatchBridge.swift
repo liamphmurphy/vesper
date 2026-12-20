@@ -60,6 +60,16 @@ final class WispWatchBridge: NSObject, WCSessionDelegate {
             let connection = CompanionServices.connection
             guard let client = connection.apiClient else { throw WispError.disconnected }
             switch request {
+            case .draft(let text):
+                let router = AppRouter.shared
+                guard router.wispDraftRequest == nil else {
+                    return WispWatchReply(error: "Finish the open draft on iPhone first.")
+                }
+                let input = try WispDraftInput.make(prompt: text, personaID: nil,
+                                                     timezone: TimeZone.current.identifier, retry: nil)
+                router.openWisps()
+                router.wispDraftRequest = WispDraftRequest(prompt: input.prompt)
+                return WispWatchReply(draftOpened: true)
             case .review:
                 return try await readDecisions(using: client)
             case .decide(let reviewed, let action):

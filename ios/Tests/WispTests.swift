@@ -119,6 +119,11 @@ enum WispTests {
     static func watchReviewAndExpiry() throws {
         let id = "approval:\(UUID())"
         let item = WispWatchDecision(id: id, title: "Review needed", summary: "Change one file", requestedBy: "Ada", createdAt: "2026-12-20T10:00:00Z")
+        let handoff = try JSONEncoder().encode(WispWatchRequest.draft("Watch my builds"))
+        guard case .draft("Watch my builds") = try JSONDecoder().decode(WispWatchRequest.self, from: handoff)
+        else { preconditionFailure("Expected draft handoff") }
+        let reply = try JSONDecoder().decode(WispWatchReply.self, from: Data(#"{"decisions":[]}"#.utf8))
+        precondition(reply.draftOpened == nil)
         let request = WispWatchRequest.decide(item, .approve)
         let roundtrip = try JSONDecoder().decode(WispWatchRequest.self, from: JSONEncoder().encode(request))
         guard case .decide(let reviewed, .approve) = roundtrip else { preconditionFailure("Expected approval") }

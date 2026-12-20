@@ -36,6 +36,7 @@ Pairings made before the share extension existed carry over: the first launch mo
 ## Wisps on Apple Watch and the Lock Screen
 - The iPhone starts a Wisp Live Activity for checks in progress or decisions waiting for review. It updates through the paired connection while Vesper is active. Tap it to open the feed.
 - The iPhone scheme embeds **VesperWatch** and **VesperWatchWidgets**. Sign both with the same team as the iPhone app and provision their shared App Group, `group.com.liamphmurphy.vesper.companion.watch`. Keep the Watch app’s companion bundle identifier set to the iPhone app’s bundle identifier.
+- Choose **New Wisp** on Watch to dictate or type an errand. **Send to iPhone** opens the composer with your words. Choose duration and persona on iPhone before drafting and releasing.
 - Open Vesper on the paired Watch to read Wisp status and review specific run approvals. Decisions go through the authenticated iPhone connection using their original Needs You IDs. Other decisions can be reviewed in Needs You on iPhone.
 - Add the Wisps complication from the Watch face editor. It shows aggregate counts from the last update and opens the Watch app. Decision details are fetched when you open Vesper on Watch.
 

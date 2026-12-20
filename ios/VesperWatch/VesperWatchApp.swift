@@ -37,6 +37,9 @@ struct VesperWatchApp: App {
                             Text(decision.title)
                         }
                     }
+                    NavigationLink("New Wisp") {
+                        WispWatchDraft(connection: connection)
+                    }
                     Button("Refresh", systemImage: "arrow.clockwise") { connection.refresh() }
                         .disabled(connection.busy)
                 }
@@ -47,6 +50,26 @@ struct VesperWatchApp: App {
                 if phase == .active && connection.reachable { connection.refresh() }
             }
         }
+    }
+}
+
+private struct WispWatchDraft: View {
+    @Bindable var connection: WispWatchConnection
+
+    var body: some View {
+        List {
+            TextField("Describe an errand", text: $connection.prompt)
+                .disabled(connection.busy)
+            if connection.draftOpened && connection.prompt.isEmpty {
+                Text("Continue in Vesper on iPhone to review and release.")
+            } else {
+                Button("Send to iPhone") { connection.handOffDraft() }
+                    .disabled(connection.busy || connection.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if connection.busy { ProgressView() }
+                if let error = connection.error { Text(error).font(.footnote) }
+            }
+        }
+        .navigationTitle("New Wisp")
     }
 }
 
