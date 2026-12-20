@@ -41,7 +41,53 @@ This is a read-only comparison. It excludes Helm hooks, image tag overrides and 
 in Helm-managed resources. Template lookups, admission and server defaults can change the
 actual result. A digest identifies the reviewed bytes and does not verify publisher identity.
 Before upgrading the single control plane, check backups, database migrations and the impact
-of the Recreate rollout. Deployment still uses the existing infrastructure workflow.
+of the Recreate rollout. Control-plane deployment still uses the existing infrastructure workflow.
+
+### Deploy the in-cluster runner from Clusters
+
+Deployment is optional. Only a trusted external host runner can advertise
+`job:runner_deploy`. Configure the following on that host before reconnecting it.
+
+- Set `RUNNER_VESPER_INFRA_DIR` to the absolute path of the trusted local checkout.
+- Set `RUNNER_VESPER_DEPLOY_CONTEXT` to one exact kubeconfig context name. Leaving it unset
+  preserves read-only access. Browsing and previewing still work across the other contexts.
+- Make Helm and kubectl available to the host runner. Use a dedicated context with read
+  access to the `vesper` namespace identity, release storage and rollout status, and write
+  access for the namespaced runner resources and Helm release storage. Keep the host and
+  checkout restricted to trusted users. Host processes can access local cluster credentials.
+
+The `vesper` namespace must exist. For a first install, provision the runner enrollment
+Secret as described below. The in-cluster runner cannot approve or deploy itself through
+this capability. Sign-in is required. Anonymous servers and non-owner companions are denied.
+
+1. Select the host and context in **Clusters → Releases**, then choose **Preview runner**.
+   An empty version resolves to a stable chart version. Review uses that exact version.
+2. Optionally enter a runner image tag, then choose **Review deployment**. The host
+   renders the chart with the override and compares it to the installed revision. Review
+   the named target, chart and values digests, policy digest, and resource changes.
+3. **Deploy vesper-runner once** authorizes only this plan. It expires after ten minutes.
+   A newer plan replaces the previous one. The host compares the namespace UID, installed
+   revision, rendered resources, live policy spec and input digests again before writing.
+   A mismatch requires a fresh review.
+4. The host applies the separate runner NetworkPolicy, then runs a Helm install or upgrade
+   from the checked local archive and values. It resets prior overrides and disables hooks
+   and CRD installation. The ten-minute Helm wait allows for runner drain. Success requires
+   a successful StatefulSet rollout and the expected deployed chart version and next
+   revision. This does not prove a chat turn can run on the new node.
+
+The app polls the host while Releases is open. Closing the app, dropping the network
+connection or restarting the API does not cancel a deployment accepted by a still-running
+external host. Reopen Releases on the same host and context to check the latest ten
+operations. The journal under the host data directory, in `runner-deployments/`, stores
+operation metadata only. Pending reviews are held in memory. A lost approval response
+can be checked in history. Sending the same plan again returns its recorded status.
+
+If the host process stops, inspect the release before starting another deployment. The
+next history read marks unfinished work as interrupted and never replays it. Check
+`helm history vesper-runner`, the `vesper-runner` StatefulSet and the separate
+`vesper-runner-to-control-plane` NetworkPolicy using the reviewed context and namespace.
+The policy can remain applied after a Helm failure. There is no automatic rollback.
+Avoid concurrent external changes to the same release or kubeconfig during deployment.
 
 ### Verifying Signed OCI Releases with Cosign
 

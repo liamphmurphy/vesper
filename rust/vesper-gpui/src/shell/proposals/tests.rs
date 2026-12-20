@@ -643,6 +643,8 @@ fn goal_can_be_hidden_and_restored_from_the_collapsed_rail(cx: &mut TestAppConte
     ui.run_until_parked();
     for name in [
         "hide-goal",
+        // Quiet chats reveal the rail after opening the inspector.
+        "topbar-inspector-toggle",
         "inspector-rail-Goals",
         "restore-goals",
         "inspector-rail-Goals",
@@ -986,4 +988,98 @@ fn inconclusive_and_failed_gates_override_once_via_confirmation(cx: &mut TestApp
         );
         assert!(requests.is_empty());
     }
+}
+
+pub(super) fn wisp_card() -> Value {
+    json!({"id":"watch","chat_id":"c","status":"pending","mode":"contract","draft_contract":{
+        "title":"Watch my pull requests","lifetime":"standing","criteria":[],
+        "notify_policy":{"text":"Only when a build fails twice"},
+        "budget_period":"week","worker_speed":"fast",
+        "wake_sources":[{"kind":"trigger","trigger_kind":"pr_event","filter":{"event_type":"ci_failed"}}],
+        "needs_setup":["Connect GitHub"],"ambiguities":["All repositories"],"side_effects":["Post a comment"]
+    }})
+}
+
+#[test]
+fn wisp_review_does_not_require_an_end_state() {
+    let mut t = Ticket {
+        kind: Goal,
+        rows: Goal.rows("c", json!({"proposals":[wisp_card()]})).unwrap(),
+    };
+    let posted = t.post("c", Approve, "").unwrap().1.unwrap();
+    assert_eq!(posted["criteria"], json!([]));
+    assert_eq!(posted["max_spend_usd"], 2);
+    assert_eq!(
+        posted["wake_sources"],
+        wisp_card()["draft_contract"]["wake_sources"]
+    );
+    assert_eq!(posted["proposal_id"], "watch");
+    assert_eq!(
+        posted["notify_policy"]["text"],
+        "Only when a build fails twice"
+    );
+    assert_eq!(ui::label(&t, Approve), "Release Wisp");
+    let contract = &mut t.rows[0]["draft_contract"];
+    contract["max_spend_usd"] = json!(0);
+    assert!(t.post("c", Approve, "").is_none());
+    t.rows[0]["draft_contract"]["max_spend_usd"] = json!(2);
+    t.rows[0]["draft_contract"]["notify_policy"] = json!({"text":" "});
+    assert!(t.post("c", Approve, "").is_none());
+    t.rows[0]["draft_contract"]["lifetime"] = json!("bounded");
+    assert!(t.post("c", Approve, "").is_none());
+}
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn wisp_review_requires_confirmation_before_the_first_wake(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let handle = cx.open_window(size(px(760.), px(1100.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.inspector = false;
+            ws.hub.appearance.still = true;
+            let doc = &mut ws.pages[0];
+            doc.existing = Some("c".into());
+            doc.page.messages.clear();
+            doc.proposals.chat = "c".into();
+            let response = json!({"proposals":[wisp_card()]});
+            doc.proposals.receive(Goal, Some(response.clone()));
+            let (client, rx) = crate::live::review_fixture_with(cx, move |path| {
+                if path == "/api/v1/chats/c/goal" {
+                    response.clone()
+                } else {
+                    json!({})
+                }
+            });
+            ws.client = Some(client);
+            requests = Some(rx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let requests = requests.unwrap();
+    let click = |ui: &mut VisualTestContext, name: &'static str| {
+        let point = ui.debug_bounds(name).expect(name).center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+    };
+    click(&mut ui, "Goal-Approve");
+    assert!(!ui.has_pending_prompt());
+    click(&mut ui, "Goal-details");
+    click(&mut ui, "Goal-Approve");
+    assert!(ui.has_pending_prompt());
+    ui.simulate_prompt_answer("Cancel");
+    ui.run_until_parked();
+    assert!(requests.is_empty());
+    click(&mut ui, "Goal-Approve");
+    ui.simulate_prompt_answer("Release Wisp");
+    ui.run_until_parked();
+    let (path, posted) = requests.try_recv().unwrap();
+    assert_eq!(path, "/api/v1/chats/c/goals");
+    assert_eq!(posted["lifetime"], "standing");
+    assert_eq!(posted["criteria"], json!([]));
+    assert_eq!(posted["proposal_id"], "watch");
+    assert!(requests.is_empty());
 }

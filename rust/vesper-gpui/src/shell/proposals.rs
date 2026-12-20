@@ -12,6 +12,7 @@ pub(super) mod push;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod wisp;
 use contract::*;
 pub(super) use ui::{all_day_dates, calendar_summary, calendar_unresolved};
 
@@ -551,11 +552,22 @@ impl Workspace {
                 Decision::Reject => ("Decline this push?".to_owned(), "Decline push"),
                 _ => unreachable!(),
             }
+        } else if t.kind == Kind::Goal && a == Decision::Approve && wisp::is_draft(t.data()) {
+            (
+                "Release this Wisp and run the first check now?".into(),
+                "Release Wisp",
+            )
         } else {
             (format!("{}?", ui::label(&t, a)), "Confirm")
         };
         let description = if t.kind == Kind::Push {
             push::confirmation(t.data(), &self.pages[i].meta, a)
+        } else if t.kind == Kind::Goal && a == Decision::Approve && wisp::is_draft(t.data()) {
+            format!(
+                "{}\nNotify me · {}",
+                ui::summary(reviewed),
+                wisp::policy(&reviewed.data()["draft_contract"])
+            )
         } else {
             ui::summary(reviewed)
         };

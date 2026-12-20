@@ -735,6 +735,9 @@ impl Workspace {
     }
     pub(super) fn tool_loaded(&mut self, key: &'static str, w: &mut Window, cx: &mut Cx) {
         self.settings_loaded(key, w, cx);
+        if key == "Helm review" {
+            self.refresh_runner_deployments(w, cx);
+        }
         if key == "Clusters" {
             self.reload_cluster_releases(w, cx);
         }

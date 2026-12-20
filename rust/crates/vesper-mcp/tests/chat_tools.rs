@@ -261,6 +261,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         "mode": "contract",
         "title": "Watch CI",
         "lifetime": " Standing ",
+        "instructions": "Check my open PRs in the desktop repository. Exclude drafts.",
         "notify_policy": "Only when CI fails",
         "wake_sources": [{"kind": "interval", "interval_sec": 3600}]
     });
@@ -324,6 +325,14 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             drafted["proposal"]["draft_contract"]["lifetime"], "standing",
             "{harness}"
         );
+        let contract = &drafted["proposal"]["draft_contract"];
+        assert_eq!(
+            contract["original_prompt"], standing["instructions"],
+            "{harness}"
+        );
+        assert_eq!(contract["worker_speed"], "fast", "{harness}");
+        assert_eq!(contract["criteria"], json!([]), "{harness}");
+        assert_eq!(drafted["proposal"]["estimate"]["summary"], "", "{harness}");
         let woken = h.call("wake_wisp", wisp_args.clone()).await.unwrap();
         assert_eq!(woken["status"], "waiting_wake", "{harness}");
 

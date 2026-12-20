@@ -638,6 +638,9 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                     .or_else(|| std::env::var("PATH").ok())
                     .unwrap_or_default();
                 maybe_register_k8s_snapshot(&mut registry, &k8s_path);
+                if mode.isolation == ISOLATION_HOST {
+                    maybe_register_runner_deploy(&mut registry, &k8s_path, &args.data_dir);
+                }
             }
             harness_caps = exec_cfg.harness_capabilities();
             if cfg!(target_os = "linux") {
@@ -1222,6 +1225,7 @@ pub async fn spawn_local_host_node(
         )),
     );
     maybe_register_k8s_snapshot(&mut job_registry, &path);
+    maybe_register_runner_deploy(&mut job_registry, &path, &data_dir);
     spawn_loopback_node_link_full(
         &base_url,
         node_token,
@@ -1234,6 +1238,19 @@ pub async fn spawn_local_host_node(
         harness_caps,
     )
     .await
+}
+
+fn maybe_register_runner_deploy(
+    registry: &mut vesper_node::NodeJobRegistry,
+    path: &str,
+    data_dir: &Path,
+) {
+    if let Some(handler) = vesper_node::helm::RunnerDeployHandler::discover(path, data_dir) {
+        registry.register(
+            vesper_node_proto::NodeJobKind::RunnerDeploy,
+            Arc::new(handler),
+        );
+    }
 }
 
 fn maybe_register_k8s_snapshot(registry: &mut vesper_node::NodeJobRegistry, path_env: &str) {

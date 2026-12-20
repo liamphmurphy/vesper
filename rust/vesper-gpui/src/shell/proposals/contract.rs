@@ -132,7 +132,10 @@ impl Kind {
                 // Match GoalContractDraftSeed when the proposal only suggests a title.
                 for (k, n) in [
                     ("max_tokens", 4000000),
-                    ("max_spend_usd", 25),
+                    (
+                        "max_spend_usd",
+                        if d["lifetime"] == "standing" { 2 } else { 25 },
+                    ),
                     ("max_iterations", 8),
                     ("max_wall_clock_sec", 21600),
                     ("auto_continue_sec", 30),
@@ -370,7 +373,13 @@ impl Ticket {
             Goal if positive && v["chat_id"] == chat && v["status"] == "pending" => {
                 let draft = &v["draft_contract"];
                 let title = field(draft, "title");
-                if title.is_empty() || array(draft, "criteria").is_empty() {
+                let standing = wisp::is_draft(v);
+                if title.trim().is_empty()
+                    || (!standing && array(draft, "criteria").is_empty())
+                    || (standing
+                        && (wisp::policy(draft).is_empty()
+                            || !draft["max_spend_usd"].as_f64().is_some_and(|v| v > 0.)))
+                {
                     return None;
                 }
                 let prompt = field(draft, "original_prompt").trim();

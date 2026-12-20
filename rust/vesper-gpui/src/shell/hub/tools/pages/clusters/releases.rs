@@ -2,6 +2,7 @@
 //! Never infer a kube context from a display label or use the CLI default.
 use super::*;
 
+pub(super) mod deployment;
 const KEY: &str = "Helm review";
 
 fn target(data: &Value) -> Option<(&str, &str)> {
@@ -41,6 +42,7 @@ impl Workspace {
                 }
             }
         }
+        self.hub.tools.pages.clusters.deploy.reset();
         self.fetch_hub(KEY, format!("k8s/releases?{}", params.finish()), w, cx);
     }
 
@@ -59,7 +61,15 @@ impl Workspace {
                 row()
                     .flex_wrap()
                     .child(label("Helm releases"))
-                    .child(badge_pill("Read-only", BLUE, 0.14))
+                    .child(badge_pill(
+                        if self.hub.data(KEY)["runner_deployment_available"] == true {
+                            "Runner deployments"
+                        } else {
+                            "Read-only"
+                        },
+                        BLUE,
+                        0.14,
+                    ))
                     .child(meta("Namespace · vesper")),
             )
             .child(meta(format!("{node}  ·  {context}")).whitespace_normal());
@@ -80,7 +90,8 @@ impl Workspace {
             } else {
                 "Could not load the review. Check the runner, context and chart version.".into()
             };
-            return view
+            return self
+                .deployment_panel(view, &Value::Null, cx)
                 .child(meta(reason).text_color(rgb(GOLD)).whitespace_normal())
                 .child(
                     row().child(link("retry-releases", "Reload releases", cx, |s, w, cx| {
@@ -89,6 +100,10 @@ impl Workspace {
                 );
         }
         let review = &data["review"];
+        if self.hub.tools.pages.clusters.deploy.data["report"]["plan"].is_object() {
+            return self.deployment_panel(stack(), &review["preview"], cx);
+        }
+        view = self.deployment_panel(view, &review["preview"], cx);
         if let Some(input) = &self.hub.tools.pages.clusters.chart_version {
             view = view.child(
                 row()
@@ -144,36 +159,47 @@ impl Workspace {
         let preview = &review["preview"];
         if preview.is_object() {
             let release = field(preview, "release");
-            let changes = array(preview, "changes");
-            let short = |key| field(preview, key).chars().take(12).collect::<String>();
-            view=view.child(row().flex_wrap()
-                .child(label(format!("Preview · {release} {}",field(preview,"version"))))
-                .child(meta(format!("{} changes",changes.len()))))
-                .child(meta(format!("SHA-256 · chart {}… · values {}…",short("chart_sha256"),short("values_sha256"))))
+            view=view.child(label(format!("Preview · {release} {}",field(preview,"version"))))
                 .child(meta(if release=="vesper"{
                     "Recreate restarts the single control plane. Check backups and database migrations before upgrading."
                 }else{"Includes the separate runner NetworkPolicy comparison against the cluster."}).text_color(rgb(GOLD)).whitespace_normal());
-            if changes.is_empty() {
-                view = view.child(meta("No changes to the compared resources."));
-            }
-            for change in changes {
-                let (action, color) = match field(change, "action") {
-                    "add" => ("+ Add", GREEN),
-                    "remove" => ("− Remove", RED),
-                    _ => ("~ Change", GOLD),
-                };
-                view = view.child(
-                    row()
-                        .flex_wrap()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(rgb(hig::LINE))
-                        .child(div().w(rems(6.)).child(badge_pill(action, color, 0.14)))
-                        .child(meta(string(change, "kind")))
-                        .child(label(string(change, "name")).whitespace_normal()),
-                );
-            }
+            view = changes(view, preview);
         }
         view.child(meta("Compares the installed Helm manifest with a local render using vesper-infra values. Secrets and Helm hooks are excluded. This preview makes no changes and does not check live drift.").whitespace_normal())
     }
+}
+
+fn changes(mut view: Div, preview: &Value) -> Div {
+    let changes = array(preview, "changes");
+    let short = |key| field(preview, key).chars().take(12).collect::<String>();
+    view = view.child(
+        meta(format!(
+            "{} changes · SHA-256 · chart {}… · values {}…",
+            changes.len(),
+            short("chart_sha256"),
+            short("values_sha256")
+        ))
+        .whitespace_normal(),
+    );
+    if changes.is_empty() {
+        view = view.child(meta("No changes to the compared resources."));
+    }
+    for change in changes {
+        let (action, color) = match field(change, "action") {
+            "add" => ("+ Add", GREEN),
+            "remove" => ("− Remove", RED),
+            _ => ("~ Change", GOLD),
+        };
+        view = view.child(
+            row()
+                .flex_wrap()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(hig::LINE))
+                .child(div().w(rems(6.)).child(badge_pill(action, color, 0.14)))
+                .child(meta(string(change, "kind")))
+                .child(label(string(change, "name")).whitespace_normal()),
+        );
+    }
+    view
 }

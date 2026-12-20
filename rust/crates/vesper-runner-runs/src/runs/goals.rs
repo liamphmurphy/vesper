@@ -238,6 +238,8 @@ pub struct WakeSourceInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoalProposalInput {
     pub mode: String, // suggestion | contract
+    #[serde(default)]
+    pub instructions: String,
     pub title: String,
     #[serde(default)]
     pub criteria: Vec<GoalCriterion>,
@@ -1390,11 +1392,21 @@ impl Service {
         if standing {
             // Same field names as the create request, so accepting the card
             // can send the contract straight back.
+            let instructions = input.instructions.trim();
+            draft_contract["original_prompt"] = json!(if instructions.is_empty() {
+                input.title.trim()
+            } else {
+                instructions
+            });
             draft_contract["lifetime"] = json!(shape.lifetime);
             draft_contract["surface"] = json!(shape.surface);
             draft_contract["budget_period"] = json!(shape.budget_period);
             draft_contract["notify_policy"] = shape.notify_policy_json.clone();
-            draft_contract["worker_speed"] = json!(shape.worker_speed);
+            draft_contract["worker_speed"] = json!(if input.standing.worker_speed.is_none() {
+                "fast"
+            } else {
+                shape.worker_speed
+            });
             draft_contract["wake_sources"] = json!(input.standing.wake_sources);
             draft_contract["side_effects"] = json!(input.side_effects);
             draft_contract["needs_setup"] = json!(input.needs_setup);
@@ -1402,7 +1414,9 @@ impl Service {
         }
         let rationale = json!(input.rationale_bullets);
         let estimate = json!({
-            "summary": if input.estimate_summary.trim().is_empty() {
+            "summary": if standing && input.estimate_summary.trim().is_empty() {
+                String::new()
+            } else if input.estimate_summary.trim().is_empty() {
                 "Estimate: 3–6 iterations · $8–18".to_owned()
             } else {
                 input.estimate_summary
@@ -1517,14 +1531,26 @@ impl Service {
             .unwrap_or_default();
 
         if let Some(prop_id) = input.proposal_id {
-            let _ = qg::decide_goal_proposal(
+            let proposal = qg::decide_goal_proposal(
                 &mut *tx,
                 prop_id,
                 workspace_id,
                 GOAL_PROPOSAL_STATUS_ACCEPTED,
             )
             .await
-            .map_err(db)?;
+            .map_err(db)?
+            .ok_or_else(|| {
+                AppError::conflict("This proposal is no longer pending. Review the latest card.")
+            })?;
+            // The decision and first wake commit together. A stale card or a
+            // request for another chat must not consume the pending proposal.
+            let proposed_standing =
+                proposal.draft_contract_json["lifetime"] == GOAL_LIFETIME_STANDING;
+            if proposal.chat_id != chat.id || proposed_standing != standing {
+                return Err(AppError::conflict(
+                    "The proposal does not match this chat or goal lifetime.",
+                ));
+            }
         }
         qg::supersede_pending_goal_proposals(&mut *tx, chat.id)
             .await

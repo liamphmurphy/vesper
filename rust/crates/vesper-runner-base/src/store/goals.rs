@@ -1097,6 +1097,26 @@ pub async fn decide_goal_proposal<'e>(
     .await
 }
 
+/// Keep the reviewed text in history, but never revive a release decision
+/// from an earlier grant. Bounded proposals in the same chats stay pending.
+pub async fn supersede_wisp_proposals<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE goal_proposals p SET status='superseded', decided_at=now()
+         FROM chat_sessions c
+         WHERE p.chat_id=c.id AND c.workspace_id=$1 AND c.created_by=$2
+           AND p.status='pending' AND p.draft_contract_json->>'lifetime'='standing'",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub async fn supersede_pending_goal_proposals<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
