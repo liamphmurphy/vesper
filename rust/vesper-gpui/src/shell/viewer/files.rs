@@ -17,11 +17,19 @@ pub(in crate::shell) enum File {
     Pdf(Client, String, bool),
     Original(Client, String, bool),
 }
+pub(in crate::shell) enum Inline {
+    Document(Div),
+    Photo {
+        image: Arc<Image>,
+        sent: bool,
+        hide: Box<Button>,
+    },
+}
 #[derive(IntoElement)]
 pub(in crate::shell) struct Files {
     pub entries: Vec<(String, File)>,
     pub remove: Vec<Button>,
-    pub inline: Option<Div>,
+    pub inline: Option<Inline>,
 }
 enum Content {
     Picture(Arc<Image>, u32, u32),
@@ -101,7 +109,7 @@ fn decode_file(bytes: Vec<u8>) -> Loaded {
         {
             return single(picture(im)?);
         }
-        return Err("Unreadable image");
+        Err("Unreadable image")
     } else {
         if bytes.contains(&0) {
             return Err("Preview unavailable for this format");
@@ -112,7 +120,7 @@ fn decode_file(bytes: Vec<u8>) -> Loaded {
             text.truncate(text.floor_char_boundary(64000));
             text.push_str("\n… Preview truncated")
         }
-        return single(Content::Text(text));
+        single(Content::Text(text))
     }
 }
 impl State {
@@ -306,6 +314,9 @@ impl RenderOnce for Files {
                 cx,
             );
         }
+        let photo_focus = w.use_keyed_state("photo-focus", cx, |_, cx| {
+            (cx.focus_handle(), cx.focus_handle())
+        });
         let s = state.read(cx);
         let index = s.index.min(count - 1);
         let (name, file) = &entries[index];
@@ -327,61 +338,106 @@ impl RenderOnce for Files {
                 )
             })
         };
-        let meta = match (&s.result, file) {
-            (Some(Ok(Content::Picture(_, x, y))), _) if s.pages <= 1 => format!("{x} × {y} px"),
-            (_, File::Pdf(..)) => "PDF".to_string(),
-            (_, File::Page(..)) => "Knowledge".into(),
-            (_, File::Image(_)) => "Image".into(),
-            _ => "Attachment".into(),
-        };
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .p_2()
-            .w_full()
-            .child(heading(
-                name.clone(),
-                meta,
-                if matches!(&s.result, Some(Ok(Content::Picture(..)))) && s.pdf.is_none() {
-                    Glyph::Image
-                } else {
-                    Glyph::FileText
-                },
-            ));
-        if viewer.full {
-            header = header.child(viewer.button())
-        } else {
-            header = header.child(
-                Button::new("open-viewer")
-                    .small()
+        let inline = match self.inline {
+            Some(Inline::Photo { image, sent, hide }) if !viewer.full => {
+                let (width, height) =
+                    vesper_client_chat::chat::topic_images::png_dimensions(image.bytes())
+                        .unwrap_or((320, 240));
+                let aspect = width as f32 / height as f32;
+                let limit = (width as f32).min(420.).min(280. * aspect).max(44.);
+                let (container, button) = photo_focus.read(cx);
+                let preview = Button::new("open-photo")
+                    .track_focus(button)
                     .ghost()
-                    .bg(rgb(style::RAISED))
-                    .icon(Glyph::Maximize)
-                    .accessibility_label("Fullscreen")
-                    .tooltip("Fullscreen")
-                    .on_click(open(index)),
-            )
-        }
-        let body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(SURFACE))
-            .rounded(px(13.))
-            .child(header.child(menu));
+                    .p_0()
+                    .border_0()
+                    .w_full()
+                    .h_full()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .debug_selector(|| "chat-photo".into())
+                    .accessibility_label(format!("Open image {name}"))
+                    .tooltip(format!("Open {name}"))
+                    .on_click(open(index))
+                    .child(
+                        img(image)
+                            .size_full()
+                            .rounded(px(12.))
+                            .object_fit(ObjectFit::Contain),
+                    );
+                let tile = div()
+                    .track_focus(container)
+                    .group("message-photo")
+                    .relative()
+                    .w_full()
+                    .max_w(px(limit))
+                    .aspect_ratio(aspect)
+                    .max_h(px((limit / aspect).clamp(44., 280.)))
+                    .min_h(px(44.))
+                    .child(preview)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_1()
+                            .right_1()
+                            .flex()
+                            .gap_1()
+                            .when(!container.contains_focused(w, cx), |d| {
+                                d.opacity(0.)
+                                    .group_hover("message-photo", |d| d.opacity(1.))
+                            })
+                            .child(*hide)
+                            .child(menu),
+                    );
+                return viewer.wrap(
+                    div()
+                        .w_full()
+                        .flex()
+                        .when(sent, |d| d.justify_end())
+                        .child(tile),
+                    cx,
+                );
+            }
+            Some(Inline::Document(d)) => Some(d),
+            _ => None,
+        };
         if !viewer.full {
-            return viewer.wrap(body.child(self.inline.unwrap()), cx);
+            let meta = if matches!(file, File::Pdf(..)) {
+                "PDF"
+            } else {
+                "Attachment"
+            };
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .p_2()
+                .w_full()
+                .child(heading(name.clone(), meta, Glyph::FileText))
+                .child(
+                    Button::new("open-viewer")
+                        .small()
+                        .ghost()
+                        .icon(Glyph::Maximize)
+                        .accessibility_label("Fullscreen")
+                        .tooltip("Fullscreen")
+                        .on_click(open(index)),
+                )
+                .child(menu);
+            let body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(SURFACE))
+                .rounded(px(13.))
+                .child(header)
+                .children(inline);
+            return viewer.wrap(body, cx);
         }
-        let mut footer = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .p_2();
-        let width = (f32::from(viewer.size.width) - 24.).max(1.);
-        let height = (f32::from(viewer.size.height) - 142.).max(100.);
+        let compact = f32::from(viewer.size.width) < 840. * f32::from(w.rem_size()) / 16.;
+        let width = f32::from(viewer.size.width).max(1.);
+        let height = (f32::from(viewer.size.height) - TOOLBAR_HEIGHT).max(1.);
+        let mut controls = div().flex().items_center().gap_1().flex_none();
         let mut stage = div()
             .id("attachment-content")
             .w_full()
@@ -403,7 +459,9 @@ impl RenderOnce for Files {
                 stage = stage.child(div().p_3().w_full().text_sm().child(text.clone()))
             }
             Some(Ok(Content::Picture(im, x, y))) => {
-                let fit = (width / *x as f32).min(height / *y as f32);
+                let fit = ((width - 32.) / *x as f32)
+                    .min((height - 32.) / *y as f32)
+                    .max(f32::EPSILON);
                 let ratio = if s.zoom == 0. { fit } else { s.zoom };
                 let (x, y) = (*x as f32 * ratio, *y as f32 * ratio);
                 stage = stage.child(
@@ -411,28 +469,34 @@ impl RenderOnce for Files {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .flex_none()
                         .w(px(width.max(x)))
                         .h(px(height.max(y)))
                         .child(
                             img(im.clone())
+                                .flex_none()
+                                .debug_selector(|| "attachment-picture".into())
                                 .w(px(x))
                                 .h(px(y))
                                 .object_fit(ObjectFit::Contain),
                         ),
                 );
                 let target = state.clone();
-                footer = footer.child(zoom_controls(s.zoom, fit, move |zoom, w, cx| {
+                controls = controls.child(zoom_menu(s.zoom, fit, compact, move |zoom, w, cx| {
                     target.update(cx, |s, _| s.zoom = zoom);
                     w.refresh()
                 }));
             }
         }
         if s.pages > 1 {
-            footer = footer
+            controls = controls
                 .child(
                     Button::new("prev-page")
                         .small()
-                        .label("Previous page")
+                        .ghost()
+                        .icon(Glyph::ChevronLeft)
+                        .accessibility_label("Previous page")
+                        .tooltip("Previous page")
                         .disabled(s.page <= 1)
                         .on_click(operation(index, s.page.saturating_sub(1))),
                 )
@@ -440,7 +504,10 @@ impl RenderOnce for Files {
                 .child(
                     Button::new("next-page")
                         .small()
-                        .label("Next page")
+                        .ghost()
+                        .icon(Glyph::ChevronRight)
+                        .accessibility_label("Next page")
+                        .tooltip("Next page")
                         .disabled(s.page >= s.pages)
                         .on_click(operation(index, s.page + 1)),
                 )
@@ -448,7 +515,7 @@ impl RenderOnce for Files {
         let prev = (index + count - 1) % count;
         let next = (index + 1) % count;
         if count > 1 {
-            footer = footer
+            controls = controls
                 .child(
                     Button::new("prev-file")
                         .small()
@@ -467,7 +534,28 @@ impl RenderOnce for Files {
                         .on_click(operation(next, 0)),
                 )
         }
-        viewer.wrap_keys(body.child(stage).child(footer), cx, move |key, w, cx| {
+        let title = div()
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_sm()
+            .child(name.clone());
+        let mut bar = toolbar().child(title).child(controls);
+        if !compact && let Some(Ok(Content::Picture(_, x, y))) = &s.result {
+            bar = bar.child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_right()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{x} × {y} px")),
+            );
+        }
+        let bar = bar.child(exit_controls(&viewer, menu));
+        viewer.wrap_toolbar_keys(bar, div().child(stage), cx, move |key, w, cx| {
             if count > 1 && matches!(key, "left" | "right") {
                 let n = if key == "left" { prev } else { next };
                 state.update(cx, |s, cx| s.load(n, entries[n].1.clone(), 0, w, cx));
@@ -480,6 +568,52 @@ impl RenderOnce for Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn chat_photo_opens_whole_image_and_returns_to_thumbnail(cx: &mut TestAppContext) {
+        struct Fixture(Arc<Image>);
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("sample").w_full().child(Files {
+                    entries: vec![("pasted.png".into(), File::Image(self.0.clone()))],
+                    remove: vec![],
+                    inline: Some(Inline::Photo {
+                        image: self.0.clone(),
+                        sent: true,
+                        hide: Box::new(Button::new("hide").label("Hide")),
+                    }),
+                })
+            }
+        }
+        let mut data = Cursor::new(Vec::new());
+        image::RgbaImage::new(600, 300)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        let photo = Arc::new(Image::from_bytes(ImageFormat::Png, data.into_inner()));
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(700.), px(560.)), |w, cx| {
+            let view = cx.new(|_| Fixture(photo));
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let tile = ui.debug_bounds("chat-photo").unwrap();
+        assert!(
+            tile.size.width <= px(420.) && tile.right() == px(700.),
+            "{tile:?}"
+        );
+        assert_eq!(tile.size.width, tile.size.height * 2.);
+        ui.simulate_click(tile.center(), Default::default());
+        ui.run_until_parked();
+        let full = ui.debug_bounds("attachment-picture").unwrap();
+        assert_eq!(full.size.width, full.size.height * 2.);
+        assert!(full.top() >= px(TOOLBAR_HEIGHT) && full.bottom() <= px(560.));
+        ui.simulate_keystrokes("escape");
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("card-overlay").is_none());
+        assert_eq!(ui.debug_bounds("chat-photo").unwrap(), tile);
+    }
 
     #[test]
     fn source_is_literal_and_long_unicode_input_is_bounded() {

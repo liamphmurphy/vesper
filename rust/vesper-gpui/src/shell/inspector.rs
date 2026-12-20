@@ -17,7 +17,7 @@ use gpui_kit_assets::IconName as Glyph;
 mod tests;
 mod timeline;
 
-pub(super) const RAIL_WIDTH: f32 = 45.;
+const RAIL_WIDTH: f32 = 45.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
@@ -241,6 +241,11 @@ fn editor(label: &'static str, w: &mut Window, cx: &mut Context<Workspace>) -> E
 }
 
 impl Review {
+    /// Allow a collapsed panel to be reopened from the same position.
+    pub(super) fn has_selected_tool(&self) -> bool {
+        self.panel != Live
+    }
+
     pub(super) fn update_pins(&mut self, data: &Value) {
         self.data.insert("result-pins", data.clone());
     }
@@ -579,11 +584,71 @@ impl Workspace {
         });
     }
 
+    pub(super) fn inspector_menu(
+        &self,
+        i: usize,
+        cx: &Context<Self>,
+    ) -> impl Fn(gpui_component::menu::PopupMenu) -> gpui_component::menu::PopupMenu + use<> {
+        let weak = cx.weak_entity();
+        let personal = self.personal_chat_view(i);
+        let review = &self.pages[i].review;
+        let mode = review.last_mode;
+        let sending = review.sending;
+        let pending = self.pages[i].pushes.iter().any(|p| p["state"] == "pending");
+        move |mut menu| {
+            if !personal {
+                return menu;
+            }
+            for (panel, label, icon) in [
+                (Panel::Usage, "Context and execution", Glyph::Layers),
+                (WorkLog, "Activity", Glyph::Activity),
+                (mode, "Turn workbench", Glyph::SquareTerminal),
+                (Goals, "Goals", Glyph::Target),
+                (
+                    Push,
+                    if pending {
+                        "Push review · Needs you"
+                    } else {
+                        "Push review"
+                    },
+                    Glyph::GitBranch,
+                ),
+            ] {
+                let view = weak.clone();
+                menu = menu.item(
+                    gpui_component::menu::PopupMenuItem::new(label)
+                        .icon(icon)
+                        .disabled(sending)
+                        .on_click(move |_, w, cx| {
+                            let _ = view.update(cx, |ws, cx| {
+                                if ws.nav.current() == i && ws.personal_chat_view(i) {
+                                    ws.open_panel(panel, w, cx);
+                                }
+                            });
+                        }),
+                );
+            }
+            menu.separator()
+        }
+    }
+
     pub(super) fn review_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(Branch, w, cx)
     }
     pub(super) fn inspect_chat(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(if push { Push } else { Outline }, w, cx)
+    }
+    pub(super) fn show_context(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Panel::Usage, w, cx)
+    }
+    pub(super) fn reopen_chat_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let review = &self.pages[self.nav.current()].review;
+        let panel = if review.chat.is_empty() && review.panel == Live {
+            Outline
+        } else {
+            review.panel
+        };
+        self.open_panel(panel, w, cx);
     }
     pub(super) fn show_threads(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(Threads, w, cx)
@@ -729,6 +794,9 @@ impl Workspace {
                 .on_click(cx.listener(|ws, _, w, cx| ws.close_inspector(w, cx))),
         );
         let mut body = stack().py_4().px(px(if width < 340. { 12. } else { 16. }));
+        if p == Panel::Usage && self.personal_chat_view(i) {
+            body = body.child(self.execution_info(i, false, cx));
+        }
         if p == Goals && doc.proposals.has_hidden_goals() {
             body = body.child(
                 button("restore-goals", "Show hidden goals in chat")
@@ -921,20 +989,30 @@ impl Workspace {
         pane.child(main)
     }
 
+    pub(super) fn inspector_rail_width(&self) -> f32 {
+        if self.personal_chat_view(self.nav.current()) {
+            72.
+        } else {
+            RAIL_WIDTH
+        }
+    }
+
     pub(super) fn inspector_rail(&self, cx: &mut Context<Self>) -> Div {
         use gpui_kit_assets::IconName as Glyph;
+        let personal = self.personal_chat_view(self.nav.current());
         let r = &self.pages[self.nav.current()].review;
         let p = r.panel;
         let mut rail = div()
             .flex()
             .flex_col()
             .gap(px(10.))
-            .w(px(RAIL_WIDTH))
+            .w(px(self.inspector_rail_width()))
             .h_full()
             .bg(rgb(SIDE))
             .items_center()
             .flex_none()
-            .pt(px(7.))
+            .pt(px(if personal { 12. } else { 7. }))
+            .when(personal, |v| v.bg(rgb(hig::CHROME)))
             .text_color(rgb(MUTED))
             .border_l_1()
             .border_color(rgb(style::LINE));
@@ -951,7 +1029,46 @@ impl Workspace {
             (Threads, "Threads", Glyph::MessagesSquare),
             (Panel::Usage, "Context", Glyph::Layers),
         ] {
+            if personal && !matches!(tab, Outline | Threads) {
+                continue;
+            }
             let active = self.inspector && tab.same_rail_tab(p);
+            if personal {
+                rail = rail.child(
+                    Button::new(name)
+                        .small()
+                        .ghost()
+                        .debug_selector(move || format!("inspector-rail-{name}"))
+                        .accessibility_label(name)
+                        .aria_expanded(active)
+                        .tooltip(name)
+                        .px_0()
+                        .w(px(64.))
+                        .h(px(56.))
+                        .rounded(px(7.))
+                        .when(active, |b| {
+                            b.bg(rgb(hig::SELECTED))
+                                .border_l_2()
+                                .border_color(rgb(hig::BLUE))
+                        })
+                        .disabled(!active && r.sending)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_1()
+                                .child(style::icon(
+                                    icon,
+                                    if active { hig::BLUE } else { MUTED },
+                                    19.,
+                                ))
+                                .child(div().text_size(px(12.)).child(name)),
+                        )
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
+                );
+                continue;
+            }
             rail = rail.child(
                 div()
                     .relative()

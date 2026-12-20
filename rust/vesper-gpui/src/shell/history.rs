@@ -131,11 +131,42 @@ impl Workspace {
             let tight = w.viewport_size().width <= px(1250.);
             owner.update(cx, |ws, cx| {
                 let content = ws.history_item(index, ix, cx);
+                let personal = ws.personal_chat_view(index);
+                let content = if personal {
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(px(ws.chat_column(index)))
+                                .child(content),
+                        )
+                        .into_any_element()
+                } else {
+                    content
+                };
                 div()
                     .w_full()
-                    .px(px(if tight { 20. } else { 32. }))
-                    .when(ix == 0, |row| row.pt(px(if tight { 27. } else { 46. })))
-                    .when(ix + 1 == count, |row| row.pb_4())
+                    .px(px(if personal {
+                        24.
+                    } else if tight {
+                        20.
+                    } else {
+                        32.
+                    }))
+                    .when(ix == 0, |row| {
+                        row.pt(px(if personal {
+                            24.
+                        } else if tight {
+                            27.
+                        } else {
+                            46.
+                        }))
+                    })
+                    .when(ix + 1 == count && !personal, |row| row.pb_4())
                     .child(content)
                     .into_any_element()
             })
@@ -256,12 +287,14 @@ impl Workspace {
                     }),
                     &tab.extra,
                     self.hub.appearance,
-                    (
-                        log.child(self.reply_status(index, cx))
+                    row::MessageChrome {
+                        log: log
+                            .child(self.reply_status(index, cx))
                             .child(self.recovery(index, cx)),
-                        None,
-                        false,
-                    ),
+                        details: None,
+                        fade: false,
+                        personal: self.personal_chat_view(index),
+                    },
                 );
                 // Paint the sticky header after the body so it also owns hit testing.
                 return div()

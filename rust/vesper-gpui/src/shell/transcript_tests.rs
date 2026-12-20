@@ -264,3 +264,59 @@ fn runner_chip_and_waiting_banner_render_only_when_gated_on(cx: &mut TestAppCont
     assert!(ui3.debug_bounds("runner-wait-banner").is_some());
     assert!(ui3.debug_bounds("run-on-alternative").is_none());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn personal_reply_reveals_completed_work_on_demand_and_keeps_failures_visible(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(1060.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            ws.area = sidebar::Area::Chats;
+            ws.hub.appearance.still = true;
+            let doc = &mut ws.pages[0];
+            doc.space_id = None;
+            doc.pushes.clear();
+            doc.meta[1]["run_id"] = json!("test");
+            doc.meta[1]["turn_seq"] = json!(1);
+            doc.meta[1]["execution_backend"] = json!("microvm");
+            doc.meta[1]["context_tokens"] = json!(38_000);
+            doc.activity.sample_log(false);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let body = ui.debug_bounds("body-1").unwrap();
+    let composer = ui.debug_bounds("composer").unwrap();
+    assert_eq!(composer.size.width, px(680.));
+    assert_eq!(body.left(), composer.left());
+    assert!(ui.debug_bounds("work-header-1").is_none());
+    assert!(ui.debug_bounds("turn-details-panel-1").is_none());
+    for open in [true, false] {
+        let trigger = ui.debug_bounds("turn-details-btn-1").unwrap();
+        ui.simulate_click(trigger.center(), Default::default());
+        ui.run_until_parked();
+        assert_eq!(ui.debug_bounds("turn-details-panel-1").is_some(), open);
+        assert_eq!(ui.debug_bounds("work-header-1").is_some(), open);
+    }
+    ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            d.activity = Default::default();
+            d.activity.sample_turn();
+            d.scroll.invalidate();
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("work-header-1").is_some());
+    assert!(ui.debug_bounds("turn-details-panel-1").is_none());
+}

@@ -131,6 +131,17 @@ pub(super) fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)
     if let Some(cost) = meta["cost_usd"].as_f64() {
         rows.push(("Cost", format!("${cost:.4}"), true));
     }
+    if let Some(time) = meta["created_at"]
+        .as_str()
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+    {
+        let local = time.to_zoned(jiff::tz::TimeZone::system());
+        rows.push((
+            "Time",
+            local.strftime("%b %-d, %Y · %-I:%M %p").to_string(),
+            false,
+        ));
+    }
     rows
 }
 
@@ -158,6 +169,7 @@ fn turn_detail_rows_normalize_every_harness_and_format_fields() {
     ] {
         let rows = turn_detail_rows(&serde_json::json!({
             "harness": raw,
+            "created_at": "2026-04-21T17:15:00Z",
             "model": "test-model",
             "effort": "high",
             "git_branch": "feat/turn-output",
@@ -184,7 +196,16 @@ fn turn_detail_rows_normalize_every_harness_and_format_fields() {
             ("Tokens", "In 31k · Out 2.1k · Cached 25k".into(), true)
         );
         assert_eq!(rows[4], ("Cost", "$0.0412".into(), true));
+        assert_eq!(rows[5].0, "Time");
+        assert!(rows[5].1.contains("2026"));
     }
+}
+
+pub(super) struct MessageChrome {
+    pub log: Div,
+    pub details: Option<Button>,
+    pub fade: bool,
+    pub personal: bool,
 }
 
 pub(super) fn message(
@@ -194,17 +215,27 @@ pub(super) fn message(
     live: Option<rich::Live>,
     meta: &Value,
     appearance: hub::Appearance,
-    (log, details, fade): (Div, Option<Button>, bool),
+    MessageChrome {
+        log,
+        details,
+        fade,
+        personal,
+    }: MessageChrome,
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
     let has_header = live.as_ref().is_some_and(|v| v.has_header);
-    let avatar = character::avatar(id, author, meta, appearance.diameter());
+    let diameter = if personal && appearance.avatar == 0 {
+        24.
+    } else {
+        appearance.diameter()
+    };
+    let avatar = character::avatar(id, author, meta, diameter);
     let avatar = if fade {
         let color = character::orbit_color(&meta["persona"], appearance.contrast);
         div()
             .relative()
             .flex_none()
-            .size(px(appearance.diameter()))
+            .size(px(diameter))
             .child(avatar)
             .child(
                 div()
@@ -223,18 +254,20 @@ pub(super) fn message(
     } else {
         avatar
     };
+    let mut avatar = Some(avatar);
     let name = div()
         .font_weight(FontWeight::SEMIBOLD)
-        .mb(px(7.))
+        .mb(px(if personal { 14. } else { 7. }))
         .flex()
         .items_center()
         .gap_2()
         .flex_wrap()
+        .when(personal, |v| v.child(avatar.take().unwrap()))
         .child(author.to_owned())
         .when_some(
             meta["created_at"]
                 .as_str()
-                .filter(|_| !streaming)
+                .filter(|_| !streaming && !personal)
                 .and_then(|t| t.parse::<jiff::Timestamp>().ok()),
             |v, t| {
                 let local = t.to_zoned(jiff::tz::TimeZone::system());
@@ -253,6 +286,9 @@ pub(super) fn message(
             },
         );
     let name = name.when_some(details, |v, b| {
+        if personal {
+            return v.child(reply_actions::reveal_action(b));
+        }
         let environment = environment_of(meta);
         v.when(environment != "not recorded", |v| {
             v.child(
@@ -296,12 +332,12 @@ pub(super) fn message(
         row.justify_end().child(
             div()
                 .min_w_0()
-                .max_w(px(490.))
+                .max_w(px(if personal { 451. } else { 490. }))
                 .px_4()
                 .py(px(9.))
                 .rounded(px(16.))
-                .rounded_br(px(4.))
-                .bg(rgb(hig::SELECTED))
+                .when(!personal, |v| v.rounded_br(px(4.)))
+                .bg(rgb(if personal { hig::RAISED } else { hig::SELECTED }))
                 .when(appearance.contrast, |v| {
                     v.border_1()
                         .border_color(rgb(hig::BLUE))
@@ -310,8 +346,8 @@ pub(super) fn message(
                 .child(text),
         )
     } else {
-        row.when(!has_header, |v| v.child(avatar))
-            .when(has_header, |v| v.pt_3().pl_4())
+        row.when(!has_header, |v| v.children(avatar))
+            .when(has_header, |v| v.pt_3().when(!personal, |v| v.pl_4()))
             .child(
                 div()
                     .flex_1()

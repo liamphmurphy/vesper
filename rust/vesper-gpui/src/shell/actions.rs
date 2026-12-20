@@ -263,9 +263,11 @@ impl Workspace {
         let spaces = self.spaces.clone();
         let weak = cx.weak_entity();
         let can_retry = doc.retry_target().is_some();
+        let inspector = self.inspector_menu(i, cx);
         tool("Conversation actions", Glyph::Ellipsis).dropdown_menu_with_anchor(
             Anchor::TopRight,
-            move |mut menu, _, _| {
+            move |menu, _, _| {
+                let mut menu = inspector(menu);
                 let view = weak.clone();
                 menu = menu.item(
                     PopupMenuItem::new("Refresh conversation")

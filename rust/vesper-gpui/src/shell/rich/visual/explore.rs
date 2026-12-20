@@ -54,8 +54,7 @@ impl Diagram {
         if let Some(map) = &self.map {
             return map.render(
                 base,
-                self.title.as_deref(),
-                self.subtitle.as_deref(),
+                (self.title.as_deref(), self.subtitle.as_deref()),
                 state,
                 s,
                 window,

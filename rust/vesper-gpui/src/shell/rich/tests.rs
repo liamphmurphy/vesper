@@ -266,7 +266,7 @@ fn product_svg_fallback_renders_only_when_no_real_photo_loads(cx: &mut TestAppCo
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn product_columns_compare_and_gallery_focus_follow_real_clicks(cx: &mut TestAppContext) {
+fn product_columns_compare_and_gallery_fullscreen_follow_real_clicks(cx: &mut TestAppContext) {
     struct Fixture(Arc<card::Card>);
     impl Render for Fixture {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -300,16 +300,43 @@ fn product_columns_compare_and_gallery_focus_follow_real_clicks(cx: &mut TestApp
             let cover = ui.debug_bounds("frame-0").unwrap();
             let thumb = ui.debug_bounds("frame-2").unwrap();
             assert!(cover.size.height > thumb.size.height && thumb.left() > cover.right());
+            assert!(ui.debug_bounds("gallery-mode").is_none());
+            assert!(ui.debug_bounds("gallery-count-3").is_some());
             for (target, visible) in [
-                ("frame-2", "focused-2"),
-                ("gallery-next", "focused-0"),
-                ("gallery-mode", "frame-2"),
+                ("frame-2", "gallery-photo-2"),
+                ("gallery-next", "gallery-photo-0"),
+                ("card-fullscreen", "frame-2"),
             ] {
                 let button = ui.debug_bounds(target).unwrap();
                 ui.simulate_click(button.center(), Default::default());
                 ui.run_until_parked();
                 assert!(ui.debug_bounds(visible).is_some(), "{visible}");
+                if target == "frame-2" {
+                    assert!(ui.debug_bounds("card-overlay").is_some());
+                    assert!(ui.debug_bounds("gallery-placeholder").is_some());
+                    assert!(ui.debug_bounds("gallery-original").is_some());
+                    assert!(ui.debug_bounds("viewer-zoom").is_none());
+                }
             }
+            assert_eq!(ui.debug_bounds("frame-2"), Some(thumb));
+            let origin = ui.update(|w, cx| {
+                w.blur(cx);
+                w.focus_next(cx);
+                w.draw(cx).clear(cx);
+                w.focused(cx).expect("first gallery button")
+            });
+            let keystroke = Keystroke::parse("enter").unwrap();
+            ui.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            ui.simulate_event(KeyUpEvent { keystroke });
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("gallery-fullscreen").is_some());
+            ui.simulate_keystrokes("escape");
+            ui.run_until_parked();
+            ui.update(|w, _| assert!(origin.is_rendered(w) && origin.is_focused(w)));
         }
     }
 }
@@ -372,6 +399,13 @@ fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppCo
             "/api/v1/library/links",
         ),
         (
+            r#"~~~gallery
+{"items":[{"caption":"Wide","url":"https://example.org/wide"},{"caption":"Lens","image":"https://example.org/photo","url":"https://example.org/lens"}]}
+~~~"#,
+            "gallery-save",
+            "/api/v1/library/links",
+        ),
+        (
             "Before the ferry\n\n- [x] Charge both batteries\n- [ ] Pack a rain cover",
             "capture-task-1",
             "/api/v1/knowledge/capture",
@@ -397,6 +431,14 @@ fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppCo
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         assert!(requests.is_empty());
+        if control == "gallery-save" {
+            assert!(visual.debug_bounds("topic-images-strip").is_none());
+            let second = visual.debug_bounds("frame-1").unwrap();
+            visual.simulate_click(second.center(), Default::default());
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("gallery-source").is_some());
+            assert!(visual.debug_bounds("gallery-original").is_some());
+        }
         let button = visual
             .debug_bounds(control)
             .unwrap_or_else(|| panic!("missing {control}"));
@@ -406,7 +448,7 @@ fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppCo
             .try_recv()
             .unwrap_or_else(|_| panic!("no request for {control}"));
         assert_eq!(posted, path);
-        if control == "product-bookmark-0" {
+        if matches!(control, "product-bookmark-0" | "gallery-save") {
             assert_eq!(
                 data,
                 serde_json::json!({"message_id":"reply","url":"https://example.org/lens"})
@@ -415,6 +457,51 @@ fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppCo
             assert_eq!(data["body_md"], "Pack a rain cover");
         }
         assert!(requests.is_empty());
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn reading_blocks_reflow_without_extra_headers(cx: &mut TestAppContext) {
+    struct Fixture(Vec<Arc<card::Card>>);
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().children(
+                self.0
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| div().id(("fixture", i)).child(card::View(c.clone(), None))),
+            )
+        }
+    }
+    cx.update(gpui_component::init);
+    let cards = [
+        ("stats", r#"[{"value":"3","label":"Albums"},{"value":"2","label":"No. 1s"},{"value":"3","label":"Awards"}]"#),
+        ("timeline", r#"{"items":[{"at":2017,"label":"Debut"},{"at":2020,"label":"Second album"}]}"#),
+    ].into_iter().map(|(kind, raw)| Arc::new(card::parse(kind, None, raw).unwrap())).collect();
+    let handle = cx.open_window(size(px(680.), px(700.)), |w, cx| {
+        let view = cx.new(|_| Fixture(cards));
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("result-title").is_none());
+    assert_eq!(
+        ui.debug_bounds("stat-0").unwrap().top(),
+        ui.debug_bounds("stat-2").unwrap().top()
+    );
+    ui.simulate_resize(size(px(330.), px(700.)));
+    ui.run_until_parked();
+    for (a, b) in [
+        ("stat-0", "stat-1"),
+        ("stat-1", "stat-2"),
+        ("stat-2", "milestone-0"),
+        ("milestone-0", "milestone-1"),
+    ] {
+        assert!(
+            ui.debug_bounds(a).unwrap().bottom() <= ui.debug_bounds(b).unwrap().top(),
+            "{a} before {b}"
+        );
     }
 }
 
@@ -454,6 +541,10 @@ fn plot_header_wraps_and_modes_retain_the_adjusted_plot(cx: &mut TestAppContext)
         size(px(390.), px(840.))
     );
     let pin = ui.debug_bounds("pinned-mark").unwrap();
+    assert!(
+        ui.debug_bounds("viewer-toolbar").unwrap().bottom()
+            >= ui.debug_bounds("result-mode").unwrap().bottom()
+    );
     click(&mut ui, "result-mode");
     assert!(ui.debug_bounds("inspect-mark").is_none());
     click(&mut ui, "result-mode");
@@ -497,24 +588,74 @@ fn split_sync_markdown_chunks_keeps_fences_footnotes_and_offsets_intact() {
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn topic_images_render_bento_and_open_fullscreen_viewer(cx: &mut TestAppContext) {
+fn topic_images_open_fit_zoom_pan_and_restore_the_inline_gallery(cx: &mut TestAppContext) {
     let mut visual = topic_images_in_window(cx, 950.);
-    assert!(visual.debug_bounds("topic-images-bento").is_some());
     let tile = visual.debug_bounds("topic-image-tile-0").unwrap();
+    assert!(visual.debug_bounds("gallery-count-4").is_some());
     visual.simulate_click(tile.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("topic-images-fullscreen").is_some());
+    let stage = visual.debug_bounds("gallery-photo-0").unwrap();
+    let fit = visual.debug_bounds("gallery-image").unwrap();
+    assert!(fit.size.width <= stage.size.width + px(1.));
+    assert!(fit.size.height <= stage.size.height + px(1.));
+    assert!((fit.size.width / fit.size.height - 4. / 3.).abs() < 0.01);
+
+    let zoom = visual.debug_bounds("viewer-zoom-in").unwrap();
+    visual.simulate_click(zoom.center(), Default::default());
+    visual.run_until_parked();
+    let enlarged = visual.debug_bounds("gallery-image").unwrap();
+    assert!(enlarged.size.width > fit.size.width);
+    let from = stage.center();
+    let to = from + point(px(30.), px(30.));
+    visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert_ne!(
+        visual.debug_bounds("gallery-image").unwrap().origin,
+        enlarged.origin
+    );
+
+    // The fourth photo is available even though only three tiles are inline.
+    visual.simulate_keystrokes("left");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("gallery-photo-3").is_some());
+    assert_eq!(visual.debug_bounds("gallery-image").unwrap().size, fit.size);
+    visual.simulate_keystrokes("right");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("gallery-photo-0").is_some());
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("topic-images-fullscreen").is_none());
+    assert!(visual.debug_bounds("card-overlay").is_none());
+    assert_eq!(visual.debug_bounds("topic-image-tile-0"), Some(tile));
 }
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn topic_images_render_a_scrollable_strip_in_a_compact_window(cx: &mut TestAppContext) {
-    let mut visual = topic_images_in_window(cx, 480.);
-    assert!(visual.debug_bounds("topic-images-compact").is_some());
-    assert!(visual.debug_bounds("topic-images-bento").is_none());
+fn topic_images_keep_outer_edges_aligned_in_compact_and_desktop_panes(cx: &mut TestAppContext) {
+    for width in [480., 1280.] {
+        let mut visual = topic_images_in_window(cx, width);
+        let lead = visual.debug_bounds("topic-image-tile-0").unwrap();
+        let top = visual.debug_bounds("topic-image-tile-1").unwrap();
+        let bottom = visual.debug_bounds("topic-image-tile-2").unwrap();
+        assert_eq!(lead.top(), top.top());
+        assert_eq!(lead.bottom(), bottom.bottom());
+        assert_eq!(top.right(), bottom.right());
+        assert!((top.left() - lead.right() - px(2.)).abs() <= px(1.));
+        assert!((bottom.top() - top.bottom() - px(2.)).abs() <= px(1.));
+        assert!(
+            top.right() <= px(width),
+            "window={width} lead={lead:?} right={top:?}"
+        );
+        visual.simulate_click(bottom.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("gallery-photo-2").is_some());
+        assert!(visual.debug_bounds("viewer-zoom").is_some());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert_eq!(visual.debug_bounds("topic-image-tile-2"), Some(bottom));
+    }
 }
 
 #[cfg(feature = "snapshots")]

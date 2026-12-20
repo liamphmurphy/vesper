@@ -612,3 +612,72 @@ fn thread_identity_uses_current_profile_and_keeps_persona_distinct(cx: &mut Test
         gpui_component::Root::new(view,w,cx)
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(760.), px(920.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.area = sidebar::Area::Chats;
+            ws.pages[0].space_id = None;
+            ws.pages[0]
+                .editor
+                .update(cx, |s, cx| s.set_value("Keep this draft", w, cx));
+            ws.hub.appearance.still = true;
+            ws.hub.appearance.reading_scale = 1.75;
+            ws.hub.appearance.contrast = true;
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("chat-title").is_some());
+    assert!(ui.debug_bounds("chat-global-search").is_some());
+    assert!(ui.debug_bounds("inspector-close").is_none());
+    assert!(ui.debug_bounds("chat-execution-info").is_none());
+    for id in [
+        "inspector-rail-Activity",
+        "inspector-rail-Turn workbench",
+        "inspector-rail-Push review",
+        "inspector-rail-Goals",
+        "inspector-rail-Context",
+    ] {
+        assert!(ui.debug_bounds(id).is_none());
+    }
+    for (id, panel, open) in [
+        ("inspector-rail-Outline", Outline, true),
+        ("inspector-rail-Threads", Threads, true),
+        ("inspector-rail-Threads", Threads, false),
+    ] {
+        let target = ui.debug_bounds(id).unwrap();
+        ui.simulate_click(target.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.inspector, open);
+            assert_eq!(ws.pages[0].review.panel, panel);
+            assert_eq!(ws.pages[0].editor.read(cx).value(), "Keep this draft");
+        });
+    }
+    ui.update(|w, cx| view.update(cx, |ws, cx| ws.open_panel(Panel::Usage, w, cx)));
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("chat-execution-info").is_some());
+    ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.pages[0].space_id = Some("space".into());
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("chat-title").is_none());
+    assert!(ui.debug_bounds("chat-execution-info").is_some());
+    assert!(ui.debug_bounds("inspector-rail-Goals").is_some());
+    assert!(ui.debug_bounds("inspector-rail-Activity").is_some());
+}

@@ -168,7 +168,7 @@ pub(super) fn pdf(reply: Reply, id: &str, w: &mut Window, cx: &mut App) -> Div {
         div().w_full().child(viewer::files::Files {
             entries: vec![(name, viewer::files::File::Pdf(client, id.to_string(), true))],
             remove: vec![],
-            inline: Some(links),
+            inline: Some(viewer::files::Inline::Document(links)),
         })
     } else {
         links.child(name)
@@ -381,10 +381,8 @@ pub(super) fn strip(
             .filter_map(|s| {
                 let to = if safe_link(&s.url) {
                     Destination::Web(s.url)
-                } else if let Some(name) = s.ref_name {
-                    Destination::Page(name)
                 } else {
-                    return None;
+                    Destination::Page(s.ref_name?)
                 };
                 Some(Reference {
                     number: s.number,

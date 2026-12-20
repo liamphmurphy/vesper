@@ -256,6 +256,7 @@ impl Workspace {
         } else {
             avatar.child(ring(tint, phase, 0.)).into_any_element()
         };
+        let personal = self.personal_chat_view(i);
         let mut meta = Vec::new();
         if let Some((_, seq, r)) = a.active()
             && let Some(at) = r
@@ -326,13 +327,34 @@ impl Workspace {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name)
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(rgb(MUTED))
-                                    .child(meta.join(" · ")),
-                            ),
+                            .when(!personal, |v| {
+                                v.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(rgb(MUTED))
+                                        .child(meta.join(" · ")),
+                                )
+                            })
+                            .when(personal && !meta.is_empty(), |v| {
+                                let details = meta.join(" · ");
+                                v.child(
+                                    Button::new(("live-turn-details", i))
+                                        .debug_selector(|| "live-turn-details".into())
+                                        .small()
+                                        .ghost()
+                                        .icon(gpui_kit_assets::IconName::Ellipsis)
+                                        .accessibility_label(format!(
+                                            "Context and execution · {details}"
+                                        ))
+                                        .tooltip(details)
+                                        .on_click(cx.listener(move |ws, _, w, cx| {
+                                            if ws.nav.current() == i {
+                                                ws.show_context(w, cx);
+                                            }
+                                        })),
+                                )
+                            }),
                     )
                     .child(status),
             )

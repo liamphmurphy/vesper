@@ -80,6 +80,56 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keep a photo with its message. The small authenticated preview is only
+    /// used inline, opening it still fetches the full resolution attachment.
+    pub(super) fn chat_attachment(
+        &self,
+        i: usize,
+        file: &Value,
+        sent: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use viewer::files::{File, Files, Inline};
+        let column = div().w_full().max_w(px(self.chat_column(i)));
+        let Some(path) = attachment_path(file) else {
+            return column.child(self.attachment(file, false, cx));
+        };
+        let Ok(Some(image)) = self.media.picture(&path) else {
+            return column.child(self.attachment(file, false, cx));
+        };
+        let name = file["filename"].as_str().unwrap_or("Image").to_owned();
+        let original = match (&self.client, file["id"].as_str()) {
+            (Some(client), Some(id)) => File::Original(
+                client.clone(),
+                id.to_owned(),
+                path.starts_with("/api/v1/library/"),
+            ),
+            _ => File::Image(image.clone()),
+        };
+        let id = SharedString::from(format!("message-image-{path}"));
+        let hide = Button::new("hide-photo")
+            .small()
+            .ghost()
+            .bg(rgb(SURFACE))
+            .icon(gpui_kit_assets::IconName::EyeOff)
+            .accessibility_label("Hide preview")
+            .tooltip("Hide preview")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.media.0.retain(|(key, _)| key != &path);
+                cx.notify();
+            }));
+        column.py_1().child(div().id(id).child(Files {
+            entries: vec![(name, original)],
+            remove: vec![],
+            inline: Some(Inline::Photo {
+                image,
+                sent,
+                hide: Box::new(hide),
+            }),
+        }))
+    }
+
     pub(super) fn attachment(&self, file: &Value, inspector: bool, cx: &mut Context<Self>) -> Div {
         let name = file["filename"].as_str().unwrap_or("Attachment").to_owned();
         let Some(path) = attachment_path(file) else {
@@ -100,7 +150,7 @@ impl Workspace {
                             path.starts_with("/api/v1/library/"),
                         ),
                     )],
-                    inline: Some(div()),
+                    inline: Some(viewer::files::Inline::Document(div())),
                     remove: vec![],
                 },
             ));
@@ -194,7 +244,7 @@ impl Workspace {
                 .child(div().id(scope).child(viewer::files::Files {
                     entries: vec![(title, original.unwrap_or(file))],
                     remove: vec![],
-                    inline: Some(inline),
+                    inline: Some(viewer::files::Inline::Document(inline)),
                 }))
         } else {
             inline

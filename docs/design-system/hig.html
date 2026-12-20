@@ -381,6 +381,9 @@
           <div class="card principle"><div class="k">RECEDE, DON'T VANISH</div><h4>Secondary tools can recede</h4><p>They never hide a destination or remove a capability. Global search, splits and keyboard navigation always work.</p></div>
         </div>
 
+        <h3>Visual hierarchy and progressive disclosure</h3>
+        <p>Give the answer the most space. Use type, alignment and spacing to group related content. Add a boundary where it helps someone understand what they can edit, submit or approve. Keep progress, failures, recovery and decisions visible. Reveal secondary actions on hover and keyboard focus without moving the text.</p>
+
         <h2 id="color"><span class="n">02</span>Color roles</h2>
         <p>Every painted color comes from a role. The roles below show both appearances of the Dusk reference palette. Text and semantic inks are raised to at least 4.5∶1 against the three backgrounds at paint time, data series to 3∶1. <span class="tag code">from code</span></p>
         <div class="callout caution"><div class="i" style="background:color-mix(in srgb,var(--state-human) 6%,transparent);color:var(--state-human)">!</div><p><strong>Use <code>accent</code> for focus and action.</strong> Violet is the Dusk value. Resolve roles again when the user changes appearance, custom colors or contrast, including cached charts, illustrations and syntax highlighting. Expand a ratio to inspect all three backgrounds.</p></div>
@@ -518,8 +521,15 @@
         </div>
 
         <h2 id="results"><span class="n">11</span>Rich results</h2>
-        <p>Title and the useful content first. Labels, units and legends are always visible. Every value is inspectable by pointer and keyboard. Data, expansion and export sit in the same place on every card. A chart answers its question without a trip to the raw data.</p>
-        <p>Keep Fullscreen and More together at the trailing edge of the header, after controls for versions, source or data. Fullscreen covers the window with an opaque background. Keep the same interactive view, selections and review state. Exit fullscreen and Escape return to the original position and focus.</p>
+        <p>Choose a presentation by what the person needs to do. Use the same presentation for every harness. Use a meaningful title when it adds context. Avoid repeating the surrounding heading or displaying the block’s technical name.</p>
+        <ul class="rules">
+          <li><strong>Integrated.</strong> Let photographs, statistics and milestones flow with the prose. Put numbers beside labels and separate them with quiet rules. Connect events vertically and keep their dates and descriptions legible. Preserve a scaled axis for durations and parallel lanes.</li>
+          <li><strong>Lightweight.</strong> A quiet rule can separate a chart, table, comparison or code sample. Keep units, legends and relevant controls beside the data. Preserve inspection, source, copy, export and expansion wherever supported.</li>
+          <li><strong>Contained.</strong> Give forms, approvals and embedded applications a clear boundary. Keep the target, scope, current state and pending actions visible. Preserve selections and drafts during inspection.</li>
+        </ul>
+        <h3>Images and fullscreen viewing</h3>
+        <p>Use the same mosaic and viewer for suggested photos and explicit galleries. Round the outside corners, leave 2 pt between photos and show the count on the final visible tile. Fit the complete picture on opening. Keep attribution and navigation with the image. Show an attached screenshot at its original proportions, aligned with the sender’s message. Open the original from the thumbnail.</p>
+        <p>Use a single 52 pt toolbar above an opaque, scrollable stage. Leave space for native window controls. Group title and version, zoom, review status and exit. Version notes belong with the version picker. Keep Approve and Request changes visible while a decision is pending. After approval, offer changes through the status menu. Escape closes an open menu first, then exits fullscreen and restores reading position and focus.</p>
         <div class="rich" id="rich">
           <div class="hd"><b>Context used per turn</b><span class="unit">k tokens · last 6 turns</span><span class="readout" id="readout" role="status">Hover or tab to a bar</span></div>
           <svg viewBox="0 0 600 120" role="group" aria-label="Bar chart of context tokens used in the last six turns"></svg>
@@ -569,9 +579,10 @@
           <div class="frame">
             <div class="fchrome"></div>
             <div class="fbody" style="min-height:300px">
-              <div class="msg"><span class="av"></span><div class="mtext"><div class="meta">Judy · 14:02 · contained · 38k / 200k</div><div class="ans">Context usage fell 18% this week. Turn four used the most tokens.</div><div style="margin-top:4px"><span class="worklog">▸ 6 steps · 3 files read</span></div></div></div>
-              <div class="fblk"><b>Context used per turn · k tokens</b><div style="display:flex;gap:3px;align-items:flex-end;height:26px"><i style="flex:1;height:40%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:70%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:55%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:90%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:60%;background:var(--viz-1);border-radius:2px"></i></div>Data · Expand · Export</div>
-              <div class="fblk" style="border-color:var(--border)"><b>Judy wants to push a branch</b>this branch once · always for this repo · <span style="color:var(--accent)">Allow once</span> · Deny</div>
+              <div class="msg"><span class="av"></span><div class="mtext"><div class="meta">Judy</div><div class="ans">The bass takes the lead on “Don’t Start Now.” Listen for the shift across these three albums.</div></div></div>
+              <div style="display:flex;gap:12px;flex-wrap:wrap;margin:14px 0"><span><b>3</b> Studio albums</span><span style="border-left:1px solid var(--border);padding-left:12px"><b>2</b> UK No. 1 albums</span><span style="border-left:1px solid var(--border);padding-left:12px"><b>3</b> Grammy wins</span></div>
+              <b>One song from each era</b>
+              <div style="display:grid;grid-template-columns:auto 1fr;gap:10px 18px;margin-top:10px"><span>2017</span><span>◎ &nbsp; Dua Lipa · New Rules</span><span>2020</span><span>◎ &nbsp; Future Nostalgia · Don’t Start Now</span><span>2024</span><span>◎ &nbsp; Radical Optimism · Houdini</span></div>
               <div class="composer anchor">Reply to Judy…</div>
             </div>
           </div>
@@ -579,9 +590,9 @@
             <ul class="rules">
               <li>Anchor the composer below one focused reading column. Give each attachment a preview target and a separate remove button.</li>
               <li>During a reply, keep persona, model and effort visible. Label the selected action among Queue, Steer, Aside and Interrupt. Select first, then send. Keep Stop independent.</li>
-              <li>The answer precedes the work log. The log folds and is one click away.</li>
-              <li>Persona, time, environment and context usage are legible on every reply, at metadata size.</li>
-              <li>A rich result shows units, an inspectable value, and data and expansion where every card puts them.</li>
+              <li>In personal Chat, show the assistant’s identity with the answer. Keep time, environment, usage and completed work available through details. Keep sources with the answer.</li>
+              <li>Keep Outline and Threads on the personal Chat rail. In Spaces, retain the operational inspector, execution environment and usage.</li>
+              <li>Offer secondary tools on hover and keyboard focus. Keep errors and pending decisions visible without either.</li>
               <li>An interactive result opens in the conversation with the full experience. A link to source does not count.</li>
               <li>Approvals distinguish one-time from standing grants and state scope before confirmation.</li>
             </ul>
@@ -611,6 +622,7 @@
         <ul class="rules release">
           <li><strong>Across the app.</strong> Compare populated views with the approved design. Exercise the workflow, including failure and recovery. Check that people can find each action and see what it affects before committing. Resolve violations and review the release build.</li>
           <li><strong>Interactive results in Chat.</strong> People must be able to use the complete result in its original reply. Check every view, keyboard control, normal and enlarged layouts, retry and reopening the conversation. Keep user uploads and ordinary HTML snippets inert.</li>
+          <li><strong>Reading and review.</strong> Check a personal Chat and a Space side by side. Verify a mixed response, a long or tall attachment, compact text wrapping, keyboard access to secondary tools, viewer fit and return. Verify a pending and an approved version separately.</li>
           <li><strong>Review evidence.</strong> Attach comparable before and after captures with sample data. Explain deliberate differences from an approved mockup. Automated checks cover only part of the review.</li>
         </ul>
         <footer>Dusk values verified against <code>rust/vesper-gpui/src/shell/palette.rs</code> and <code>style.rs</code>. Items marked proposed have no code behind them yet. Names, requests and numbers are examples. The controls on this page only affect the examples.</footer>

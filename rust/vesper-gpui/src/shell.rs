@@ -590,7 +590,10 @@ impl Render for Workspace {
         let split_vertical = split.is_some_and(|v| v.vertical);
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
-        let side_width = if route == Some(Route::Settings) {
+        let personal = self.personal_chat_view(index);
+        let side_width = if personal && width > 1250. {
+            264.
+        } else if route == Some(Route::Settings) {
             220.
         } else if width <= 1250. {
             196.
@@ -601,17 +604,21 @@ impl Render for Workspace {
         self.interface_scale = scale;
         let side_width = side_width + (scale - 1.).max(0.) * 80.;
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
-        // Sticky Quiet post-work: keep the engineering rail hidden on pure/grounded
-        // chats, then reveal and park it once a thread escalates to Real Work (or
-        // has a pending push / open inspector panel).
+        // Personal chats keep the reading tools available even before a turn runs.
         let show_rail = chat
-            && (self.inspector
+            && (personal
+                || self.inspector
+                || self.pages[index].review.has_selected_tool()
                 || self.pages[index].activity.thread_has_real_work()
                 || self.pages[index]
                     .pushes
                     .iter()
                     .any(|q| q["state"] == "pending"));
-        let rail_width = if show_rail { inspector::RAIL_WIDTH } else { 0. };
+        let rail_width = if show_rail {
+            self.inspector_rail_width()
+        } else {
+            0.
+        };
         let enlarged = chat && self.inspector && self.pages[index].review.enlarged_capture();
         let base = if width <= 1250. { 386. } else { 431. };
         let right_width = (if enlarged {
@@ -666,93 +673,97 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(46.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgb(crate::shell::style::LINE))
-                    .when(!narrow, |v| {
-                        v.child(
-                            div()
-                                .id("chat-breadcrumb")
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .px_1()
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .text_size(px(13.))
-                                .text_color(rgb(style::BLUE))
-                                .hover(|v| v.bg(rgb(style::HOVER)))
-                                .child(style::icon(
-                                    gpui_kit_assets::IconName::Layers,
-                                    style::BLUE,
-                                    16.,
-                                ))
-                                .when_some(tab.space_id.clone(), |v, id| {
-                                    v.cursor_pointer().on_click(cx.listener(
-                                        move |this, _, w, cx| {
-                                            this.show_spaces(Some(id.clone()), w, cx)
-                                        },
+            .when(!personal, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(46.))
+                        .flex_shrink_0()
+                        .px_4()
+                        .border_b_1()
+                        .border_color(rgb(crate::shell::style::LINE))
+                        .when(!narrow, |v| {
+                            v.child(
+                                div()
+                                    .id("chat-breadcrumb")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1()
+                                    .py(px(3.))
+                                    .rounded(px(6.))
+                                    .text_size(px(13.))
+                                    .text_color(rgb(style::BLUE))
+                                    .hover(|v| v.bg(rgb(style::HOVER)))
+                                    .child(style::icon(
+                                        gpui_kit_assets::IconName::Layers,
+                                        style::BLUE,
+                                        16.,
                                     ))
-                                })
-                                .child(if tab.session.is_some() || index == 0 {
-                                    self.space(index)
+                                    .when_some(tab.space_id.clone(), |v, id| {
+                                        v.cursor_pointer().on_click(cx.listener(
+                                            move |this, _, w, cx| {
+                                                this.show_spaces(Some(id.clone()), w, cx)
+                                            },
+                                        ))
+                                    })
+                                    .child(if tab.session.is_some() || index == 0 {
+                                        self.space(index)
+                                    } else {
+                                        "Local".to_string()
+                                    }),
+                            )
+                            .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
+                        })
+                        .when(narrow, |v| {
+                            v.child(
+                                gpui_component::Icon::new(gpui_kit_assets::IconName::Layers)
+                                    .size(px(14.)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tab.page.title.clone()),
+                        )
+                        .when(!matches!(index, NOTE | SPACES) && !tab.deleted, |v| {
+                            v.children(self.permission_warning(index, cx))
+                                .child(self.chat_info(index, narrow, cx))
+                                .child(self.action_menu(index, cx))
+                        })
+                        .when(chat && !show_rail, |v| {
+                            v.child(
+                                tool("Open inspector", gpui_kit_assets::IconName::PanelRight)
+                                    .debug_selector(|| "topbar-inspector-toggle".into())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.show_activity(index, w, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            tool(
+                                if tab.saved {
+                                    "Unpin from saved pages"
                                 } else {
-                                    "Local".to_string()
-                                }),
-                        )
-                        .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
-                    })
-                    .when(narrow, |v| {
-                        v.child(
-                            gpui_component::Icon::new(gpui_kit_assets::IconName::Layers)
-                                .size(px(14.)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tab.page.title.clone()),
-                    )
-                    .when(!matches!(index, NOTE | SPACES) && !tab.deleted, |v| {
-                        v.children(self.permission_warning(index, cx))
-                            .child(self.chat_info(index, narrow, cx))
-                            .child(self.action_menu(index, cx))
-                    })
-                    .when(chat && !show_rail, |v| {
-                        v.child(
-                            tool("Open inspector", gpui_kit_assets::IconName::PanelRight)
-                                .debug_selector(|| "topbar-inspector-toggle".into())
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.show_activity(index, w, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        tool(
-                            if tab.saved {
-                                "Unpin from saved pages"
-                            } else {
-                                "Pin to saved pages"
-                            },
-                            gpui_kit_assets::IconName::Bookmark,
-                        )
-                        .when(tab.saved, |v| v.text_color(rgb(crate::shell::style::BLUE)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages[index].saved = !this.pages[index].saved;
-                            cx.notify();
-                        })),
-                    ),
-            )
+                                    "Pin to saved pages"
+                                },
+                                gpui_kit_assets::IconName::Bookmark,
+                            )
+                            .when(tab.saved, |v| v.text_color(rgb(crate::shell::style::BLUE)))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.pages[index].saved = !this.pages[index].saved;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+            })
             .when(index == NOTE, |v| {
                 v.child(
                     div().p_5().child(
@@ -1325,7 +1336,11 @@ mod tests {
         cx.update(super::install_menu);
         let mut view = None;
         let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
-            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            let workspace = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.hub.appearance.still = true;
+                ws
+            });
             view = Some(workspace.clone());
             Root::new(workspace, w, cx)
         });
@@ -1344,10 +1359,24 @@ mod tests {
             visual.simulate_keystrokes("secondary-t");
             visual.run_until_parked();
         }
-        let last = visual.debug_bounds("tab-8").unwrap();
-        assert!(last.right() < px(700.), "last tab was clipped: {last:?}");
-        visual.simulate_keystrokes("secondary-1");
-        visual.run_until_parked();
-        assert!(visual.debug_bounds("tab-0").unwrap().left() >= px(240.));
+        // Personal Chats place the existing tab strip in the title menu.
+        for id in ["tab-8", "tab-0"] {
+            let title = visual.debug_bounds("chat-title").unwrap();
+            visual.simulate_click(title.center(), Default::default());
+            visual.run_until_parked();
+            let strip = visual.debug_bounds("open-tabs").unwrap();
+            let tab = visual.debug_bounds(id).unwrap();
+            assert!(
+                tab.left() >= strip.left() && tab.right() <= strip.right(),
+                "selected tab was clipped: {tab:?} in {strip:?}"
+            );
+            if id == "tab-8" {
+                visual.simulate_keystrokes("escape");
+                visual.run_until_parked();
+                visual.simulate_keystrokes("secondary-1");
+                visual.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).nav.active()), 0);
+            }
+        }
     }
 }

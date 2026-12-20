@@ -54,6 +54,28 @@ impl Workspace {
         }
     }
 
+    // Presentation follows the active area and the document's scope. Unlike
+    // the Chats shortcut, it also applies to temporary chats and other personas.
+    pub(super) fn personal_chat_view(&self, i: usize) -> bool {
+        let d = &self.pages[i];
+        self.area == Area::Chats
+            && !matches!(i, NOTE | SPACES)
+            && d.route.is_none()
+            && d.space_id.is_none()
+            && !d.dock_only
+            && d.existing
+                .as_deref()
+                .is_none_or(|id| !self.is_wisp_chat(id))
+    }
+
+    pub(super) fn chat_column(&self, i: usize) -> f32 {
+        if self.personal_chat_view(i) && !self.hub.appearance.wide {
+            680.
+        } else {
+            self.hub.appearance.column()
+        }
+    }
+
     pub(super) fn personal_destination(&self, i: usize) -> bool {
         let Some(d) = self.pages.get(i) else {
             return false;
@@ -282,12 +304,13 @@ impl Workspace {
                             .px_2()
                             .mt(px(if prior.is_none() { 10. } else { 16. }))
                             .mb_1()
-                            .text_size(px(11.5))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(style::SOFT))
-                            .when(d.saved, |v| {
-                                v.child(style::icon(Glyph::Pin, style::SOFT, 12.))
-                            })
+                            .when(
+                                d.saved && !self.personal_chat_view(self.nav.current()),
+                                |v| v.child(style::icon(Glyph::Pin, style::SOFT, 12.)),
+                            )
                             .child(label)
                             .into_any_element(),
                     );

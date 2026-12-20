@@ -40,7 +40,7 @@ pub(super) fn chip(
     Button::new(id)
         .small()
         .label(label)
-        .when(selected, |b| frame::primary(b))
+        .when(selected, frame::primary)
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             state.update(cx, |s, cx| {
@@ -297,52 +297,6 @@ pub(super) fn choices(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn choice_replies_match_chat_without_mentions_or_link_markup() {
-        assert_eq!(
-            choice_prompt("  [@Ada] `plan`  ").as_deref(),
-            Some("Going with: Ada plan")
-        );
-        assert_eq!(choice_prompt(" @[] "), None);
-    }
-
-    #[test]
-    fn split_recommended_extracts_trailing_marker_without_dropping_label() {
-        assert_eq!(split_recommended("Hybrid (Recommended)"), ("Hybrid", true));
-        assert_eq!(
-            split_recommended("One PR (recommended)  "),
-            ("One PR", true)
-        );
-        assert_eq!(
-            split_recommended("Vesper-owned only"),
-            ("Vesper-owned only", false)
-        );
-        assert_eq!(split_recommended("(Recommended)"), ("(Recommended)", false));
-    }
-
-    use super::ask::pick;
-
-    #[test]
-    fn single_replaces_and_multi_toggles() {
-        for (multi, expected) in [
-            (false, vec!["b".into()]),
-            (true, vec!["a".into(), "b".into()]),
-        ] {
-            assert_eq!(
-                pick(vec!["a".into()], "b", multi),
-                Answer::Choices { values: expected }
-            );
-        }
-        assert_eq!(
-            pick(vec!["b".into()], "b", true),
-            Answer::Choices { values: vec![] }
-        );
-    }
-}
-
 pub(super) fn card_heading(title: impl Into<SharedString>, subtitle: String) -> Div {
     div()
         .flex_1()
@@ -411,4 +365,50 @@ pub(super) fn caption(label: impl Into<SharedString>, color: u32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(color))
         .child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn choice_replies_match_chat_without_mentions_or_link_markup() {
+        assert_eq!(
+            choice_prompt("  [@Ada] `plan`  ").as_deref(),
+            Some("Going with: Ada plan")
+        );
+        assert_eq!(choice_prompt(" @[] "), None);
+    }
+
+    #[test]
+    fn split_recommended_extracts_trailing_marker_without_dropping_label() {
+        assert_eq!(split_recommended("Hybrid (Recommended)"), ("Hybrid", true));
+        assert_eq!(
+            split_recommended("One PR (recommended)  "),
+            ("One PR", true)
+        );
+        assert_eq!(
+            split_recommended("Vesper-owned only"),
+            ("Vesper-owned only", false)
+        );
+        assert_eq!(split_recommended("(Recommended)"), ("(Recommended)", false));
+    }
+
+    use super::ask::pick;
+
+    #[test]
+    fn single_replaces_and_multi_toggles() {
+        for (multi, expected) in [
+            (false, vec!["b".into()]),
+            (true, vec!["a".into(), "b".into()]),
+        ] {
+            assert_eq!(
+                pick(vec!["a".into()], "b", multi),
+                Answer::Choices { values: expected }
+            );
+        }
+        assert_eq!(
+            pick(vec!["b".into()], "b", true),
+            Answer::Choices { values: vec![] }
+        );
+    }
 }

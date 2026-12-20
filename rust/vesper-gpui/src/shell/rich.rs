@@ -679,7 +679,7 @@ impl RenderOnce for Body {
                     .id(("chat-tasks", offset))
                     .children(node.data::<Arc<checks::TaskList>>().map(|list| {
                         checks::task_view(
-                            frame::base(f32::from(window.viewport_size().width), false),
+                            frame::surface(frame::Presentation::Contained),
                             list,
                             offset,
                             tasks.clone(),

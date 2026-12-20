@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use vesper_client_scenes::embeds::*;
 use vesper_transport::Method;
 
+mod mockup;
+
 pub(super) enum Content {
     Mockup(EmMockupCard),
     App(String),
@@ -95,7 +97,12 @@ impl RenderOnce for View {
                     review
                 });
                 let viewer = viewer::Viewer::new(w, cx);
-                viewer.wrap(state.read(cx).panel(&state, &viewer, cx), cx)
+                let review = state.read(cx);
+                if viewer.full {
+                    review.fullscreen(&state, &viewer, w, cx)
+                } else {
+                    viewer.wrap(review.panel(&state, &viewer, cx), cx)
+                }
             }
             Content::SavedApp(id) => {
                 if ws.client.is_none() {
@@ -401,6 +408,9 @@ impl Review {
     }
 
     fn send(&mut self, changes: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.reviewable().is_none() || self.busy {
+            return;
+        }
         let note = if changes {
             self.note.read(cx).value().trim().to_string()
         } else {
@@ -421,6 +431,10 @@ impl Review {
     }
 
     fn show(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.shown == id || self.version(&id).is_none() {
+            return;
+        }
+        self.error = None;
         self.zoom = 0.;
         self.shown = id;
         self.requesting = false;
@@ -445,17 +459,125 @@ impl Review {
         self.versions().into_iter().find(|v| v["id"] == id)
     }
 
-    fn panel(&self, state: &Entity<Self>, viewer: &viewer::Viewer, cx: &App) -> Div {
-        let act = |action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let target = state.clone();
-            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                target.update(cx, |s, cx| {
-                    action(s, w, cx);
-                    s.refresh(w, cx)
-                });
+    fn reviewable(&self) -> Option<EmMockupReview> {
+        match &self.standing {
+            EmMockupStanding::Current { review, .. } if self.shown == self.card.version_id => {
+                Some(*review)
             }
+            _ => None,
+        }
+    }
+
+    fn action<F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static>(
+        state: &Entity<Self>,
+        action: F,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {
+        let target = state.clone();
+        move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            target.update(cx, |s, cx| {
+                action(s, w, cx);
+                s.refresh(w, cx)
+            });
+        }
+    }
+
+    fn start_request(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && self.reviewable().is_some() {
+            self.requesting = true;
+            self.note.update(cx, |n, cx| n.focus(w, cx));
+        }
+    }
+
+    fn more(&self, state: &Entity<Self>) -> impl IntoElement + use<> {
+        let target = state.clone();
+        viewer::more().dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            menu.item(
+                PopupMenuItem::new("Refresh")
+                    .on_click(Self::action(&target, |s, w, cx| s.load(None, w, cx))),
+            )
+        })
+    }
+
+    fn status(&self, v: &Value) -> (EmMockupReview, String, bool) {
+        let state = match v["review"]["state"].as_str() {
+            Some("approved") => EmMockupReview::Approved,
+            Some("changes_requested") => EmMockupReview::ChangesRequested,
+            _ => EmMockupReview::Pending,
         };
+        let current = &self.data["current_version"];
+        let superseded = (current["id"] != v["id"])
+            .then(|| current["label"].as_str().unwrap_or_default().to_string());
+        let reviewer = match v["review"]["reviewed_by"]["name"].as_str() {
+            Some(name) if name == self.me => "you",
+            Some(name) => name,
+            None => "",
+        };
+        let text = em_mockup_status_label(
+            state,
+            superseded.clone(),
+            reviewer.into(),
+            stamp(&v["review"]["reviewed_at"], false),
+        );
+        (state, text, superseded.is_some())
+    }
+
+    fn sheet(&self, drawing: &Drawing) -> Div {
+        let shown = self.version(&self.shown);
+        // Preview: the whole card width, pins numbered on the drawing itself.
+        let pins: Vec<(f32, f32, String)> = shown
+            .and_then(|v| v["review"]["pins"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some((
+                    p["x"].as_f64()?.clamp(0., 1.) as f32,
+                    p["y"].as_f64()?.clamp(0., 1.) as f32,
+                    p["text"].as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        let mut sheet = div()
+            .relative()
+            .flex_none()
+            .debug_selector(|| "mockup-sheet".into())
+            .child(
+                img(drawing.image.clone())
+                    .size_full()
+                    .rounded(px(10.))
+                    .object_fit(ObjectFit::Contain),
+            );
+        for (index, (x, y, text)) in pins.into_iter().enumerate() {
+            sheet = sheet.child(
+                div()
+                    .id(("mockup-pin", index))
+                    .debug_selector(move || format!("mockup-pin-{index}"))
+                    .absolute()
+                    .left(relative(x))
+                    .top(relative(y))
+                    .ml(px(-11.))
+                    .mt(px(-11.))
+                    .size(px(22.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(style::BLUE))
+                    .text_color(rgb(BG))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::BOLD)
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+                    })
+                    .child((index + 1).to_string()),
+            );
+        }
+        sheet
+    }
+
+    fn panel(&self, state: &Entity<Self>, viewer: &viewer::Viewer, cx: &App) -> Div {
+        let act =
+            |action: fn(&mut Self, &mut Window, &mut Context<Self>)| Self::action(state, action);
         let button = |id: &'static str, label: &'static str| {
             let b = Button::new(id);
             #[cfg(all(test, feature = "snapshots"))]
@@ -486,7 +608,9 @@ impl Review {
         // Header: one compact row of identity, versions and the two quiet tools.
         let mut controls = div().flex().flex_none().items_center().gap(px(8.));
         let versions = self.versions();
-        if versions.len() > 1 {
+        if versions.len() > 3 || (versions.len() > 1 && viewer.size.width < px(760.)) {
+            controls = controls.child(self.version_menu(state, true));
+        } else if versions.len() > 1 {
             let mut switch = div()
                 .flex()
                 .items_center()
@@ -540,22 +664,10 @@ impl Review {
                     .child(label(shown).to_string()),
             );
         }
-        if viewer.full || self.images.contains_key(&self.shown) {
+        if self.images.contains_key(&self.shown) {
             controls = controls.child(viewer.button());
         }
-        let target = state.clone();
-        controls = controls.child(viewer::more().dropdown_menu_with_anchor(
-            Anchor::TopRight,
-            move |menu, _, _| {
-                let target = target.clone();
-                menu.item(PopupMenuItem::new("Refresh").on_click(move |_, w, cx| {
-                    target.update(cx, |s, cx| {
-                        s.load(None, w, cx);
-                        s.refresh(w, cx)
-                    })
-                }))
-            },
-        ));
+        controls = controls.child(self.more(state));
         let header = div()
             .flex()
             .items_center()
@@ -647,19 +759,6 @@ impl Review {
             );
         }
 
-        // Preview: the whole card width, pins numbered on the drawing itself.
-        let pins: Vec<(f32, f32, String)> = shown
-            .and_then(|v| v["review"]["pins"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|p| {
-                Some((
-                    p["x"].as_f64()?.clamp(0., 1.) as f32,
-                    p["y"].as_f64()?.clamp(0., 1.) as f32,
-                    p["text"].as_str()?.to_string(),
-                ))
-            })
-            .collect();
         let frame = div()
             .w_full()
             .rounded(px(10.))
@@ -669,90 +768,23 @@ impl Review {
             .overflow_hidden();
         base = base.child(match self.images.get(&self.shown) {
             Some(drawing) => {
-                // Compact cards cap tall drawings at 60% of the card width.
-                let available = (f32::from(viewer.size.width) - 36.).max(1.);
-                let height = (f32::from(viewer.size.height) - 236.).max(140.);
-                let intrinsic = drawing.width;
-                let fit = available.min(height * drawing.ratio) / intrinsic;
-                let ratio = if self.zoom == 0. { fit } else { self.zoom };
-                let mut sheet = div()
+                let viewer = viewer.clone();
+                frame
+                    .id("mockup-preview")
                     .relative()
-                    .flex_none()
-                    .when(viewer.full, |v| v.w(px(intrinsic * ratio)))
-                    .when(!viewer.full, |v| {
-                        v.w(relative((drawing.ratio * 0.6).min(1.)))
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        viewer.toggle(w, cx)
                     })
-                    .aspect_ratio(drawing.ratio)
                     .child(
-                        img(drawing.image.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    );
-                for (index, (x, y, text)) in pins.into_iter().enumerate() {
-                    sheet = sheet.child(
-                        div()
-                            .id(("mockup-pin", index))
-                            .absolute()
-                            .left(relative(x))
-                            .top(relative(y))
-                            .ml(px(-11.))
-                            .mt(px(-11.))
-                            .size(px(22.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(style::BLUE))
-                            .text_color(rgb(BG))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::BOLD)
-                            .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx)
-                            })
-                            .child((index + 1).to_string()),
-                    );
-                }
-                let frame = frame.id("mockup-preview").relative().flex();
-                if viewer.full {
-                    let target = state.clone();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .items_center()
-                        .w_full()
-                        .child(style::contain_scroll(
-                            "scroll-mockup-preview",
-                            frame.h(px(height)).overflow_scroll().child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(available.max(intrinsic * ratio)))
-                                    .h(px(height.max(intrinsic * ratio / drawing.ratio)))
-                                    .child(sheet),
-                            ),
-                        ))
-                        .child(viewer::zoom_controls(self.zoom, fit, move |zoom, w, cx| {
-                            target.update(cx, |s, cx| {
-                                s.zoom = zoom;
-                                s.refresh(w, cx)
-                            })
-                        }))
-                        .into_any_element()
-                } else {
-                    let viewer = viewer.clone();
-                    frame
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_click(move |_, w, cx| {
-                            cx.stop_propagation();
-                            viewer.toggle(w, cx)
-                        })
-                        .child(sheet)
-                        .into_any_element()
-                }
+                        self.sheet(drawing)
+                            .w(relative((drawing.ratio * 0.6).min(1.)))
+                            .aspect_ratio(drawing.ratio),
+                    )
+                    .into_any_element()
             }
             None => frame
                 .h(px(200.))
@@ -777,34 +809,14 @@ impl Review {
         // Footer: where the review stands on the left, the decision on the right.
         let mut footer = div().flex().flex_wrap().items_center().gap(px(10.));
         let reviewable = self.shown == self.card.version_id;
-        let review = match &self.standing {
-            EmMockupStanding::Current { review, .. } if reviewable => Some(*review),
-            _ => None,
-        };
+        let review = self.reviewable();
         if let Some(v) = shown {
-            let state = match v["review"]["state"].as_str() {
-                Some("approved") => EmMockupReview::Approved,
-                Some("changes_requested") => EmMockupReview::ChangesRequested,
-                _ => EmMockupReview::Pending,
-            };
-            let current = &self.data["current_version"];
-            let superseded = (current["id"] != v["id"]).then(|| label(Some(current)).to_string());
-            let reviewer = match v["review"]["reviewed_by"]["name"].as_str() {
-                Some(name) if name == self.me => "you",
-                Some(name) => name,
-                None => "",
-            };
-            let text = em_mockup_status_label(
-                state,
-                superseded.clone(),
-                reviewer.into(),
-                stamp(&v["review"]["reviewed_at"], false),
-            );
-            let (fill, ink, mark) = match (state, &superseded) {
+            let (state, text, superseded) = self.status(v);
+            let (fill, ink, mark) = match (state, superseded) {
                 (EmMockupReview::Approved, _) => (style::POSITIVE, style::GREEN, true),
                 (EmMockupReview::ChangesRequested, _) => (style::NEGATIVE, style::RED, false),
-                (EmMockupReview::Pending, None) => (style::CAUTION, style::ORANGE, false),
-                (EmMockupReview::Pending, Some(_)) => (style::RAISED, style::SOFT, false),
+                (EmMockupReview::Pending, false) => (style::CAUTION, style::ORANGE, false),
+                (EmMockupReview::Pending, true) => (style::RAISED, style::SOFT, false),
             };
             footer = footer.child(
                 div()
@@ -893,10 +905,7 @@ impl Review {
                         ),
                 );
         }
-        let start = act(|s, w, cx| {
-            s.requesting = true;
-            s.note.update(cx, |n, cx| n.focus(w, cx))
-        });
+        let start = act(Self::start_request);
         if review == EmMockupReview::Approved {
             // Approved: only a quiet way back.
             return base.child(

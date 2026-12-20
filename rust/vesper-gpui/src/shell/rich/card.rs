@@ -205,20 +205,22 @@ impl RenderOnce for View {
         let mut s = state.read(cx).clone();
         let visual = matches!(
             &card.content,
-            Ok(Chart(..)
-                | Diagram(_)
-                | Gallery(_)
-                | Illustration(_)
-                | DataTable(_)
-                | Table(_)
-                | Annotate(_))
+            Ok(Chart(..) | Diagram(_) | Illustration(_) | DataTable(_) | Table(_) | Annotate(_))
         );
         let viewer = viewer::Viewer::new(window, cx);
         if visual {
             s.large = viewer.full;
             s.fullscreen_height = f32::from(viewer.size.height);
         }
-        let compact = viewer.size.width < px(900.);
+        let (width, measure) = frame::measure(window, cx);
+        let compact = if viewer.full {
+            viewer.size.width < px(900.)
+        } else {
+            width < 560.
+        };
+        let focus = window.use_keyed_state("result-focus", cx, |_, cx| cx.focus_handle());
+        let focused = focus.read(cx).contains_focused(window, cx);
+        let context_tools = card.content.is_ok() && !viewer.full && !s.source && !focused;
         let header = || {
             let chart = if let Ok(Chart(v, _)) = &card.content {
                 Some(v)
@@ -230,7 +232,7 @@ impl RenderOnce for View {
                 _ => None,
             };
             let has_data = chart.is_some() || plot.is_some();
-            let mut header = div()
+            let header = div()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -246,7 +248,11 @@ impl RenderOnce for View {
                             chart
                                 .and_then(|c| c.title.clone())
                                 .or_else(|| plot.and_then(|p| p.title.clone()))
-                                .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
+                                .unwrap_or_else(|| match card.content {
+                                    Ok(Table(_)) => card.kind.clone(),
+                                    _ if s.source => "Source".into(),
+                                    _ => String::new(),
+                                }),
                         ),
                 )
                 .when(has_data && !s.source, |h| {
@@ -264,6 +270,14 @@ impl RenderOnce for View {
                         )
                         .debug_selector(|| "result-mode".into()),
                     )
+                });
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .items_center()
+                .when(context_tools, |d| {
+                    d.opacity(0.).group_hover("rich-card", |d| d.opacity(1.))
                 })
                 .child(controls::chip(
                     "source",
@@ -279,11 +293,11 @@ impl RenderOnce for View {
                 && !s.source
                 && s.expanded != Some(true)
             {
-                header = header.child(inspection::copy_plot(graph, &state, &s));
+                actions = actions.child(inspection::copy_plot(graph, &state, &s));
             }
             if chart.is_some() && !s.source {
                 let original = self.0.clone();
-                header = header.child(
+                actions = actions.child(
                     Button::new("chart-export")
                         .small()
                         .ghost()
@@ -347,7 +361,7 @@ impl RenderOnce for View {
                     button
                 };
                 let src = card.source.clone();
-                header = header.child(div().flex().items_center().gap_1().child(button).child(
+                actions = actions.child(div().flex().items_center().gap_1().child(button).child(
                     viewer::more().dropdown_menu_with_anchor(
                         Anchor::TopRight,
                         move |menu, _, _| {
@@ -361,7 +375,7 @@ impl RenderOnce for View {
                     ),
                 ));
             }
-            header
+            header.child(actions)
         };
         let content = match &card.content {
             Ok(value) => value,
@@ -372,54 +386,19 @@ impl RenderOnce for View {
                     .child(nested(controls::fenced(&card.source, None)));
             }
         };
-        let redesigned = matches!(
-            card.kind.as_str(),
-            "product"
-                | "gallery"
-                | "recommend"
-                | "map"
-                | "itinerary"
-                | "week"
-                | "compare"
-                | "palette"
-                | "decision"
-                | "gauge"
-                | "handout"
-                | "statblock"
-                | "initiative"
-                | "scene"
-                | "recipe"
-                | "workout"
-                | "quiz"
-                | "ask"
-                | "choices"
-                | "graph"
-                | "timeline"
-                | "diff"
-                | "http"
-                | "json-tree"
-                | "kv"
-                | "datatable"
-                | "tree"
-                | "code-group"
-                | "cron"
-                | "workflow-run"
-                | "research-plan"
-        );
-        let (width, measure) = frame::measure(window, cx);
-        // Keep keyed children (timers, combat and form drafts) alive while reading source.
-        let base = if redesigned {
-            frame::base(width, matches!(content, Products(_)))
-                .group("rich-card")
-                .child(measure)
-                .when(visual, |b| b.child(header()))
-        } else if s.source && !visual {
-            return panel()
-                .child(header())
-                .child(nested(controls::fenced(&card.source, None)));
-        } else {
-            panel().child(header())
+        // Preserve editor, timer and selection state while inspecting source.
+        let treatment = match content {
+            Table(_) => frame::Presentation::Lightweight,
+            _ => frame::presentation(&card.kind).unwrap_or(frame::Presentation::Contained),
         };
+        let has_heading = viewer.full
+            || matches!(content, Chart(..) | Table(_))
+            || matches!(content, Diagram(d) if d.plot_spec.is_some());
+        let base = frame::surface(treatment)
+            .group("rich-card")
+            .track_focus(focus.read(cx))
+            .child(measure)
+            .when(has_heading && !viewer.full, |b| b.child(header()));
         let view = match content {
             Illustration(v) => v.view(base, &state, &s, window, cx),
             Diagram(v) => v.explore(base, &state, &s, window, cx),
@@ -481,7 +460,7 @@ impl RenderOnce for View {
             Table(v) => displays::table(base, v, &state, &s),
             Tree(v) => displays::file_tree(base, v, &state, &s),
             Chart(v, diagram) => displays::chart(base, v, diagram.as_ref(), &state, &s),
-            Stats(v) => displays::stats(base, v),
+            Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16.),
             Gauge(v) => planning_cards::gauge(base, v, &state, &s),
             Palette(v) => planning_cards::palette(base, v, &state, &s),
             Diff(v) => displays::diff(base, v, &card.source, &state, &s),
@@ -493,14 +472,33 @@ impl RenderOnce for View {
         };
         let result = if s.source {
             panel()
-                .child(header())
+                .when(!viewer.full, |b| b.child(header()))
                 .child(nested(controls::fenced(&card.source, None)))
         } else {
-            view.when(redesigned && !visual, |d| {
-                d.child(frame::tools(&state, &card.source))
+            view.when(!has_heading, |d| {
+                d.child(frame::tools(
+                    &state,
+                    &card.source,
+                    visual.then_some(&viewer),
+                    focused,
+                ))
             })
         };
-        if visual {
+        if viewer.full && visual {
+            let toolbar = viewer::toolbar()
+                .h_auto()
+                .min_h(px(viewer::TOOLBAR_HEIGHT))
+                .py_1()
+                .child(div().flex_1().min_w_0().child(header()));
+            let stage = div().flex_1().min_h_0().w_full().px_4().child(
+                div()
+                    .id("result-stage")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(result),
+            );
+            viewer.wrap_toolbar_keys(toolbar, stage, cx, |_, _, _| {})
+        } else if visual {
             viewer.wrap(result, cx)
         } else {
             result

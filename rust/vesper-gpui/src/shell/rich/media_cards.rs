@@ -1,24 +1,20 @@
 //! Artwork and saved IDs come only from the preview of this stored assistant reply.
+mod gallery;
 use super::*;
+use briefing::PreviewImageLoad as PictureState;
 use controls::{State, chip};
 use frame::color;
 use gpui_kit_assets::IconName as Glyph;
 use special::{row, stack, strong};
+use vesper_client_chat::chat::topic_images::TopicImageCandidate;
 
 struct Media<'a> {
     reply: Option<&'a Reply>,
     previews: Value,
-    width: f32,
-}
-
-enum PictureState {
-    Ready(Arc<Image>),
-    Loading,
-    Missing,
 }
 
 impl<'a> Media<'a> {
-    fn new(reply: Option<&'a Reply>, width: f32, w: &mut Window, cx: &mut App) -> Self {
+    fn new(reply: Option<&'a Reply>, w: &mut Window, cx: &mut App) -> Self {
         let previews = reply
             .and_then(|r| {
                 let owner = r.owner.upgrade()?;
@@ -32,11 +28,7 @@ impl<'a> Media<'a> {
                 ))
             })
             .unwrap_or_default();
-        Self {
-            reply,
-            previews,
-            width,
-        }
+        Self { reply, previews }
     }
     fn meta(&self, url: &str) -> &Value {
         self.previews["previews"]
@@ -52,8 +44,8 @@ impl<'a> Media<'a> {
         cx: &mut App,
     ) -> Option<Arc<Image>> {
         match self.picture_state(image, link, w, cx) {
-            PictureState::Ready(im) => Some(im),
-            PictureState::Loading | PictureState::Missing => None,
+            PictureState::Ready(im, _) => Some(im),
+            PictureState::Loading | PictureState::Failed => None,
         }
     }
     fn picture_state(
@@ -65,22 +57,22 @@ impl<'a> Media<'a> {
     ) -> PictureState {
         let has_target = [image, link].into_iter().flatten().any(safe_link);
         if !has_target {
-            return PictureState::Missing;
+            return PictureState::Failed;
         }
         let Some(reply) = self.reply else {
-            return PictureState::Missing;
+            return PictureState::Failed;
         };
         let Some(owner) = reply.owner.upgrade() else {
-            return PictureState::Missing;
+            return PictureState::Failed;
         };
         let ws = owner.read(cx);
         if reply.current(ws).is_none()
             || !reply.message.as_deref().is_some_and(briefing::identifier)
         {
-            return PictureState::Missing;
+            return PictureState::Failed;
         }
         let Some(client) = ws.client.clone() else {
-            return PictureState::Missing;
+            return PictureState::Failed;
         };
         let epoch = ws.account.epoch;
         if self.previews.is_null() {
@@ -92,13 +84,9 @@ impl<'a> Media<'a> {
             .filter(|u| safe_link(u))
             .find_map(|url| briefing::preview_path(self.meta(url)))
         else {
-            return PictureState::Missing;
+            return PictureState::Failed;
         };
-        match briefing::preview_image_load(&client, epoch, &path, w, cx) {
-            briefing::PreviewImageLoad::Ready(im, _) => PictureState::Ready(im),
-            briefing::PreviewImageLoad::Loading => PictureState::Loading,
-            briefing::PreviewImageLoad::Failed => PictureState::Missing,
-        }
+        briefing::preview_image_load(&client, epoch, &path, w, cx)
     }
     fn saved(&self, url: &str, cx: &App) -> Option<String> {
         let owner = self.reply?.owner.upgrade()?;
@@ -369,7 +357,7 @@ pub(super) fn products(
     cx: &mut App,
     width: f32,
 ) -> Div {
-    let media = Media::new(reply, width, w, cx);
+    let media = Media::new(reply, w, cx);
     let compact = width <= 660.;
     let compare = state.read(cx).large;
     let notes = state.read(cx).expanded == Some(true);
@@ -426,9 +414,9 @@ pub(super) fn products(
     for (i, item) in v.items.iter().enumerate() {
         let link = item.url.as_deref();
         let (image, svg_fallback) = match media.picture_state(item.image.as_deref(), link, w, cx) {
-            PictureState::Ready(im) => (Some(im), None),
+            PictureState::Ready(im, _) => (Some(im), None),
             PictureState::Loading => (None, None),
-            PictureState::Missing => (
+            PictureState::Failed => (
                 None,
                 item.svg
                     .as_deref()
@@ -611,211 +599,69 @@ pub(super) fn products(
 pub(super) fn gallery(
     base: Div,
     v: &cards::RbGallerySpec,
-    state: &Entity<State>,
+    _state: &Entity<State>,
     reply: Option<&Reply>,
     w: &mut Window,
     cx: &mut App,
-    width: f32,
+    _width: f32,
 ) -> Div {
-    let media = Media::new(reply, width, w, cx);
-    let count = v.items.len();
-    let selected = state.read(cx).cursor.filter(|i| *i < count);
-    let header = row()
-        .child(heading(
-            &v.title,
-            "Gallery",
-            v.subtitle
-                .clone()
-                .unwrap_or_else(|| format!("{count} image{}", if count == 1 { "" } else { "s" })),
-            if width <= 530. { 17. } else { 19. },
-        ))
-        .child(
-            chip(
-                "focus",
-                if selected.is_some() { "Grid" } else { "Focus" },
-                false,
-                state,
-                move |s| s.cursor = if selected.is_some() { None } else { Some(0) },
-            )
-            .icon(if selected.is_some() {
-                Glyph::LayoutGrid
-            } else {
-                Glyph::Maximize
-            })
-            .debug_selector(|| "gallery-mode".into()),
-        );
-    let mut base = base.child(header);
-    let frame = |i: usize, hero: bool, w: &mut Window, cx: &mut App| {
-        let item = &v.items[i];
-        let url = item
-            .url
-            .as_deref()
-            .or(item.image.as_deref())
-            .unwrap_or_default();
-        let image = media.picture(item.image.as_deref(), item.url.as_deref(), w, cx);
-        let label = item.caption.clone().unwrap_or_else(|| host(url));
-        let state = state.clone();
-        photo(image, i, ObjectFit::Cover)
-            .id(("frame", i))
-            .size_full()
-            .cursor_pointer()
-            .debug_selector(move || format!("frame-{i}"))
-            .on_click(move |_, _, cx| {
-                state.update(cx, |s, cx| {
-                    s.cursor = Some(i);
-                    cx.notify()
-                })
-            })
-            .child(
-                stack()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .gap_0()
-                    .px(px(13.))
-                    .pb(px(12.))
-                    .pt(px(38.))
-                    .text_color(gpui::rgb(0xffffff))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(gpui::rgba(0x10162500), 0.),
-                        linear_color_stop(gpui::rgba(0x101625d9), 1.),
-                    ))
-                    .child(
-                        strong(label)
-                            .text_size(px(if hero { 19. } else { 14. }))
-                            .truncate(),
-                    )
-                    .children(
-                        item.source
-                            .clone()
-                            .map(|t| div().text_size(px(11.)).truncate().child(t)),
-                    ),
-            )
-            .when(media.saved(url, cx).is_some(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right_2()
-                        .top_2()
-                        .rounded_full()
-                        .p_2()
-                        .bg(gpui::rgba(0x10121991))
-                        .child(hig::icon(Glyph::Bookmark, 0xffffff, 16.)),
-                )
-            })
+    let media = Media::new(reply, w, cx);
+    let photos = v
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let picture = media.picture_state(item.image.as_deref(), item.url.as_deref(), w, cx);
+            gallery::Photo {
+                key: index.to_string(),
+                item: item.clone(),
+                picture,
+            }
+        })
+        .collect();
+    let album = gallery::Album {
+        photos,
+        title: v.title.clone(),
+        subtitle: v.subtitle.clone(),
+        automatic: false,
     };
-    if let Some(i) = selected {
-        let item = &v.items[i];
-        let image = media.picture(item.image.as_deref(), item.url.as_deref(), w, cx);
-        let saved = item.url.as_deref().or(item.image.as_deref());
-        return base
-            .child(
-                photo(image, i, ObjectFit::Contain)
-                    .rounded(px(11.))
-                    .h(px((width * 0.49).clamp(200., 370.)))
-                    .debug_selector(move || format!("focused-{i}")),
-            )
-            .child(
-                footer()
-                    .child(heading(
-                        &item.caption,
-                        "Image",
-                        format!(
-                            "{}{} of {count}",
-                            item.source
-                                .as_ref()
-                                .map(|s| format!("{s} · "))
-                                .unwrap_or_default(),
-                            i + 1
-                        ),
-                        14.,
-                    ))
-                    .children(
-                        item.url
-                            .as_ref()
-                            .map(|u| plans::external("credit", "Source", u)),
-                    )
-                    .children(
-                        item.image
-                            .as_ref()
-                            .map(|u| plans::external("image", "Open image", u)),
-                    )
-                    .child(media.bookmark("save", saved.into_iter(), false, cx))
-                    .when(count > 1, |d| {
-                        d.child(
-                            chip("back", "‹", false, state, move |s| {
-                                s.cursor = Some((i + count - 1) % count)
-                            })
-                            .accessibility_label("Previous image"),
-                        )
-                        .child(
-                            chip("next", "›", false, state, move |s| {
-                                s.cursor = Some((i + 1) % count)
-                            })
-                            .accessibility_label("Next image")
-                            .debug_selector(|| "gallery-next".into()),
-                        )
-                    }),
-            );
-    }
-    for start in (0..count).step_by(3) {
-        let n = (count - start).min(3);
-        let vertical = width <= 500. && n == 3;
-        let h = if vertical {
-            300.
-        } else {
-            (media.width * 0.47).clamp(228., 350.)
-        };
-        let mut album = div()
-            .flex()
-            .w_full()
-            .h(px(h))
-            .rounded(px(11.))
-            .overflow_hidden()
-            .gap(px(5.))
-            .when(vertical, |d| d.flex_col())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(frame(start, true, w, cx)),
-            );
-        if n > 1 {
-            album = album.child(
-                div()
-                    .flex()
-                    .min_h_0()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .when(vertical, |d| d.h(relative(0.35)))
-                    .when(!vertical, |d| {
-                        d.flex_col().w(relative(if n == 2 { 0.5 } else { 0.366 }))
-                    })
-                    .children((start + 1..start + n).map(|i| {
-                        div()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex_1()
-                            .child(frame(i, false, w, cx))
-                    })),
-            );
-        }
-        base = base.child(album);
-    }
-    let urls = || {
-        v.items
-            .iter()
-            .filter_map(|it| it.url.as_deref().or(it.image.as_deref()))
+    base.child(album.render(&media, w, cx))
+}
+
+pub(super) fn topic_gallery(
+    reply: &Reply,
+    previews: Value,
+    images: Vec<(TopicImageCandidate, Arc<Image>)>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media {
+        reply: Some(reply),
+        previews,
     };
-    let saved = urls().filter(|url| media.saved(url, cx).is_some()).count();
-    base.child(
-        footer()
-            .child(muted(format!("{saved} of {count} saved")))
-            .child(media.bookmark("album-save", urls(), false, cx)),
-    )
+    let photos = images
+        .into_iter()
+        .map(|(candidate, image)| {
+            let source = candidate.domain();
+            gallery::Photo {
+                key: candidate.image_path,
+                picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
+                item: cards::RbGalleryItem {
+                    url: Some(candidate.source_url),
+                    image: None,
+                    caption: Some(candidate.title).filter(|t| !t.trim().is_empty()),
+                    source: Some(source),
+                },
+            }
+        })
+        .collect();
+    gallery::Album {
+        photos,
+        title: None,
+        subtitle: None,
+        automatic: true,
+    }
+    .render(&media, w, cx)
 }
 
 fn timestamp(n: i64) -> String {
@@ -885,7 +731,7 @@ pub(super) fn recommend(
     if !safe_link(&v.url) {
         return base.child(v.note.clone()).child(muted(v.url.clone()));
     }
-    let media = Media::new(reply, width, w, cx);
+    let media = Media::new(reply, w, cx);
     let meta = media.meta(&v.url);
     let site = meta["site"]
         .as_str()
