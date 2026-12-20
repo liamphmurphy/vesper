@@ -246,7 +246,7 @@ async fn resolves_cited_pages_and_commons_in_parallel_and_skips_repeats() {
         caption: Some(commons.caption.clone()),
     });
     let settled = e.svc.resolve(replay).await.unwrap();
-    assert_eq!(settled.items, [commons.clone()]);
+    assert_eq!(settled.items.as_slice(), std::slice::from_ref(commons));
 
     // The publisher's final page and the image itself are cached under their
     // own URLs, so a gallery naming them costs no second download.
