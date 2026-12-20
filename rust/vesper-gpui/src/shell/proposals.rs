@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 use vesper_transport::Method;
+mod connector;
 mod contract;
 mod goal;
 pub(super) mod push;
@@ -60,6 +61,12 @@ pub(super) struct Cards {
     hidden_goals: HashSet<String>,
     goal_editor: Option<goal::Editor>,
     input: Option<(Ticket, Entity<InputState>)>,
+    connector_readonly: HashSet<String>,
+    connector_spaces: HashMap<String, Vec<String>>,
+    connector_raw_json: HashSet<String>,
+    connector_wisp_after: HashSet<String>,
+    connector_copied: HashSet<String>,
+    connector_receipts: Vec<connector::Receipt>,
 }
 fn settled_receipt(v: &Value) -> bool {
     matches!(field(v, "state"), "installed" | "denied" | "failed")
@@ -282,6 +289,7 @@ impl Document {
         }
         self.cards(None).count()
             + usize::from(!self.canvases.is_empty())
+            + self.proposals.connector_receipts.len()
             + usize::from(self.proposals.has_notice())
     }
 }
@@ -514,9 +522,21 @@ impl Workspace {
                 }
             }
         }
-        let Some((path, body)) = reviewed.post(&chat, a, &input) else {
+        let Some((path, mut body)) = reviewed.post(&chat, a, &input) else {
             return;
         };
+        if t.kind == Kind::Connector && a == Decision::Approve {
+            let pid = field(t.data(), "id");
+            if let Some(obj) = body.as_mut().and_then(Value::as_object_mut) {
+                if let Some(spaces) = p.connector_spaces.get(pid) {
+                    obj.insert("space_ids".to_owned(), serde_json::json!(spaces));
+                }
+                let alt_ro = field(&t.data()["template"], "alt_readonly_url");
+                if !alt_ro.is_empty() && p.connector_readonly.contains(pid) {
+                    obj.insert("url".to_owned(), serde_json::json!(alt_ro));
+                }
+            }
+        }
         p.busy = true;
         p.epoch = Rc::new(());
         p.remaining = 0;
@@ -629,14 +649,59 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if t.kind == Kind::Connector
-            && a == Decision::Approve
-            && self.visible_chat() == i
-            && let Some(url) = v["authorize_url"].as_str().filter(|url| {
+        let mut open_wisp_prompt: Option<String> = None;
+        if t.kind == Kind::Connector && a == Decision::Approve {
+            let pid = field(t.data(), "id");
+            let had_auth_url = v["authorize_url"].as_str().is_some_and(|url| {
                 url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())
-            })
-        {
-            cx.open_url(url)
+            });
+            if had_auth_url
+                && self.visible_chat() == i
+                && let Some(url) = v["authorize_url"].as_str()
+            {
+                cx.open_url(url);
+            }
+            let space_ids: Vec<String> = self.pages[i]
+                .proposals
+                .connector_spaces
+                .get(pid)
+                .cloned()
+                .unwrap_or_else(|| {
+                    array(t.data(), "space_ids")
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+            let scope = if space_ids.is_empty() {
+                "All Spaces".to_owned()
+            } else {
+                let names: Vec<String> = space_ids
+                    .iter()
+                    .map(|sid| {
+                        self.spaces
+                            .iter()
+                            .find(|s| s.id == *sid)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| "Restricted Space".into())
+                    })
+                    .collect();
+                names.join(", ")
+            };
+            let draft_after = self.pages[i].proposals.connector_wisp_after.remove(pid);
+            if let Some(receipt) = connector::receipt_from_response(t.data(), &v, scope) {
+                if draft_after && !had_auth_url {
+                    open_wisp_prompt = receipt
+                        .suggested_wisp
+                        .as_ref()
+                        .map(|(_, prompt)| prompt.clone());
+                }
+                self.pages[i].proposals.connector_receipts.push(receipt);
+            }
+            self.pages[i].proposals.connector_readonly.remove(pid);
+            self.pages[i].proposals.connector_spaces.remove(pid);
+            self.pages[i].proposals.connector_raw_json.remove(pid);
+            self.pages[i].proposals.connector_copied.remove(pid);
         }
         let d = &mut self.pages[i];
         if t.kind == Kind::Push && v["id"] == t.data()["id"] {
@@ -667,6 +732,9 @@ impl Workspace {
             self.verify_push_policy(i, v, w, cx);
         }
         self.finish_card(i, message, w, cx);
+        if let Some(prompt) = open_wisp_prompt {
+            self.new_wisp_with_prompt(prompt, w, cx);
+        }
         self.refresh_context(i, w, cx);
         self.hub_changed(w, cx);
     }

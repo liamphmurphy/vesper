@@ -509,6 +509,18 @@ impl Workspace {
                     .child(panel.child("Canvases").child(strip))
                     .into_any_element();
             }
+            let canvases_slot = usize::from(!d.canvases.is_empty());
+            let receipt_start = d.cards(None).count() + canvases_slot;
+            if anchor.is_none()
+                && ix >= receipt_start
+                && ix < receipt_start + p.connector_receipts.len()
+            {
+                return self.connector_receipt_card(
+                    i,
+                    &p.connector_receipts[ix - receipt_start],
+                    cx,
+                );
+            }
             let names = ALL
                 .into_iter()
                 .filter(|k| p.failures.contains(k))
@@ -535,6 +547,9 @@ impl Workspace {
         };
         let id = field(v, "id").to_owned();
         let key = format!("card-{i}-{kind:?}-{id}");
+        if kind == Connector {
+            return self.connector_proposal_card(i, v, anchor, cx);
+        }
         if kind == Push {
             let mut panel = div()
                 .w_full()
