@@ -2,18 +2,18 @@ import Carbon.HIToolbox
 import Foundation
 import VesperCore
 
-/// The three global shortcuts (Quick Capture, Screenshot to Chat, Show/Hide Vesper), registered
-/// with Carbon's RegisterEventHotKey (no Accessibility permission needed). `apply` re-registers
+/// Global shortcuts registered with Carbon's RegisterEventHotKey (no Accessibility permission needed). `apply` re-registers
 /// everything and returns, per shortcut, why it couldn't be (shown in Settings).
 @MainActor
 final class GlobalShortcuts {
     enum Kind: String, CaseIterable {
-        case quickCapture, screenshot, showHide
+        case quickCapture, screenshot, showHide, newWisp
         var title: String {
             switch self {
             case .quickCapture: return "Quick Capture"
             case .screenshot: return "Screenshot to Chat"
             case .showHide: return "Show/Hide Vesper"
+            case .newWisp: return "Draft a Wisp"
             }
         }
         var hotKeyID: UInt32 {
@@ -21,6 +21,7 @@ final class GlobalShortcuts {
             case .quickCapture: return 1
             case .screenshot: return 2
             case .showHide: return 3
+            case .newWisp: return 4
             }
         }
     }
@@ -29,6 +30,9 @@ final class GlobalShortcuts {
     private var handlers: [Kind: () -> Void] = [:]
     private static let signature: OSType = 0x56535052 // 'VSPR'
     private var eventHandler: EventHandlerRef?
+    nonisolated static let wispAccelerator = "Cmd+Shift+W"
+    private var wispEnabled = false
+    private(set) var wispError: String?
     /// Set false in tests/scratch runs to skip the system registration.
     var enabledBySystem = ProcessInfo.processInfo.environment["VESPER_NO_GLOBAL_SHORTCUTS"] != "1"
 
@@ -60,14 +64,28 @@ final class GlobalShortcuts {
         refs = [:]
     }
 
+    func setWispEnabled(_ enabled: Bool, settings: NativeSettings) {
+        guard enabled != wispEnabled else { return }
+        wispEnabled = enabled
+        if enabled {
+            apply(settings)
+        } else {
+            if let ref = refs.removeValue(forKey: .newWisp) { UnregisterEventHotKey(ref) }
+            wispError = nil
+        }
+    }
+
     /// Registers every enabled shortcut. The result maps a kind to the reason it isn't active.
     @discardableResult
     func apply(_ settings: NativeSettings) -> [Kind: String] {
         unregisterAll()
         var errors: [Kind: String] = [:]
         var taken: [String: String] = [:] // accelerator -> owner title
+        var wisp = NativeSettings.Shortcut(shortcut: Self.wispAccelerator)
+        wisp.enabled = wispEnabled
         let config: [(Kind, NativeSettings.Shortcut)] = [
             (.quickCapture, settings.quickCapture), (.screenshot, settings.screenshot), (.showHide, settings.showHide),
+            (.newWisp, wisp),
         ]
         for (kind, cfg) in config where cfg.enabled {
             switch Self.check(cfg.shortcut, taken: taken) {
@@ -80,6 +98,7 @@ final class GlobalShortcuts {
                 if let message = register(kind, accelerator: accelerator) { errors[kind] = message }
             }
         }
+        wispError = errors[.newWisp]
         return errors
     }
 
@@ -90,9 +109,13 @@ final class GlobalShortcuts {
         case .failure(let e): return .failure(e)
         case .success(let acc):
             let label = shBrCaptureFormatAccelerator(accelerator: acc)
-            if let ours = taken[acc] { return .failure(CaptureError("\(ours) already uses \(label). Pick another shortcut.")) }
             if let owner = shBrCaptureSystemShortcutConflict(accelerator: acc) { return .failure(CaptureError("\(label) belongs to \(owner). Pick another shortcut.")) }
-            guard GlobalShortcut.binding(for: acc) != nil else { return .failure(CaptureError("\(label) can't be used as a global shortcut.")) }
+            guard let binding = GlobalShortcut.binding(for: acc) else { return .failure(CaptureError("\(label) can't be used as a global shortcut.")) }
+            let duplicate = taken.first { shortcut, _ in
+                guard let other = GlobalShortcut.binding(for: shortcut) else { return false }
+                return binding.keyCode == other.keyCode && binding.modifiers == other.modifiers
+            }
+            if let duplicate { return .failure(CaptureError("\(duplicate.value) already uses \(label). Pick another shortcut.")) }
             return .success(acc)
         }
     }

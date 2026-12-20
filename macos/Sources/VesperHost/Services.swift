@@ -38,6 +38,8 @@ final class Services {
     private let eventStream = EventStream()
     private let inboxMonitor = InboxMonitor()
     private let runMonitor = RunMonitor()
+    private var wispTrayTask: Task<Void, Never>?
+    private(set) var wispTray: WispTray = .unavailable
     /// Live macOS FSEvents watcher for mounted two-way Knowledge local folders.
     let folderSyncWatcher = FolderSyncWatcher()
     /// Supervises local desktop-hosted MCP plugin processes over `/api/v1/desktop-plugins/ws`.
@@ -113,6 +115,10 @@ final class Services {
 
     func disconnect() {
         capture.close()
+        wispTrayTask?.cancel()
+        wispTrayTask = nil
+        wispTray = .unavailable
+        shortcuts.setWispEnabled(false, settings: settings)
         eventStream.stop()
         folderSyncWatcher.stop()
         desktopPluginSupervisor.stop()
@@ -124,6 +130,7 @@ final class Services {
         power.reset()
         client = nil
         store.setClient(nil)
+        refreshTray()
     }
 
     func connect(url: URL, auth: APIAuth, profile: ServerProfile?) {
@@ -168,7 +175,19 @@ final class Services {
         }
         inboxMonitor.start(client: client)
         runMonitor.start(client: client)
-
+        // Settings changes need a poll because some supported servers don't publish a Wisp event.
+        wispTrayTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let snapshot = await WispTray.load(client)
+                guard !Task.isCancelled, let self else { return }
+                if wispTray != snapshot {
+                    wispTray = snapshot
+                    shortcuts.setWispEnabled(snapshot.isEnabled, settings: settings)
+                    refreshTray()
+                }
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
     }
     private func openHref(_ href: String) { DesktopHost.emit(["open": href]) }
 

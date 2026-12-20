@@ -8,6 +8,7 @@ extension Services {
         shortcuts.setHandler(.quickCapture) { [weak self] in self?.capture.show() }
         shortcuts.setHandler(.showHide) { DesktopHost.emit(["action": "toggle"]) }
         shortcuts.setHandler(.screenshot) { [weak self] in self?.screenshot.start() }
+        shortcuts.setHandler(.newWisp) { [weak self] in self?.openWispComposer() }
         _ = shortcuts.apply(settings)
         refreshTray()
         Task { [weak self] in
@@ -42,12 +43,14 @@ extension Services {
             pausedByVesper: pausedByVesper.count,
             quickCapture: ShortcutSetting(enabled: settings.quickCapture.enabled, shortcut: settings.quickCapture.shortcut),
             screenshot: ShortcutSetting(enabled: settings.screenshot.enabled, shortcut: settings.screenshot.shortcut),
-            notice: power.easingOffNotice), count: badgeCount, showBadge: settings.tray.showCount)
+            notice: power.easingOffNotice), count: badgeCount, showBadge: settings.tray.showCount,
+            wisps: wispTray, wispShortcutError: shortcuts.wispError)
     }
 
     func perform(_ action: TrayAction) {
         switch action {
         case .open: DesktopHost.emit(["action": "activate"])
+        case .openHref(let path) where path == WispTray.composerURL.absoluteString: openWispComposer()
         case .openHref(let path): DesktopHost.emit(["open": path])
         case .quickCapture: capture.show()
         case .screenshot: screenshot.start()
@@ -57,6 +60,14 @@ extension Services {
         case .showLogs: handle("logs")
         case .preferences: DesktopHost.emit(["open": "/settings"])
         case .quit: handle("quit")
+        }
+    }
+
+    private func openWispComposer() {
+        if wispTray.isEnabled {
+            WispTray.openComposer()
+        } else {
+            DesktopHost.emit(["open": WispTray.settingsPath])
         }
     }
 

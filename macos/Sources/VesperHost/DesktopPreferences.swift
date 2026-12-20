@@ -130,7 +130,7 @@ import VesperCore
         let shortcutsChanged = before.quickCapture != next.quickCapture || before.screenshot != next.screenshot || before.showHide != next.showHide
         if shortcutsChanged, let services {
             let errors = services.shortcuts.apply(next)
-            if let problem = errors.values.first {
+            if let problem = errors.first(where: { $0.key != .newWisp })?.value {
                 services.shortcuts.apply(before)
                 throw PreferenceError(problem)
             }
