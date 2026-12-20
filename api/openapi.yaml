@@ -11478,18 +11478,30 @@ components:
         description: { type: string }
         write: { type: boolean, description: "False only when the server marks the tool read-only" }
         policy: { type: string, enum: [allow, ask, off] }
+    SuggestedWisp:
+      type: object
+      required: [title, schedule, prompt]
+      properties:
+        title: { type: string }
+        schedule: { type: string }
+        prompt: { type: string }
     ConnectorPreset:
       type: object
-      required: [id, name, url, auth_kind, description, oauth_client_required, default_scopes]
+      required: [id, name, url, auth_kind, auth_mode, category, description, oauth_client_required, default_scopes]
       properties:
         id: { type: string }
         name: { type: string }
         url: { type: string }
         auth_kind: { type: string, enum: [oauth, token, none] }
+        auth_mode: { type: string, enum: [dcr, token, custom_oauth] }
+        category: { type: string }
         description: { type: string }
         setup_hint: { type: string }
+        docs_url: { type: string }
+        alt_readonly_url: { type: string }
         oauth_client_required: { type: boolean, description: "True when the server's OAuth provider does not support dynamic client registration (RFC 7591) and needs a pre-registered OAuth client ID" }
         default_scopes: { type: array, items: { type: string } }
+        suggested_wisp: { $ref: "#/components/schemas/SuggestedWisp" }
     ConnectorKind:
       type: string
       enum: [remote_http, server_stdio, desktop_stdio]
@@ -11560,6 +11572,7 @@ components:
         expected_sha256: { type: string }
         token: { type: string }
         space_ids: { type: array, items: { type: string } }
+        url: { type: string, description: "Optional endpoint variant matching the proposal's official template (for example Linear's read-only URL)" }
     DesktopPluginState:
       type: object
       required: [connector_id, slug, state, last_error]
@@ -11623,6 +11636,7 @@ components:
       properties:
         connectors: { type: array, items: { $ref: "#/components/schemas/Connector" } }
         presets: { type: array, items: { $ref: "#/components/schemas/ConnectorPreset" } }
+        oauth_callback_url: { type: string, description: "OAuth callback URL to register when using a custom OAuth client" }
     ConnectorCreated:
       type: object
       required: [connector]
@@ -11725,6 +11739,8 @@ components:
         bundle_sha256: { type: string }
         requested_capabilities: { type: array, items: { type: string } }
         diff_summary: { type: string }
+        oauth_callback_url: { type: string }
+        template: { $ref: "#/components/schemas/ConnectorPreset" }
     ConnectorProposalList:
       type: object
       required: [proposals]

@@ -23,5 +23,8 @@ pub use desktop_bridge::{
     DesktopServerFrame,
 };
 pub use oauth::{CALLBACK_PATH, OAuthConfigInfo, oauth_config};
-pub use presets::{Preset, normalize_scopes, preset_for_url, presets};
+pub use presets::{
+    AUTH_MODE_CUSTOM_OAUTH, AUTH_MODE_DCR, AUTH_MODE_TOKEN, Preset, SuggestedWisp,
+    normalize_scopes, preset_for_id, preset_for_url, presets,
+};
 pub use stdio::{LogLine, ProcessRuntimeStatus, StdioSupervisor};

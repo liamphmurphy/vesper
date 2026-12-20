@@ -1056,10 +1056,25 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
         })
         .collect();
 
+    let available_templates: Vec<Value> = vesper_comms::connectors::presets()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "auth_kind": p.auth_kind,
+                "auth_mode": p.auth_mode,
+                "category": p.category,
+                "supports_readonly": !p.alt_readonly_url.is_empty(),
+            })
+        })
+        .collect();
+
     Ok(json!({
         "connectors": out,
         "desktop_hosts": desktop_hosts,
         "pending_proposals": pending,
+        "available_templates": available_templates,
         "href": "/settings?section=connectors"
     }))
 }

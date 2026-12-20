@@ -2346,13 +2346,21 @@ const MAX_BUNDLE_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 fn register_connectors(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         "propose_connector",
-        "Ask the person to add an MCP connector or managed plugin (remote_http, server_stdio, or desktop_stdio). Nothing connects or launches until they review it, sign in if needed, and approve; you then get access with write tools on Ask.",
+        "Ask the person to add an MCP connector or managed plugin (remote_http, server_stdio, or desktop_stdio). For official remote MCPs, pass template (github, notion, linear, atlassian, sentry, stripe, supabase, cloudflare, google-drive) instead of guessing a URL; set readonly: true for Linear's read-only endpoint. Nothing connects or launches until they review it, sign in if needed, and approve; you then get access with write tools on Ask.",
         json!({
             "type": "object",
             "properties": {
+                "template": {
+                    "type": "string",
+                    "description": "Official built-in remote_http connector slug (github, notion, linear, atlassian, sentry, stripe, supabase, cloudflare, google-drive). Fills url, auth, and default name when omitted."
+                },
+                "readonly": {
+                    "type": "boolean",
+                    "description": "When true with a template that exposes a read-only endpoint (currently linear), propose the read-only URL instead."
+                },
                 "name": {
                     "type": "string",
-                    "description": "A short display name, 1–60 characters"
+                    "description": "A short display name, 1–60 characters (optional when template is provided)"
                 },
                 "kind": {
                     "type": "string",
@@ -2416,8 +2424,7 @@ fn register_connectors(reg: &mut ToolRegistry) {
                     "type": "string",
                     "description": "One sentence for the person on why it helps, at most 500 characters"
                 }
-            },
-            "required": ["name"]
+            }
         }),
         false,
         propose_connector,
@@ -2506,6 +2513,10 @@ fn register_connectors(reg: &mut ToolRegistry) {
 
 #[derive(Deserialize)]
 struct ProposeConnectorIn {
+    #[serde(default)]
+    template: String,
+    #[serde(default)]
+    readonly: bool,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -2684,15 +2695,102 @@ fn validate_bundle_files(
     Ok(out)
 }
 
+fn resolve_remote_connector_proposal(
+    template_raw: &str,
+    readonly: bool,
+    name_raw: &str,
+    url_raw: &str,
+    auth_raw: &str,
+) -> Result<(String, String, String, Option<String>), McpError> {
+    let template = template_raw.trim();
+    if !template.is_empty() {
+        let Some(preset) = comms_connectors::preset_for_id(template) else {
+            let valid: Vec<String> = comms_connectors::presets()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            return Err(McpError::invalid(format!(
+                "template: unknown connector template {template:?}; use one of: {}",
+                valid.join(", ")
+            )));
+        };
+        let target_url = if readonly {
+            if preset.alt_readonly_url.is_empty() {
+                return Err(McpError::invalid(format!(
+                    "readonly: template {:?} does not provide a dedicated read-only endpoint",
+                    preset.id
+                )));
+            }
+            preset.alt_readonly_url.clone()
+        } else {
+            preset.url.clone()
+        };
+        let explicit_url = url_raw.trim();
+        if !explicit_url.is_empty() {
+            let checked = comms_connectors::validate_url(explicit_url)?;
+            let matches_preset =
+                comms_connectors::preset_for_url(&checked).is_some_and(|p| p.id == preset.id);
+            if !matches_preset {
+                return Err(McpError::invalid(format!(
+                    "url: does not match template {:?}; omit url when using template",
+                    preset.id
+                )));
+            }
+        }
+        let server = if !explicit_url.is_empty() && !readonly {
+            comms_connectors::validate_url(explicit_url)?
+        } else {
+            target_url
+        };
+        let name = if name_raw.trim().is_empty() {
+            preset.name.clone()
+        } else {
+            name_raw.trim().to_string()
+        };
+        if name.chars().count() > 60 {
+            return Err(McpError::invalid("name: must be 1–60 characters"));
+        }
+        let auth_kind = if auth_raw.trim().is_empty() {
+            preset.auth_kind.clone()
+        } else {
+            auth_raw.trim().to_string()
+        };
+        if auth_kind != comms_connectors::AUTH_OAUTH
+            && auth_kind != comms_connectors::AUTH_TOKEN
+            && auth_kind != comms_connectors::AUTH_NONE
+        {
+            return Err(McpError::invalid("auth: must be oauth, token or none"));
+        }
+        return Ok((name, server, auth_kind, Some(preset.id)));
+    }
+    if readonly {
+        return Err(McpError::invalid(
+            "readonly: requires a template with a read-only endpoint",
+        ));
+    }
+    let name = name_raw.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(McpError::invalid("name: must be 1–60 characters"));
+    }
+    let server = comms_connectors::validate_url(url_raw)?;
+    let auth_kind = if auth_raw.trim().is_empty() {
+        comms_connectors::AUTH_OAUTH.to_string()
+    } else {
+        auth_raw.trim().to_string()
+    };
+    if auth_kind != comms_connectors::AUTH_OAUTH
+        && auth_kind != comms_connectors::AUTH_TOKEN
+        && auth_kind != comms_connectors::AUTH_NONE
+    {
+        return Err(McpError::invalid("auth: must be oauth, token or none"));
+    }
+    Ok((name, server, auth_kind, None))
+}
+
 async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ProposeConnectorIn = parse_args(args)?;
     let (s, persona_id, run_id) =
         require_connector_proposal_scope(&ctx, "propose_connector").await?;
-
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(McpError::invalid("name: must be 1–60 characters"));
-    }
 
     let kind = if input.kind.trim().is_empty() {
         comms_connectors::KIND_REMOTE_HTTP
@@ -2707,27 +2805,31 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
             "kind: must be remote_http, server_stdio, or desktop_stdio",
         ));
     }
+    if kind != comms_connectors::KIND_REMOTE_HTTP && !input.template.trim().is_empty() {
+        return Err(McpError::invalid(
+            "template: only supported for remote_http connectors",
+        ));
+    }
 
-    let (server, auth_kind, source_type, launch_spec_json) =
+    let (name, server, auth_kind, source_type, launch_spec_json, resolved_template) =
         if kind == comms_connectors::KIND_REMOTE_HTTP {
-            let server = comms_connectors::validate_url(&input.url)?;
-            let auth_kind = if input.auth.trim().is_empty() {
-                comms_connectors::AUTH_OAUTH
-            } else {
-                input.auth.trim()
-            };
-            if auth_kind != comms_connectors::AUTH_OAUTH
-                && auth_kind != comms_connectors::AUTH_TOKEN
-                && auth_kind != comms_connectors::AUTH_NONE
-            {
-                return Err(McpError::invalid("auth: must be oauth, token or none"));
-            }
-            (server, auth_kind, "", json!({}))
+            let (name, server, auth_kind, tpl) = resolve_remote_connector_proposal(
+                &input.template,
+                input.readonly,
+                &input.name,
+                &input.url,
+                &input.auth,
+            )?;
+            (name, server, auth_kind, "", json!({}), tpl)
         } else {
+            let name = input.name.trim().to_string();
+            if name.is_empty() || name.chars().count() > 60 {
+                return Err(McpError::invalid("name: must be 1–60 characters"));
+            }
             let auth_kind = if input.auth.trim().is_empty() {
-                comms_connectors::AUTH_NONE
+                comms_connectors::AUTH_NONE.to_string()
             } else {
-                input.auth.trim()
+                input.auth.trim().to_string()
             };
             if auth_kind != comms_connectors::AUTH_OAUTH
                 && auth_kind != comms_connectors::AUTH_TOKEN
@@ -2757,7 +2859,7 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
             comms_connectors::validate_launch_spec(kind, source_type, &spec)?;
             let spec_json = serde_json::to_value(&spec)
                 .map_err(|e| McpError::invalid(format!("launch_spec: {e}")))?;
-            (String::new(), auth_kind, source_type, spec_json)
+            (name, String::new(), auth_kind, source_type, spec_json, None)
         };
 
     let reason = input.reason.trim();
@@ -2779,9 +2881,9 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     .bind(s.chat_id)
     .bind(run_id)
     .bind(persona_id)
-    .bind(name)
+    .bind(&name)
     .bind(&server)
-    .bind(auth_kind)
+    .bind(&auth_kind)
     .bind(reason)
     .bind(kind)
     .bind(source_type)
@@ -2792,12 +2894,20 @@ async fn propose_connector(ctx: ToolContext, args: Value) -> Result<Value, McpEr
     .fetch_one(&ctx.deps.pool)
     .await?;
 
-    Ok(json!({
+    let mut res = json!({
         "proposal_id": out.id,
         "state": out.state,
         "kind": kind,
+        "url": server,
+        "auth": auth_kind,
         "tell_the_person": "Proposed. The person sees a card in the chat to review and approve it. Don't describe it as connected yet.",
-    }))
+    });
+    if let Some(tpl) = resolved_template
+        && let Some(map) = res.as_object_mut()
+    {
+        map.insert("template".to_owned(), json!(tpl));
+    }
+    Ok(res)
 }
 
 async fn propose_mcp_service(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -4841,5 +4951,61 @@ mod tests {
         assert_eq!(fmt(at), "2026-12-07T14:30:00Z");
         assert!(calendar::parse_timezone("Mars/Olympus").is_err());
         assert_eq!(calendar::parse_timezone("  ").unwrap(), Tz::UTC);
+    }
+
+    #[test]
+    fn resolve_remote_connector_proposal_supports_templates_and_legacy_urls() {
+        // Template fills name, URL, and auth automatically.
+        let (name, url, auth, tpl) =
+            resolve_remote_connector_proposal("linear", false, "", "", "").unwrap();
+        assert_eq!(name, "Linear");
+        assert_eq!(url, "https://mcp.linear.app/mcp");
+        assert_eq!(auth, "oauth");
+        assert_eq!(tpl.as_deref(), Some("linear"));
+
+        // Linear readonly flag picks the read-only URL.
+        let (_, ro_url, _, _) =
+            resolve_remote_connector_proposal("linear", true, "Linear RO", "", "").unwrap();
+        assert_eq!(ro_url, "https://mcp.linear.app/mcp/readonly");
+
+        // Token template defaults auth to token.
+        let (_, cf_url, cf_auth, cf_tpl) =
+            resolve_remote_connector_proposal("cloudflare", false, "", "", "").unwrap();
+        assert_eq!(cf_url, "https://mcp.cloudflare.com/mcp");
+        assert_eq!(cf_auth, "token");
+        assert_eq!(cf_tpl.as_deref(), Some("cloudflare"));
+
+        // Unknown / unshipped template is rejected clearly.
+        let err = resolve_remote_connector_proposal("slack", false, "", "", "").unwrap_err();
+        assert!(err.to_string().contains("unknown connector template"));
+
+        // Conflicting URL cannot spoof an official template.
+        assert!(
+            resolve_remote_connector_proposal(
+                "linear",
+                false,
+                "",
+                "https://evil.example.com/mcp",
+                ""
+            )
+            .is_err()
+        );
+
+        // readonly rejected on templates without a dedicated read-only endpoint.
+        assert!(resolve_remote_connector_proposal("notion", true, "", "", "").is_err());
+
+        // Legacy raw URL + auth continues to work.
+        let (ln, lu, la, lt) = resolve_remote_connector_proposal(
+            "",
+            false,
+            "My MCP",
+            "https://custom.example.com/mcp",
+            "token",
+        )
+        .unwrap();
+        assert_eq!(ln, "My MCP");
+        assert_eq!(lu, "https://custom.example.com/mcp");
+        assert_eq!(la, "token");
+        assert!(lt.is_none());
     }
 }

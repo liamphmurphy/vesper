@@ -1928,37 +1928,56 @@ async fn connectors_to_json(state: &AppState, rows: &[Connector]) -> Result<Vec<
     Ok(out)
 }
 
+fn preset_to_json(p: &connectors::Preset) -> Value {
+    let mut item = json!({
+        "id": p.id,
+        "name": p.name,
+        "url": p.url,
+        "auth_kind": p.auth_kind,
+        "auth_mode": p.auth_mode,
+        "category": p.category,
+        "description": p.description,
+        "oauth_client_required": p.oauth_client_required,
+        "default_scopes": p.default_scopes,
+    });
+    if let Some(map) = item.as_object_mut() {
+        if !p.setup_hint.is_empty() {
+            map.insert("setup_hint".to_owned(), json!(p.setup_hint));
+        }
+        if !p.docs_url.is_empty() {
+            map.insert("docs_url".to_owned(), json!(p.docs_url));
+        }
+        if !p.alt_readonly_url.is_empty() {
+            map.insert("alt_readonly_url".to_owned(), json!(p.alt_readonly_url));
+        }
+        if let Some(ref w) = p.suggested_wisp {
+            map.insert("suggested_wisp".to_owned(), json!(w));
+        }
+    }
+    item
+}
+
+fn oauth_callback_url(state: &AppState) -> String {
+    format!(
+        "{}{}",
+        state.public_url.trim_end_matches('/'),
+        connectors::CALLBACK_PATH
+    )
+}
+
 async fn list_connectors(State(state): State<AppState>, ext: Extensions) -> Handled {
     let user = acting_user(&ext)?;
     let rows = connectors_service(&state)?
         .list_connectors(user.workspace_id, user.id)
         .await?;
     let items = connectors_to_json(&state, &rows).await?;
-    let presets: Vec<Value> = connectors::presets()
-        .into_iter()
-        .map(|p| {
-            let mut item = json!({
-                "id": p.id,
-                "name": p.name,
-                "url": p.url,
-                "auth_kind": p.auth_kind,
-                "description": p.description,
-                "oauth_client_required": p.oauth_client_required,
-                "default_scopes": p.default_scopes,
-            });
-            if !p.setup_hint.is_empty()
-                && let Some(map) = item.as_object_mut()
-            {
-                map.insert("setup_hint".to_owned(), json!(p.setup_hint));
-            }
-            item
-        })
-        .collect();
+    let presets: Vec<Value> = connectors::presets().iter().map(preset_to_json).collect();
     Ok(json_response(
         StatusCode::OK,
         &json!({
             "connectors": items,
             "presets": presets,
+            "oauth_callback_url": oauth_callback_url(&state),
         }),
     ))
 }
@@ -2548,11 +2567,12 @@ async fn list_connector_proposals(
     .await
     .map_err(|e| ApiError::internal("list connector proposals", e))?;
 
+    let callback_url = oauth_callback_url(&state);
     let proposals: Vec<Value> = rows
         .into_iter()
         .map(|p| {
             let space_ids: Vec<Uuid> = p.space_ids.unwrap_or_default();
-            json!({
+            let mut item = json!({
                 "id": p.id,
                 "name": p.name,
                 "url": p.url,
@@ -2569,7 +2589,14 @@ async fn list_connector_proposals(
                 "bundle_sha256": p.bundle_sha256,
                 "requested_capabilities": p.requested_capabilities,
                 "diff_summary": p.diff_summary,
-            })
+                "oauth_callback_url": callback_url,
+            });
+            if let Some(preset) = connectors::preset_for_url(&p.url)
+                && let Some(map) = item.as_object_mut()
+            {
+                map.insert("template".to_owned(), preset_to_json(&preset));
+            }
+            item
         })
         .collect();
     Ok(json_response(
@@ -2586,6 +2613,8 @@ struct ApproveConnectorProposalBody {
     token: Option<String>,
     #[serde(default)]
     space_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    url: Option<String>,
 }
 
 async fn approve_connector_proposal(
@@ -2629,6 +2658,7 @@ async fn approve_connector_proposal(
                 b.expected_sha256.as_deref(),
                 b.token.as_deref(),
                 b.space_ids,
+                b.url.as_deref(),
             )
             .await
             .map_err(ApiError::from)

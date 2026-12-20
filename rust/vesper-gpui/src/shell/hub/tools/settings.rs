@@ -155,6 +155,7 @@ impl Prefs {
                 ("Connectors", "connectors"),
                 ("Plugin hosts", "desktop-plugins/hosts"),
                 ("Personas", "personas"),
+                ("Settings spaces", "chat-spaces"),
             ],
             "mail" => &[
                 ("Mail account", "mail/account"),
@@ -413,10 +414,17 @@ pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
         {"harness":"codex","label":"Codex","available":true,"models":[{"id":"gpt-6","label":"GPT-6","efforts":["medium","high"]},{"id":"mini","label":"GPT Mini"}]},
         {"harness":"antigravity","label":"Antigravity","available":true,"models":[{"id":"gemini","label":"Gemini"}]}
     ]));
-    data.insert("Connectors",json!({"connectors":[{"id":"drive","revision":2,"name":"Drive","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[
-        {"name":"list_documents","description":"Read documents","policy":"allow"},
-        {"name":"save_document","description":"Write documents","policy":"ask"}
-    ]}]}));
+    data.insert("Connectors",json!({
+        "oauth_callback_url":"https://vesper.local/api/v1/connector-oauth/callback",
+        "connectors":[{"id":"drive","revision":2,"name":"Drive","url":"https://drivemcp.googleapis.com/mcp/v1","auth_kind":"oauth","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[
+            {"name":"list_documents","description":"Read documents","write":false,"policy":"allow"},
+            {"name":"save_document","description":"Write documents","write":true,"policy":"ask"}
+        ]}],
+        "presets":[
+            {"id":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth_kind":"token","auth_mode":"token","category":"dev","description":"Repositories, PRs, CI failures, issues, and code search.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Watch failing PR checks","schedule":"Every 30 min","prompt":"Watch open PR checks"}},
+            {"id":"linear","name":"Linear","url":"https://mcp.linear.app/mcp","alt_readonly_url":"https://mcp.linear.app/mcp/readonly","auth_kind":"oauth","auth_mode":"dcr","category":"planning","description":"Triage issues, inspect cycles, and draft status updates.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Morning Linear triage","schedule":"Weekdays 8:30 AM","prompt":"Check urgent unowned Linear bugs"}}
+        ]
+    }));
     data.insert("Recall sources",json!({"sources":[
         {"label":"Knowledge","source_kind":"page","enabled":true,"local_only":true,"docs":76,"excluded_folders":["Private/"]},
         {"label":"Mail","source_kind":"mail","enabled":false,"local_only":true,"docs":0},
