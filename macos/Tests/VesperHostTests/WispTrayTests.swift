@@ -36,7 +36,7 @@ struct WispTrayTests {
         shortcuts.enabledBySystem = false
         var settings = NativeSettings()
         settings.quickCapture.enabled = true
-        settings.quickCapture.shortcut = "Shift+CommandOrControl+W"
+        settings.quickCapture.shortcut = "Shift+Alt+CommandOrControl+W"
         #expect(shortcuts.apply(settings).isEmpty)
         shortcuts.setWispEnabled(true, settings: settings)
         let errors = shortcuts.apply(settings)

@@ -98,7 +98,7 @@ struct MenuBarControllerTests {
         #expect(flame !== prism)
         #expect(flame.isTemplate)
         #expect(controller.showsAttentionDotForTesting)
-        #expect(button.toolTip?.contains("No standing errands") == true)
+        #expect(button.toolTip?.contains("No errands") == true)
         controller.render(error, count: 0, showBadge: false, wisps: .enabled([]))
         #expect(button.image !== flame)
         #expect(controller.showsAttentionDotForTesting)

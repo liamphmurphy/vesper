@@ -47,8 +47,8 @@ enum WispTray: Equatable {
         switch self {
         case .off: "Wisps are off"
         case .unavailable: "Wisps status unavailable"
-        case .enabled(nil): "Couldn’t load standing errands"
-        case .enabled(let errands?): errands.isEmpty ? "No standing errands" : "Wisps are on"
+        case .enabled(nil): "Couldn’t load errands"
+        case .enabled(let errands?): errands.isEmpty ? "No errands" : "Wisps are on"
         }
     }
 
@@ -67,7 +67,7 @@ enum WispTray: Equatable {
         if isEnabled {
             items.append(.item(label: "Draft a Wisp…", action: .openHref(href: Self.composerURL.absoluteString),
                                enabled: true, accelerator: shortcutError == nil ? GlobalShortcuts.wispAccelerator : nil))
-            if shortcutError != nil { items.append(.header(label: "⌘⇧W unavailable")) }
+            if shortcutError != nil { items.append(.header(label: "⌥⇧⌘W unavailable")) }
         }
         items.append(.item(label: "Wisps Settings…", action: .openHref(href: Self.settingsPath),
                            enabled: true, accelerator: nil))

@@ -30,7 +30,7 @@ final class GlobalShortcuts {
     private var handlers: [Kind: () -> Void] = [:]
     private static let signature: OSType = 0x56535052 // 'VSPR'
     private var eventHandler: EventHandlerRef?
-    nonisolated static let wispAccelerator = "Cmd+Shift+W"
+    nonisolated static let wispAccelerator = "Cmd+Alt+Shift+W"
     private var wispEnabled = false
     private(set) var wispError: String?
     /// Set false in tests/scratch runs to skip the system registration.
