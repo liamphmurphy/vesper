@@ -1,0 +1,19 @@
+[package]
+name = "terminal-validation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+portable-pty = "0.9"
+rio-vt = { version = "=0.5.32", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "font-kit", "runtime_shaders", "test-support"] }
+tempfile = "3"
+
+[profile.dev]
+debug = 0
