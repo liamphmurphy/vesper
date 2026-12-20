@@ -89,6 +89,7 @@ esac
         timeout: Duration::from_secs(5),
     };
     let helm = HelmReviewHandler {
+        receipt: None,
         cfg,
         helm: bin,
         infra: Some(root.path().into()),

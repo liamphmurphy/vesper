@@ -15,6 +15,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 mod deploy;
 mod readiness;
+mod upgrade;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vesper_node_proto::helm::{HelmRelease, HelmReview, HelmReviewRequest};
@@ -31,6 +32,9 @@ use crate::{AppState, CompanionAuth, acting_user};
 pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/k8s/snapshot"),
     ("GET", "/k8s/releases"),
+    ("GET", "/k8s/control-plane-upgrades"),
+    ("POST", "/k8s/control-plane-upgrades/prepare"),
+    ("POST", "/k8s/control-plane-upgrades/approve"),
     ("GET", "/k8s/runner-deployments"),
     ("POST", "/k8s/runner-deployments/prepare"),
     ("POST", "/k8s/runner-deployments/approve"),
@@ -75,6 +79,15 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/k8s/snapshot", get(get_k8s_snapshot))
         .route("/api/v1/k8s/releases", get(get_releases))
+        .route("/api/v1/k8s/control-plane-upgrades", get(upgrade::history))
+        .route(
+            "/api/v1/k8s/control-plane-upgrades/prepare",
+            post(upgrade::prepare),
+        )
+        .route(
+            "/api/v1/k8s/control-plane-upgrades/approve",
+            post(upgrade::approve),
+        )
         .route("/api/v1/k8s/runner-deployments", get(deploy::history))
         .route(
             "/api/v1/k8s/runner-deployments/prepare",
@@ -137,7 +150,8 @@ async fn get_releases(
             StatusCode::OK,
             &serde_json::json!({
                 "tainted":true,"node_id":node,"context":review.context,"namespace":"vesper",
-                "review":data,"reason":reason,"control_plane_activity":activity,"runner_deployment_available": deploy::enabled(&state,user.workspace_id,&node)
+                "review":data,"reason":reason,"control_plane_activity":activity,"runner_deployment_available": deploy::enabled(&state,user.workspace_id,&node,NodeJobKind::RunnerDeploy),
+                "control_plane_upgrade_available":deploy::enabled(&state,user.workspace_id,&node,NodeJobKind::ControlPlaneUpgrade)
             }),
         ))
     };
@@ -471,6 +485,9 @@ mod tests {
             &[
                 ("GET", "/k8s/snapshot"),
                 ("GET", "/k8s/releases"),
+                ("GET", "/k8s/control-plane-upgrades"),
+                ("POST", "/k8s/control-plane-upgrades/prepare"),
+                ("POST", "/k8s/control-plane-upgrades/approve"),
                 ("GET", "/k8s/runner-deployments"),
                 ("POST", "/k8s/runner-deployments/prepare"),
                 ("POST", "/k8s/runner-deployments/approve")
@@ -699,7 +716,23 @@ mod tests {
         body: Value,
         companion: bool,
     ) -> (StatusCode, Value) {
-        let mut req = Request::post(format!("/api/v1/k8s/runner-deployments/{action}"))
+        post_action(
+            state,
+            user,
+            &format!("runner-deployments/{action}"),
+            body,
+            companion,
+        )
+        .await
+    }
+    async fn post_action(
+        state: AppState,
+        user: User,
+        action: &str,
+        body: Value,
+        companion: bool,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::post(format!("/api/v1/k8s/{action}"))
             .header("Content-Type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
@@ -809,5 +842,104 @@ mod tests {
             StatusCode::CONFLICT
         );
         responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_upgrade_requires_consent_capability_and_api_owned_evidence() {
+        let ws = Uuid::now_v7();
+        let mut state = test_state();
+        let _wild = register_node(&state, ws, "host", vec!["job:*", "job:runner_deploy"]);
+        let body = json!({"node_id":"host","context":"dev","confirm_release":"vesper","plan_id":"a".repeat(32),"acknowledge_downtime":true});
+        let route = "control-plane-upgrades/approve";
+        let post = |s, b, c| post_action(s, test_user(ws), route, b, c);
+        assert_eq!(
+            post(state.clone(), body.clone(), true).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post(state.clone(), body.clone(), false).await.0,
+            StatusCode::CONFLICT
+        );
+        for (key, value, status) in [
+            (
+                "confirm_release",
+                json!("vesper-runner"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "acknowledge_downtime",
+                json!(false),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "instance",
+                json!({"schema":123}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let mut invalid = body.clone();
+            invalid[key] = value;
+            assert_eq!(post(state.clone(), invalid, false).await.0, status);
+        }
+        state.anonymous_api = true;
+        assert_eq!(post(state, body, false).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn control_upgrade_history_survives_pod_change_and_filters_host_output() {
+        let ws = Uuid::now_v7();
+        let state = test_state();
+        let mut conn = register_node(&state, ws, "host", vec!["job:control_plane_upgrade"]);
+        let jobs = state.node_jobs.clone();
+        let responder = tokio::spawn(async move {
+            for stage in ["reconnecting", "applying_policy"] {
+                let ServerFrame::NodeJobRequest(req) = conn.rx.recv().await.unwrap() else {
+                    panic!("unexpected frame")
+                };
+                assert_eq!(req.kind, NodeJobKind::ControlPlaneUpgrade);
+                assert!(req.payload["instance"].is_null() && req.secrets.is_empty());
+                assert_eq!(req.payload["target"]["command"]["action"], "history");
+                jobs.handle_result("host",NodeJobResult{kind:req.kind,job_id:req.job_id,ok:true,error:None,output:json!({
+                    "operations":[{"plan_id":"a".repeat(32),"version":"1.2.3","started_at":100,"updated_at":101,"stage":stage,"previous_revision":2,"stderr":"private"}],
+                    "values":"private"
+                })});
+            }
+        });
+        let url = "/api/v1/k8s/control-plane-upgrades?node_id=host&context=dev";
+        let (status, data) = call_route(state.clone(), url, test_user(ws), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!data.to_string().contains("private"));
+        assert_eq!(data["report"]["operations"][0]["stage"], "reconnecting");
+        assert_eq!(
+            call_route(state, url, test_user(ws), None).await.0,
+            StatusCode::CONFLICT
+        );
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upgrade_checks_all_workspaces_without_disclosing_foreign_activity() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb: {e}"),
+        };
+        let mut state = test_state();
+        state.pool = db.pool.clone();
+        assert!(readiness::idle_schema(&state).await.is_some());
+        sqlx::query("WITH ws AS (
+            INSERT INTO workspaces(name,slug) VALUES ('Other','other') RETURNING id
+        ), agent AS (
+            INSERT INTO agents(workspace_id,name,handle)
+            SELECT id,'Other','other' FROM ws RETURNING id,workspace_id
+        ) INSERT INTO runs (workspace_id,agent_id,mode,state,resolved_spec,harness,model,purpose)
+          SELECT workspace_id,id,'managed','running','{}'::jsonb,'codex','test','research' FROM agent")
+            .execute(&state.pool).await.unwrap();
+        let local = readiness::activity(&state.pool, Uuid::now_v7(), false)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(local).unwrap()["background_runs"], 0);
+        assert!(readiness::idle_schema(&state).await.is_none());
+        db.close().await;
     }
 }

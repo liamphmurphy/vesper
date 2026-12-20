@@ -7,8 +7,8 @@ use vesper_node_proto::helm::{DeployCommand, DeployReport, RunnerDeployRequest};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Target {
-    node_id: String,
-    context: String,
+    pub(super) node_id: String,
+    pub(super) context: String,
 }
 
 #[derive(Deserialize)]
@@ -81,11 +81,11 @@ pub(super) async fn approve(
     .await
 }
 
-pub(super) fn enabled(state: &AppState, workspace: Uuid, node: &str) -> bool {
+pub(super) fn enabled(state: &AppState, workspace: Uuid, node: &str, kind: NodeJobKind) -> bool {
     !state.anonymous_api
         && state
             .node_jobs
-            .explicit_capable_nodes(workspace, NodeJobKind::RunnerDeploy)
+            .explicit_capable_nodes(workspace, kind)
             .iter()
             .any(|n| {
                 n.node_id == node
@@ -103,54 +103,15 @@ async fn dispatch(
     target: Target,
     command: DeployCommand,
 ) -> Handled {
-    let user = acting_user(&ext)?;
-    require_owner(&ext)?;
-    if state.anonymous_api {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Forbidden,
-            "Deployments require sign-in",
-        ));
-    }
-    let query = RunnerDeployRequest {
-        node_id: target.node_id,
-        context: target.context,
-        owner_id: user.id.to_string(),
-        command,
-    };
-    if !query.valid() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "Invalid runner deployment request",
-        ));
-    }
-    let conflict = || {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
-            "The selected deployment host is unavailable or returned an invalid response",
-        )
-    };
-    if !enabled(&state, user.workspace_id, &query.node_id) {
-        return Err(conflict());
-    }
-    let req = NodeJobRequest {
-        job_id: Uuid::now_v7().to_string(),
-        workspace_id: user.workspace_id.to_string(),
-        kind: NodeJobKind::RunnerDeploy,
-        secrets: Default::default(),
-        payload: serde_json::to_value(&query)
-            .map_err(|e| ApiError::internal("encode deployment request", e))?,
-    };
-    let result = state
-        .node_jobs
-        .dispatch_to_node(&query.node_id, req, None, Duration::from_secs(50))
-        .await
-        .map_err(|_| conflict())?;
-    if result.kind != NodeJobKind::RunnerDeploy {
-        return Err(conflict());
-    }
+    let (workspace, query) = authorize(&state, &ext, target, command)?;
+    let result = send(
+        &state,
+        workspace,
+        &query.node_id,
+        NodeJobKind::RunnerDeploy,
+        &query,
+    )
+    .await?;
     let (report, reason) = if result.ok {
         let report = serde_json::from_value::<DeployReport>(result.output)
             .ok()
@@ -194,4 +155,71 @@ async fn dispatch(
             "tainted":true,"report":report,"reason":reason
         }),
     ))
+}
+
+pub(super) fn authorize(
+    state: &AppState,
+    ext: &Extensions,
+    target: Target,
+    command: DeployCommand,
+) -> Result<(Uuid, RunnerDeployRequest), ApiError> {
+    let user = acting_user(ext)?;
+    require_owner(ext)?;
+    if state.anonymous_api {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "Deployments require sign-in",
+        ));
+    }
+    let query = RunnerDeployRequest {
+        node_id: target.node_id,
+        context: target.context,
+        owner_id: user.id.to_string(),
+        command,
+    };
+    if !query.valid() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Invalid,
+            "Invalid deployment request",
+        ));
+    }
+    Ok((user.workspace_id, query))
+}
+pub(super) async fn send(
+    state: &AppState,
+    workspace: Uuid,
+    node: &str,
+    kind: NodeJobKind,
+    payload: &impl Serialize,
+) -> Result<vesper_node_proto::NodeJobResult, ApiError> {
+    if !enabled(state, workspace, node, kind) {
+        return Err(conflict());
+    }
+    let req = NodeJobRequest {
+        job_id: Uuid::now_v7().to_string(),
+        workspace_id: workspace.to_string(),
+        kind,
+        secrets: Default::default(),
+        payload: serde_json::to_value(payload)
+            .map_err(|e| ApiError::internal("encode deployment request", e))?,
+    };
+    let result = state
+        .node_jobs
+        .dispatch_to_node(node, req, None, Duration::from_secs(50))
+        .await
+        .map_err(|_| conflict())?;
+    if result.kind != kind {
+        return Err(conflict());
+    }
+    Ok(result)
+}
+
+pub(super) fn conflict() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        ErrorCode::Conflict,
+        "The selected deployment host is unavailable or returned an invalid response",
+    )
 }

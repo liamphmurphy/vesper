@@ -4,18 +4,18 @@ use super::*;
 use chrono::Utc;
 use futures_util::future::join_all;
 
-const IMAGE: &str = "ghcr.io/liamphmurphy/vesper";
+pub(super) const IMAGE: &str = "ghcr.io/liamphmurphy/vesper";
 const CHART: &str = "ghcr.io/liamphmurphy/charts/vesper-control-plane";
 
 fn check(ok: bool) -> Check {
     if ok { Check::Passed } else { Check::Failed }
 }
 
-fn named<'a>(items: &'a Value, name: &str) -> Option<&'a Value> {
+pub(super) fn named<'a>(items: &'a Value, name: &str) -> Option<&'a Value> {
     items.as_array()?.iter().find(|item| item["name"] == name)
 }
 
-fn deployment(objects: &Objects) -> Option<&Value> {
+pub(super) fn deployment(objects: &Objects) -> Option<&Value> {
     let mut candidates = objects.values().filter(|obj| {
         obj["kind"] == "Deployment"
             && obj["apiVersion"] == "apps/v1"
@@ -29,7 +29,7 @@ fn deployment(objects: &Objects) -> Option<&Value> {
     candidates.next().is_none().then_some(deployment)
 }
 
-fn name(value: &Value) -> Option<&str> {
+pub(super) fn name(value: &Value) -> Option<&str> {
     let s = value.as_str()?;
     (!s.is_empty()
         && s.len() <= 253
@@ -48,7 +48,7 @@ fn single_writer(obj: &Value) -> bool {
     obj["spec"]["replicas"] == 1 && obj["spec"]["strategy"]["type"] == "Recreate"
 }
 
-fn rollout(live: &Value) -> Check {
+pub(super) fn rollout(live: &Value) -> Check {
     let status = &live["status"];
     check(
         single_writer(live)
@@ -143,16 +143,16 @@ impl RestoreReceipt {
     }
 }
 
-async fn restore_receipt() -> Option<RestoreReceipt> {
-    let path = PathBuf::from(std::env::var_os("RUNNER_VESPER_BACKUP_RECEIPT")?);
+async fn restore_receipt(path: Option<&Path>) -> Option<RestoreReceipt> {
+    let path = path?;
     if !path.is_absolute() {
         return None;
     }
-    let meta = tokio::fs::symlink_metadata(&path).await.ok()?;
+    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
     if !meta.is_file() || meta.len() > 16_384 {
         return None;
     }
-    serde_json::from_slice(&read_file(&path).await.ok()?).ok()
+    serde_json::from_slice(&read_file(path).await.ok()?).ok()
 }
 
 impl HelmReviewHandler {
@@ -163,7 +163,7 @@ impl HelmReviewHandler {
         cmd
     }
 
-    async fn get_object(&self, req: &HelmReviewRequest, args: &[&str]) -> Option<Value> {
+    pub(super) async fn get_object(&self, req: &HelmReviewRequest, args: &[&str]) -> Option<Value> {
         let raw = output(
             self.kube(req).arg("get").args(args).args(["-o", "json"]),
             "read",
@@ -225,7 +225,7 @@ impl HelmReviewHandler {
                 ]
             ),
             self.permissions(req),
-            restore_receipt(),
+            restore_receipt(self.receipt.as_deref()),
         );
         report.permissions = permissions;
         if let Some(items) = pods.as_ref().and_then(|p| p["items"].as_array())
@@ -274,19 +274,19 @@ impl HelmReviewHandler {
         before: &Objects,
         after: &Objects,
         rendered: &[u8],
-    ) -> ControlPlaneReadiness {
+    ) -> (ControlPlaneReadiness, Option<String>) {
         let mut report = ControlPlaneReadiness {
             checked_at: Utc::now().timestamp(),
             ..Default::default()
         };
         let Some(next) = deployment(after) else {
-            return report;
+            return (report, None);
         };
         let pod = &next["spec"]["template"]["spec"];
         let Some(image) =
             named(&pod["containers"], "vesper-control-plane").and_then(|c| c["image"].as_str())
         else {
-            return report;
+            return (report, None);
         };
         report.migration = migration(rendered, pod, image);
         let version = &preview.version;
@@ -318,19 +318,25 @@ impl HelmReviewHandler {
                 if official {
                     self.verify(image, version, None).await
                 } else {
-                    Check::Unknown
+                    (Check::Unknown, None)
                 }
             })
         );
-        report.chart_signature = chart_result.unwrap_or_default();
-        report.image_signature = image_result.unwrap_or_default();
-        report
+        report.chart_signature = chart_result.unwrap_or_default().0;
+        let (status, digest) = image_result.unwrap_or_default();
+        report.image_signature = status;
+        (report, digest)
     }
 
-    async fn verify(&self, reference: &str, version: &str, archive: Option<&str>) -> Check {
+    async fn verify(
+        &self,
+        reference: &str,
+        version: &str,
+        archive: Option<&str>,
+    ) -> (Check, Option<String>) {
         let tool = |bin| find_executable_on_path(bin, &self.cfg.path_env);
         let (Some(crane), Some(cosign)) = (tool("crane"), tool("cosign")) else {
-            return Check::Unknown;
+            return (Check::Unknown, None);
         };
         let Ok(raw) = output(
             cluster_command(&self.cfg, &crane).args(["digest", reference]),
@@ -338,7 +344,7 @@ impl HelmReviewHandler {
         )
         .await
         else {
-            return Check::Unknown;
+            return (Check::Unknown, None);
         };
         let Some(digest) = std::str::from_utf8(&raw)
             .ok()
@@ -346,7 +352,7 @@ impl HelmReviewHandler {
             .and_then(|s| s.strip_prefix("sha256:"))
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
-            return Check::Failed;
+            return (Check::Failed, None);
         };
         let repo = if archive.is_some() { CHART } else { IMAGE };
         let pinned = format!("{repo}@sha256:{digest}");
@@ -357,30 +363,29 @@ impl HelmReviewHandler {
             )
             .await
             else {
-                return Check::Unknown;
+                return (Check::Unknown, None);
             };
             if !chart_layer(&manifest, digest, archive) {
-                return Check::Failed;
+                return (Check::Failed, None);
             }
         }
         let identity = format!(
             "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v{version}"
         );
-        check(
-            output(
-                cluster_command(&self.cfg, &cosign).args([
-                    "verify",
-                    "--certificate-identity",
-                    &identity,
-                    "--certificate-oidc-issuer",
-                    "https://token.actions.githubusercontent.com",
-                    &pinned,
-                ]),
-                "signature",
-            )
-            .await
-            .is_ok(),
+        let verified = output(
+            cluster_command(&self.cfg, &cosign).args([
+                "verify",
+                "--certificate-identity",
+                &identity,
+                "--certificate-oidc-issuer",
+                "https://token.actions.githubusercontent.com",
+                &pinned,
+            ]),
+            "signature",
         )
+        .await
+        .is_ok();
+        (check(verified), verified.then(|| digest.to_owned()))
     }
 }
 
@@ -402,4 +407,4 @@ fn chart_layer(bytes: &[u8], digest: &str, archive: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

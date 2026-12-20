@@ -20,7 +20,7 @@ use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult, helm::*};
 
 mod deploy;
 mod readiness;
-pub use deploy::RunnerDeployHandler;
+pub use deploy::{RunnerDeployHandler, register_control_upgrade};
 
 const LIMIT: usize = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -31,6 +31,7 @@ pub struct HelmReviewHandler {
     cfg: KubectlSnapshotConfig,
     helm: PathBuf,
     infra: Option<PathBuf>,
+    receipt: Option<PathBuf>,
     slots: Arc<Semaphore>,
 }
 
@@ -43,6 +44,7 @@ struct PolicyInputs {
 }
 
 struct Prepared {
+    image_digest: Option<String>,
     readiness: Option<ControlPlaneReadiness>,
     preview: HelmPreview,
     chart: PathBuf,
@@ -58,6 +60,7 @@ impl HelmReviewHandler {
             infra: std::env::var_os("RUNNER_VESPER_INFRA_DIR")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute()),
+            receipt: std::env::var_os("RUNNER_VESPER_BACKUP_RECEIPT").map(PathBuf::from),
             slots: Arc::new(Semaphore::new(2)),
         })
     }
@@ -267,12 +270,15 @@ impl HelmReviewHandler {
             changes: diff(&before, &after),
             secrets_omitted: omitted,
         };
-        let readiness = if release == HelmRelease::ControlPlane {
-            Some(Box::pin(self.readiness(req, current, &preview, &before, &after, &rendered)).await)
+        let (readiness, image_digest) = if release == HelmRelease::ControlPlane {
+            let (checks, digest) =
+                Box::pin(self.readiness(req, current, &preview, &before, &after, &rendered)).await;
+            (Some(checks), digest)
         } else {
-            None
+            (None, None)
         };
         Ok(Prepared {
+            image_digest,
             readiness,
             preview,
             chart,
@@ -528,6 +534,7 @@ esac
             timeout: Duration::from_secs(5),
         };
         let mut handler = HelmReviewHandler {
+            receipt: None,
             cfg,
             helm: bin,
             infra: None,

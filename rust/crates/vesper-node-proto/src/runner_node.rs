@@ -753,6 +753,7 @@ pub enum NodeJobKind {
     K8sSnapshot,
     HelmReview,
     RunnerDeploy,
+    ControlPlaneUpgrade,
 }
 
 impl NodeJobKind {
@@ -773,6 +774,7 @@ impl NodeJobKind {
             Self::Inference => "job:inference",
             Self::ReadWorkspaceFile => "job:read_workspace_file",
             Self::RunnerDeploy => "job:runner_deploy",
+            Self::ControlPlaneUpgrade => "job:control_plane_upgrade",
             Self::HelmReview => "job:helm_review",
             Self::K8sSnapshot => "job:k8s_snapshot",
         }

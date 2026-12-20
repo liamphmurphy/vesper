@@ -640,6 +640,12 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                 maybe_register_k8s_snapshot(&mut registry, &k8s_path);
                 if mode.isolation == ISOLATION_HOST {
                     maybe_register_runner_deploy(&mut registry, &k8s_path, &args.data_dir);
+                    vesper_node::helm::register_control_upgrade(
+                        &mut registry,
+                        &k8s_path,
+                        &args.data_dir,
+                        &creds.server_url,
+                    );
                 }
             }
             harness_caps = exec_cfg.harness_capabilities();

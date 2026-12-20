@@ -737,6 +737,7 @@ impl Workspace {
         self.settings_loaded(key, w, cx);
         if key == "Helm review" {
             self.refresh_runner_deployments(w, cx);
+            self.refresh_control_upgrade(w, cx);
         }
         if key == "Clusters" {
             self.reload_cluster_releases(w, cx);

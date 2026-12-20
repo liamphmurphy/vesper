@@ -1361,6 +1361,10 @@ impl NodeLinkClient {
             }
         };
 
+        self.job_registry
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+
         // Drain any events produced while awaiting Welcome before replaying unacked batches.
         drain_offline_internal_msgs(state, internal_rx);
 

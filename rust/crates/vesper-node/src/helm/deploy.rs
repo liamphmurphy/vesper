@@ -9,6 +9,9 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod control;
+pub use control::register_control_upgrade;
+
 const RELEASE: &str = "vesper-runner";
 const PLAN_SECONDS: i64 = 600;
 fn now() -> i64 {
@@ -78,6 +81,29 @@ impl Journal {
             journal.record(Interrupted)?;
         }
         Ok(journal)
+    }
+    fn begin(
+        &mut self,
+        plan_id: &str,
+        version: &str,
+        image_tag: Option<String>,
+        revision: u32,
+    ) -> Result<()> {
+        let started_at = now();
+        self.history.insert(
+            0,
+            DeployOperation {
+                plan_id: plan_id.to_owned(),
+                version: version.to_owned(),
+                image_tag,
+                previous_revision: revision,
+                started_at,
+                updated_at: started_at,
+                stage: Checking,
+            },
+        );
+        self.history.truncate(DeployReport::HISTORY_LIMIT);
+        self.record(Checking)
     }
     fn record(&mut self, stage: DeployStage) -> Result<()> {
         if self.lock.is_none() {
@@ -259,21 +285,12 @@ impl RunnerDeployHandler {
                 if now() >= ticket.plan.expires_at {
                     return Err("expired");
                 }
-                let started_at = now();
-                journal.history.insert(
-                    0,
-                    DeployOperation {
-                        plan_id: plan_id.clone(),
-                        version: ticket.plan.preview.version.clone(),
-                        image_tag: ticket.plan.image_tag.clone(),
-                        previous_revision: ticket.plan.previous_revision,
-                        started_at,
-                        updated_at: started_at,
-                        stage: Checking,
-                    },
-                );
-                journal.history.truncate(DeployReport::HISTORY_LIMIT);
-                journal.record(Checking)?;
+                journal.begin(
+                    plan_id,
+                    &ticket.plan.preview.version,
+                    ticket.plan.image_tag.clone(),
+                    ticket.plan.previous_revision,
+                )?;
                 report.operations = journal.history.clone();
                 let host = self.clone();
                 // No await between recording consent and transferring ownership.

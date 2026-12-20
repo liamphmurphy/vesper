@@ -89,7 +89,8 @@ impl Workspace {
         // Run and push decisions can originate in chat, Mission Control or the inspector.
         // Authenticate the exact pending write before it reaches the transport.
         let approval = (path.starts_with("/api/v1/approvals/") && path.ends_with("/approve"))
-            || path == "/api/v1/k8s/runner-deployments/approve";
+            || path == "/api/v1/k8s/runner-deployments/approve"
+            || path == "/api/v1/k8s/control-plane-upgrades/approve";
         let authenticate = method == Method::POST
             && ((approval && self.requires_touch("run_approvals"))
                 || (path.starts_with("/api/v1/push-requests/")

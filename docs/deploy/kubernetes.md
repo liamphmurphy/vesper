@@ -41,14 +41,14 @@ This is a read-only comparison. It excludes Helm hooks, image tag overrides and 
 in Helm-managed resources. Template lookups, admission and server defaults can change the
 actual result. A digest identifies the reviewed bytes and does not verify publisher identity.
 Before upgrading the single control plane, check backups, database migrations and the impact
-of the Recreate rollout. Control-plane deployment still uses the existing infrastructure workflow.
+of the Recreate rollout. A separate approval is required to upgrade the control plane.
 
 ### Check control-plane readiness
 
 Select **Preview control plane** to review a proposed upgrade of release `vesper` in
 namespace `vesper`. **Check again** repeats the review for that exact chart version.
 **Back to releases** returns to the version field and preserves your edits. A check is
-a point-in-time observation. This screen cannot deploy or roll back the control plane.
+a point-in-time observation. Preview and recheck are read-only.
 
 | Check | Evidence and limits |
 | --- | --- |
@@ -56,7 +56,7 @@ a point-in-time observation. This screen cannot deploy or roll back the control 
 | Blob storage | The installed, live and proposed Deployment refer to the same blob PVC and the claim is bound. Check capacity and storage provider health separately. |
 | Host access | The host asks `kubectl auth can-i` about patching Deployments and creating, getting, listing and updating Helm release Secrets. This samples upgrade permissions. Additional chart resources and admission policies may require more. Do not widen permissions to clear a warning. |
 | Backup | A trusted operator has reported a successful test restore from a recent backup of this target. See the receipt format below. |
-| Chart and image signatures | Install `crane` and `cosign` on the host PATH. The host resolves the official GHCR tags, verifies the pinned OCI digests against the exact GitHub release workflow and version, and checks the signed chart layer against the downloaded archive. An image override outside that release remains unverified. A later deployment must check the digests again. |
+| Chart and image signatures | Install `crane` and `cosign` on the host PATH. The host resolves the official GHCR tags, verifies the pinned OCI digests against the exact GitHub release workflow and version, and checks the signed chart layer against the downloaded archive. An image override outside that release remains unverified. The host verifies the digests again before upgrading. |
 | Migrations | The review inspects the rendered migration init container and pre-upgrade hooks separately from the resource diff. Release packaging stamps the highest bundled migration number on the Deployment for the matching app version. Compare it with the applied database version. Review the actual SQL for compatibility before proceeding. |
 | Workspace | Counts pending and running turns, starting and running background runs, running workflows and running scheduled tasks in the signed-in workspace. Counts can overlap. Check other workspaces separately. An instance import blocks review of database activity. |
 
@@ -100,6 +100,50 @@ alone cannot establish recoverability. For Vesper instance exports, keep the ori
 empty instance. The HTTP export streams the ZIP and optional encryption in bounded
 chunks. Discard interrupted downloads. Large archives still need memory for the
 manifest and ZIP directory.
+
+### Upgrade the running control plane from Clusters
+
+Use this path for a **version-only** upgrade of an existing release named
+`vesper` in namespace `vesper`. The installed server and external host must
+already include this API and job handler. Bootstrap them through the existing
+infrastructure workflow. Use that workflow for configuration changes too.
+
+On a trusted, separately enrolled host runner with HTTPS access to the API,
+configure the checkout and restore receipt above. Set
+`RUNNER_VESPER_DEPLOY_CONTEXT` to one exact context and
+`RUNNER_VESPER_CONTROL_PLANE_UPGRADE=1`, then reconnect. The context setting
+also enables runner deployments. The additional opt-in advertises
+`job:control_plane_upgrade` only in external host mode. Keep this host running.
+Use one deployment host and avoid concurrent manual Helm operations.
+
+1. Arrange a quiet window. Pause schedulers and new work. The API checks for
+   imports and active work across the instance at review and approval time.
+   These are point-in-time checks. They do not prevent new work from starting.
+2. In **Clusters → Releases**, select **Preview control plane**, then
+   **Review upgrade**. The host requires a newer stable release, a matching
+   running pod, all readiness checks, an init container migration and a target
+   schema at least as new as the database. Review the SQL separately.
+3. The host verifies the signed archive and image. It renders the chart with
+   server lookup and pins both the migration and API images by digest. The
+   target chart must support `image.digest`. Changes to storage, bundled
+   PostgreSQL credentials, routing or other configuration block approval.
+   Keep the official image repository and leave image overrides unset.
+4. **Upgrade vesper once** accepts downtime for this review. Approval expires
+   after ten minutes. The host records the operation locally, repeats the
+   checks and compares inputs before calling Helm. The upgrade skips hooks
+   and CRDs and cannot install a missing release. There is no automatic rollback.
+5. Expect the API to disconnect. Leave Releases open for status checks every
+   five seconds, or return to Releases after reconnecting. The desktop only
+   repeats history reads. The host verifies the next Helm revision, rollout,
+   replacement pod and image, a fresh Node Link handshake and the expected
+   version and database and blob checks at `/api/v1/health`. If verification
+   times out or the host restarts, inspect the cluster before any further action.
+   A lost connection alone does not establish the outcome.
+
+The owner-only API exposes `GET /api/v1/k8s/control-plane-upgrades` and
+`POST` actions under `/prepare` and `/approve`. History is scoped to the workspace,
+owner, node and context and uses the same host lock as runner deployments.
+Only the last ten receipts are retained. Keep an independent backup and host shell.
 
 #### Recovery during a control-plane upgrade
 

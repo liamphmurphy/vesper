@@ -26,6 +26,26 @@ pub(super) fn same_pod(local: Option<&str>, selected: Option<&str>) -> bool {
 }
 
 pub(super) async fn activity(pool: &sqlx::PgPool, ws: Uuid, importing: bool) -> Option<Activity> {
+    read_activity(pool, Some(ws), importing).await
+}
+
+// Instance-wide counts never leave this process. Require positive evidence
+// that every workspace is idle at both preparation and acceptance.
+pub(super) async fn idle_schema(state: &AppState) -> Option<u32> {
+    let c = read_activity(&state.pool, None, state.is_migration_commit_in_flight())
+        .await?
+        .counts?;
+    if state.is_migration_commit_in_flight()
+        || [c.turns, c.background_runs, c.workflows, c.scheduled_tasks]
+            .iter()
+            .any(|v| *v != 0)
+    {
+        return None;
+    }
+    u32::try_from(c.schema_version).ok().filter(|v| *v > 0)
+}
+
+async fn read_activity(pool: &sqlx::PgPool, ws: Option<Uuid>, importing: bool) -> Option<Activity> {
     // An import may hold exclusive locks. Don't queue behind it or delay a
     // Helm preview when the instance database is unavailable.
     if importing {
@@ -40,12 +60,12 @@ pub(super) async fn activity(pool: &sqlx::PgPool, ws: Uuid, importing: bool) -> 
             (SELECT DISTINCT ON (version_id) version_id, is_applied
              FROM goose_db_version ORDER BY version_id, id DESC) latest WHERE is_applied),
           (SELECT count(*) FROM run_turns t JOIN runs r ON t.run_id = r.id
-           WHERE r.workspace_id=$1 AND t.status IN ('pending','running')),
-          (SELECT count(*) FROM runs WHERE workspace_id=$1 AND state IN ('starting','running')
+           WHERE ($1::uuid IS NULL OR r.workspace_id=$1) AND t.status IN ('pending','running')),
+          (SELECT count(*) FROM runs WHERE ($1::uuid IS NULL OR workspace_id=$1) AND state IN ('starting','running')
            AND purpose NOT IN ('chat','space_coordinator')),
-          (SELECT count(*) FROM workflow_runs WHERE workspace_id=$1 AND state='running'),
+          (SELECT count(*) FROM workflow_runs WHERE ($1::uuid IS NULL OR workspace_id=$1) AND state='running'),
           (SELECT count(*) FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id=r.task_id
-           WHERE t.workspace_id=$1 AND r.state='running')",
+           WHERE ($1::uuid IS NULL OR t.workspace_id=$1) AND r.state='running')",
     )
     .bind(ws)
     .fetch_one(pool);
@@ -97,6 +117,12 @@ mod tests {
             0
         );
         assert!(activity(&db.pool, ws, true).await.unwrap().importing);
+        let global = read_activity(&db.pool, None, false)
+            .await
+            .unwrap()
+            .counts
+            .unwrap();
+        assert_eq!(global.schema_version, snapshot.schema_version);
         db.close().await;
     }
 }

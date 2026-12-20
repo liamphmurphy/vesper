@@ -27,6 +27,7 @@ pub(in crate::shell) struct ClusterViewState {
     topology: topology::State,
     chart_version: Option<Entity<InputState>>,
     deploy: releases::deployment::State,
+    upgrade: releases::upgrade::State,
     pub(super) sort_col: &'static str,
     pub(super) sort_asc: bool,
 }
@@ -42,6 +43,7 @@ impl Default for ClusterViewState {
             topology: Default::default(),
             chart_version: None,
             deploy: Default::default(),
+            upgrade: Default::default(),
             sort_col: "name",
             sort_asc: true,
         }
@@ -2054,6 +2056,27 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 let client = crate::live::documents_fixture_result(
                     cx,
                     move |method, path, body| {
+                        if path.starts_with("/api/v1/k8s/control-plane-upgrades") {
+                            req_log.borrow_mut().push(path.to_string());
+                            let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","release":"vesper","report":{"operations":[]}});
+                            if path.ends_with("/prepare"){
+                                assert_eq!(body["version"],"0.9.10");
+                                assert_eq!(method,Method::POST);
+                                data["report"]["plan"]=json!({"plan_id":"control","expires_at":jiff::Timestamp::now().as_second()+600,
+                                    "previous_revision":2,"previous_version":"0.9.9","current_schema":288,"target_schema":289,
+                                    "preview":{"version":"0.9.10","release":"vesper","changes":[]}});
+                            }else if path.ends_with("/approve"){
+                                assert_eq!(method,Method::POST);
+                                assert_eq!(body,json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","plan_id":"control","confirm_release":"vesper","acknowledge_downtime":true}));
+                                return Err("Disconnected");
+                            }else{
+                                assert_eq!(method,Method::GET);
+                                if req_log.borrow().iter().any(|p|p.ends_with("control-plane-upgrades/approve")){
+                                    data["report"]["operations"]=json!([{"plan_id":"control","version":"0.9.10","stage":"succeeded"}]);
+                                }
+                            }
+                            return Ok(data)
+                        }
                         if path.starts_with("/api/v1/k8s/runner-deployments") {
                             req_log.borrow_mut().push(path.to_string());
                             let mut data = json!({
@@ -2093,7 +2116,13 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                         if path.starts_with("/api/v1/k8s/releases?") {
                             req_log.borrow_mut().push(path.to_string());
                             let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","review":{"installed":[]}});
-                            if req_log.borrow().iter().any(|p|p.ends_with("/approve")){
+                            if req_log.borrow().iter().any(|p|p.ends_with("control-plane-upgrades/approve")){
+                                data["control_plane_upgrade_available"]=json!(true);
+                                data["review"]["installed"]=json!([{"release":"vesper","version":"0.9.10","revision":5,"status":"deployed"}]);
+                            }else if path.contains("release=vesper&") && req_log.borrow().iter().any(|p|p.ends_with("runner-deployments/approve")){
+                                data["control_plane_upgrade_available"]=json!(true);
+                                data["review"]["preview"]=json!({"release":"vesper","version":"0.9.10","changes":[]});
+                            }else if req_log.borrow().iter().any(|p|p.ends_with("/approve")){
                                 data["runner_deployment_available"]=json!(true);
                                 data["review"]["installed"]=json!([{"release":"vesper-runner","version":"0.9.10","revision":3,"status":"deployed"}]);
                             } else if path.contains("release=vesper-runner")
@@ -2458,6 +2487,33 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .borrow()
                 .iter()
                 .filter(|p| p.ends_with("/approve"))
+                .count(),
+            1
+        );
+
+        click_decision(&mut ui, "hub-Preview control plane");
+        click(&mut ui, "hub-Review upgrade");
+        click_decision(&mut ui, "hub-Cancel upgrade");
+        assert!(ui.debug_bounds("hub-Upgrade vesper once").is_none());
+        click(&mut ui, "hub-Review upgrade");
+        click_decision(&mut ui, "hub-Upgrade vesper once");
+        assert!(ui.debug_bounds("hub-Upgrade vesper once").is_none());
+        assert!(ui.debug_bounds("hub-Review upgrade").is_none());
+        ui.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        ui.run_until_parked();
+        ui.read(|cx| {
+            assert_eq!(
+                ws.read(cx).hub.data("Helm review")["review"]["installed"][0]["revision"],
+                5
+            )
+        });
+        assert_eq!(
+            requested
+                .borrow()
+                .iter()
+                .filter(|p| p.ends_with("control-plane-upgrades/approve"))
                 .count(),
             1
         );
