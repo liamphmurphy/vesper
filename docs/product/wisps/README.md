@@ -6,7 +6,15 @@ Open the [interactive mockups](mockups.html) offline. Each scene uses independen
 
 ## Phase 3 · Opt in, draft and release
 
-**20 December 2026.** The first implementation covers the master switch for standing errands, owner checks on the server and Settings on desktop. Automatic release stays unavailable. The new draft and review flow, custom artwork, one-shots and Undo remain planned. The mockups illustrate the intended end state.
+**20 December 2026.** The desktop implementation covers the master switch, server-side owner checks and contract review in Chat. Standalone drafting, custom artwork, one-shots and automatic release with Undo remain planned. The mockups illustrate the intended end state.
+
+### Review an errand in Chat
+
+With Wisps enabled, ask a Persona to watch for a recurring event. The Persona stages a contract through `propose_goal`. Review the wake rules, assumptions, setup, notification policy and proposed external actions. Choose **Edit Wisp** to adjust the instructions, title, notification rule, budget, worker speed or verifier. Ask for a new draft to change the wake sources.
+
+Choose **Review contract** and then **Release Wisp**. Confirming starts the first check immediately. The accepted proposal keeps its original review notes. External changes require their own approval. Turning Wisps off retires pending Wisp proposals, so ask for a fresh draft after enabling again.
+
+[Previous goal card](wisp-before.png) · [Wisp contract review](wisp-after.png) · Linux GPUI captures with sample data
 
 ### Character design
 
