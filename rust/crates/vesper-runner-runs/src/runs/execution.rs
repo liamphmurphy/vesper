@@ -213,6 +213,40 @@ impl HostNodeView {
     }
 }
 
+/// `RunnerChoice`: summarized runner node entry used in alternatives and assigned-node metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerChoiceView {
+    pub id: String,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub isolation: String,
+    pub sandbox_kind: String,
+    pub online: bool,
+    pub slot_limit: i32,
+    pub active_slots: i32,
+    pub free_slots: i32,
+}
+
+impl From<vesper_runner_base::store::node_scheduler::RunnerChoice> for RunnerChoiceView {
+    fn from(c: vesper_runner_base::store::node_scheduler::RunnerChoice) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            hostname: c.hostname,
+            os: c.os,
+            arch: c.arch,
+            isolation: c.isolation,
+            sandbox_kind: c.sandbox_kind,
+            online: c.online,
+            slot_limit: c.slot_limit,
+            active_slots: c.active_slots,
+            free_slots: c.free_slots,
+        }
+    }
+}
+
 /// `ChatExecution`: where a chat runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatExecutionView {
@@ -243,6 +277,30 @@ pub struct ChatExecutionView {
     /// first. Installs, `sudo` and chained commands are never here.
     #[serde(default)]
     pub host_tool_allows: Vec<HostToolAllowView>,
+    /// `true` iff any isolation class has ≥2 enrolled, non-revoked, non-pinned nodes.
+    #[serde(default)]
+    pub placement_settings_visible: bool,
+    /// `true` iff this chat has ≥1 online alternative in the same isolation class.
+    #[serde(default)]
+    pub show_runner_chip: bool,
+    /// Current segment's assigned runner node, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_node: Option<RunnerChoiceView>,
+    /// Same-class enrolled alternatives (online first).
+    #[serde(default)]
+    pub alternatives: Vec<RunnerChoiceView>,
+    /// `true` when a pending turn currently has no eligible online runner.
+    #[serde(default)]
+    pub waiting_for_runner: bool,
+    /// `true` when the chat's assigned/pinned node is unavailable while ≥1 alternative is online.
+    #[serde(default)]
+    pub stranded: bool,
+    /// Display name of the unavailable node when waiting/stranded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_node_name: Option<String>,
+    /// Typed scheduler reason when a pending turn cannot be placed (`all_offline`, `all_full`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplaced_reason: Option<String>,
 }
 
 /// `HostToolAllow`: one "allow in this chat" entry.
@@ -580,6 +638,18 @@ impl Service {
         user: Uuid,
         chat_id: Uuid,
     ) -> Result<ChatExecutionView, AppError> {
+        self.get_chat_execution_with_pinned(ws, user, chat_id, &[])
+            .await
+    }
+
+    /// Where the person's chat runs, excluding live `vesper-tui --local` pinned nodes.
+    pub async fn get_chat_execution_with_pinned(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        chat_id: Uuid,
+        pinned_node_ids: &[String],
+    ) -> Result<ChatExecutionView, AppError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         let chat = match qc::get_chat_session(&mut *conn, chat_id, ws)
             .await
@@ -588,7 +658,7 @@ impl Service {
             Some(c) if c.created_by == user => c,
             _ => return Err(AppError::not_found()),
         };
-        chat_execution_view(&mut conn, &chat).await
+        chat_execution_view_with_pinned(&mut conn, &chat, pinned_node_ids).await
     }
 
     /// Changes where the person's chat runs. Allowed while a turn runs: the
@@ -1155,7 +1225,25 @@ pub async fn chat_execution_view(
     conn: &mut PgConnection,
     chat: &ChatSession,
 ) -> Result<ChatExecutionView, AppError> {
-    let now = Utc::now();
+    chat_execution_view_with_pinned(conn, chat, &[]).await
+}
+
+/// Builds the chat's [`ChatExecutionView`], excluding `pinned_node_ids` from
+/// alternatives and multi-runner visibility.
+pub async fn chat_execution_view_with_pinned(
+    conn: &mut PgConnection,
+    chat: &ChatSession,
+    pinned_node_ids: &[String],
+) -> Result<ChatExecutionView, AppError> {
+    use vesper_runner_base::store::node_scheduler::{
+        NodeScheduleRequirements, ScheduleOutcome, evaluate_runner_visibility,
+        evaluate_schedule_outcome, list_workspace_runner_nodes,
+    };
+
+    let (all_nodes, db_now) = list_workspace_runner_nodes(&mut *conn, chat.workspace_id)
+        .await
+        .map_err(db)?;
+    let now = db_now;
     let resolved = resolve_chat_execution(conn, chat).await?;
     let nodes = qe::list_host_nodes(&mut *conn, chat.workspace_id)
         .await
@@ -1172,7 +1260,16 @@ pub async fn chat_execution_view(
     };
     let mut current_backend = None;
     let mut waiting_for_host = false;
+    let mut waiting_for_runner = false;
     let mut waiting_since = None;
+    let mut unplaced_reason = None;
+    let mut assigned_node_id: Option<String> = None;
+    let mut vis_reqs = NodeScheduleRequirements::new().with_isolation(resolved.backend);
+    if is_host_class(resolved.backend)
+        && let Some(pin) = resolved.host_node_id.as_deref()
+    {
+        vis_reqs = vis_reqs.with_pinned_node(pin);
+    }
     if let Some(run_id) = chat.current_run_id
         && let Some(run) = q::get_run(&mut *conn, run_id, chat.workspace_id)
             .await
@@ -1180,20 +1277,39 @@ pub async fn chat_execution_view(
     {
         let iso = run_isolation(&run.resolved_spec);
         current_backend = Some(iso.to_owned());
-        if is_host_class(iso)
-            && let Some((_, started_at, _)) =
-                qe::pending_turn(&mut *conn, run.id).await.map_err(db)?
-        {
-            let available = match run_host_node(&run.resolved_spec) {
-                Some(pin) => nodes.iter().any(|n| n.id == pin && node_online(n, now)),
-                None => nodes.iter().any(|n| node_online(n, now)),
-            };
-            if !available {
-                waiting_for_host = true;
-                waiting_since = Some(started_at);
+        assigned_node_id = run.assigned_node_id.clone();
+        vis_reqs = NodeScheduleRequirements::new()
+            .merged_with_resolved_spec(&run.resolved_spec)
+            .with_harness(run.harness.clone());
+        if let Some((_, started_at, _)) = qe::pending_turn(&mut *conn, run.id).await.map_err(db)? {
+            if is_host_class(iso) {
+                let available = match run_host_node(&run.resolved_spec) {
+                    Some(pin) => nodes.iter().any(|n| n.id == pin && node_online(n, now)),
+                    None => nodes.iter().any(|n| node_online(n, now)),
+                };
+                if !available {
+                    waiting_for_host = true;
+                    waiting_since = Some(started_at);
+                }
+            }
+            if let ScheduleOutcome::Unplaced(reason) =
+                evaluate_schedule_outcome(&all_nodes, assigned_node_id.as_deref(), &vis_reqs, now)
+            {
+                waiting_for_runner = true;
+                if waiting_since.is_none() {
+                    waiting_since = Some(started_at);
+                }
+                unplaced_reason = Some(reason.as_str().to_owned());
             }
         }
     }
+    let visibility = evaluate_runner_visibility(
+        &all_nodes,
+        &vis_reqs,
+        assigned_node_id.as_deref(),
+        now,
+        pinned_node_ids,
+    );
     let host_runs = qe::chat_host_runs(&mut *conn, chat.id).await.map_err(db)?;
     let host_run_ids: Vec<Uuid> = host_runs.iter().map(|(id, _)| *id).collect();
     let contained_run_ids: Vec<Uuid> = host_runs
@@ -1218,6 +1334,18 @@ pub async fn chat_execution_view(
             .map(|n| HostNodeView::from_node(n, now))
             .collect(),
         host_tool_allows: HostToolAllowView::list(&chat.host_tool_allows),
+        placement_settings_visible: visibility.placement_settings_visible,
+        show_runner_chip: visibility.show_runner_chip,
+        assigned_node: visibility.assigned_node.map(RunnerChoiceView::from),
+        alternatives: visibility
+            .alternatives
+            .into_iter()
+            .map(RunnerChoiceView::from)
+            .collect(),
+        waiting_for_runner,
+        stranded: visibility.stranded,
+        waiting_node_name: visibility.waiting_node_name,
+        unplaced_reason,
     })
 }
 

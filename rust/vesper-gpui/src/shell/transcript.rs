@@ -14,6 +14,7 @@ impl Workspace {
             .when_some(d.execution["backend"].as_str(), |v, s| {
                 v.child(self.execution_menu(i, s, cx))
             })
+            .when_some(self.runner_chip(i, cx), |v, chip| v.child(chip))
             .when_some(d.extra["context_tokens"].as_u64(), |v, t| {
                 if narrow {
                     let text = format!("{t} context tokens in this conversation. Open details.");

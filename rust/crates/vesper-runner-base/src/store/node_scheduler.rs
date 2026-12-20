@@ -20,7 +20,7 @@ use crate::execution::{
 
 const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
-     disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
+     disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 
 const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at, ended_at, \
      exit_code, status, process_started_at, log_key, usage, effort, effort_level, \
@@ -594,25 +594,363 @@ fn is_eligible_new_or_failover_peer(
         && node_satisfies_requirements(node, reqs)
 }
 
-/// Pure scheduling decision across a workspace's enrolled [`RunnerNode`]s:
-///
-/// 1. **Warm sticky affinity:** If `assigned_node_id` names a non-revoked, fresh-heartbeat,
-///    non-battery-paused node that satisfies `reqs` (including `allowed_node_ids`) and is
-///    `"active"` (or `"cordoned"` when `reqs.allow_cordoned_warm_affinity` is `true`;
-///    `"draining"` is always excluded), returns that node with `hydrate_from_checkpoint: false`.
-/// 2. **Cold checkpoint failover:** If `assigned_node_id` is `Some(prev)` and `prev` is stale,
-///    disconnected (`!is_node_id_allowed`), `draining`, revoked, missing, incompatible, or
-///    paused on battery (`ac_only && battery`), selects the highest-scoring `"active"` peer
-///    node with `hydrate_from_checkpoint: true` and `failover_from_node_id: Some(prev)`.
-/// 3. **Initial placement:** If `assigned_node_id` is `None`, selects the highest-scoring
-///    `"active"` node with `hydrate_from_checkpoint: false`.
+/// Reason why [`evaluate_schedule_outcome`] could not place a turn on any node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnplacedReason {
+    /// No runner nodes are enrolled in the workspace.
+    NoNodes,
+    /// All enrolled nodes have been revoked.
+    AllRevoked,
+    /// Enrolled nodes exist, but none match the run's isolation class.
+    IsolationMismatch,
+    /// Matching nodes exist, but none are in `allowed_node_ids` (disconnected).
+    NotAllowed,
+    /// Matching nodes exist, but none match `pinned_node_id`, OS, arch, or backend.
+    PlatformMismatch,
+    /// Matching nodes exist, but none advertise the required harness.
+    MissingHarness,
+    /// Matching nodes exist, but none advertise all required capabilities.
+    MissingCapability,
+    /// Matching nodes exist, but all are draining (or cordoned without warm affinity).
+    AllDrainingOrCordoned,
+    /// Matching nodes exist, but all have stale heartbeats.
+    AllOffline,
+    /// Matching online nodes exist, but all are paused on battery (`ac_only`).
+    AllBatteryPaused,
+    /// Matching healthy online nodes exist, but all are at slot capacity.
+    AllFull,
+}
+
+impl UnplacedReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoNodes => "no_nodes",
+            Self::AllRevoked => "all_revoked",
+            Self::IsolationMismatch => "isolation_mismatch",
+            Self::NotAllowed => "not_allowed",
+            Self::PlatformMismatch => "platform_mismatch",
+            Self::MissingHarness => "missing_harness",
+            Self::MissingCapability => "missing_capability",
+            Self::AllDrainingOrCordoned => "all_draining_or_cordoned",
+            Self::AllOffline => "all_offline",
+            Self::AllBatteryPaused => "all_battery_paused",
+            Self::AllFull => "all_full",
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NoNodes => "no runner nodes are enrolled",
+            Self::AllRevoked => "all runner nodes have been revoked",
+            Self::IsolationMismatch => "no runner matches this chat's isolation class",
+            Self::NotAllowed => "no matching runner is connected",
+            Self::PlatformMismatch => "no runner matches the required platform or machine",
+            Self::MissingHarness => "no runner supports the selected harness",
+            Self::MissingCapability => "no runner has the required capabilities",
+            Self::AllDrainingOrCordoned => "matching runners are draining or cordoned",
+            Self::AllOffline => "matching runners are offline",
+            Self::AllBatteryPaused => "matching runners are paused on battery",
+            Self::AllFull => "matching runners are busy",
+        }
+    }
+}
+
+/// Outcome of [`evaluate_schedule_outcome`]: either a placement or a typed reason.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScheduleOutcome {
+    Placed(Box<ScheduleDecision>),
+    Unplaced(UnplacedReason),
+}
+
+/// Summarized candidate node returned by [`evaluate_runner_visibility`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerChoice {
+    pub id: String,
+    pub name: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub isolation: String,
+    pub sandbox_kind: String,
+    pub online: bool,
+    pub slot_limit: i32,
+    pub active_slots: i32,
+    pub free_slots: i32,
+}
+
+impl RunnerChoice {
+    #[must_use]
+    pub fn from_node(node: &RunnerNode, now: DateTime<Utc>) -> Self {
+        let online = node.revoked_at.is_none()
+            && node.state.trim() == "active"
+            && is_node_heartbeat_fresh(node, now);
+        let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
+        Self {
+            id: node.id.clone(),
+            name: node.name.clone(),
+            hostname: node.hostname.clone(),
+            os: node.os.clone(),
+            arch: node.arch.clone(),
+            isolation: node_isolation(&node.backends).to_owned(),
+            sandbox_kind: node.sandbox_kind.clone(),
+            online,
+            slot_limit: node.slot_limit,
+            active_slots: node.active_slots,
+            free_slots,
+        }
+    }
+}
+
+/// Single server-side visibility and alternative-runner predicate shared by
+/// desktop, iOS, TUI, `TurnCompiler`, and MCP `list_runners`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerVisibility {
+    /// `true` iff any isolation class has ≥2 enrolled, non-revoked, non-pinned nodes.
+    /// Follows enrolled nodes (not online ones) so Settings stay editable while a machine sleeps.
+    pub placement_settings_visible: bool,
+    /// `true` iff the chat has ≥1 online alternative in the same isolation class
+    /// (covering both normal multi-runner chats and the stranded-node case).
+    pub show_runner_chip: bool,
+    /// Currently assigned node, when present in `nodes`.
+    pub assigned_node: Option<RunnerChoice>,
+    /// Other enrolled, non-revoked, non-pinned nodes satisfying the chat's
+    /// isolation class and hard requirements (online first, then free slots desc, then id asc).
+    pub alternatives: Vec<RunnerChoice>,
+    /// `true` when the chat's assigned (or pinned) node is unavailable while ≥1 alternative is online.
+    pub stranded: bool,
+    /// Display name of the unavailable assigned/pinned node when known.
+    pub waiting_node_name: Option<String>,
+}
+
+/// Returns `true` when any isolation class has at least two enrolled,
+/// non-revoked nodes that are not pinned to a `vesper-tui --local` chat.
 #[must_use]
-pub fn evaluate_schedule_decision(
+pub fn has_multi_runner_choice(nodes: &[RunnerNode], pinned_node_ids: &[String]) -> bool {
+    let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
+    let mut microvm_count = 0usize;
+    let mut host_count = 0usize;
+    for n in nodes {
+        if n.revoked_at.is_some() || is_pinned(&n.id) {
+            continue;
+        }
+        if node_isolation(&n.backends) == "host" {
+            host_count += 1;
+        } else {
+            microvm_count += 1;
+        }
+        if microvm_count >= 2 || host_count >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Evaluates runner visibility and same-class alternatives for one chat/run.
+#[must_use]
+pub fn evaluate_runner_visibility(
+    nodes: &[RunnerNode],
+    reqs: &NodeScheduleRequirements,
+    assigned_node_id: Option<&str>,
+    now: DateTime<Utc>,
+    pinned_node_ids: &[String],
+) -> RunnerVisibility {
+    let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
+    let placement_settings_visible = has_multi_runner_choice(nodes, pinned_node_ids);
+    let assigned_id = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
+    let assigned_row = assigned_id.and_then(|id| nodes.iter().find(|n| n.id.trim() == id));
+    let assigned_node = assigned_row.map(|n| RunnerChoice::from_node(n, now));
+
+    let mut alt_reqs = reqs.clone();
+    // Same-class alternatives ignore a machine pin so a stranded pinned chat can
+    // still offer "Run on Y instead".
+    alt_reqs.pinned_node_id = None;
+    let alt_reqs = &*relax_unservable_harness(nodes, &alt_reqs, now);
+
+    let mut alternatives: Vec<RunnerChoice> = nodes
+        .iter()
+        .filter(|n| {
+            n.revoked_at.is_none()
+                && !is_pinned(&n.id)
+                && assigned_id != Some(n.id.trim())
+                && node_satisfies_requirements(n, alt_reqs)
+        })
+        .map(|n| RunnerChoice::from_node(n, now))
+        .collect();
+    alternatives.sort_by_key(|a| (Reverse(a.online), Reverse(a.free_slots), a.id.clone()));
+
+    let has_online_alt = alternatives.iter().any(|a| a.online);
+    let target_id = assigned_id.or_else(|| {
+        reqs.pinned_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    let target_node = target_id.and_then(|id| nodes.iter().find(|n| n.id.trim() == id));
+    let target_available = target_node.is_some_and(|n| {
+        n.revoked_at.is_none()
+            && n.state.trim() != "draining"
+            && is_node_heartbeat_fresh(n, now)
+            && !is_node_battery_paused(n)
+    });
+    let stranded = target_id.is_some() && !target_available && has_online_alt;
+    let waiting_node_name = if target_id.is_some() && !target_available {
+        target_node
+            .map(|n| n.name.clone())
+            .or_else(|| target_id.map(str::to_owned))
+    } else {
+        None
+    };
+
+    RunnerVisibility {
+        placement_settings_visible,
+        show_runner_chip: has_online_alt,
+        assigned_node,
+        alternatives,
+        stranded,
+        waiting_node_name,
+    }
+}
+
+/// Fetches all enrolled runner nodes for `workspace_id` along with the database clock.
+pub async fn list_workspace_runner_nodes(
+    conn: &mut sqlx::PgConnection,
+    workspace_id: Uuid,
+) -> sqlx::Result<(Vec<RunnerNode>, DateTime<Utc>)> {
+    let db_now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *conn)
+        .await?;
+    let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
+         WHERE workspace_id = $1 ORDER BY id"
+    )))
+    .bind(workspace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok((nodes, db_now))
+}
+
+/// Explains why no eligible node matched `reqs` across `nodes`.
+fn classify_unplaced_reason(
+    nodes: &[RunnerNode],
+    reqs: &NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> UnplacedReason {
+    if nodes.is_empty() {
+        return UnplacedReason::NoNodes;
+    }
+    let live: Vec<&RunnerNode> = nodes.iter().filter(|n| n.revoked_at.is_none()).collect();
+    if live.is_empty() {
+        return UnplacedReason::AllRevoked;
+    }
+    let want_iso = isolation_class(reqs.required_isolation.as_deref().unwrap_or_default());
+    let iso_match: Vec<&RunnerNode> = live
+        .into_iter()
+        .filter(|n| node_isolation(&n.backends) == want_iso)
+        .collect();
+    if iso_match.is_empty() {
+        return UnplacedReason::IsolationMismatch;
+    }
+    let platform_match: Vec<&RunnerNode> = iso_match
+        .into_iter()
+        .filter(|n| {
+            let pin_ok = reqs
+                .pinned_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|p| n.id.trim() == p);
+            let os_ok = reqs
+                .required_os
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|os| n.os.trim().eq_ignore_ascii_case(os));
+            let arch_ok = reqs
+                .required_arch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|arch| n.arch.trim().eq_ignore_ascii_case(arch));
+            let backend_ok = reqs
+                .required_backend
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|b| {
+                    n.backends
+                        .iter()
+                        .any(|nb| nb.trim().eq_ignore_ascii_case(b))
+                });
+            pin_ok && os_ok && arch_ok && backend_ok
+        })
+        .collect();
+    if platform_match.is_empty() {
+        return UnplacedReason::PlatformMismatch;
+    }
+    let harness_match: Vec<&RunnerNode> = platform_match
+        .into_iter()
+        .filter(|n| {
+            reqs.required_harness
+                .as_deref()
+                .is_none_or(|h| harness_compatible(&n.capabilities, h))
+        })
+        .collect();
+    if harness_match.is_empty() {
+        return UnplacedReason::MissingHarness;
+    }
+    let cap_match: Vec<&RunnerNode> = harness_match
+        .into_iter()
+        .filter(|n| {
+            reqs.required_capabilities
+                .iter()
+                .all(|cap| node_matches_capability(n, cap))
+        })
+        .collect();
+    if cap_match.is_empty() {
+        return UnplacedReason::MissingCapability;
+    }
+    let allowed_match: Vec<&RunnerNode> = cap_match
+        .into_iter()
+        .filter(|n| is_node_id_allowed(&n.id, reqs))
+        .collect();
+    if allowed_match.is_empty() {
+        return UnplacedReason::NotAllowed;
+    }
+    let fresh_match: Vec<&RunnerNode> = allowed_match
+        .into_iter()
+        .filter(|n| is_node_heartbeat_fresh(n, now))
+        .collect();
+    if fresh_match.is_empty() {
+        return UnplacedReason::AllOffline;
+    }
+    let active_match: Vec<&RunnerNode> = fresh_match
+        .into_iter()
+        .filter(|n| n.state.trim() == "active")
+        .collect();
+    if active_match.is_empty() {
+        return UnplacedReason::AllDrainingOrCordoned;
+    }
+    let power_match: Vec<&RunnerNode> = active_match
+        .into_iter()
+        .filter(|n| !is_node_battery_paused(n))
+        .collect();
+    if power_match.is_empty() {
+        return UnplacedReason::AllBatteryPaused;
+    }
+    UnplacedReason::AllFull
+}
+
+/// Pure scheduling decision returning either a placement or a typed [`UnplacedReason`].
+#[must_use]
+pub fn evaluate_schedule_outcome(
     nodes: &[RunnerNode],
     assigned_node_id: Option<&str>,
     reqs: &NodeScheduleRequirements,
     now: DateTime<Utc>,
-) -> Option<ScheduleDecision> {
+) -> ScheduleOutcome {
     let reqs = &*relax_unservable_harness(nodes, reqs, now);
     let assigned = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
 
@@ -633,51 +971,80 @@ pub fn evaluate_schedule_decision(
             if healthy_for_warm {
                 if prev.active_slots < prev.slot_limit {
                     let score = score_candidate_node(prev, Some(prev));
-                    return Some(ScheduleDecision {
+                    return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                         node: prev.clone(),
                         warm_affinity: true,
                         hydrate_from_checkpoint: false,
                         failover_from_node_id: None,
                         score,
-                    });
+                    }));
                 }
                 if !reqs.failover_when_full {
                     // Warm owner is alive and eligible, just temporarily at slot capacity;
                     // preserve sticky affinity rather than cold-migrating the workspace.
-                    return None;
+                    return ScheduleOutcome::Unplaced(UnplacedReason::AllFull);
                 }
             }
         }
 
         // Cold checkpoint failover to the highest-headroom eligible peer node.
-        let (best, score) = nodes
+        if let Some((best, score)) = nodes
             .iter()
             .filter(|n| n.id != prev_id && is_eligible_new_or_failover_peer(n, reqs, now))
             .map(|n| (n, score_candidate_node(n, prev_node)))
-            .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))?;
-
-        return Some(ScheduleDecision {
-            node: best.clone(),
-            warm_affinity: false,
-            hydrate_from_checkpoint: true,
-            failover_from_node_id: Some(prev_id.to_owned()),
-            score,
-        });
+            .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
+        {
+            return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
+                node: best.clone(),
+                warm_affinity: false,
+                hydrate_from_checkpoint: true,
+                failover_from_node_id: Some(prev_id.to_owned()),
+                score,
+            }));
+        }
+        return ScheduleOutcome::Unplaced(classify_unplaced_reason(nodes, reqs, now));
     }
 
-    let (best, score) = nodes
+    match nodes
         .iter()
         .filter(|n| is_eligible_new_or_failover_peer(n, reqs, now))
         .map(|n| (n, score_candidate_node(n, None)))
-        .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))?;
+        .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
+    {
+        Some((best, score)) => ScheduleOutcome::Placed(Box::new(ScheduleDecision {
+            node: best.clone(),
+            warm_affinity: false,
+            hydrate_from_checkpoint: false,
+            failover_from_node_id: None,
+            score,
+        })),
+        None => ScheduleOutcome::Unplaced(classify_unplaced_reason(nodes, reqs, now)),
+    }
+}
 
-    Some(ScheduleDecision {
-        node: best.clone(),
-        warm_affinity: false,
-        hydrate_from_checkpoint: false,
-        failover_from_node_id: None,
-        score,
-    })
+/// Pure scheduling decision across a workspace's enrolled [`RunnerNode`]s:
+///
+/// 1. **Warm sticky affinity:** If `assigned_node_id` names a non-revoked, fresh-heartbeat,
+///    non-battery-paused node that satisfies `reqs` (including `allowed_node_ids`) and is
+///    `"active"` (or `"cordoned"` when `reqs.allow_cordoned_warm_affinity` is `true`;
+///    `"draining"` is always excluded), returns that node with `hydrate_from_checkpoint: false`.
+/// 2. **Cold checkpoint failover:** If `assigned_node_id` is `Some(prev)` and `prev` is stale,
+///    disconnected (`!is_node_id_allowed`), `draining`, revoked, missing, incompatible, or
+///    paused on battery (`ac_only && battery`), selects the highest-scoring `"active"` peer
+///    node with `hydrate_from_checkpoint: true` and `failover_from_node_id: Some(prev)`.
+/// 3. **Initial placement:** If `assigned_node_id` is `None`, selects the highest-scoring
+///    `"active"` node with `hydrate_from_checkpoint: false`.
+#[must_use]
+pub fn evaluate_schedule_decision(
+    nodes: &[RunnerNode],
+    assigned_node_id: Option<&str>,
+    reqs: &NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> Option<ScheduleDecision> {
+    match evaluate_schedule_outcome(nodes, assigned_node_id, reqs, now) {
+        ScheduleOutcome::Placed(decision) => Some(*decision),
+        ScheduleOutcome::Unplaced(_) => None,
+    }
 }
 
 /// A run's workspace, assigned node, spec, harness and the database's clock.
@@ -1222,6 +1589,8 @@ mod tests {
             state: "active".into(),
             tailscale_addrs: vec!["100.64.0.1".into()],
             disk_stats: json!({ "available_bytes": 100_000_000_000_u64 }),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
             token_hash: vec![0_u8; 32],
             enrolled_at: now - Duration::minutes(10),
@@ -1484,6 +1853,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.10".into()],
                 disk_stats: json!({"available_bytes": 900_000_000_000_u64}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1505,6 +1876,8 @@ mod tests {
                 ac_only: true,
                 tailscale_addrs: vec!["100.64.0.11".into()],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1526,6 +1899,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.12".into()],
                 disk_stats: json!({"available_bytes": 800_000_000_000_u64}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1740,6 +2115,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1864,6 +2241,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                sandbox_kind: "unknown".into(),
+                resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -2122,6 +2501,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll("vm-node", vec!["microvm".into()])).await;
@@ -2242,6 +2623,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+            sandbox_kind: "unknown".into(),
+            resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll_1slot("node-a")).await;
@@ -2361,5 +2744,344 @@ mod tests {
         );
 
         db.close().await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_node(
+        ws: Uuid,
+        id: &str,
+        os: &str,
+        arch: &str,
+        backends: &[&str],
+        capabilities: &[&str],
+        slot_limit: i32,
+        active_slots: i32,
+        power_state: &str,
+        ac_only: bool,
+        state: &str,
+        last_heartbeat_at: DateTime<Utc>,
+    ) -> RunnerNode {
+        let mut n = sample_node(id, last_heartbeat_at);
+        n.workspace_id = ws;
+        n.os = os.into();
+        n.arch = arch.into();
+        n.backends = backends.iter().map(|s| (*s).into()).collect();
+        n.capabilities = capabilities.iter().map(|s| (*s).into()).collect();
+        n.slot_limit = slot_limit;
+        n.active_slots = active_slots;
+        n.power_state = power_state.into();
+        n.ac_only = ac_only;
+        n.state = state.into();
+        n.last_heartbeat_at = Some(last_heartbeat_at);
+        n
+    }
+
+    #[test]
+    fn evaluate_schedule_outcome_explains_every_unplaced_reason() {
+        let now = Utc::now();
+        let ws = Uuid::now_v7();
+        let reqs = NodeScheduleRequirements::new();
+        assert_eq!(
+            evaluate_schedule_outcome(&[], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::NoNodes)
+        );
+
+        let mut revoked = make_node(
+            ws,
+            "n1",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        revoked.revoked_at = Some(now);
+        assert_eq!(
+            evaluate_schedule_outcome(&[revoked], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllRevoked)
+        );
+
+        let host_only = make_node(
+            ws,
+            "h1",
+            "macos",
+            "aarch64",
+            &["host"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(&[host_only], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::IsolationMismatch)
+        );
+
+        let linux = make_node(
+            ws,
+            "l1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(
+                std::slice::from_ref(&linux),
+                None,
+                &NodeScheduleRequirements::new().with_os("macos"),
+                now
+            ),
+            ScheduleOutcome::Unplaced(UnplacedReason::PlatformMismatch)
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(
+                std::slice::from_ref(&linux),
+                None,
+                &NodeScheduleRequirements::new().with_capability("gpu:cuda"),
+                now
+            ),
+            ScheduleOutcome::Unplaced(UnplacedReason::MissingCapability)
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(
+                std::slice::from_ref(&linux),
+                None,
+                &NodeScheduleRequirements::new().with_allowed_node_ids(["other"]),
+                now
+            ),
+            ScheduleOutcome::Unplaced(UnplacedReason::NotAllowed)
+        );
+
+        let stale = make_node(
+            ws,
+            "s1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now - Duration::seconds(NODE_HEARTBEAT_STALE_SECS + 10),
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(&[stale], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllOffline)
+        );
+
+        let draining = make_node(
+            ws,
+            "d1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "draining",
+            now,
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(&[draining], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllDrainingOrCordoned)
+        );
+
+        let battery = make_node(
+            ws,
+            "b1",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "battery",
+            true,
+            "active",
+            now,
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(&[battery], None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllBatteryPaused)
+        );
+
+        let full = make_node(
+            ws,
+            "f1",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            2,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(std::slice::from_ref(&full), None, &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllFull)
+        );
+        assert_eq!(
+            evaluate_schedule_outcome(&[full], Some("f1"), &reqs, now),
+            ScheduleOutcome::Unplaced(UnplacedReason::AllFull)
+        );
+    }
+
+    #[test]
+    fn runner_visibility_predicate_table() {
+        let now = Utc::now();
+        let stale = now - Duration::seconds(NODE_HEARTBEAT_STALE_SECS + 10);
+        let ws = Uuid::now_v7();
+
+        let vm_a = make_node(
+            ws,
+            "vm-a",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        let vm_b_on = make_node(
+            ws,
+            "vm-b",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        let vm_b_off = make_node(
+            ws,
+            "vm-b",
+            "linux",
+            "x86_64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            stale,
+        );
+        let vm_a_off = make_node(
+            ws,
+            "vm-a",
+            "macos",
+            "aarch64",
+            &["microvm"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            stale,
+        );
+        let host_a = make_node(
+            ws,
+            "host-a",
+            "macos",
+            "aarch64",
+            &["host"],
+            &[],
+            2,
+            0,
+            "ac",
+            false,
+            "active",
+            now,
+        );
+        let vm_reqs = NodeScheduleRequirements::new().with_isolation("microvm");
+        let host_reqs = NodeScheduleRequirements::new().with_isolation("host");
+
+        // 1. Single node: everything hidden.
+        let v = evaluate_runner_visibility(
+            std::slice::from_ref(&vm_a),
+            &vm_reqs,
+            Some("vm-a"),
+            now,
+            &[],
+        );
+        assert!(!v.placement_settings_visible);
+        assert!(!v.show_runner_chip);
+        assert!(v.alternatives.is_empty());
+        assert!(!v.stranded);
+
+        // 2. Mac app 2-class profile (1 microVM + 1 host): different classes => no choice.
+        let mac_profile = vec![vm_a.clone(), host_a.clone()];
+        let v_vm = evaluate_runner_visibility(&mac_profile, &vm_reqs, Some("vm-a"), now, &[]);
+        let v_host = evaluate_runner_visibility(&mac_profile, &host_reqs, Some("host-a"), now, &[]);
+        assert!(!v_vm.placement_settings_visible);
+        assert!(!v_vm.show_runner_chip);
+        assert!(v_vm.alternatives.is_empty());
+        assert!(!v_host.placement_settings_visible);
+        assert!(!v_host.show_runner_chip);
+        assert!(v_host.alternatives.is_empty());
+
+        // 3. Two microVM nodes both online: settings + chip visible, 1 alternative.
+        let two_on = vec![vm_a.clone(), vm_b_on.clone()];
+        let v = evaluate_runner_visibility(&two_on, &vm_reqs, Some("vm-a"), now, &[]);
+        assert!(v.placement_settings_visible);
+        assert!(v.show_runner_chip);
+        assert_eq!(v.alternatives.len(), 1);
+        assert_eq!(v.alternatives[0].id, "vm-b");
+        assert!(!v.stranded);
+
+        // 4. Peer sleeping: settings STAY visible (enrolled), chip hidden for chat on online node.
+        let peer_sleep = vec![vm_a.clone(), vm_b_off.clone()];
+        let v = evaluate_runner_visibility(&peer_sleep, &vm_reqs, Some("vm-a"), now, &[]);
+        assert!(v.placement_settings_visible);
+        assert!(!v.show_runner_chip);
+        assert_eq!(v.alternatives.len(), 1);
+        assert!(!v.alternatives[0].online);
+        assert!(!v.stranded);
+
+        // 5. Stranded case: assigned node offline while peer is online.
+        let stranded = vec![vm_a_off.clone(), vm_b_on.clone()];
+        let v = evaluate_runner_visibility(&stranded, &vm_reqs, Some("vm-a"), now, &[]);
+        assert!(v.placement_settings_visible);
+        assert!(v.show_runner_chip);
+        assert!(v.stranded);
+        assert_eq!(v.waiting_node_name.as_deref(), Some("vm-a"));
+        assert_eq!(v.alternatives[0].id, "vm-b");
+
+        // 6. Pinned vesper-tui --local node is excluded from both visibility and alternatives.
+        let v = evaluate_runner_visibility(&two_on, &vm_reqs, Some("vm-a"), now, &["vm-b".into()]);
+        assert!(!v.placement_settings_visible);
+        assert!(!v.show_runner_chip);
+        assert!(v.alternatives.is_empty());
     }
 }

@@ -608,6 +608,8 @@ impl Spine {
                     ac_only: spec.ac_only,
                     tailscale_addrs: Vec::new(),
                     disk_stats: serde_json::to_value(&spec.disk_stats).expect("disk_stats json"),
+                    sandbox_kind: "unknown".into(),
+                    resource_stats: serde_json::json!({}),
                     version: "0.2.0-test".into(),
                 },
             )

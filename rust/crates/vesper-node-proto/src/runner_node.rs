@@ -274,6 +274,81 @@ impl FromStr for NodeAdminState {
     }
 }
 
+/// Strength of the sandbox isolating turns executed by a runner node.
+///
+/// Distinct from `backends` so policy and UI can tell a real hypervisor VM
+/// (`vm`) apart from Linux bubblewrap (`bwrap`), macOS Seatbelt (`seatbelt`),
+/// or an unsandboxed host process (`none`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeSandboxKind {
+    Vm,
+    Bwrap,
+    Seatbelt,
+    None,
+    #[default]
+    Unknown,
+}
+
+impl NodeSandboxKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Vm => "vm",
+            Self::Bwrap => "bwrap",
+            Self::Seatbelt => "seatbelt",
+            Self::None => "none",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for NodeSandboxKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NodeSandboxKind {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "vm" => Ok(Self::Vm),
+            "bwrap" => Ok(Self::Bwrap),
+            "seatbelt" => Ok(Self::Seatbelt),
+            "none" => Ok(Self::None),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err(
+                "invalid node sandbox kind: expected 'vm', 'bwrap', 'seatbelt', 'none', or 'unknown'",
+            ),
+        }
+    }
+}
+
+/// Host CPU, memory, and load telemetry reported in node hello and heartbeat frames.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeResourceStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_available_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_1m: Option<f64>,
+}
+
+impl NodeResourceStats {
+    /// Returns `true` when no resource field was populated.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cpu_cores.is_none()
+            && self.memory_total_bytes.is_none()
+            && self.memory_available_bytes.is_none()
+            && self.load_1m.is_none()
+    }
+}
+
 /// Local storage telemetry reported in node hello and heartbeat frames.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeDiskStats {
@@ -859,6 +934,10 @@ pub enum ClientFrame {
         #[serde(default)]
         disk_stats: NodeDiskStats,
         #[serde(default)]
+        sandbox_kind: NodeSandboxKind,
+        #[serde(default, skip_serializing_if = "NodeResourceStats::is_empty")]
+        resources: NodeResourceStats,
+        #[serde(default)]
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned_chat_id: Option<String>,
@@ -877,6 +956,8 @@ pub enum ClientFrame {
         ac_only: bool,
         #[serde(default)]
         disk_stats: NodeDiskStats,
+        #[serde(default, skip_serializing_if = "NodeResourceStats::is_empty")]
+        resources: NodeResourceStats,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         running_turn_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1282,6 +1363,13 @@ mod tests {
                     cache_bytes: 25_000_000_000,
                     workspace_bytes: 12_000_000_000,
                 },
+                sandbox_kind: NodeSandboxKind::Vm,
+                resources: NodeResourceStats {
+                    cpu_cores: Some(12),
+                    memory_total_bytes: Some(34_359_738_368),
+                    memory_available_bytes: Some(17_179_869_184),
+                    load_1m: Some(1.5),
+                },
                 version: "0.1.0".into(),
                 pinned_chat_id: None,
                 running_leases: vec![RunningLease {
@@ -1300,6 +1388,12 @@ mod tests {
                     available_bytes: 590_000_000_000,
                     cache_bytes: 25_000_000_000,
                     workspace_bytes: 14_000_000_000,
+                },
+                resources: NodeResourceStats {
+                    cpu_cores: Some(12),
+                    memory_total_bytes: Some(34_359_738_368),
+                    memory_available_bytes: Some(16_000_000_000),
+                    load_1m: Some(2.0),
                 },
                 running_turn_ids: vec!["turn-1".into(), "turn-2".into()],
                 tailscale_addrs: vec!["100.64.0.10".into()],
@@ -1675,7 +1769,7 @@ mod lease_protocol_tests {
         )
         .unwrap();
         assert!(
-            matches!(hb, ClientFrame::Heartbeat { ref running_leases, .. } if running_leases.is_empty())
+            matches!(hb, ClientFrame::Heartbeat { ref running_leases, ref resources, .. } if running_leases.is_empty() && resources.is_empty())
         );
         let ack = ServerFrame::TurnCompleteAck {
             turn_id: "t1".into(),

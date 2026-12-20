@@ -32,10 +32,11 @@ use url::Url;
 use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED,
     NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
-    NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
-    RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen,
-    TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction,
-    WorkloadSpec, WorkloadState, isolation_class, normalize_isolation,
+    NodeJobResult, NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
+    RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose,
+    TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest,
+    TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState, isolation_class,
+    normalize_isolation,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -491,6 +492,11 @@ pub struct NodeLinkConfig {
     pub ac_only: bool,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: NodeDiskStats,
+    pub sandbox_kind: NodeSandboxKind,
+    pub resources: NodeResourceStats,
+    /// When `true`, refresh `resources` on every heartbeat via
+    /// [`crate::collect_host_resources`].
+    pub auto_refresh_resources: bool,
     pub version: String,
     pub reconnect_delay: Duration,
     pub max_reconnect_delay: Duration,
@@ -526,6 +532,9 @@ impl NodeLinkConfig {
             ac_only: false,
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
+            sandbox_kind: NodeSandboxKind::Unknown,
+            resources: NodeResourceStats::default(),
+            auto_refresh_resources: false,
             version: env!("CARGO_PKG_VERSION").to_string(),
             reconnect_delay: Duration::from_millis(200),
             max_reconnect_delay: Duration::from_secs(5),
@@ -1278,6 +1287,12 @@ impl NodeLinkClient {
             ac_only: self.config.ac_only,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
             disk_stats: self.config.disk_stats.clone(),
+            sandbox_kind: self.config.sandbox_kind,
+            resources: if self.config.auto_refresh_resources {
+                crate::collect_host_resources()
+            } else {
+                self.config.resources.clone()
+            },
             version: self.config.version.clone(),
             pinned_chat_id: self.config.pinned_chat_id.clone(),
             running_leases: state.running_leases(),
@@ -1496,6 +1511,11 @@ impl NodeLinkClient {
             power_state: self.effective_power_state(),
             ac_only: self.config.ac_only,
             disk_stats: self.config.disk_stats.clone(),
+            resources: if self.config.auto_refresh_resources {
+                crate::collect_host_resources()
+            } else {
+                self.config.resources.clone()
+            },
             running_turn_ids,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
             capabilities: self.advertised_capabilities(),

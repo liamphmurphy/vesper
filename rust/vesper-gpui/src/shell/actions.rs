@@ -406,7 +406,225 @@ fn array(value: &Value, key: &str) -> Vec<Value> {
     value[key].as_array().cloned().unwrap_or_default()
 }
 
+pub(super) fn unplaced_reason_label(reason: Option<&str>) -> Option<&'static str> {
+    match reason? {
+        "all_offline" => Some("offline"),
+        "all_full" => Some("busy"),
+        "all_battery_paused" => Some("paused on battery"),
+        "all_draining_or_cordoned" => Some("draining"),
+        "not_allowed" => Some("disconnected"),
+        "missing_harness" => Some("harness unavailable"),
+        "missing_capability" => Some("missing capability"),
+        "platform_mismatch" => Some("platform mismatch"),
+        "isolation_mismatch" => Some("no matching backend"),
+        "all_revoked" => Some("revoked"),
+        "no_nodes" => Some("no runners enrolled"),
+        _ => None,
+    }
+}
+
+/// Label and tooltip for the read-only header runner chip.
+/// Returns `None` unless the server sets `show_runner_chip: true`.
+pub(super) fn runner_chip_info(execution: &Value) -> Option<(String, String)> {
+    if execution["show_runner_chip"] != true {
+        return None;
+    }
+    let assigned = &execution["assigned_node"];
+    let alt_count = execution["alternatives"]
+        .as_array()
+        .map(|items| items.iter().filter(|item| item["online"] == true).count())
+        .unwrap_or(0);
+    let name = assigned["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            execution["host_node"]["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            execution["alternatives"]
+                .as_array()
+                .and_then(|items| items.iter().find(|n| n["online"] == true))
+                .and_then(|n| n["name"].as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or("Runner")
+        .to_owned();
+    let kind = assigned["sandbox_kind"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && *s != "unknown");
+    let mut tooltip = match kind {
+        Some(k) => format!("Runner: {name} ({k})"),
+        None => format!("Runner: {name}"),
+    };
+    if alt_count > 0 {
+        let noun = if alt_count == 1 { "runner" } else { "runners" };
+        tooltip.push_str(&format!(" · {alt_count} other {noun} online"));
+    }
+    Some((name, tooltip))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RunnerWaitNotice {
+    Stranded {
+        waiting_name: String,
+        alt_id: String,
+        alt_name: String,
+        is_host_class: bool,
+    },
+    Passive {
+        text: String,
+    },
+}
+
+/// Computes the waiting banner shown above the composer when a turn has no
+/// eligible online runner (or is stranded on an offline node with an online peer).
+pub(super) fn runner_wait_notice(execution: &Value) -> Option<RunnerWaitNotice> {
+    let stranded = execution["stranded"] == true;
+    if stranded
+        && let Some(alt) = execution["alternatives"]
+            .as_array()
+            .and_then(|items| items.iter().find(|n| n["online"] == true))
+        && let (Some(alt_id), Some(alt_name)) = (alt["id"].as_str(), alt["name"].as_str())
+    {
+        let waiting_name = execution["waiting_node_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("runner")
+            .to_owned();
+        let backend = execution["current_backend"]
+            .as_str()
+            .or_else(|| execution["backend"].as_str())
+            .unwrap_or("");
+        return Some(RunnerWaitNotice::Stranded {
+            waiting_name,
+            alt_id: alt_id.to_owned(),
+            alt_name: alt_name.to_owned(),
+            is_host_class: matches!(backend, "host" | "contained"),
+        });
+    }
+    if execution["waiting_for_runner"] == true || execution["waiting_for_host"] == true {
+        let reason = unplaced_reason_label(execution["unplaced_reason"].as_str());
+        let text = match reason {
+            Some(r) => format!("Waiting for a runner · {r}"),
+            None => "Waiting for a runner".to_owned(),
+        };
+        return Some(RunnerWaitNotice::Passive { text });
+    }
+    None
+}
+
 impl Workspace {
+    pub(super) fn runner_chip(
+        &self,
+        i: usize,
+        _cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (label, tooltip) = runner_chip_info(&self.pages[i].execution)?;
+        Some(
+            Button::new("runner-chip")
+                .small()
+                .ghost()
+                .rounded(px(12.))
+                .label(label)
+                .tooltip(tooltip)
+                .debug_selector(|| "runner-chip".into()),
+        )
+    }
+
+    pub(super) fn runner_wait_banner(
+        &self,
+        i: usize,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let doc = &self.pages[i];
+        let notice = runner_wait_notice(&doc.execution)?;
+        let chat = doc.existing.clone();
+        Some(match notice {
+            RunnerWaitNotice::Stranded {
+                waiting_name,
+                alt_id,
+                alt_name,
+                is_host_class,
+            } => {
+                let text = format!("Waiting for {waiting_name}");
+                let action_label = format!("Run on {alt_name} instead");
+                let mut row = div()
+                    .debug_selector(|| "runner-wait-banner".into())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(style::ORANGE))
+                    .child(text)
+                    .child("·");
+                if is_host_class && let Some(chat_id) = chat {
+                    row = row.child(
+                        Button::new("run-on-alternative")
+                            .small()
+                            .ghost()
+                            .label(action_label)
+                            .tooltip(format!("Switch this chat to {alt_name}"))
+                            .debug_selector(|| "run-on-alternative".into())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.update_execution_host_node(i, &chat_id, &alt_id, w, cx);
+                            })),
+                    );
+                } else {
+                    row = row.child(
+                        Button::new("run-on-alternative")
+                            .small()
+                            .ghost()
+                            .label(action_label)
+                            .disabled(true)
+                            .tooltip(format!(
+                                "{alt_name} is online; explicit move controls arrive in Phase 4"
+                            ))
+                            .debug_selector(|| "run-on-alternative".into()),
+                    );
+                }
+                row
+            }
+            RunnerWaitNotice::Passive { text } => div()
+                .debug_selector(|| "runner-wait-banner".into())
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child(text),
+        })
+    }
+
+    fn update_execution_host_node(
+        &mut self,
+        i: usize,
+        chat: &str,
+        host_node_id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages[i].mutating = true;
+        self.request(
+            Method::PUT,
+            format!("/api/v1/chats/{chat}/execution"),
+            Some(json!({ "host_node_id": host_node_id })),
+            w,
+            cx,
+            move |this, result, w, cx| {
+                let d = &mut this.pages[i];
+                d.mutating = false;
+                match result {
+                    Ok(v) => {
+                        d.execution = v;
+                        this.refresh_context(i, w, cx);
+                    }
+                    Err(e) => d.notice = Some(e.into()),
+                }
+            },
+        );
+    }
+
     pub(super) fn execution_menu(
         &self,
         i: usize,

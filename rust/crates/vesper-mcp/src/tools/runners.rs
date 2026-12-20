@@ -1,0 +1,209 @@
+//! Read-only `list_runners` MCP tool exposing enrolled workspace runner nodes
+//! (OS, arch, backend, sandbox kind, slots, CPU, memory, load, power, online)
+//! when any isolation class has ≥2 enrolled, non-revoked, non-pinned nodes.
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use uuid::Uuid;
+use vesper_db::models::RunnerNode;
+use vesper_runner::store::node_scheduler::{
+    RunnerChoice, extract_available_disk_bytes, has_multi_runner_choice,
+    list_workspace_runner_nodes,
+};
+
+use crate::error::McpError;
+use crate::tools::chat_scope_for;
+use crate::{Deps, ToolContext, ToolDef, ToolRegistry};
+
+pub const TOOL_NAME: &str = "list_runners";
+
+pub fn register(reg: &mut ToolRegistry) {
+    reg.register(ToolDef::new(
+        TOOL_NAME,
+        "List enrolled runner nodes in this workspace (OS, arch, isolation class, sandbox kind, CPU cores, memory, load, disk, slots, power state, and online status). Available when at least one isolation class has two or more enrolled non-pinned runners.",
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+        }),
+        true,
+        list_runners_tool,
+    ));
+}
+
+fn pinned_node_ids_for(deps: &Deps, workspace_id: Uuid) -> Vec<String> {
+    deps.node_jobs
+        .as_ref()
+        .map(|jobs| jobs.pinned_node_ids(workspace_id))
+        .unwrap_or_default()
+}
+
+/// Returns `true` when `list_runners` should be advertised for `workspace_id`.
+pub async fn is_visible_for_workspace(deps: &Deps, workspace_id: Uuid) -> bool {
+    let Ok(mut conn) = deps.pool.acquire().await else {
+        return false;
+    };
+    let Ok((nodes, _)) = list_workspace_runner_nodes(&mut conn, workspace_id).await else {
+        return false;
+    };
+    let pinned = pinned_node_ids_for(deps, workspace_id);
+    has_multi_runner_choice(&nodes, &pinned)
+}
+
+/// Pure payload builder for `list_runners` (shared by tests and the tool handler).
+#[must_use]
+pub fn build_list_runners_payload(
+    nodes: &[RunnerNode],
+    now: DateTime<Utc>,
+    pinned_node_ids: &[String],
+) -> Value {
+    if !has_multi_runner_choice(nodes, pinned_node_ids) {
+        return json!({
+            "visible": false,
+            "runners": [],
+            "note": "No multi-runner choice is configured in this workspace.",
+        });
+    }
+    let is_pinned = |id: &str| pinned_node_ids.iter().any(|p| p.trim() == id.trim());
+    let mut runners: Vec<Value> = nodes
+        .iter()
+        .filter(|n| n.revoked_at.is_none() && !is_pinned(&n.id))
+        .map(|n| {
+            let choice = RunnerChoice::from_node(n, now);
+            let res = &n.resource_stats;
+            json!({
+                "id": choice.id,
+                "name": choice.name,
+                "hostname": choice.hostname,
+                "os": choice.os,
+                "arch": choice.arch,
+                "isolation": choice.isolation,
+                "backends": n.backends,
+                "sandbox_kind": choice.sandbox_kind,
+                "capabilities": n.capabilities,
+                "slot_limit": choice.slot_limit,
+                "active_slots": choice.active_slots,
+                "free_slots": choice.free_slots,
+                "power_state": n.power_state,
+                "ac_only": n.ac_only,
+                "state": n.state,
+                "online": choice.online,
+                "cpu_cores": res.get("cpu_cores"),
+                "memory_total_bytes": res.get("memory_total_bytes"),
+                "memory_available_bytes": res.get("memory_available_bytes"),
+                "load_1m": res.get("load_1m"),
+                "available_disk_bytes": extract_available_disk_bytes(&n.disk_stats),
+            })
+        })
+        .collect();
+    runners.sort_by(|a, b| {
+        let a_on = a.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let b_on = b.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let a_id = a.get("id").and_then(Value::as_str).unwrap_or("");
+        let b_id = b.get("id").and_then(Value::as_str).unwrap_or("");
+        b_on.cmp(&a_on).then_with(|| a_id.cmp(b_id))
+    });
+    json!({
+        "visible": true,
+        "runners": runners,
+    })
+}
+
+async fn list_runners_tool(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
+    if chat_scope_for(&ctx.deps, &ctx.caller).await?.is_none() {
+        return Err(McpError::conflict(
+            "list_runners only works in a chat with a person",
+        ));
+    }
+    let ws = ctx.caller.agent.workspace_id;
+    let mut conn = ctx
+        .deps
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| McpError::internal(e.to_string()))?;
+    let (nodes, db_now) = list_workspace_runner_nodes(&mut conn, ws)
+        .await
+        .map_err(|e| McpError::internal(e.to_string()))?;
+    let pinned = pinned_node_ids_for(&ctx.deps, ws);
+    Ok(build_list_runners_payload(&nodes, db_now, &pinned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn node(id: &str, backends: &[&str], sandbox: &str, now: DateTime<Utc>) -> RunnerNode {
+        RunnerNode {
+            id: id.into(),
+            workspace_id: Uuid::nil(),
+            name: id.into(),
+            hostname: format!("{id}.local"),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: backends.iter().map(|s| (*s).into()).collect(),
+            capabilities: vec!["docker".into()],
+            slot_limit: 4,
+            active_slots: 1,
+            power_state: "ac".into(),
+            ac_only: false,
+            state: "active".into(),
+            tailscale_addrs: vec![],
+            disk_stats: json!({"available_bytes": 42_000_000_000_u64}),
+            sandbox_kind: sandbox.into(),
+            resource_stats: json!({
+                "cpu_cores": 8,
+                "memory_total_bytes": 17_179_869_184_u64,
+                "memory_available_bytes": 8_589_934_592_u64,
+                "load_1m": 0.75,
+            }),
+            version: "0.9.9".into(),
+            token_hash: vec![0; 32],
+            enrolled_at: now - Duration::minutes(10),
+            last_heartbeat_at: Some(now - Duration::seconds(2)),
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn hides_single_node_and_mac_two_class_profile() {
+        let now = Utc::now();
+        let vm = node("vm-1", &["microvm"], "vm", now);
+        let host = node("host-1", &["host"], "none", now);
+
+        let single = build_list_runners_payload(std::slice::from_ref(&vm), now, &[]);
+        assert_eq!(single["visible"], json!(false));
+        assert_eq!(single["runners"], json!([]));
+
+        let two_class = build_list_runners_payload(&[vm, host], now, &[]);
+        assert_eq!(two_class["visible"], json!(false));
+        assert_eq!(two_class["runners"], json!([]));
+    }
+
+    #[test]
+    fn exposes_specs_for_multi_runner_class_and_excludes_pinned_or_revoked() {
+        let now = Utc::now();
+        let vm_a = node("vm-a", &["microvm"], "vm", now);
+        let mut vm_b = node("vm-b", &["microvm"], "bwrap", now);
+        vm_b.last_heartbeat_at = Some(now - Duration::seconds(120));
+        let mut revoked = node("vm-r", &["microvm"], "vm", now);
+        revoked.revoked_at = Some(now);
+        let pinned = node("vm-p", &["microvm"], "vm", now);
+
+        let out = build_list_runners_payload(&[vm_b, vm_a, revoked, pinned], now, &["vm-p".into()]);
+        assert_eq!(out["visible"], json!(true));
+        let list = out["runners"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        // Online node comes first.
+        assert_eq!(list[0]["id"], json!("vm-a"));
+        assert_eq!(list[0]["online"], json!(true));
+        assert_eq!(list[0]["sandbox_kind"], json!("vm"));
+        assert_eq!(list[0]["cpu_cores"], json!(8));
+        assert_eq!(list[0]["free_slots"], json!(3));
+        assert_eq!(list[0]["available_disk_bytes"], json!(42_000_000_000_u64));
+        assert_eq!(list[1]["id"], json!("vm-b"));
+        assert_eq!(list[1]["online"], json!(false));
+        assert_eq!(list[1]["sandbox_kind"], json!("bwrap"));
+    }
+}

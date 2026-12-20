@@ -1677,6 +1677,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
+            sandbox_kind: Default::default(),
+            resources: Default::default(),
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: Vec::new(),
