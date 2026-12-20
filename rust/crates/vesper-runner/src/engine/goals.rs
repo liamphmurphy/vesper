@@ -1199,13 +1199,13 @@ mod tests {
 
     #[tokio::test]
     async fn wisp_release_records_a_quiet_baseline_or_completes_once() {
-        let db = match testdb::new().await {
-            Ok(db) => db,
-            Err(e) if e.is_skip() => return,
-            Err(e) => panic!("{e}"),
-        };
-        let svc = vesper_runner_runs::runs::Service::new(db.pool.clone());
         for lifetime in ["bounded", "standing"] {
+            let db = match testdb::new().await {
+                Ok(db) => db,
+                Err(e) if e.is_skip() => return,
+                Err(e) => panic!("{e}"),
+            };
+            let svc = vesper_runner_runs::runs::Service::new(db.pool.clone());
             let (chat, run, worker, goal) = seed_goal(
                 &db.pool,
                 GoalRunShape {
@@ -1233,8 +1233,9 @@ mod tests {
                 assert_eq!(g.status, "done");
                 assert_eq!(iter.verdict, "notify");
             }
+            drop(conn);
+            db.close().await;
         }
-        db.close().await;
     }
 
     #[tokio::test]
