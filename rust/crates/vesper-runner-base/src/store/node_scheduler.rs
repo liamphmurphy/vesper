@@ -1180,6 +1180,12 @@ pub async fn select_runner_node_for_turn(
 /// Upper bound on 32-row candidate pages scanned by one claim attempt.
 const MAX_CLAIM_PAGES: usize = 16;
 
+/// How long a turn waits for its full warm owner before it may cold-fail
+/// over to an idle peer. Waiting keeps the checkout and harness session;
+/// failing over costs a checkpoint hydrate and a cold handoff, which beats a
+/// chat stuck behind its owner's long agent turns.
+pub const WARM_OWNER_WAIT_SECS: i64 = 120;
+
 #[derive(sqlx::FromRow)]
 struct PendingTurnCandidate {
     turn_id: Uuid,
@@ -1188,6 +1194,7 @@ struct PendingTurnCandidate {
     checkpoint_branch: Option<String>,
     resolved_spec: Value,
     harness: String,
+    queued_at: DateTime<Utc>,
     db_now: DateTime<Utc>,
 }
 
@@ -1217,6 +1224,7 @@ pub async fn claim_turn_for_eligible_node(
                   r.checkpoint_branch,
                   r.resolved_spec,
                   COALESCE(r.harness, '') AS harness,
+                  t.started_at AS queued_at,
                   now() AS db_now
            FROM run_turns t
            JOIN runs r ON r.id = t.run_id
@@ -1237,7 +1245,9 @@ pub async fn claim_turn_for_eligible_node(
                  WHERE b.run_id = t.run_id
                    AND b.status = 'running'
              )
-           ORDER BY t.seq ASC, t.started_at ASC, t.id ASC
+           -- Oldest queued first, across runs: a chat's tenth message
+           -- must not wait behind every run's first.
+           ORDER BY t.started_at ASC, t.seq ASC, t.id ASC
            FOR UPDATE OF t, r SKIP LOCKED
            LIMIT 32"#,
         )
@@ -1252,9 +1262,12 @@ pub async fn claim_turn_for_eligible_node(
 
         for candidate in candidates {
             seen.push(candidate.turn_id);
-            let effective_reqs = reqs
+            let mut effective_reqs = reqs
                 .merged_with_resolved_spec(&candidate.resolved_spec)
                 .with_harness(candidate.harness.as_str());
+            if candidate.db_now - candidate.queued_at >= Duration::seconds(WARM_OWNER_WAIT_SECS) {
+                effective_reqs.failover_when_full = true;
+            }
             let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
                  WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
@@ -2682,6 +2695,152 @@ mod tests {
         assert_eq!(claimed.turn.id, host_turn);
         assert_eq!(claimed.decision.node.id, "mini");
 
+        db.close().await;
+    }
+
+    /// A seeded workspace with an agent and one-slot `nodes`; returns the
+    /// workspace and agent ids.
+    async fn one_slot_nodes(pool: &PgPool, nodes: &[&str]) -> (Uuid, Uuid) {
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Queue Agent', 'queue-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for id in nodes {
+            enroll_test_node(
+                pool,
+                ws,
+                RedeemEnrollmentParams {
+                    node_id: (*id).into(),
+                    name: (*id).into(),
+                    hostname: format!("{id}.local"),
+                    os: "linux".into(),
+                    arch: "aarch64".into(),
+                    backends: vec!["microvm".into()],
+                    capabilities: vec![],
+                    slot_limit: 1,
+                    power_state: "ac".into(),
+                    ac_only: false,
+                    tailscale_addrs: vec![],
+                    disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                    sandbox_kind: "unknown".into(),
+                    resource_stats: serde_json::json!({}),
+                    version: "0.1.0".into(),
+                },
+            )
+            .await;
+        }
+        (ws, agent)
+    }
+
+    /// A running chat run (on `owner`, if any) with one pending turn `seq`
+    /// queued `age_secs` ago; returns the turn id.
+    async fn queued_turn(
+        pool: &PgPool,
+        (ws, agent): (Uuid, Uuid),
+        owner: Option<&str>,
+        seq: i32,
+        age_secs: i64,
+    ) -> Uuid {
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'claude-code', 'test', 'chat', $3) RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .bind(owner)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status, started_at) \
+             VALUES ($1, $2, 'comment', 'queued', 'pending', now() - make_interval(secs => $3)) \
+             RETURNING id",
+        )
+        .bind(run)
+        .bind(seq)
+        .bind(age_secs as f64)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_oldest_queued_turn_is_claimed_first_across_runs() {
+        let Some(db) = testdb::new().await.ok() else {
+            return;
+        };
+        let pool = &db.pool;
+        let ids = one_slot_nodes(pool, &["node-a"]).await;
+        // A long chat's tenth message has waited a minute; a brand-new run's
+        // first turn arrived just now.
+        let old_chat = queued_turn(pool, ids, None, 10, 60).await;
+        let _new_run = queued_turn(pool, ids, None, 1, 0).await;
+
+        let claimed =
+            claim_turn_for_eligible_node(pool, &NodeScheduleRequirements::new(), None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(claimed.turn.id, old_chat);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_waits_for_its_full_warm_owner_only_so_long() {
+        let Some(db) = testdb::new().await.ok() else {
+            return;
+        };
+        let pool = &db.pool;
+        let ids = one_slot_nodes(pool, &["node-a", "node-b"]).await;
+        // node-a holds the run and is busy with another one.
+        sqlx::query("UPDATE runner_nodes SET active_slots = 1 WHERE id = 'node-a'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let turn = queued_turn(pool, ids, Some("node-a"), 2, 10).await;
+        let reqs = NodeScheduleRequirements::new();
+
+        assert!(
+            claim_turn_for_eligible_node(pool, &reqs, None, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "a fresh turn waits for its warm owner"
+        );
+
+        sqlx::query(
+            "UPDATE run_turns SET started_at = now() - make_interval(secs => $2) WHERE id = $1",
+        )
+        .bind(turn)
+        .bind((WARM_OWNER_WAIT_SECS + 5) as f64)
+        .execute(pool)
+        .await
+        .unwrap();
+        let claimed = claim_turn_for_eligible_node(pool, &reqs, None, None)
+            .await
+            .unwrap()
+            .expect("fails over after the wait");
+        assert_eq!(claimed.turn.id, turn);
+        assert_eq!(claimed.decision.node.id, "node-b");
+        assert!(claimed.decision.hydrate_from_checkpoint);
+        assert_eq!(
+            claimed.decision.failover_from_node_id.as_deref(),
+            Some("node-a")
+        );
         db.close().await;
     }
 
