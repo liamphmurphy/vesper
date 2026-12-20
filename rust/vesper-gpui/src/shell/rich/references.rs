@@ -3,9 +3,136 @@
 use super::*;
 use gpui_kit_assets::IconName as Glyph;
 use source_editor::{Editor, Mode};
+use std::{cell::Cell, rc::Rc, time::Duration};
 use vesper_client_chat::chat::entity_ref::{CcChatEntityRef, cc_chat_entity_ref_extract};
 use vesper_client_store::chat_stream::transcript::cs_split_source_list;
 use vesper_transport::Method;
+
+type DismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(super) struct Stripped {
+    pub card: Option<Div>,
+    pub preview: Entity<CitationSelection>,
+    pub overlay: Option<AnyElement>,
+}
+
+pub(super) struct CitationSelection {
+    pub number: Option<i64>,
+    pub index: Option<usize>,
+    pub anchor: Option<Point<Pixels>>,
+    pub expanded: bool,
+    pub seq: u64,
+    pub focus: FocusHandle,
+    pub return_focus: Option<FocusHandle>,
+    pub needs_focus: bool,
+    dismissed: Option<(i64, Point<Pixels>, Instant)>,
+}
+
+impl CitationSelection {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            number: None,
+            index: None,
+            anchor: None,
+            expanded: false,
+            seq: 0,
+            focus: cx.focus_handle(),
+            return_focus: None,
+            needs_focus: false,
+            dismissed: None,
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.number.is_some() || self.index.is_some()
+    }
+
+    pub(super) fn toggle(
+        &mut self,
+        number: i64,
+        anchor: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some((prev_num, prev_pos, at)) = self.dismissed.take()
+            && prev_num == number
+            && at.elapsed() < Duration::from_millis(400)
+            && (prev_pos.x - anchor.x).abs() <= px(10.)
+            && (prev_pos.y - anchor.y).abs() <= px(10.)
+        {
+            return;
+        }
+        if self.number == Some(number) && self.index.is_none() {
+            self.dismiss(true, None, w, cx);
+        } else {
+            self.open(number, anchor, w, cx);
+        }
+    }
+
+    fn open(&mut self, number: i64, anchor: Point<Pixels>, w: &mut Window, cx: &mut App) {
+        if !self.is_open() {
+            let focused = w.focused(cx);
+            self.return_focus = focused.filter(|h| h != &self.focus);
+        }
+        self.number = Some(number);
+        self.index = None;
+        self.anchor = Some(anchor);
+        self.expanded = false;
+        self.seq = self.seq.wrapping_add(1);
+        self.needs_focus = true;
+        self.dismissed = None;
+    }
+
+    fn step(&mut self, current: usize, delta: isize, numbers: &[Option<i64>]) {
+        if numbers.len() <= 1 {
+            return;
+        }
+        let next = (current as isize + delta).rem_euclid(numbers.len() as isize) as usize;
+        self.index = Some(next);
+        self.number = numbers[next];
+        self.expanded = false;
+    }
+
+    fn dismiss(
+        &mut self,
+        restore_focus: bool,
+        out_click: Option<Point<Pixels>>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(pos) = out_click
+            && let Some(num) = self.number
+        {
+            self.dismissed = Some((num, pos, Instant::now()));
+        } else {
+            self.dismissed = None;
+        }
+        self.number = None;
+        self.index = None;
+        self.expanded = false;
+        self.needs_focus = false;
+        let prev = self.return_focus.take();
+        if restore_focus && let Some(prev) = prev {
+            w.defer(cx, move |w, cx| prev.focus(w, cx));
+        }
+    }
+}
+
+fn web_meta(raw: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return String::new();
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    if host.is_empty() {
+        return String::new();
+    }
+    let trimmed = parsed.path().trim_matches('/');
+    if trimmed.is_empty() {
+        return host.to_owned();
+    }
+    let short = trimmed.split('/').take(2).collect::<Vec<_>>().join("/");
+    format!("{host} · {short}")
+}
 
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
@@ -191,6 +318,7 @@ impl Destination {
     }
 }
 
+#[derive(Clone)]
 struct Reference {
     number: Option<i64>,
     title: String,
@@ -366,7 +494,7 @@ pub(super) fn strip(
     streaming: bool,
     w: &mut Window,
     cx: &mut App,
-) -> Option<(Option<Div>, Entity<Option<i64>>)> {
+) -> Option<Stripped> {
     if streaming {
         let horizon = vesper_client_store::chat_stream::transcript::cs_split_streaming_source_list(
             text.clone(),
@@ -405,16 +533,15 @@ pub(super) fn strip(
                 .map(|r| bubble::identity(r.to.kind()).0)
                 .collect()
         };
-        let numbers = refs.iter().map(|r| r.number).collect();
-        let preview = w.use_keyed_state(format!("citation-stream-{id}"), cx, |_, _| None::<i64>);
+        let preview = w.use_keyed_state(format!("citation-stream-{id}"), cx, |_, cx| {
+            CitationSelection::new(cx)
+        });
         let titles: Vec<(Option<i64>, String)> =
             refs.into_iter().map(|r| (r.number, r.title)).collect();
-        return Some((
-            Some(div().my_1().flex().items_start().child(bubble::Sources {
-                citation: Some(preview.clone()),
+        return Some(Stripped {
+            card: Some(div().my_1().flex().items_start().child(bubble::Sources {
                 id: format!("sources-stream-{id}"),
                 count,
-                numbers,
                 title: "Sources",
                 label: Some(label),
                 inline: false,
@@ -430,7 +557,8 @@ pub(super) fn strip(
                 },
             })),
             preview,
-        ));
+            overlay: None,
+        });
     }
     let reply = Reply::for_body(id, text, w, cx)?;
     let owner = reply.owner.upgrade()?;
@@ -456,15 +584,27 @@ pub(super) fn strip(
             reply.message.as_deref().unwrap_or_default()
         ),
         cx,
-        |_, _| None::<i64>,
+        |_, cx| CitationSelection::new(cx),
     );
-    let selected = *preview.read(cx);
     if !refs.is_empty() {
         *text = vesper_client_store::chat_stream::transcript::cs_link_citations(
             std::mem::take(text),
             refs.iter().filter_map(|r| r.number).collect(),
         );
     }
+    let overlay = (!refs.is_empty() && preview.read(cx).is_open())
+        .then(|| {
+            citation_bubble(
+                id,
+                refs.clone(),
+                reply.clone(),
+                preview.clone(),
+                still,
+                w,
+                cx,
+            )
+        })
+        .flatten();
     let card = (!refs.is_empty()).then(|| {
         let badges = refs
             .iter()
@@ -472,30 +612,862 @@ pub(super) fn strip(
             .map(|r| bubble::identity(r.to.kind()).0)
             .collect();
         div().my_1().flex().items_start().child(bubble::Sources {
-            citation: Some(preview.clone()),
             id: format!(
                 "sources-{id}-{}",
                 reply.message.as_deref().unwrap_or_default()
             ),
             count: refs.len(),
-            numbers: refs.iter().map(|r| r.number).collect(),
             title: "Sources",
             label: None,
             inline: false,
             still,
             badges,
-            rows: move |state, w, cx| source_rows(id, refs, reply, state, selected, w, cx),
+            rows: move |state, w, cx| {
+                let dismiss: DismissFn = Rc::new(move |w, cx| bubble::dismiss(&state, w, cx));
+                source_rows(id, refs, reply, dismiss, None, w, cx)
+            },
         })
     });
-    Some((card, preview))
+    Some(Stripped {
+        card,
+        preview,
+        overlay,
+    })
+}
+
+struct ResolvedSource {
+    to: Destination,
+    label: String,
+    detail: String,
+    description: String,
+    hint: String,
+    web: bool,
+    saved: bool,
+    failed: bool,
+    image: Option<Arc<Image>>,
+    custom_image: bool,
+    image_key: (u64, String, String),
+    attempts: Entity<usize>,
+}
+
+struct ResolveContext<'a> {
+    id: usize,
+    reply: &'a Reply,
+    owner: &'a Entity<Workspace>,
+    epoch: u64,
+    message: &'a str,
+    previews: &'a Value,
+}
+
+fn resolve_reference(
+    ctx: &ResolveContext<'_>,
+    index: usize,
+    r: Reference,
+    w: &mut Window,
+    cx: &mut App,
+) -> ResolvedSource {
+    let ResolveContext {
+        id,
+        reply,
+        owner,
+        epoch,
+        message,
+        previews,
+    } = *ctx;
+    let key = format!("reference-{id}-{:?}-{index}", r.number);
+    let attempts = w.use_keyed_state(
+        format!(
+            "{key}-retry-{}",
+            reply.message.as_deref().unwrap_or_default()
+        ),
+        cx,
+        |_, _| 0usize,
+    );
+    let attempt = *attempts.read(cx);
+    let mut failed = false;
+    let mut label = r.title;
+    let mut to = r.to;
+    let mut detail = String::new();
+    let mut description = String::new();
+    if let Destination::Page(path) = &to {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("ref", path)
+            .finish();
+        let info = lookup(
+            format!("/api/v1/knowledge/resolve?{query}"),
+            reply,
+            attempt,
+            w,
+            cx,
+        );
+        let link = &info["links"][0]["target"];
+        if matches!(field(link, "kind"), "artifact" | "section") && !field(link, "id").is_empty() {
+            to = Destination::Local(format!("/knowledge/{}", field(link, "id")));
+            let page = if let Some(path) = link["path"].as_str().filter(|s| !s.is_empty()) {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("path", path)
+                    .finish();
+                lookup(format!("/api/v1/wiki/page?{query}"), reply, attempt, w, cx)
+            } else {
+                Value::Null
+            };
+            let (title, meta) = page_details(link, &page);
+            if !title.is_empty() {
+                label = title;
+            }
+            failed = page["unavailable"] == true;
+            detail = if failed {
+                "Page details unavailable".into()
+            } else if attempt > 0 && !page.is_null() {
+                format!("Restored · {meta}")
+            } else {
+                meta
+            };
+        } else if info.is_null() {
+            detail = "Loading…".into();
+        } else if info["unavailable"] == true {
+            failed = true;
+            detail = "Unavailable".into();
+        } else {
+            detail = "Not found".into();
+        }
+    }
+    let hint = match &to {
+        Destination::Page(s) | Destination::Web(s) | Destination::Local(s) => s.clone(),
+    };
+    let web = matches!(to, Destination::Web(_));
+    let mut saved = false;
+    let mut image = None;
+    let mut custom_image = false;
+    let image_key = (epoch, message.to_owned(), hint.clone());
+    if web {
+        let meta = previews["previews"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|p| p["url"] == hint))
+            .unwrap_or(&Value::Null);
+        detail = web_meta(&hint);
+        description = field(meta, "description").trim().to_owned();
+        if (label.is_empty() || label == hint) && !field(meta, "title").is_empty() {
+            label = field(meta, "title").into();
+        }
+        saved = meta["saved"] == true;
+        let ws = owner.read(cx);
+        let client = ws.client.clone();
+        image = ws.hub.source_images.get(&image_key).cloned();
+        custom_image = image.is_some();
+        if !custom_image
+            && let Some(client) = client
+            && let Some(path) = briefing::preview_path(meta)
+        {
+            image = ws
+                .media
+                .previews
+                .clone()
+                .image(&client, epoch, &path, w, cx)
+                .ready();
+        }
+    } else {
+        let name = bubble::identity(to.kind()).2;
+        detail = if detail.is_empty() {
+            name.into()
+        } else {
+            format!("{name} · {detail}")
+        };
+    }
+    if label.is_empty() {
+        label = hint.clone();
+    }
+    ResolvedSource {
+        to,
+        label,
+        detail,
+        description,
+        hint,
+        web,
+        saved,
+        failed,
+        image,
+        custom_image,
+        image_key,
+        attempts,
+    }
+}
+
+fn web_options_bar(
+    n: usize,
+    mode: Entity<Mode>,
+    reply: Reply,
+    image_key: (u64, String, String),
+    has_image: bool,
+    custom: bool,
+) -> Div {
+    let preview = mode.clone();
+    let edit = mode.clone();
+    let reset = mode.clone();
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .p_1()
+        .bg(rgb(SURFACE))
+        .rounded_lg()
+        .child(
+            Button::new(("preview-source", n))
+                .small()
+                .ghost()
+                .label("Preview source")
+                .on_click(move |_, w, cx| {
+                    preview.update(cx, |m, _| *m = Mode::Detail(n));
+                    w.refresh();
+                }),
+        )
+        .child(
+            Button::new(("change-source", n))
+                .small()
+                .ghost()
+                .debug_selector(|| "source-edit".into())
+                .label(if has_image {
+                    "Change image from URL"
+                } else {
+                    "Add image from URL"
+                })
+                .on_click(move |_, w, cx| {
+                    let input = Editor::new(w, cx);
+                    edit.update(cx, |m, _| *m = Mode::Edit(n, input));
+                    w.refresh();
+                }),
+        )
+        .when(custom, |d| {
+            d.child(
+                Button::new(("reset-source", n))
+                    .debug_selector(|| "reset-source".into())
+                    .small()
+                    .ghost()
+                    .label("Reset image")
+                    .on_click(move |_, w, cx| {
+                        let _ = reply.owner.update(cx, |ws, cx| {
+                            if reply.current(ws).is_some() {
+                                ws.hub.source_images.remove(&image_key);
+                                cx.notify();
+                            }
+                        });
+                        reset.update(cx, |m, _| *m = Mode::List);
+                        w.refresh();
+                    }),
+            )
+        })
+}
+
+fn web_detail_view(
+    id: usize,
+    n: usize,
+    source: &ResolvedSource,
+    mode: Entity<Mode>,
+    reply: &Reply,
+    cx: &App,
+) -> Div {
+    let url = source.hint.clone();
+    let edit = mode.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .children(
+            source
+                .image
+                .clone()
+                .map(|im| style::preview(im, 135.).rounded_lg()),
+        )
+        .child(muted(source.detail.clone()))
+        .child(bubble::title(source.label.clone()))
+        .child(muted(source.description.clone()).line_clamp(4))
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    Button::new("back-sources")
+                        .debug_selector(|| "source-back".into())
+                        .small()
+                        .ghost()
+                        .label("Back")
+                        .on_click(move |_, w, cx| {
+                            mode.update(cx, |m, _| *m = Mode::List);
+                            w.refresh();
+                        }),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("detail-image")
+                        .small()
+                        .ghost()
+                        .label("Change image")
+                        .on_click(move |_, w, cx| {
+                            let input = Editor::new(w, cx);
+                            edit.update(cx, |m, _| *m = Mode::Edit(n, input));
+                            w.refresh();
+                        }),
+                )
+                .when(source.saved, |v| {
+                    v.child(style::icon(Glyph::Check, style::BLUE, 16.))
+                })
+                .when(!source.saved, |v| {
+                    v.children(reply.save_link(format!("save-detail-{id}"), &source.hint, cx))
+                })
+                .child(
+                    Button::new("open-source")
+                        .small()
+                        .primary()
+                        .label("Open")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                ),
+        )
+}
+
+fn open_local_destination(
+    to: &Destination,
+    reply: &Reply,
+    dismiss: &DismissFn,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let _ = reply.owner.update(cx, |ws, cx| {
+        if reply.current(ws).is_none() {
+            return;
+        }
+        dismiss(w, cx);
+        match to {
+            Destination::Web(url) => cx.open_url(url),
+            Destination::Local(href) => ws.hub_open(href, w, cx),
+            Destination::Page(path) => {
+                let tab = ws.wants_tab(w, cx);
+                ws.navigate_to(NOTE, tab, w, cx);
+                ws.resolve_wiki(path.clone(), false, w, cx);
+            }
+        }
+    });
+}
+
+fn citation_bubble(
+    id: usize,
+    refs: Vec<Reference>,
+    reply: Reply,
+    selection: Entity<CitationSelection>,
+    still: bool,
+    w: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let owner = reply.owner.upgrade()?;
+    let epoch = owner.read(cx).account.epoch;
+    let message = reply.message.clone().unwrap_or_default();
+    let sel = selection.read(cx);
+    let current_idx = if let Some(idx) = sel.index.filter(|i| *i < refs.len()) {
+        idx
+    } else {
+        let num = sel.number?;
+        refs.iter().position(|r| r.number == Some(num))?
+    };
+    let anchor = sel.anchor.unwrap_or_else(|| w.mouse_position());
+    let expanded = sel.expanded;
+    let seq = sel.seq;
+    let focus = sel.focus.clone();
+    let needs_focus = sel.needs_focus;
+    let _ = sel;
+    if needs_focus {
+        selection.update(cx, |s, _| s.needs_focus = false);
+        let focus_to = focus.clone();
+        w.defer(cx, move |w, cx| focus_to.focus(w, cx));
+    }
+
+    let mode = w.use_keyed_state(
+        format!("citation-mode-{epoch}-{id}-{message}"),
+        cx,
+        |_, _| Mode::List,
+    );
+    let mode_key = w.use_keyed_state(
+        format!("citation-mode-key-{epoch}-{id}-{message}"),
+        cx,
+        |_, _| (seq, current_idx),
+    );
+    let reset_mode = mode_key.update(cx, |last, _| {
+        if *last != (seq, current_idx) {
+            *last = (seq, current_idx);
+            true
+        } else {
+            false
+        }
+    });
+    if reset_mode {
+        mode.update(cx, |m, _| *m = Mode::List);
+    }
+
+    let total = refs.len();
+    let numbers: Vec<Option<i64>> = refs.iter().map(|r| r.number).collect();
+    let viewport = w.viewport_size();
+    let bubble_w = (viewport.width - px(42.)).min(px(392.));
+    let preferred = if anchor.y > viewport.height * 0.5 {
+        gpui_base::Placement::Top
+    } else {
+        gpui_base::Placement::Bottom
+    };
+    let initial_above = preferred == gpui_base::Placement::Top;
+    let placed_above = Rc::new(Cell::new(initial_above));
+    let placed_above_cb = placed_above.clone();
+    let tip = Rc::new(Cell::new(anchor.x));
+
+    let dismiss_restore: DismissFn = {
+        let selection = selection.clone();
+        let mode = mode.clone();
+        Rc::new(move |w, cx| {
+            mode.update(cx, |m, _| *m = Mode::List);
+            selection.update(cx, |s, cx| s.dismiss(true, None, w, cx));
+            w.refresh();
+        })
+    };
+    let dismiss_navigate: DismissFn = {
+        let selection = selection.clone();
+        let mode = mode.clone();
+        Rc::new(move |w, cx| {
+            mode.update(cx, |m, _| *m = Mode::List);
+            selection.update(cx, |s, cx| s.dismiss(false, None, w, cx));
+            w.refresh();
+        })
+    };
+
+    let body = if expanded {
+        let back_sel = selection.clone();
+        let back_mode = mode.clone();
+        let scroll = w.use_keyed_state(
+            format!("citation-scroll-{epoch}-{id}-{message}"),
+            cx,
+            |_, _| ScrollHandle::new(),
+        );
+        let handle = scroll.read(cx).clone();
+        let rows = source_rows(
+            id,
+            refs,
+            reply,
+            dismiss_navigate.clone(),
+            Some(mode.clone()),
+            w,
+            cx,
+        );
+        div()
+            .w(bubble_w)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        Button::new("citation-single-back")
+                            .debug_selector(|| "citation-single-back".into())
+                            .small()
+                            .ghost()
+                            .icon(Glyph::ChevronLeft)
+                            .tooltip("Back to citation")
+                            .accessibility_label("Back to citation")
+                            .on_click(move |_, w, cx| {
+                                back_mode.update(cx, |m, _| *m = Mode::List);
+                                back_sel.update(cx, |s, _| s.expanded = false);
+                                w.refresh();
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child("Sources")
+                            .child(div().text_color(rgb(MUTED)).child(total.to_string())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("close-popup")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .debug_selector(|| "bubble-close".into())
+                            .text_color(rgb(MUTED))
+                            .tooltip("Close")
+                            .accessibility_label("Close")
+                            .on_click({
+                                let dismiss = dismiss_restore.clone();
+                                move |_, w, cx| dismiss(w, cx)
+                            }),
+                    ),
+            )
+            .child(style::stop_scroll_bleed(
+                rows.id("citation-source-list")
+                    .track_scroll(&handle)
+                    .max_h((viewport.height * 0.5 - px(85.)).clamp(px(80.), px(400.)))
+                    .overflow_y_scroll(),
+                &handle,
+            ))
+    } else {
+        let previews = if briefing::identifier(&message)
+            && refs.iter().any(|r| matches!(r.to, Destination::Web(_)))
+        {
+            reply.previews(w, cx)
+        } else {
+            Value::Null
+        };
+        let active_ref = refs[current_idx].clone();
+        let active_num = active_ref.number;
+        let resolve_ctx = ResolveContext {
+            id,
+            reply: &reply,
+            owner: &owner,
+            epoch,
+            message: &message,
+            previews: &previews,
+        };
+        let source = resolve_reference(&resolve_ctx, current_idx, active_ref, w, cx);
+        if let Mode::Edit(index, editor) = mode.read(cx)
+            && *index == current_idx
+        {
+            div().w(bubble_w).child(Editor::view(
+                editor.clone(),
+                mode.clone(),
+                reply,
+                source.image_key,
+                source.image,
+                cx,
+            ))
+        } else if matches!(mode.read(cx), Mode::Detail(i) if *i == current_idx) && source.web {
+            div().w(bubble_w).child(web_detail_view(
+                id,
+                current_idx,
+                &source,
+                mode.clone(),
+                &reply,
+                cx,
+            ))
+        } else {
+            let kind = source.to.kind();
+            let (kind_glyph, kind_color, kind_name) = bubble::identity(kind);
+            let options = (source.web
+                && matches!(mode.read(cx), Mode::Options(i) if *i == current_idx))
+            .then(|| {
+                web_options_bar(
+                    current_idx,
+                    mode.clone(),
+                    reply.clone(),
+                    source.image_key.clone(),
+                    source.image.is_some(),
+                    source.custom_image,
+                )
+            });
+
+            let mut header_row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pb_1()
+                .children(active_num.map(|num| {
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgb(kind_color))
+                        .text_color(rgb(BG))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(num.to_string())
+                }))
+                .child(style::badge(kind_name, kind_color, kind_glyph))
+                .child(div().flex_1());
+            if total > 1 {
+                let prev_sel = selection.clone();
+                let next_sel = selection.clone();
+                let prev_nums = numbers.clone();
+                let next_nums = numbers.clone();
+                let prev_mode = mode.clone();
+                let next_mode = mode.clone();
+                header_row = header_row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .rounded(px(7.))
+                        .bg(rgb(SURFACE))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            Button::new("citation-prev")
+                                .debug_selector(|| "citation-prev".into())
+                                .small()
+                                .ghost()
+                                .icon(Glyph::ChevronLeft)
+                                .text_color(rgb(MUTED))
+                                .tooltip("Previous citation")
+                                .accessibility_label("Previous citation")
+                                .on_click(move |_, w, cx| {
+                                    prev_mode.update(cx, |m, _| *m = Mode::List);
+                                    prev_sel.update(cx, |s, _| s.step(current_idx, -1, &prev_nums));
+                                    w.refresh();
+                                }),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "citation-counter".into())
+                                .px_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(format!("{} / {}", current_idx + 1, total)),
+                        )
+                        .child(
+                            Button::new("citation-next")
+                                .debug_selector(|| "citation-next".into())
+                                .small()
+                                .ghost()
+                                .icon(Glyph::ChevronRight)
+                                .text_color(rgb(MUTED))
+                                .tooltip("Next citation")
+                                .accessibility_label("Next citation")
+                                .on_click(move |_, w, cx| {
+                                    next_mode.update(cx, |m, _| *m = Mode::List);
+                                    next_sel.update(cx, |s, _| s.step(current_idx, 1, &next_nums));
+                                    w.refresh();
+                                }),
+                        ),
+                );
+            }
+            header_row = header_row.child(
+                Button::new("close-popup")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .debug_selector(|| "bubble-close".into())
+                    .text_color(rgb(MUTED))
+                    .tooltip("Close")
+                    .accessibility_label("Close")
+                    .on_click({
+                        let dismiss = dismiss_restore.clone();
+                        move |_, w, cx| dismiss(w, cx)
+                    }),
+            );
+
+            let meta_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .mt_0p5()
+                .child(muted(source.detail.clone()).truncate())
+                .when(source.web, |v| {
+                    v.child(style::icon(Glyph::ArrowUpRight, MUTED, 11.))
+                });
+
+            let mut footer = div().flex().items_center().gap_1().pt_1();
+            if source.web {
+                if source.saved {
+                    footer = footer.child(style::icon(Glyph::Check, style::BLUE, 16.));
+                } else {
+                    footer = footer.children(reply.save_button(
+                        format!("save-citation-{id}-{current_idx}"),
+                        &source.hint,
+                        true,
+                        cx,
+                    ));
+                }
+                let menu = mode.clone();
+                footer = footer.child(bubble::more(current_idx).on_click(move |_, w, cx| {
+                    menu.update(cx, |m, _| {
+                        *m = if matches!(m, Mode::Options(i) if *i == current_idx) {
+                            Mode::List
+                        } else {
+                            Mode::Options(current_idx)
+                        }
+                    });
+                    w.refresh();
+                }));
+            }
+            if source.failed {
+                let attempts = source.attempts.clone();
+                footer = footer.child(
+                    Button::new(("source-retry", current_idx))
+                        .debug_selector(|| "retry-source".into())
+                        .small()
+                        .label("Retry")
+                        .on_click(move |_, w, cx| {
+                            attempts.update(cx, |count, _| *count += 1);
+                            w.refresh();
+                        }),
+                );
+            }
+            if total > 1 {
+                let expand_sel = selection.clone();
+                let expand_mode = mode.clone();
+                footer = footer.child(
+                    Button::new("citation-all-sources")
+                        .debug_selector(|| "citation-all-sources".into())
+                        .small()
+                        .ghost()
+                        .text_color(rgb(kind_color))
+                        .label(format!("All {total} sources"))
+                        .on_click(move |_, w, cx| {
+                            expand_mode.update(cx, |m, _| *m = Mode::List);
+                            expand_sel.update(cx, |s, _| s.expanded = true);
+                            w.refresh();
+                        }),
+                );
+            }
+            let open_label = match source.to {
+                Destination::Web(_) => "Open ↗",
+                Destination::Page(_) => "Open page →",
+                Destination::Local(ref p) if p.starts_with("/knowledge/") => "Open page →",
+                Destination::Local(_) => "Open →",
+            };
+            let open_to = source.to.clone();
+            let open_reply = reply.clone();
+            let open_dismiss = dismiss_navigate.clone();
+            footer = footer.child(div().flex_1()).child(
+                Button::new("citation-open")
+                    .debug_selector(|| "citation-open".into())
+                    .small()
+                    .primary()
+                    .label(open_label)
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        open_local_destination(&open_to, &open_reply, &open_dismiss, w, cx);
+                    }),
+            );
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w(bubble_w)
+                .p_1()
+                .child(header_row)
+                .child(div().h(px(1.)).bg(rgb(style::LINE)))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .min_w_0()
+                        .child(bubble::thumbnail(kind, source.image))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(bubble::title(source.label))
+                                .child(meta_row),
+                        ),
+                )
+                .when(!source.description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_stretch()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(2.5))
+                                    .rounded_full()
+                                    .bg(rgb(kind_color).opacity(0.65))
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .line_clamp(2)
+                                    .child(source.description),
+                            ),
+                    )
+                })
+                .children(options)
+                .child(footer)
+        }
+    };
+
+    let key_sel = selection.clone();
+    let key_mode = mode.clone();
+    let key_nums = numbers;
+    let out_sel = selection;
+    let out_mode = mode;
+    let card = bubble::surface_frame(placed_above, tip, body)
+        .id("citation-bubble")
+        .debug_selector(|| "citation-bubble".into())
+        .role(Role::Dialog)
+        .occlude()
+        .tab_group()
+        .track_focus(&focus)
+        .on_key_down(move |e: &KeyDownEvent, w, cx| {
+            let key = e.keystroke.key.as_str();
+            if key == "escape" {
+                cx.stop_propagation();
+                key_mode.update(cx, |m, _| *m = Mode::List);
+                key_sel.update(cx, |s, cx| s.dismiss(true, None, w, cx));
+                w.refresh();
+                return;
+            }
+            if matches!(key_mode.read(cx), Mode::Edit(..)) {
+                return;
+            }
+            match key {
+                "left" => {
+                    cx.stop_propagation();
+                    key_mode.update(cx, |m, _| *m = Mode::List);
+                    key_sel.update(cx, |s, _| s.step(current_idx, -1, &key_nums));
+                    w.refresh();
+                }
+                "right" => {
+                    cx.stop_propagation();
+                    key_mode.update(cx, |m, _| *m = Mode::List);
+                    key_sel.update(cx, |s, _| s.step(current_idx, 1, &key_nums));
+                    w.refresh();
+                }
+                _ => {}
+            }
+        })
+        .on_mouse_down_out(move |e: &MouseDownEvent, w, cx| {
+            out_mode.update(cx, |m, _| *m = Mode::List);
+            out_sel.update(cx, |s, cx| s.dismiss(false, Some(e.position), w, cx));
+            w.refresh();
+        });
+
+    let trigger_bounds = Bounds::centered_at(anchor, size(px(12.), px(18.)));
+    let animated = bubble::animate(
+        card,
+        ("citation-bubble-enter", seq),
+        initial_above,
+        still,
+        cx,
+    );
+    Some(
+        deferred(
+            gpui_base::Positioner::side(trigger_bounds)
+                .placement(preferred)
+                .align(gpui_base::Align::Center)
+                .offset(px(11.))
+                .margin(px(12.))
+                .occlude()
+                .on_position(move |resolved| {
+                    if let Some(p) = resolved.placement {
+                        placed_above_cb.set(p == gpui_base::Placement::Top);
+                    }
+                })
+                .child(animated),
+        )
+        .with_priority(gpui_base::POPUP_PRIORITY)
+        .into_any_element(),
+    )
 }
 
 fn source_rows(
     id: usize,
     refs: Vec<Reference>,
     reply: Reply,
-    state: Entity<gpui_base::PopoverState>,
-    selected: Option<i64>,
+    dismiss: DismissFn,
+    shared_mode: Option<Entity<Mode>>,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -505,8 +1477,10 @@ fn source_rows(
     };
     let epoch = owner.read(cx).account.epoch;
     let message = reply.message.clone().unwrap_or_default();
-    let mode = w.use_keyed_state(format!("source-mode-{epoch}-{id}-{message}"), cx, |_, _| {
-        Mode::List
+    let mode = shared_mode.unwrap_or_else(|| {
+        w.use_keyed_state(format!("source-mode-{epoch}-{id}-{message}"), cx, |_, _| {
+            Mode::List
+        })
     });
     let previews = if briefing::identifier(&message)
         && refs.iter().any(|r| matches!(r.to, Destination::Web(_)))
@@ -515,120 +1489,46 @@ fn source_rows(
     } else {
         Value::Null
     };
+    let resolve_ctx = ResolveContext {
+        id,
+        reply: &reply,
+        owner: &owner,
+        epoch,
+        message: &message,
+        previews: &previews,
+    };
     let mut row = div();
     for (n, r) in refs.into_iter().enumerate() {
-        let popup = state.clone();
+        let popup = dismiss.clone();
         let target = reply.clone();
         let key = format!("reference-{id}-{:?}-{n}", r.number);
+        let number = r.number;
         if n == numbered && r.number.is_none() {
             row = row.child(muted("Related references".into()));
         }
-        let attempts = w.use_keyed_state(
-            format!(
-                "{key}-retry-{}",
-                reply.message.as_deref().unwrap_or_default()
-            ),
-            cx,
-            |_, _| 0usize,
-        );
-        let attempt = *attempts.read(cx);
-        let mut failed = false;
-        let mut label = r.title;
-
-        let mut to = r.to;
-        let mut detail = String::new();
-        if let Destination::Page(path) = &to {
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("ref", path)
-                .finish();
-            let info = lookup(
-                format!("/api/v1/knowledge/resolve?{query}"),
-                &reply,
-                attempt,
-                w,
-                cx,
-            );
-            let link = &info["links"][0]["target"];
-            if matches!(field(link, "kind"), "artifact" | "section")
-                && !field(link, "id").is_empty()
-            {
-                to = Destination::Local(format!("/knowledge/{}", field(link, "id")));
-                let page = if let Some(path) = link["path"].as_str().filter(|s| !s.is_empty()) {
-                    let query = url::form_urlencoded::Serializer::new(String::new())
-                        .append_pair("path", path)
-                        .finish();
-                    lookup(format!("/api/v1/wiki/page?{query}"), &reply, attempt, w, cx)
-                } else {
-                    Value::Null
-                };
-                let (title, meta) = page_details(link, &page);
-                if !title.is_empty() {
-                    label = title;
-                }
-                failed = page["unavailable"] == true;
-                detail = if failed {
-                    "Page details unavailable".into()
-                } else if attempt > 0 && !page.is_null() {
-                    format!("Restored · {meta}")
-                } else {
-                    meta
-                };
-            } else if info.is_null() {
-                detail = "Loading…".into();
-            } else if info["unavailable"] == true {
-                failed = true;
-                detail = "Unavailable".into();
-            } else {
-                detail = "Not found".into();
-            }
-        }
-        let hint = match &to {
-            Destination::Page(s) | Destination::Web(s) | Destination::Local(s) => s.clone(),
-        };
-        let web = matches!(to, Destination::Web(_));
-        let kind = to.kind();
-        let mut image = None;
+        let source = resolve_reference(&resolve_ctx, n, r, w, cx);
+        let kind = source.to.kind().to_owned();
         let mut actions = div().flex().items_center();
         let mut options = None;
-        if web {
-            let meta = previews["previews"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|p| p["url"] == hint))
-                .unwrap_or(&Value::Null);
-            detail = url::Url::parse(&hint)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            if (label.is_empty() || label == hint) && !field(meta, "title").is_empty() {
-                label = field(meta, "title").into();
-            }
-            let image_key = (epoch, message.clone(), hint.clone());
-            let ws = owner.read(cx);
-            let client = ws.client.clone();
-            image = ws.hub.source_images.get(&image_key).cloned();
-            let custom = image.is_some();
-            if !custom
-                && let Some(client) = client
-                && let Some(path) = briefing::preview_path(meta)
-            {
-                image = ws
-                    .media
-                    .previews
-                    .clone()
-                    .image(&client, epoch, &path, w, cx)
-                    .ready();
-            }
+        if source.web {
             if let Mode::Edit(index, editor) = mode.read(cx)
                 && *index == n
             {
-                return Editor::view(editor.clone(), mode.clone(), reply, image_key, image, cx);
+                return Editor::view(
+                    editor.clone(),
+                    mode.clone(),
+                    reply,
+                    source.image_key,
+                    source.image,
+                    cx,
+                );
             }
-            if meta["saved"] == true {
+            if source.saved {
                 actions = actions.child(style::icon(Glyph::Check, style::BLUE, 16.));
             } else {
                 actions = actions.children(reply.save_button(
                     format!("save-reference-{id}-{n}"),
-                    &hint,
+                    &source.hint,
                     true,
                     cx,
                 ));
@@ -645,155 +1545,43 @@ fn source_rows(
                 w.refresh();
             }));
             if matches!(mode.read(cx), Mode::Options(i) if *i == n) {
-                let preview = mode.clone();
-                let edit = mode.clone();
-                let reset = mode.clone();
-                let target = reply.clone();
-                options = Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .p_1()
-                        .bg(rgb(SURFACE))
-                        .rounded_lg()
-                        .child(
-                            Button::new(("preview-source", n))
-                                .small()
-                                .ghost()
-                                .label("Preview source")
-                                .on_click(move |_, w, cx| {
-                                    preview.update(cx, |m, _| *m = Mode::Detail(n));
-                                    w.refresh();
-                                }),
-                        )
-                        .child(
-                            Button::new(("change-source", n))
-                                .small()
-                                .ghost()
-                                .debug_selector(|| "source-edit".into())
-                                .label(if image.is_some() {
-                                    "Change image from URL"
-                                } else {
-                                    "Add image from URL"
-                                })
-                                .on_click(move |_, w, cx| {
-                                    let input = Editor::new(w, cx);
-                                    edit.update(cx, |m, _| *m = Mode::Edit(n, input));
-                                    w.refresh();
-                                }),
-                        )
-                        .when(custom, |d| {
-                            d.child(
-                                Button::new(("reset-source", n))
-                                    .debug_selector(|| "reset-source".into())
-                                    .small()
-                                    .ghost()
-                                    .label("Reset image")
-                                    .on_click(move |_, w, cx| {
-                                        let _ = target.owner.update(cx, |ws, cx| {
-                                            if target.current(ws).is_some() {
-                                                ws.hub.source_images.remove(&image_key);
-                                                cx.notify();
-                                            }
-                                        });
-                                        reset.update(cx, |m, _| *m = Mode::List);
-                                        w.refresh();
-                                    }),
-                            )
-                        }),
-                );
+                options = Some(web_options_bar(
+                    n,
+                    mode.clone(),
+                    reply.clone(),
+                    source.image_key.clone(),
+                    source.image.is_some(),
+                    source.custom_image,
+                ));
             }
             if matches!(mode.read(cx), Mode::Detail(i) if *i == n) {
-                let url = hint.clone();
-                let edit = mode.clone();
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_2()
-                    .children(image.map(|im| style::preview(im, 135.).rounded_lg()))
-                    .child(muted(detail))
-                    .child(bubble::title(label))
-                    .child(muted(field(meta, "description").to_string()).line_clamp(4))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                Button::new("back-sources")
-                                    .debug_selector(|| "source-back".into())
-                                    .small()
-                                    .ghost()
-                                    .label("Back")
-                                    .on_click(move |_, w, cx| {
-                                        mode.update(cx, |m, _| *m = Mode::List);
-                                        w.refresh();
-                                    }),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("detail-image")
-                                    .small()
-                                    .ghost()
-                                    .label("Change image")
-                                    .on_click(move |_, w, cx| {
-                                        let input = Editor::new(w, cx);
-                                        edit.update(cx, |m, _| *m = Mode::Edit(n, input));
-                                        w.refresh();
-                                    }),
-                            )
-                            .when(meta["saved"] == true, |v| {
-                                v.child(style::icon(Glyph::Check, style::BLUE, 16.))
-                            })
-                            .when(meta["saved"] != true, |v| {
-                                v.children(reply.save_link(format!("save-detail-{id}"), &hint, cx))
-                            })
-                            .child(
-                                Button::new("open-source")
-                                    .small()
-                                    .primary()
-                                    .label("Open")
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
-                            ),
-                    );
+                return web_detail_view(id, n, &source, mode.clone(), &reply, cx);
             }
-        } else {
-            let name = bubble::identity(kind).2;
-            detail = if detail.is_empty() {
-                name.into()
-            } else {
-                format!("{name} · {detail}")
-            };
         }
-        if label.is_empty() {
-            label = hint.clone();
-        }
-        let highlighted = r.number.is_some() && r.number == selected;
         let meta = div()
             .flex()
             .items_center()
             .gap_1()
             .mt_0p5()
-            .children(r.number.map(|number| {
+            .children(number.map(|number| {
                 div()
                     .px_1()
                     .rounded_sm()
-                    .text_size(px(10.))
-                    .bg(rgb(if highlighted {
-                        style::BLUE
-                    } else {
-                        style::SELECTED
-                    }))
-                    .text_color(rgb(if highlighted { BG } else { style::BLUE }))
+                    .text_size(px(12.))
+                    .bg(rgb(style::SELECTED))
+                    .text_color(rgb(style::BLUE))
                     .child(number.to_string())
             }))
-            .child(muted(detail.clone()).truncate())
-            .when(web, |v| {
+            .child(muted(source.detail.clone()).truncate())
+            .when(source.web, |v| {
                 v.child(style::icon(Glyph::ArrowUpRight, MUTED, 11.))
             });
         let preview = mode.clone();
-        let source = div()
+        let web = source.web;
+        let to = source.to;
+        let failed = source.failed;
+        let attempts = source.attempts;
+        let card = div()
             .flex()
             .items_center()
             .rounded(px(10.))
@@ -809,17 +1597,19 @@ fn source_rows(
                     .flex_1()
                     .min_w_0()
                     .justify_start()
-                    .tooltip(hint)
+                    .tooltip(source.hint)
                     .accessibility_label(format!(
-                        "{} {label} · {detail}",
-                        r.number.map(|n| n.to_string()).unwrap_or_default()
+                        "{} {} · {}",
+                        number.map(|n| n.to_string()).unwrap_or_default(),
+                        source.label,
+                        source.detail
                     ))
-                    .child(bubble::thumbnail(kind, image))
+                    .child(bubble::thumbnail(&kind, source.image))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(bubble::title(label))
+                            .child(bubble::title(source.label))
                             .child(meta),
                     )
                     .when(!web, |v| {
@@ -827,47 +1617,34 @@ fn source_rows(
                     })
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
-                        let _ = target.owner.update(cx, |ws, cx| {
-                            if target.current(ws).is_none() {
-                                return;
+                        if web {
+                            let valid = target
+                                .owner
+                                .read_with(cx, |ws, _| target.current(ws).is_some())
+                                .unwrap_or(false);
+                            if valid {
+                                preview.update(cx, |m, _| *m = Mode::Detail(n));
+                                w.refresh();
                             }
-                            if !web {
-                                bubble::dismiss(&popup, w, cx);
-                            }
-                            match &to {
-                                Destination::Web(_) => {
-                                    preview.update(cx, |m, _| *m = Mode::Detail(n));
-                                    w.refresh();
-                                }
-                                Destination::Local(href) => ws.hub_open(href, w, cx),
-                                Destination::Page(path) => {
-                                    let tab = ws.wants_tab(w, cx);
-                                    ws.navigate_to(NOTE, tab, w, cx);
-                                    ws.resolve_wiki(path.clone(), false, w, cx);
-                                }
-                            }
-                        });
+                        } else {
+                            open_local_destination(&to, &target, &popup, w, cx);
+                        }
                     }),
             );
         row = row.child(
             div()
-                .child(
-                    source
-                        .when(highlighted, |v| v.bg(rgb(style::SELECTED)).rounded_md())
-                        .when(web, |v| v.child(actions))
-                        .when(failed, |v| {
-                            v.child(
-                                Button::new(("source-retry", n))
-                                    .debug_selector(|| "retry-source".into())
-                                    .small()
-                                    .label("Retry")
-                                    .on_click(move |_, w, cx| {
-                                        attempts.update(cx, |count, _| *count += 1);
-                                        w.refresh();
-                                    }),
-                            )
-                        }),
-                )
+                .child(card.when(web, |v| v.child(actions)).when(failed, |v| {
+                    v.child(
+                        Button::new(("source-retry", n))
+                            .debug_selector(|| "retry-source".into())
+                            .small()
+                            .label("Retry")
+                            .on_click(move |_, w, cx| {
+                                attempts.update(cx, |count, _| *count += 1);
+                                w.refresh();
+                            }),
+                    )
+                }))
                 .children(options),
         );
     }
@@ -1060,6 +1837,351 @@ impl Reply {
             cx.notify()
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn web_meta_formats_host_and_short_path() {
+    assert_eq!(
+        web_meta("https://postgres.dev/docs/pooling/retries"),
+        "postgres.dev · docs/pooling"
+    );
+    assert_eq!(web_meta("https://example.org/"), "example.org");
+    assert_eq!(web_meta("https://example.org"), "example.org");
+    assert_eq!(web_meta("not a url"), "");
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn citation_selection_toggle_step_and_dismiss_guard(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(640.), px(480.)), |w, cx| {
+        let state = cx.new(|cx| CitationSelection::new(cx));
+        let sel = state.clone();
+        w.defer(cx, move |w, cx| {
+            sel.update(cx, |s, cx| {
+                s.toggle(4, point(px(120.), px(200.)), w, cx);
+                assert!(s.is_open());
+                assert_eq!(s.number, Some(4));
+                assert_eq!(s.anchor, Some(point(px(120.), px(200.))));
+                let seq1 = s.seq;
+
+                // Simulate mouse-down-out on the same [4] chip right before on_link_click.
+                s.dismiss(false, Some(point(px(120.), px(200.))), w, cx);
+                assert!(!s.is_open());
+                s.toggle(4, point(px(122.), px(201.)), w, cx);
+                assert!(!s.is_open());
+
+                // Fresh click opens again with a new animation sequence.
+                s.toggle(4, point(px(122.), px(201.)), w, cx);
+                assert!(s.is_open());
+                assert_ne!(s.seq, seq1);
+
+                // Step wraps forward and backward across numbered and unnumbered refs.
+                let nums = [Some(4), Some(7), None];
+                s.step(0, 1, &nums);
+                assert_eq!((s.index, s.number), (Some(1), Some(7)));
+                s.step(1, 1, &nums);
+                assert_eq!((s.index, s.number), (Some(2), None));
+                s.step(2, 1, &nums);
+                assert_eq!((s.index, s.number), (Some(0), Some(4)));
+                s.step(0, -1, &nums);
+                assert_eq!((s.index, s.number), (Some(2), None));
+
+                // Click-away on a different spot does not suppress re-opening [4].
+                s.dismiss(false, Some(point(px(500.), px(400.))), w, cx);
+                s.toggle(4, point(px(120.), px(200.)), w, cx);
+                assert!(s.is_open());
+            });
+        });
+        gpui_component::Root::new(cx.new(|_| EmptyView), w, cx)
+    });
+    struct EmptyView;
+    impl Render for EmptyView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn citation_bubble_opens_near_click_steps_expands_and_dismisses(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(900.), px(860.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            |_, path, _| {
+                if path.starts_with("/api/v1/knowledge/resolve?") {
+                    return json!({"links":[{"target":{"id":"page","kind":"artifact","title":"Roadmap","path":"Plans/Roadmap"}}]});
+                }
+                if path.starts_with("/api/v1/wiki/page?") {
+                    return json!({"id":"page","title":"Roadmap","path":"Plans/Roadmap","updated_at":"2026-12-01T15:04:05Z"});
+                }
+                json!({})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            let doc = &mut ws.pages[0];
+            let body = "Benchmark report [4] and release roadmap [7].\n\nSources:\n4. [Benchmark report](https://example.org/benchmark)\n7. [[Roadmap]]".to_owned();
+            doc.meta[1]["body_md"] = json!(body);
+            doc.items[1].body_md = body;
+            doc.rebuild();
+            ws
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    let pill = ui.debug_bounds("sources-pill").unwrap();
+    // Locate a real inline citation chip right above the collapsed sources pill.
+    let mut clicked = None;
+    'search: for dy in [12., 20., 28., 36., 44., 52., 60.] {
+        let y = pill.top() - px(dy);
+        if y < px(0.) {
+            continue;
+        }
+        let mut x = pill.left() + px(8.);
+        while x < pill.left() + px(420.) {
+            ui.simulate_click(point(x, y), Default::default());
+            ui.run_until_parked();
+            if ui.debug_bounds("citation-bubble").is_some() {
+                clicked = Some(point(x, y));
+                break 'search;
+            }
+            x += px(8.);
+        }
+    }
+    let click_at = clicked.expect("expected clicking an inline citation chip to open bubble");
+    // Bottom pill stays collapsed with zero layout shift.
+    assert!(ui.debug_bounds("sources-popup").is_none());
+    assert_eq!(ui.debug_bounds("sources-pill").unwrap(), pill);
+
+    let bubble = ui.debug_bounds("citation-bubble").unwrap();
+    assert!(bubble.top() >= px(0.) && bubble.bottom() <= px(860.));
+    assert!(bubble.left() >= px(0.) && bubble.right() <= px(900.));
+    // Anchored near the clicked citation (above or below it).
+    assert!(bubble.bottom() <= click_at.y + px(2.) || bubble.top() >= click_at.y - px(2.));
+    assert!(ui.debug_bounds("citation-open").is_some());
+
+    // Step with buttons and keyboard arrows.
+    let next = ui.debug_bounds("citation-next").unwrap();
+    ui.simulate_click(next.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_some());
+    let prev = ui.debug_bounds("citation-prev").unwrap();
+    ui.simulate_click(prev.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_some());
+
+    ui.simulate_keystrokes("right");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_some());
+    ui.simulate_keystrokes("left");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_some());
+
+    // Expand all sources inside the bubble, then go back to focused card.
+    let all = ui.debug_bounds("citation-all-sources").unwrap();
+    ui.simulate_click(all.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("source-card-0").is_some());
+    assert!(ui.debug_bounds("sources-popup").is_none());
+    let back = ui.debug_bounds("citation-single-back").unwrap();
+    ui.simulate_click(back.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-open").is_some());
+
+    // Escape dismisses the bubble without opening the bottom pill.
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_none());
+    assert!(ui.debug_bounds("sources-popup").is_none());
+    assert_eq!(ui.debug_bounds("sources-pill").unwrap(), pill);
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn citation_bubble_flips_above_near_bottom_and_clamps_near_edge(cx: &mut TestAppContext) {
+    struct AnchorHarness {
+        selection: Entity<CitationSelection>,
+        still: bool,
+    }
+    impl Render for AnchorHarness {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let sel = self.selection.read(cx);
+            let overlay = sel.is_open().then(|| {
+                let anchor = sel.anchor.unwrap_or_else(|| point(px(320.), px(260.)));
+                let viewport = w.viewport_size();
+                let preferred = if anchor.y > viewport.height * 0.5 {
+                    gpui_base::Placement::Top
+                } else {
+                    gpui_base::Placement::Bottom
+                };
+                let placed_above = Rc::new(Cell::new(preferred == gpui_base::Placement::Top));
+                let placed_above_cb = placed_above.clone();
+                let tip = Rc::new(Cell::new(anchor.x));
+                let body = div()
+                    .w((viewport.width - px(42.)).min(px(392.)))
+                    .h(px(140.))
+                    .child("Citation preview");
+                let card = bubble::surface_frame(placed_above, tip, body)
+                    .id("citation-bubble")
+                    .debug_selector(|| "citation-bubble".into())
+                    .role(Role::Dialog);
+                let animated = bubble::animate(
+                    card,
+                    ("citation-bubble-enter", sel.seq),
+                    preferred == gpui_base::Placement::Top,
+                    self.still,
+                    cx,
+                );
+                deferred(
+                    gpui_base::Positioner::side(Bounds::centered_at(
+                        anchor,
+                        size(px(12.), px(18.)),
+                    ))
+                    .placement(preferred)
+                    .align(gpui_base::Align::Center)
+                    .offset(px(11.))
+                    .margin(px(12.))
+                    .occlude()
+                    .on_position(move |resolved| {
+                        if let Some(p) = resolved.placement {
+                            placed_above_cb.set(p == gpui_base::Placement::Top);
+                        }
+                    })
+                    .child(animated),
+                )
+                .with_priority(gpui_base::POPUP_PRIORITY)
+            });
+            div().size_full().children(overlay)
+        }
+    }
+
+    cx.update(gpui_component::init);
+    let selection = cx.new(|cx| CitationSelection::new(cx));
+    let sel = selection.clone();
+    let handle = cx.open_window(size(px(640.), px(520.)), |w, cx| {
+        let view = cx.new(|_| AnchorHarness {
+            selection: sel,
+            still: true,
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+    // Lower half -> flips above anchor.
+    let _ = ui.update_window(handle.into(), |_, w, cx| {
+        selection.update(cx, |s, cx| s.open(2, point(px(320.), px(440.)), w, cx));
+        w.refresh();
+    });
+    ui.run_until_parked();
+    let b = ui.debug_bounds("citation-bubble").unwrap();
+    assert!(b.bottom() < px(440.), "expected above 440, got {b:?}");
+    assert!(b.top() >= px(0.));
+
+    // Upper half -> opens below anchor.
+    let _ = ui.update_window(handle.into(), |_, w, cx| {
+        selection.update(cx, |s, cx| s.open(2, point(px(320.), px(90.)), w, cx));
+        w.refresh();
+    });
+    ui.run_until_parked();
+    let b = ui.debug_bounds("citation-bubble").unwrap();
+    assert!(b.top() > px(90.), "expected below 90, got {b:?}");
+    assert!(b.bottom() <= px(520.));
+
+    // Near right edge -> clamps horizontally inside the viewport.
+    let _ = ui.update_window(handle.into(), |_, w, cx| {
+        selection.update(cx, |s, cx| s.open(2, point(px(620.), px(120.)), w, cx));
+        w.refresh();
+    });
+    ui.run_until_parked();
+    let b = ui.debug_bounds("citation-bubble").unwrap();
+    assert!(b.right() <= px(640.), "expected clamped <= 640, got {b:?}");
+    assert!(b.left() >= px(0.));
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn citation_bubble_retry_keeps_bubble_open(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    let reads = Rc::new(Cell::new(0));
+    let attempts = reads.clone();
+    let handle = cx.open_window(size(px(900.), px(860.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |_, path, _| {
+                if path.starts_with("/api/v1/knowledge/resolve?") {
+                    attempts.set(attempts.get() + 1);
+                    if attempts.get() == 1 {
+                        return json!({"unavailable":true});
+                    }
+                    return json!({"links":[{"target":{"id":"page","kind":"artifact","title":"Roadmap"}}]});
+                }
+                json!({})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            let doc = &mut ws.pages[0];
+            let body = "Release roadmap [7].\n\nSources:\n7. [[Roadmap]]".to_owned();
+            doc.meta[1]["body_md"] = json!(body);
+            doc.items[1].body_md = body;
+            doc.rebuild();
+            ws
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    let pill = ui.debug_bounds("sources-pill").unwrap();
+    let mut opened = false;
+    'search: for dy in [12., 20., 28., 36., 44., 52., 60.] {
+        let y = pill.top() - px(dy);
+        if y < px(0.) {
+            continue;
+        }
+        let mut x = pill.left() + px(8.);
+        while x < pill.left() + px(280.) {
+            ui.simulate_click(point(x, y), Default::default());
+            ui.run_until_parked();
+            if ui.debug_bounds("citation-bubble").is_some() {
+                opened = true;
+                break 'search;
+            }
+            x += px(8.);
+        }
+    }
+    assert!(opened, "expected clicking [7] to open citation bubble");
+    let retry = ui.debug_bounds("retry-source").unwrap();
+    ui.simulate_click(retry.center(), Default::default());
+    ui.run_until_parked();
+    assert_eq!(reads.get(), 2);
+    assert!(ui.debug_bounds("retry-source").is_none());
+    assert!(ui.debug_bounds("citation-bubble").is_some());
+    assert!(ui.debug_bounds("sources-popup").is_none());
+
+    // Clicking outside dismisses the bubble without opening the bottom pill.
+    ui.simulate_click(point(px(820.), px(120.)), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("citation-bubble").is_none());
+    assert!(ui.debug_bounds("sources-popup").is_none());
 }
 
 #[cfg(all(test, feature = "snapshots"))]

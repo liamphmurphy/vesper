@@ -4,6 +4,82 @@ use gpui_base::{Popover, PopoverState};
 use gpui_kit_assets::IconName as Glyph;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+pub(super) fn surface_frame(above: Rc<Cell<bool>>, tip: Rc<Cell<Pixels>>, body: Div) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .p_2()
+        .rounded(px(17.))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(style::RAISED))
+        .text_color(rgb(TEXT))
+        .text_size(px(13.))
+        .shadow_xl()
+        .child(body)
+        // Stay aimed at the trigger even when the window clips the preferred position.
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, w, _| {
+                    let is_above = above.get();
+                    let direction = if is_above { 1. } else { -1. };
+                    let x = tip
+                        .get()
+                        .clamp(bounds.left() + px(18.), bounds.right() - px(18.));
+                    let y = if is_above {
+                        bounds.bottom()
+                    } else {
+                        bounds.top()
+                    };
+                    for (offset, color) in [(0., BORDER), (-1.5, style::RAISED)] {
+                        let y = y + px(direction * offset);
+                        let mut path = PathBuilder::fill();
+                        path.move_to(point(x - px(9.), y));
+                        path.line_to(point(x, y + px(direction * 8.)));
+                        path.line_to(point(x + px(9.), y));
+                        path.close();
+                        if let Ok(path) = path.build() {
+                            w.paint_path(path, rgb(color));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+}
+
+pub(super) fn animate<E>(
+    surface: E,
+    anim_id: impl Into<ElementId>,
+    above: bool,
+    still: bool,
+    cx: &App,
+) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if still || cx.reduce_motion() {
+        return surface.into_any_element();
+    }
+    let direction = if above { 1. } else { -1. };
+    surface
+        .with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(230)),
+            move |el, t| {
+                let u = 1. - t;
+                let settle = u * u * (2.6 * u - 1.6);
+                el.top(px(direction * 10. * settle))
+                    .opacity((t * 2.5).min(1.))
+            },
+        )
+        .into_any_element()
+}
+
 pub(super) fn popup(
     id: impl Into<ElementId>,
     above: bool,
@@ -13,6 +89,8 @@ pub(super) fn popup(
 ) -> Popover {
     let tip = Rc::new(Cell::new(px(0.)));
     let target = tip.clone();
+    let placed_above = Rc::new(Cell::new(above));
+    let side = placed_above.clone();
     Popover::new(id)
         .anchor(if above {
             Anchor::BottomCenter
@@ -21,64 +99,16 @@ pub(super) fn popup(
         })
         .offset(px(11.))
         .trigger(trigger)
-        .on_position(move |_, trigger| target.set(trigger.center().x))
+        .on_position(move |resolved, trigger| {
+            target.set(trigger.center().x);
+            if let Some(placement) = resolved.placement {
+                side.set(placement == gpui_base::Placement::Top);
+            }
+        })
         .content(move |_, w, cx| {
             let body = content(cx.entity(), w, cx);
-            let direction = if above { 1. } else { -1. };
-            let surface = div()
-                .relative()
-                .flex()
-                .flex_col()
-                .p_2()
-                .rounded(px(17.))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(style::RAISED))
-                .text_color(rgb(TEXT))
-                .text_size(px(13.))
-                .shadow_xl()
-                .child(body)
-                // Stay aimed at the trigger even when the window clips the preferred position.
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, w, _| {
-                            let x = tip
-                                .get()
-                                .clamp(bounds.left() + px(18.), bounds.right() - px(18.));
-                            let y = if above { bounds.bottom() } else { bounds.top() };
-                            for (offset, color) in [(0., BORDER), (-1.5, style::RAISED)] {
-                                let y = y + px(direction * offset);
-                                let mut path = PathBuilder::fill();
-                                path.move_to(point(x - px(9.), y));
-                                path.line_to(point(x, y + px(direction * 8.)));
-                                path.line_to(point(x + px(9.), y));
-                                path.close();
-                                if let Ok(path) = path.build() {
-                                    w.paint_path(path, rgb(color));
-                                }
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-                );
-            if still || cx.reduce_motion() {
-                return surface.into_any_element();
-            }
-            surface
-                .with_animation(
-                    "bubble-enter",
-                    Animation::new(Duration::from_millis(230)),
-                    move |el, t| {
-                        let u = 1. - t;
-                        let settle = u * u * (2.6 * u - 1.6);
-                        el.top(px(direction * 10. * settle))
-                            .opacity((t * 2.5).min(1.))
-                    },
-                )
-                .into_any_element()
+            let surface = surface_frame(placed_above.clone(), tip.clone(), body);
+            animate(surface, "bubble-enter", placed_above.get(), still, cx)
         })
 }
 
@@ -130,9 +160,7 @@ pub(super) struct Sources<F: FnOnce(Entity<PopoverState>, &mut Window, &mut App)
     pub label: Option<String>,
     pub inline: bool,
     pub count: usize,
-    pub numbers: Vec<Option<i64>>,
     pub badges: Vec<Glyph>,
-    pub citation: Option<Entity<Option<i64>>>,
     pub still: bool,
     pub rows: F,
 }
@@ -210,20 +238,9 @@ where
                     .inset_0()
                     .size_full(),
             );
-        let selected = self.citation.as_ref().and_then(|s| *s.read(cx));
-        let popover = popup(self.id, above, trigger, self.still, move |state, w, cx| {
-            let scroll = w.use_keyed_state("source-scroll", cx, |_, _| (ScrollHandle::new(), None));
-            let handle = scroll.update(cx, |(handle, last), _| {
-                if *last != selected {
-                    if let Some(n) = selected
-                        && let Some(index) = self.numbers.iter().position(|v| *v == Some(n))
-                    {
-                        handle.scroll_to_item(index);
-                    }
-                    *last = selected;
-                }
-                handle.clone()
-            });
+        popup(self.id, above, trigger, self.still, move |state, w, cx| {
+            let scroll = w.use_keyed_state("source-scroll", cx, |_, _| ScrollHandle::new());
+            let handle = scroll.read(cx).clone();
             let rows = (self.rows)(state.clone(), w, cx);
             let viewport = w.viewport_size();
             div()
@@ -244,18 +261,7 @@ where
                         .overflow_y_scroll(),
                     &handle,
                 ))
-        });
-        if let Some(selection) = self.citation
-            && selection.read(cx).is_some()
-        {
-            return popover.open(true).on_open_change(move |open, w, cx| {
-                if !*open {
-                    selection.update(cx, |n, _| *n = None);
-                    w.refresh();
-                }
-            });
-        }
-        popover
+        })
     }
 }
 
