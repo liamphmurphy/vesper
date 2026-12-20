@@ -1864,7 +1864,7 @@ echo '{"type":"control_response","response":{"request_id":"init-1","subtype":"su
 n=0
 while read -r prompt; do
     n=$((n + 1))
-    echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer "}}}'
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer \n~~~recommend\nhttps://example.org/live\nA link\n~~~\nSources:\n1. https://example.org/part"}}}'
     while [ ! -f "$FAKE_HARNESS_HOLD" ]; do sleep 0.02; done
     echo '{"type":"control_request","request_id":"permit","request":{"subtype":"can_use_tool","tool_name":"mcp__vesper__whoami","input":{}}}'
     read -r verdict || exit 12
@@ -1960,20 +1960,41 @@ exit 0
     spine.post(chat, "first").await;
     let run = spine.run_id(chat).await;
     // The CLI cannot finish until the first chunk reaches the SSE hub.
-    tokio::time::timeout(Duration::from_secs(8), async {
+    let turn_id = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let frame = stream.next().await.unwrap();
             if let Some(data) = frame.strip_prefix("data:") {
                 let ev: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
                 if ev["type"] == "chat.delta" && ev["chat_id"] == chat.to_string() {
-                    assert_eq!(ev["delta"], "answer ");
-                    break;
+                    assert!(ev["delta"].as_str().unwrap().starts_with("answer "));
+                    break ev["turn_id"].as_str().unwrap().to_owned();
                 }
             }
         }
     })
     .await
     .expect("streamed text before completion");
+    // Resolve only a completed link from the server's own stream. Seed the
+    // cache so no HTTP request leaves this fixture, even on a regression.
+    for link in ["https://example.org/live", "https://example.org/part"] {
+        sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title) VALUES ($1,$2,'site','Preview')")
+            .bind(spine.workspace_id).bind(link).execute(&spine.pool).await.unwrap();
+    }
+    let preview = format!("{url}/{chat}/turns/{turn_id}/link-previews");
+    let cards: Value = client
+        .get(&preview)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cards["previews"].as_array().unwrap().len(), 1);
+    assert_eq!(cards["previews"][0]["url"], "https://example.org/live");
+    let wrong_chat = format!("{url}/{}/turns/{turn_id}/link-previews", Uuid::now_v7());
+    assert_eq!(client.get(wrong_chat).send().await.unwrap().status(), 404);
     std::fs::write(&spine.hold, "").unwrap();
     for (seq, expected) in [(1, "answer 1"), (2, "answer 2"), (3, "answer 1")] {
         if seq == 3 {

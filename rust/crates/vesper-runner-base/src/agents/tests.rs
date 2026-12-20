@@ -139,6 +139,36 @@ fn agents_assistant_instructions_interactive_apps() {
 }
 
 #[test]
+fn existing_photos_are_a_chat_capability_even_without_image_generation() {
+    for harness in vesper_harness::agentdef::HARNESSES {
+        for with_skills in [false, true] {
+            let mut spec = vesper_harness::agentdef::Resolved {
+                harness: harness.into(),
+                instructions: ASSISTANT_RICH_REPLIES_SECTION.into(),
+                ..Default::default()
+            };
+            if with_skills {
+                spec.skills = assistant_skills::assistant_skills(false, false, false);
+                let visual = spec
+                    .skills
+                    .iter()
+                    .find(|s| s.name == "vesper-visual-blocks")
+                    .unwrap();
+                assert!(visual.body.contains("publisher's caption"));
+                assert!(visual.body.contains("someone else alone"));
+            }
+            let md = vesper_harness::instructions::chat_agents_md(&spec, &[], "", "", None);
+            assert!(
+                md.contains("display existing web photos inline"),
+                "{harness}"
+            );
+            assert!(md.contains("fenced `gallery`"), "{harness}");
+            assert!(md.contains("Check each photo"), "{harness}");
+        }
+    }
+}
+
+#[test]
 fn agents_assistant_teaches_product_gallery_and_comparison_fields() {
     let (_, example) = ASSISTANT_VISUAL_BLOCKS_SECTION
         .split_once("in a product block: ")

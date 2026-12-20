@@ -544,6 +544,9 @@ struct ActiveTurnLease {
     /// Text has streamed since the last tool call, so the next one closes it
     /// with a `chat.delta` reset (see [`publish_turn_event_items`]).
     text_open: bool,
+    /// Only the current redacted segment. None after overflow or when adopting
+    /// a lease mid-stream (the initial text could be missing).
+    preview_text: Option<String>,
 }
 
 /// Records a session of `node_id` registering (`replaced_live`: over a live
@@ -1248,6 +1251,7 @@ impl NodeLeaseCoordinator {
                     assigned_at: Instant::now(),
                     blob_shas,
                     text_open: false,
+                    preview_text: Some(String::new()),
                 },
             );
             tx
@@ -1433,6 +1437,17 @@ impl NodeLeaseCoordinator {
         }
     }
 
+    /// The authenticated HTTP layer can resolve previews only for this chat's
+    /// active turn. Never look up a node or a turn using a model-supplied URL.
+    pub fn live_preview_text(&self, workspace: Uuid, chat: Uuid, turn: &str) -> Option<String> {
+        let guard = self.lock();
+        let lease = guard.leases.get(turn)?;
+        if lease.workspace_id != workspace || lease.chat_id.as_deref()? != chat.to_string() {
+            return None;
+        }
+        lease.preview_text.clone()
+    }
+
     /// Publishes a stored batch's live `chat.delta` / `run.event` frames.
     pub fn publish_turn_events(
         &self,
@@ -1450,7 +1465,7 @@ impl NodeLeaseCoordinator {
             let mut guard = self.lock();
             guard.leases.get_mut(turn_id).is_some_and(|lease| {
                 let open = lease.text_open;
-                lease.text_open = text_open_after(open, items);
+                lease.text_open = text_open_after(open, items, &mut lease.preview_text);
                 open
             })
         };
@@ -1871,6 +1886,7 @@ fn insert_adopted_lease(
             assigned_at: Instant::now(),
             blob_shas: HashSet::new(),
             text_open: false,
+            preview_text: None,
         },
     );
     Ok(turn_id)
@@ -1898,11 +1914,24 @@ fn is_tool_start(item: &TurnEventItem) -> bool {
 
 /// Whether text is still streaming in the turn's current segment after
 /// `items`, given whether it was before them.
-fn text_open_after(mut open: bool, items: &[TurnEventItem]) -> bool {
+fn text_open_after(mut open: bool, items: &[TurnEventItem], preview: &mut Option<String>) -> bool {
+    const MAX_PREVIEW_TEXT: usize = 256 * 1024;
     for item in items {
         match &item.event {
-            RunnerTurnEvent::TextDelta { delta } if !delta.is_empty() => open = true,
-            _ if is_tool_start(item) => open = false,
+            RunnerTurnEvent::TextDelta { delta } if !delta.is_empty() => {
+                open = true;
+                if let Some(text) = preview {
+                    if text.len().saturating_add(delta.len()) <= MAX_PREVIEW_TEXT {
+                        text.push_str(delta);
+                    } else {
+                        *preview = None;
+                    }
+                }
+            }
+            _ if is_tool_start(item) => {
+                open = false;
+                *preview = Some(String::new());
+            }
             _ => {}
         }
     }
@@ -2892,6 +2921,20 @@ mod tests {
             &[text(2, "Checking the branch.")],
         );
         assert_eq!(
+            coord.live_preview_text(ws_id, chat_id, "turn-s").as_deref(),
+            Some("Checking the branch.")
+        );
+        assert!(
+            coord
+                .live_preview_text(Uuid::nil(), chat_id, "turn-s")
+                .is_none()
+        );
+        assert!(
+            coord
+                .live_preview_text(ws_id, Uuid::nil(), "turn-s")
+                .is_none()
+        );
+        assert_eq!(
             data(sub.next().await.unwrap())["delta"],
             "Checking the branch."
         );
@@ -2902,6 +2945,10 @@ mod tests {
             &lease_id,
             3,
             &[tool(3, "c1"), tool(4, "c2")],
+        );
+        assert_eq!(
+            coord.live_preview_text(ws_id, chat_id, "turn-s").as_deref(),
+            Some("")
         );
         let reset = data(sub.next().await.unwrap());
         assert_eq!(reset["type"], "chat.delta");
