@@ -129,6 +129,12 @@ impl Review {
         if self.panel == Live {
             let count = calls.iter().filter(|c| c.is_call()).count();
             body = body.child(self.live_header(doc, count, cx));
+            if let Some(run) = self.current_run(doc).filter(|s| valid(s)) {
+                let filter = format!("run {run}");
+                body = body.child(button("live-terminal", "Open in Terminal").on_click(
+                    cx.listener(move |ws, _, w, cx| ws.terminal_picker(filter.clone(), w, cx)),
+                ));
+            }
         }
         if self.panel == Live {
             let chat = self.get("chat");
@@ -336,6 +342,17 @@ impl Review {
                 field(f, "old_path"),
                 repo
             )));
+        }
+        if let Some(run) = self.get("chat")["current_run_id"]
+            .as_str()
+            .filter(|s| valid(s))
+        {
+            let filter = format!("run {run}");
+            v = v.child(
+                button(format!("terminal-{key}"), "Open checkout in Terminal").on_click(
+                    cx.listener(move |ws, _, w, cx| ws.terminal_picker(filter.clone(), w, cx)),
+                ),
+            );
         }
         if f["binary"] == true {
             return v.child(muted("Binary file"));

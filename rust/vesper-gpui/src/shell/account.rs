@@ -297,6 +297,7 @@ impl Workspace {
         }
         self.desktop.login = None;
         self.desktop.embedded = false;
+        self.terminal.update(cx, |t, cx| t.service(None, w, cx));
         self.client = None;
         self.begin(profile, false, w, cx);
     }
@@ -410,6 +411,8 @@ impl Workspace {
                 }
                 view.desktop.intake = None;
                 view.account.epoch += 1;
+                view.terminal
+                    .update(cx, |t, cx| t.service(Some(client.clone()), w, cx));
                 view.client = Some(client);
                 view.usage = Default::default();
                 view.refresh_usage(w, cx);

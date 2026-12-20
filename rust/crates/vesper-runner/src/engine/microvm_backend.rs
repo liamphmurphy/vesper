@@ -1403,6 +1403,27 @@ impl MicroVm {
         run_id: &str,
         spec: ExecSpec,
     ) -> io::Result<Box<dyn Process>> {
+        self.start_process_inner(ctx, run_id, spec, false).await
+    }
+
+    /// Same workspace, network policy, resource limits and cleanup as dev
+    /// processes, with a guest PTY instead of redirected pipes.
+    pub async fn start_terminal(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        spec: ExecSpec,
+    ) -> io::Result<Box<dyn Process>> {
+        self.start_process_inner(ctx, run_id, spec, true).await
+    }
+
+    async fn start_process_inner(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        spec: ExecSpec,
+        tty: bool,
+    ) -> io::Result<Box<dyn Process>> {
         let dir = resolve_workspace_dir(&spec.dir)?;
 
         let mut writes = Vec::new();
@@ -1417,13 +1438,36 @@ impl MicroVm {
             });
         }
 
-        let rvm = self.acquire_vm(ctx, run_id).await?;
-        let mut guard = ReleaseOnDrop::new(self.clone(), rvm.clone());
-        // Read the VM once under the lock and keep it: a resume failure or
-        // stop_run_vm can clear these fields while this process starts or runs.
-        let (vm, eg) = {
+        // A live terminal must never boot a replacement VM. Pin the existing
+        // guest under the same lock that guards the active process count.
+        let rvm = if tty {
+            lock(&self.st.runs)
+                .vms
+                .get(run_id)
+                .cloned()
+                .ok_or_else(|| io::Error::other("microvm: no live run"))?
+        } else {
+            self.acquire_vm(ctx, run_id).await?
+        };
+        let (mut guard, vm, eg) = if tty {
+            let mut st = rvm.st.lock().await;
+            if st.vm.is_none()
+                || st.active_turns == 0
+                || st.paused_at.is_some()
+                || ctx.is_cancelled()
+            {
+                return Err(io::Error::other("microvm: run is no longer active"));
+            }
+            st.active_turns += 1;
+            (
+                ReleaseOnDrop::new(self.clone(), rvm.clone()),
+                st.vm.clone(),
+                st.egress.clone(),
+            )
+        } else {
+            let guard = ReleaseOnDrop::new(self.clone(), rvm.clone());
             let st = rvm.st.lock().await;
-            (st.vm.clone(), st.egress.clone())
+            (guard, st.vm.clone(), st.egress.clone())
         };
         let Some(vm) = vm else {
             return Err(io::Error::other("microvm: VM stopped"));
@@ -1653,7 +1697,9 @@ impl MicroVm {
                 memory_limit_bytes: self.cfg.memory_mb << 20,
                 pids_limit: self.cfg.pids_limit,
                 cgroup_name: spec.name.clone(),
-                ..ExecReq::default()
+                tty,
+                rows: if tty { 24 } else { 0 },
+                cols: if tty { 80 } else { 0 },
             };
             or_cancelled(ctx, async {
                 client.start_exec(&req).await.map_err(guest_err)
@@ -1670,7 +1716,9 @@ impl MicroVm {
                 memory_limit_bytes: self.cfg.memory_mb << 20,
                 pids_limit: self.cfg.pids_limit,
                 cgroup_name: spec.name.clone(),
-                ..ExecReq::default()
+                tty,
+                rows: if tty { 24 } else { 0 },
+                cols: if tty { 80 } else { 0 },
             };
             or_cancelled(ctx, async {
                 client.start_exec(&req).await.map_err(guest_err)
@@ -2381,6 +2429,9 @@ pub(crate) fn stdin_pipe_closable(
 }
 
 impl Process for MicroVmProc {
+    fn resize_pty(&self, cols: u16, rows: u16) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async move { self.rp.resize(rows, cols).await.map_err(guest_err) })
+    }
     fn take_stdin(&self) -> Option<ProcessWriter> {
         lock(&self.stdin).take().map(stdin_writer)
     }

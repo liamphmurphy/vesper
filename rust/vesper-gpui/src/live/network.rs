@@ -94,6 +94,7 @@ pub(super) enum Work {
     #[cfg(target_os = "macos")]
     AppProxy(app_proxy::Proxy),
     Console(console::Connection),
+    Terminal(Box<terminal::Connection>),
     Watch(Sender<Change>),
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
     ProfilePhoto(PathBuf, Sender<Result<Value>>),
@@ -159,6 +160,7 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                         #[cfg(target_os = "macos")]
                         Work::AppProxy(proxy) => proxy.run(&app).await,
                         Work::Console(connection) => connection.run(&app).await,
+                        Work::Terminal(connection) => connection.run(&app).await,
                         Work::Recording(id, data, tx) => {
                             let result =
                                 timeout(Duration::from_secs(120), recording_audio(&app, id, data))

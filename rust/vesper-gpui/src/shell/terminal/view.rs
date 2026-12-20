@@ -37,7 +37,11 @@ fn icon(
         .on_click(cx.listener(move |t, _, w, cx| t.act(action, w, cx)))
 }
 
-fn button(cx: &Context<Terminal>, label: &'static str, action: TerminalAction) -> Button {
+pub(super) fn button(
+    cx: &Context<Terminal>,
+    label: &'static str,
+    action: TerminalAction,
+) -> Button {
     Button::new(label)
         .small()
         .ghost()
@@ -96,7 +100,7 @@ impl Terminal {
                             .map_or(if active || unread { GREEN } else { MUTED }, |i| COLORS[i]),
                         14.,
                     ))
-                    .child("Host")
+                    .child(div().max_w(px(136.)).truncate().child(tab.launch.label()))
                     .child(
                         div()
                             .min_w_0()
@@ -130,7 +134,12 @@ impl Terminal {
             .child(tabs)
             .child(div().flex_none().w(px(6.)))
             .child(icon(cx, "New host tab", Glyph::Plus, New))
-            .child(icon(cx, "Find a terminal tab", Glyph::ChevronDown, Picker))
+            .child(icon(
+                cx,
+                "Terminal destinations",
+                Glyph::ChevronDown,
+                Picker,
+            ))
             .child(self.grip(cx))
             .child(self.position_control(cx))
             .when(!compact, |v| {
@@ -331,9 +340,13 @@ impl Terminal {
                                 .child(text),
                         )
                         .child(
-                            Button::new(("restart-shell", session.pid() as usize))
+                            Button::new(SharedString::from(format!("restart-{id:?}")))
                                 .small()
-                                .label("Restart")
+                                .label(if self.tabs.sessions.destination(id).is_some() {
+                                    "Restart"
+                                } else {
+                                    "Reconnect"
+                                })
                                 .on_click(cx.listener(move |term, _, w, cx| {
                                     if let Some(tab) = term.tabs.current_mut() {
                                         tab.focus = id;
@@ -366,18 +379,22 @@ impl Terminal {
                 } else {
                     "pane"
                 };
+                let remote = self
+                    .tabs
+                    .current()
+                    .is_some_and(|t| t.launch.local().is_none());
                 let consequence = match n {
+                    1.. if remote => "Closing disconnects these panes and discards local scrollback. Remote programs may continue running.".to_owned(),
                     0 => "The shell has exited. Closing discards its scrollback.".to_string(),
                     1 => "Closing will stop the running shell and discard scrollback.".to_string(),
                     _ => format!(
                         "Closing will stop {n} running shells and discard their scrollback."
                     ),
                 };
-                root.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Close {scope} in Host · {title}?")),
-                )
+                root.child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "Close {scope} in {} · {title}?",
+                    self.tabs.current().unwrap().launch.label()
+                )))
                 .child(consequence)
                 .child(
                     div()
@@ -385,7 +402,18 @@ impl Terminal {
                         .flex_wrap()
                         .gap_2()
                         .child(button(cx, "Cancel", Cancel))
-                        .child(button(cx, "Terminate and close", Confirm).danger()),
+                        .child(
+                            button(
+                                cx,
+                                if remote {
+                                    "Disconnect and close"
+                                } else {
+                                    "Terminate and close"
+                                },
+                                Confirm,
+                            )
+                            .danger(),
+                        ),
                 )
             }
             Panel::Menu => {
@@ -398,53 +426,62 @@ impl Terminal {
                     .tabs
                     .current()
                     .is_none_or(|t| matches!(t.layout, Pane::Shell(_)));
-                root.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(button(cx, "Rename tab", Rename))
-                        .child(button(cx, pin, Pin))
-                        .child(button(cx, "Cycle tab color", Color))
-                        .child(button(cx, "Split right", Split(false)))
-                        .child(button(cx, "Split down", Split(true)))
-                        .child(button(cx, "Next pane", NextPane(false)).disabled(single))
-                        .child(button(cx, "Swap with next pane", Swap).disabled(single))
-                        .child(
-                            button(cx, "Reopen closed tab", Reopen)
-                                .disabled(!self.tabs.can_reopen()),
-                        )
-                        .child(button(cx, "Close pane", Close(false)).disabled(single))
-                        .child(button(cx, "Close tab", Close(true)))
-                        .child(button(cx, "Cancel", Cancel)),
-                )
-            }
-            Panel::Edit { rename, field, .. } => {
-                let matches = self.picker_matches(cx);
-                let actions = div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().child(Input::new(field).small()))
+                root.when_some(self.tabs.current(), |v, tab| v.child(tab.launch.label()))
                     .child(
-                        button(cx, if *rename { "Save" } else { "Open" }, Apply)
-                            .disabled(!*rename && matches.is_empty()),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button(cx, "Destinations…", Picker))
+                            .child(
+                                Button::new("edit-selection")
+                                    .small()
+                                    .ghost()
+                                    .label("Open selected file in editor")
+                                    .on_click(cx.listener(|t, _, w, cx| t.edit_selection(w, cx))),
+                            )
+                            .child(button(cx, "Rename tab", Rename))
+                            .child(button(cx, pin, Pin))
+                            .child(button(cx, "Cycle tab color", Color))
+                            .child(button(cx, "Split right", Split(false)))
+                            .child(button(cx, "Split down", Split(true)))
+                            .child(button(cx, "Next pane", NextPane(false)).disabled(single))
+                            .child(button(cx, "Swap with next pane", Swap).disabled(single))
+                            .child(
+                                button(cx, "Reopen closed tab", Reopen)
+                                    .disabled(!self.tabs.can_reopen()),
+                            )
+                            .child(button(cx, "Close pane", Close(false)).disabled(single))
+                            .child(button(cx, "Close tab", Close(true)))
+                            .child(button(cx, "Cancel", Cancel)),
                     )
-                    .child(button(cx, "Cancel", Cancel));
-                root.child(actions)
-                    .when(!*rename && matches.is_empty(), |v| {
-                        v.child("No matching terminals")
-                    })
-                    .when(!*rename, |v| {
-                        v.children(matches.into_iter().map(|i| {
-                            let title = self.tabs.items()[i].title(&self.tabs.sessions);
-                            Button::new(("pick-host", i))
-                                .small()
-                                .ghost()
-                                .label(format!("Host · {title}"))
-                                .on_click(cx.listener(move |t, _, w, cx| t.act(Select(i), w, cx)))
-                        }))
-                    })
+            }
+            Panel::Edit {
+                rename: false,
+                field,
+                ..
+            } => return self.destination_view(field, cx),
+            Panel::Edit { field, .. } => root.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(Input::new(field).small()))
+                    .child(button(cx, "Save", Apply))
+                    .child(button(cx, "Cancel", Cancel)),
+            ),
+            Panel::Profile(f) => return f.render(cx),
+            Panel::Step(target) => {
+                let dest = target.clone();
+                root.child(format!("Step into {}?",target.label()))
+                    .child("This shell can change the same files as the running agent. The agent keeps working. The connection ends when this turn stops.")
+                    .child(div().flex().gap_2().child(button(cx,"Cancel",Cancel)).child(Button::new("step-into").small().primary().label("Open shared checkout")
+                        .on_click(cx.listener(move|t,_,w,cx|{t.open_launch(t.remote_launch(&dest),w,cx);}))))
+            }
+            Panel::Lazy(remove) => {
+                let remove = *remove;
+                root.child(if remove{"Remove the isolated LazyVim profile? Its configuration moves to a backup. Plugin data is retained."}else{"Download LazyVim/starter from GitHub into vesper-lazyvim? Neovim installs plugins on first launch. Your existing configuration stays separate."})
+                    .child(div().flex().gap_2().child(button(cx,"Cancel",Cancel)).child(Button::new("confirm-lazy").small().primary()
+                        .label(if remove{"Remove profile"}else{"Download starter"}).on_click(cx.listener(move|t,_,_,cx|t.lazy_confirm(remove,cx)))))
             }
         };
         options.into_any_element()
@@ -487,7 +524,19 @@ impl Render for Terminal {
                         .px_2()
                         .bg(rgb(style::NEGATIVE))
                         .child(div().flex_1().min_w_0().child(error))
-                        .child(button(cx, "Dismiss", TerminalAction::Cancel)),
+                        .child(
+                            Button::new("dismiss-error")
+                                .small()
+                                .ghost()
+                                .label("Dismiss")
+                                .on_click(cx.listener(|t, _, w, cx| {
+                                    t.error = None;
+                                    if t.panel.is_none() && t.tabs.current().is_none() {
+                                        t.act(TerminalAction::Hide, w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .child(
@@ -509,11 +558,24 @@ impl Render for Terminal {
                     .and_then(|tab| self.tabs.sessions.get(tab.focus)),
                 |v, s| {
                     let size = s.size();
-                    let host = self
-                        .tabs
-                        .sessions
-                        .destination(self.tabs.current().unwrap().focus)
-                        .unwrap();
+                    let tab = self.tabs.current().unwrap();
+                    let label = tab.launch.label();
+                    let detail = if s.connecting() {
+                        "Connecting…".to_owned()
+                    } else if let Some(host) = tab.launch.local() {
+                        format!(
+                            "Started in {}",
+                            if host.cwd == host.home {
+                                "~".into()
+                            } else {
+                                host.cwd.display().to_string()
+                            }
+                        )
+                    } else if s.status() != Status::Running {
+                        "Disconnected".into()
+                    } else {
+                        "".into()
+                    };
                     v.child(
                         div()
                             .flex_none()
@@ -528,15 +590,13 @@ impl Render for Terminal {
                             .text_color(rgb(MUTED))
                             .text_size(rems(0.75))
                             .child(style::icon(Glyph::Monitor, GREEN, 13.))
-                            .child("Host")
-                            .child(div().flex_1().min_w_0().truncate().child(format!(
-                                "Started in {}",
-                                if host.cwd == host.home {
-                                    "~".into()
-                                } else {
-                                    host.cwd.display().to_string()
-                                }
-                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{label}  {detail}")),
+                            )
                             .child(format!("{} × {}", size.cols, size.rows)),
                     )
                 },

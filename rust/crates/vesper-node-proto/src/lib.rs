@@ -13,3 +13,6 @@ pub mod runner_node;
 
 pub use k8s::*;
 pub use runner_node::*;
+
+/// An authenticated dev workload with real guest PTY and resize controls.
+pub const TURN_PTY_V1: &str = "terminal:turn-pty-v1";

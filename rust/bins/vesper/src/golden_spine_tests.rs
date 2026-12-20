@@ -2129,3 +2129,37 @@ async fn golden_spine_instant_expiry_only_removes_abandoned_reservations() {
     }
     spine.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_terminal_targets_exclude_process_runners_and_settled_turns() {
+    let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {
+        return;
+    };
+    let chat = spine.new_chat("Terminal scope").await;
+    spine.post(chat, "sh: echo scoped").await;
+    let run = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run, 1).await;
+    let client = reqwest::Client::new();
+    let base = format!("{}/api/v1/terminal", spine.base_url);
+    let inventory: serde_json::Value = client
+        .get(format!("{base}/targets"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inventory["version"], 1);
+    assert_eq!(inventory["turns"], serde_json::json!([]));
+    let url = format!(
+        "{base}/turns/{}?chat={chat}&run={run}&node=offline",
+        turn.id
+    );
+    assert_eq!(
+        client.post(&url).send().await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    spine.stop().await;
+}

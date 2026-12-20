@@ -680,6 +680,11 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.backends = backends;
     link_cfg.capabilities.extend(capabilities);
     link_cfg.capabilities.extend(harness_caps);
+    if workload_handler.is_some() {
+        link_cfg
+            .capabilities
+            .push(vesper_node_proto::TURN_PTY_V1.to_owned());
+    }
     link_cfg.isolation = mode.isolation.to_string();
     link_cfg.sandbox_kind =
         vesper_node::detect_node_sandbox_kind(mode.driver == "microvm", mode.driver == "bwrap");
@@ -899,6 +904,10 @@ pub async fn spawn_loopback_node_link_full(
         cfg.isolation = ISOLATION_HOST.to_string();
     }
     cfg.capabilities.extend(extra_capabilities);
+    if workload_handler.is_some() {
+        cfg.capabilities
+            .push(vesper_node_proto::TURN_PTY_V1.to_owned());
+    }
     cfg.sandbox_kind = if node_id == LOOPBACK_HOST_NODE_ID {
         vesper_node_proto::NodeSandboxKind::None
     } else {

@@ -35,7 +35,7 @@ use vesper_runner::engine::desktop_vm::{
     CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq,
     DesktopOpenBranchReq, DesktopOs, DesktopVmBackend, DesktopVmInfo,
 };
-use vesper_runner::engine::terminal_shared::{pump_display_websocket, pump_pty_websocket};
+use vesper_runner::engine::terminal_shared::{pump_display_websocket, pump_pty_websocket_until};
 
 use crate::error::ApiError;
 use crate::{AppState, acting_user};
@@ -70,6 +70,8 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Default, Deserialize)]
 struct PtyQuery {
     #[serde(default)]
+    local_only: bool,
+    #[serde(default)]
     cols: u16,
     #[serde(default)]
     rows: u16,
@@ -79,6 +81,8 @@ struct PtyQuery {
 
 #[derive(Debug, Default, Deserialize)]
 struct DesktopNodeQuery {
+    #[serde(default)]
+    local_only: bool,
     #[serde(default)]
     node_id: Option<String>,
 }
@@ -181,7 +185,9 @@ fn resolve_remote_desktop_node(
 
     let connected = state.node_leases.connected_nodes(workspace_id);
     if let Some(req_id) = requested_node {
-        let snap = connected.iter().find(|n| n.node_id == req_id)?;
+        let snap = connected.iter().find(|n| {
+            n.node_id == req_id && n.admin_state == vesper_node_proto::NodeAdminState::Active
+        })?;
         if !state.node_tunnels.has_node(&snap.node_id) {
             return None;
         }
@@ -339,6 +345,11 @@ async fn proxy_desktop_ws(
     headers: &HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    let grant = super::terminal_access::Grant::read(state, headers)?;
+    let connection = state
+        .node_leases
+        .connection_id(node_id)
+        .ok_or_else(no_desktop_backend_err)?;
     let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
     let mut upstream_req = ws_url.into_client_request().map_err(|e| {
         ApiError::new(
@@ -396,7 +407,24 @@ async fn proxy_desktop_ws(
     {
         upgrade = upgrade.protocols([proto.to_owned()]);
     }
-    Ok(upgrade.on_upgrade(move |client| pump_remote_desktop_ws(client, upstream)))
+    let state = state.clone();
+    let node = node_id.to_owned();
+    Ok(upgrade.on_upgrade(move |client| async move {
+        let revoked = async {
+            while state.node_leases.connection_id(&node) == Some(connection)
+                && state
+                    .node_leases
+                    .connected_node(&node)
+                    .is_some_and(|n| n.admin_state == vesper_node_proto::NodeAdminState::Active)
+            {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! {biased;
+            ()=revoked=>{},
+            ()=grant.guard(state.clone(),pump_remote_desktop_ws(client,upstream))=>{}
+        }
+    }))
 }
 
 async fn pump_remote_desktop_ws<S>(
@@ -484,6 +512,23 @@ fn no_desktop_backend_err() -> ApiError {
     )
 }
 
+/// Empty string explicitly denotes the server's own desktop backend.
+/// Never silently substitute another runner for an explicit destination.
+pub(super) async fn terminal_nodes(state: &AppState, workspace: Uuid) -> Vec<String> {
+    let mut nodes = Vec::new();
+    if get_backend(state).await.is_some() {
+        nodes.push(String::new());
+    }
+    for node in state.node_leases.connected_nodes(workspace) {
+        if resolve_remote_desktop_node(state, workspace, Some(&node.node_id), &HeaderMap::new())
+            .is_some()
+        {
+            nodes.push(node.node_id);
+        }
+    }
+    nodes
+}
+
 async fn list_desktops(
     State(state): State<AppState>,
     Query(q): Query<DesktopNodeQuery>,
@@ -492,7 +537,15 @@ async fn list_desktops(
     ext: Extensions,
 ) -> Result<Response, ApiError> {
     let user = acting_user(&ext)?;
-    let Some(backend) = get_backend(&state).await else {
+    let backend = if q.node_id.is_none() {
+        get_backend(&state).await
+    } else {
+        None
+    };
+    let Some(backend) = backend else {
+        if q.local_only {
+            return Err(no_desktop_backend_err());
+        }
         if let Some((node_id, port)) =
             resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)
         {
@@ -1034,12 +1087,20 @@ async fn pty_desktop(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let user = acting_user(&ext)?;
-    if let Some(backend) = get_backend(&state).await {
+    let grant = super::terminal_access::Grant::read(&state, &headers)?;
+    if q.node_id.is_none()
+        && let Some(backend) = get_backend(&state).await
+    {
         let pty = backend
             .open_pty(&id, q.cols, q.rows)
             .await
             .map_err(map_backend_err)?;
-        return Ok(ws.on_upgrade(move |socket| pump_pty_websocket(socket, pty)));
+        return Ok(ws.on_upgrade(move |socket| {
+            pump_pty_websocket_until(socket, pty, grant.revoked(state))
+        }));
+    }
+    if q.local_only {
+        return Err(no_desktop_backend_err());
     }
     let Some((node_id, port)) =
         resolve_remote_desktop_node(&state, user.workspace_id, q.node_id.as_deref(), &headers)

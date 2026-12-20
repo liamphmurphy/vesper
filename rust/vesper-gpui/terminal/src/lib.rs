@@ -7,6 +7,9 @@ use std::{
 };
 mod grid;
 mod host;
+mod remote;
+pub use host::{Launch, Program, validate_ssh};
+pub use remote::{Frame, RemoteIo};
 mod tabs;
 pub use rio_vt;
 pub use tabs::{Pane, Tab, Tabs, Target};
@@ -65,9 +68,33 @@ struct Shared {
 
 /// A writer is tied to a single launch. It cannot address a replacement process.
 #[derive(Clone)]
+enum Queue {
+    Local(mpsc::SyncSender<Vec<u8>>),
+    Remote(Sender<Frame>, Arc<std::sync::atomic::AtomicBool>),
+}
+impl Queue {
+    fn try_send(&self, bytes: Vec<u8>) -> Result<()> {
+        match self {
+            Self::Local(tx) => tx.try_send(bytes).map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => anyhow::anyhow!("terminal input queue full"),
+                mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("terminal has exited"),
+            }),
+            Self::Remote(tx, ready) => {
+                ensure!(
+                    ready.load(std::sync::atomic::Ordering::Acquire),
+                    "Remote shell is not connected. Input discarded."
+                );
+                tx.try_send(Frame::Input(bytes)).map_err(|_| {
+                    anyhow::anyhow!("Remote shell disconnected or busy. Input discarded.")
+                })
+            }
+        }
+    }
+}
+#[derive(Clone)]
 pub struct Input {
-    queue: mpsc::SyncSender<Vec<u8>>,
-    wake: Arc<UnixStream>,
+    queue: Queue,
+    wake: Option<Arc<UnixStream>>,
 }
 
 impl Input {
@@ -76,12 +103,12 @@ impl Input {
         if bytes.is_empty() {
             return Ok(());
         }
-        self.queue.try_send(bytes).map_err(|e| match e {
-            mpsc::TrySendError::Full(_) => anyhow::anyhow!("terminal input queue full"),
-            mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("terminal has exited"),
-        })?;
+        self.queue.try_send(bytes)?;
+        let Some(wake) = &self.wake else {
+            return Ok(());
+        };
         // A full wake pipe already guarantees a readable event.
-        match (&*self.wake).write(&[1]) {
+        match (&**wake).write(&[1]) {
             Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => Err(e.into()),
             _ => Ok(()),
         }
@@ -94,6 +121,7 @@ pub struct Session {
     shared: Arc<Shared>,
     pid: u32,
     finished: Receiver<()>,
+    stop: Option<Receiver<()>>,
 }
 
 fn validate(size: PtySize) -> Result<()> {
@@ -115,7 +143,7 @@ impl Session {
         events.set_nonblocking(true)?;
         let (tx, rx) = mpsc::sync_channel(64);
         let size = Arc::new(Mutex::new(size));
-        let replies = grid::Replies(tx.clone(), size.clone());
+        let replies = grid::Replies(Queue::Local(tx.clone()), size.clone());
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 grid: grid::grid(*size.lock().unwrap(), replies),
@@ -147,13 +175,14 @@ impl Session {
             })?;
         Ok(Self {
             input: Input {
-                queue: tx,
-                wake: Arc::new(wake),
+                queue: Queue::Local(tx),
+                wake: Some(Arc::new(wake)),
             },
             size,
             shared,
             pid,
             finished,
+            stop: None,
         })
     }
 
@@ -241,11 +270,16 @@ impl Session {
     pub fn resize(&self, size: PtySize) -> Result<()> {
         validate(size)?;
         let mut state = self.shared.state.lock().unwrap();
-        state
-            .master
-            .as_ref()
-            .context("terminal has exited")?
-            .resize(size)?;
+        if let Queue::Remote(tx, _) = &self.input.queue {
+            tx.try_send(Frame::Resize(size.cols, size.rows))
+                .map_err(|_| anyhow::anyhow!("Remote shell disconnected or busy"))?;
+        } else {
+            state
+                .master
+                .as_ref()
+                .context("terminal has exited")?
+                .resize(size)?;
+        }
         *self.size.lock().unwrap() = size;
         resize_grid(&mut state.grid, size);
         state.changed();
@@ -325,6 +359,15 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // Wakes a blocked poll even if a stale view retains its Input handle.
-        let _ = self.input.wake.shutdown(Shutdown::Both);
+        if let Some(wake) = &self.input.wake {
+            let _ = wake.shutdown(Shutdown::Both);
+        }
+        if let Some(stop) = &self.stop {
+            stop.close();
+        }
+        if let Queue::Remote(tx, ready) = &self.input.queue {
+            ready.store(false, std::sync::atomic::Ordering::Release);
+            tx.close();
+        }
     }
 }

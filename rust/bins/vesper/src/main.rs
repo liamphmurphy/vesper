@@ -31,6 +31,7 @@ mod node_workloads;
 mod runner_node_cmd;
 mod serve;
 mod subcommands;
+mod terminal_cli;
 mod vz;
 mod wiring;
 mod workers;
@@ -55,6 +56,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 enum Command {
+    #[command(flatten)]
+    Terminal(terminal_cli::Action),
     /// Run migrations, ensure buckets and serve HTTP (the default).
     Serve,
     /// Run all-in-one desktop-app supervisor (API + runner + local storage).
@@ -177,6 +180,7 @@ fn main() -> ExitCode {
     runtime.block_on(async move {
         let shutdown = Shutdown::install();
         let result = match cli.command.unwrap_or(Command::Serve) {
+            Command::Terminal(action) => terminal_cli::run(action, shutdown).await,
             Command::Serve => serve::serve(shutdown).await,
             Command::App(args) => subcommands::run_app(args, shutdown).await,
             Command::AppImport(args) => subcommands::run_app_import(args, shutdown).await,

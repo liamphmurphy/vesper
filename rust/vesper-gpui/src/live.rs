@@ -6,6 +6,7 @@ pub use attachment::Attachment;
 pub mod console;
 pub mod media;
 mod network;
+pub(crate) mod terminal;
 use async_channel::{Receiver, Sender};
 pub use network::{EXPIRED, Login, login, origin};
 use network::{Work, request};

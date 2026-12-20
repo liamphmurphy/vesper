@@ -13,10 +13,7 @@ use std::sync::{Arc, Mutex, mpsc};
 pub type Grid = Crosswords<Replies>;
 
 #[derive(Clone)]
-pub struct Replies(
-    pub(crate) mpsc::SyncSender<Vec<u8>>,
-    pub(crate) Arc<Mutex<PtySize>>,
-);
+pub struct Replies(pub(super) super::Queue, pub(crate) Arc<Mutex<PtySize>>);
 
 impl EventListener for Replies {
     fn send_event(&self, event: RioEvent, _: WindowId) {
@@ -72,7 +69,10 @@ pub(crate) fn grid(size: PtySize, replies: Replies) -> Grid {
 pub fn replay_grid(size: PtySize) -> Grid {
     grid(
         size,
-        Replies(mpsc::sync_channel(1).0, Arc::new(Mutex::new(size))),
+        Replies(
+            super::Queue::Local(mpsc::sync_channel(1).0),
+            Arc::new(Mutex::new(size)),
+        ),
     )
 }
 

@@ -1,6 +1,6 @@
 //! Geometry belongs to a tab, PTYs to the window. Only launch information,
 //! layout and labels survive a close, never a child handle or its output.
-use crate::{HostShell, SessionId, Sessions, Status, dimensions};
+use crate::{Launch, SessionId, Sessions, Status, dimensions};
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
 
@@ -99,7 +99,7 @@ pub struct Tab {
     pub color: Option<usize>,
     pub layout: Pane,
     pub focus: SessionId,
-    host: HostShell,
+    pub launch: Launch,
 }
 
 impl Tab {
@@ -125,11 +125,11 @@ impl Tab {
         if title.trim().is_empty() {
             format!(
                 "{} {}",
-                self.host
-                    .shell
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
+                self.launch
+                    .local()
+                    .and_then(|h| h.shell.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Shell"),
                 self.id
             )
         } else {
@@ -177,6 +177,26 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    pub fn disconnect_service(&mut self) {
+        self.closed
+            .retain(|tab| !matches!(tab.launch, Launch::Remote { .. }));
+        let active = self.current().map(|t| t.id);
+        self.items.retain(|tab| {
+            if matches!(tab.launch, Launch::Remote { .. }) {
+                for id in tab.layout.leaves() {
+                    self.sessions.confirm_close(id);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.active = self
+            .items
+            .iter()
+            .position(|t| Some(t.id) == active)
+            .unwrap_or_default();
+    }
     pub fn items(&self) -> &[Tab] {
         &self.items
     }
@@ -194,7 +214,8 @@ impl Tabs {
             self.active = i;
         }
     }
-    pub fn open(&mut self, host: HostShell) -> Result<()> {
+    pub fn open(&mut self, host: impl Into<Launch>) -> Result<()> {
+        let host = host.into();
         let focus = self.sessions.open(host.clone(), dimensions(96, 16))?;
         self.next += 1;
         self.active = self.items.len();
@@ -205,7 +226,7 @@ impl Tabs {
             color: None,
             layout: Pane::Shell(focus),
             focus,
-            host,
+            launch: host,
         });
         Ok(())
     }
@@ -234,7 +255,7 @@ impl Tabs {
         let Some(t) = self.items.get_mut(self.active) else {
             return Ok(());
         };
-        let new = self.sessions.open(t.host.clone(), dimensions(80, 12))?;
+        let new = self.sessions.open(t.launch.clone(), dimensions(80, 12))?;
         t.layout.split(t.focus, new, down);
         t.focus = new;
         Ok(())
@@ -302,7 +323,7 @@ impl Tabs {
         };
         let mut launched = HashMap::new();
         for old in tab.layout.leaves() {
-            match self.sessions.open(tab.host.clone(), dimensions(96, 16)) {
+            match self.sessions.open(tab.launch.clone(), dimensions(96, 16)) {
                 Ok(new) => {
                     launched.insert(old, new);
                 }
@@ -330,6 +351,7 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HostShell;
     fn launch(dir: &tempfile::TempDir) -> HostShell {
         HostShell {
             shell: "/bin/sh".into(),

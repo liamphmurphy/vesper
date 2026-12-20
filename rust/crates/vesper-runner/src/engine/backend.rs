@@ -66,6 +66,10 @@ pub type ProcessWriter = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// A running [`ExecSpec`]. The streams are handed out once (`take_*`).
 pub trait Process: Send + Sync {
+    /// Only interactive guest processes implement terminal sizing.
+    fn resize_pty(&self, _cols: u16, _rows: u16) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
     fn take_stdin(&self) -> Option<ProcessWriter>;
     /// The harness event stream.
     fn take_stdout(&self) -> Option<ProcessReader>;

@@ -272,14 +272,26 @@ pub async fn pump_display_websocket(socket: WebSocket, stream: Box<dyn ByteStrea
 /// wire format: binary frames = PTY I/O, JSON `{"type":"resize",...}` frames =
 /// terminal resize) to an interactive [`DevPty`] without mutex contention.
 pub async fn pump_pty_websocket(ws: WebSocket, pty: Box<dyn DevPty>) {
-    pump_pty_websocket_with_cancel(ws, pty, CancellationToken::new()).await;
+    pump_pty_websocket_until(ws, pty, std::future::pending()).await;
 }
 
-async fn pump_pty_websocket_with_cancel(
+/// Close the guest PTY on revocation too, even if the other end is stalled.
+pub async fn pump_pty_websocket_until(
     mut ws: WebSocket,
     mut pty: Box<dyn DevPty>,
-    cancel: CancellationToken,
+    revoked: impl Future<Output = ()>,
 ) {
+    let cancel = CancellationToken::new();
+    tokio::select! {biased;
+        ()=revoked=>{},
+        ()=relay_pty(&mut ws,&mut *pty,&cancel)=>{},
+    }
+    cancel.cancel();
+    let _ = pty.close().await;
+    let _ = ws.send(Message::Close(None)).await;
+}
+
+async fn relay_pty(ws: &mut WebSocket, pty: &mut dyn DevPty, cancel: &CancellationToken) {
     let mut buf = vec![0u8; 32 * 1024];
     loop {
         tokio::select! {
@@ -311,7 +323,7 @@ async fn pump_pty_websocket_with_cancel(
                             && let Ok(ctrl) = serde_json::from_slice::<ResizeControl>(raw)
                             && ctrl.typ == "resize"
                         {
-                            let _ = pty.resize(&cancel, ctrl.cols, ctrl.rows).await;
+                            let _ = pty.resize(cancel, ctrl.cols, ctrl.rows).await;
                             continue;
                         }
                         if let Err(err) = pty.write_all(raw).await
@@ -324,10 +336,6 @@ async fn pump_pty_websocket_with_cancel(
             }
         }
     }
-
-    cancel.cancel();
-    let _ = pty.close().await;
-    let _ = ws.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]
