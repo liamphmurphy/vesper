@@ -489,17 +489,31 @@ fn web_guide_routes_unconfigured_cloud_harnesses_to_native_search() {
     assert!(md.contains("Search the web with your built-in web search and fetch tools"));
     assert!(md.contains("on a URL or template the person gave"));
 
-    // With a configured Vesper search backend, cloud harnesses prefer Vesper web_search.
-    let agy_configured = spec(
-        "antigravity",
-        &[("web_search", "true"), ("vesper_web_search", "true")],
-        &[],
-    );
-    let md = chat_agents_md(&agy_configured, &[], "", "", None);
-    assert!(md.contains("You can search the web with Vesper's `web_search` MCP tool"));
+    // With a configured Vesper search backend, cloud harnesses stay harness-first
+    // and treat Vesper web_search as a fallback.
+    for harness in ["claude-code", "codex", "antigravity"] {
+        let configured = spec(
+            harness,
+            &[("web_search", "true"), ("vesper_web_search", "true")],
+            &[],
+        );
+        let md = chat_agents_md(&configured, &[], "", "", None);
+        assert!(
+            md.contains("Search the web with your built-in web search and fetch tools first"),
+            "{harness} should lead with native search even when Vesper backend is configured"
+        );
+        assert!(
+            md.contains("fall back to Vesper's `web_search` MCP tool"),
+            "{harness} should offer Vesper web_search as fallback"
+        );
+    }
 
     // Local models have no native search, so they always use Vesper web_search.
     let local = spec("local", &[("web_search", "true")], &[]);
     let md = chat_agents_md(&local, &[], "", "", None);
     assert!(md.contains("You can search the web with Vesper's `web_search` MCP tool"));
+    assert!(
+        !md.contains("or your built-in web search and fetch tools"),
+        "local has no native web search"
+    );
 }

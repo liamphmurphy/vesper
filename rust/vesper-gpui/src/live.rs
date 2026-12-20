@@ -229,6 +229,16 @@ pub(crate) fn review_fixture(
 #[cfg(all(test, feature = "snapshots"))]
 pub(crate) fn review_fixture_with(
     cx: &mut gpui::App,
+    get: impl FnMut(&str) -> Value + 'static,
+) -> (Client, Receiver<(String, Value)>) {
+    review_fixture_with_image_size(cx, 20, 20, get)
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn review_fixture_with_image_size(
+    cx: &mut gpui::App,
+    width: u32,
+    height: u32,
     mut get: impl FnMut(&str) -> Value + 'static,
 ) -> (Client, Receiver<(String, Value)>) {
     let (tx, rx) = async_channel::unbounded();
@@ -252,7 +262,7 @@ pub(crate) fn review_fixture_with(
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
                 Work::Preview(_, media::PreviewKind::Image, reply) => {
-                    let png = resvg::tiny_skia::Pixmap::new(20, 20)
+                    let png = resvg::tiny_skia::Pixmap::new(width, height)
                         .unwrap()
                         .encode_png()
                         .unwrap();

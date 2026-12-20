@@ -57,6 +57,7 @@ pub(super) mod samples;
 mod source_editor;
 mod special;
 mod story;
+mod topic_images;
 mod visual;
 use replies::Reply;
 #[cfg(test)]
@@ -633,12 +634,24 @@ impl RenderOnce for Body {
             writing,
             still,
         } = self;
-        let reply =
-            if streaming || !(text.contains("~~~") || text.contains("```") || text.contains('[')) {
-                None
-            } else {
-                Reply::for_body(id, &text, window, cx)
-            };
+        let reply = if streaming
+            || !(text.contains("~~~")
+                || text.contains("```")
+                || text.contains('[')
+                || text.contains("https://")
+                || text.contains("http://"))
+        {
+            None
+        } else {
+            Reply::for_body(id, &text, window, cx)
+        };
+        let topic_strip = (!streaming)
+            .then(|| {
+                reply
+                    .as_ref()
+                    .and_then(|r| topic_images::render(&text, id, r, window, cx))
+            })
+            .flatten();
         let references = references::strip(&mut text, id, streaming, window, cx);
         let checklist = reply
             .as_ref()
@@ -741,6 +754,7 @@ impl RenderOnce for Body {
             .flex_col()
             .min_w_0()
             .gap_2()
+            .children(topic_strip)
             .when(!text.is_empty(), |v| {
                 if let Some(chunks) = split_chunks {
                     let mut group = div().flex().flex_col().min_w_0().gap_2();

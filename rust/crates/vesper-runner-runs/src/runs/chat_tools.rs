@@ -83,13 +83,17 @@ pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
 }
 
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`], less Code
-/// Mode's tools when its persona turned Code Mode off, and less
-/// [`HOST_HIDDEN_CHAT_TOOLS`] on host or contained.
+/// Mode's tools when its persona turned Code Mode off, less
+/// [`HOST_HIDDEN_CHAT_TOOLS`] on host or contained, and less `web_search` on
+/// harnesses with native web search when no Vesper search backend is configured.
 pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
     let host = crate::execution::is_host_class(spec.option(crate::execution::OPTION_ISOLATION));
+    let hide_vesper_web_search = vesper_harness::agentdef::caps_of(&spec.harness).native_web_search
+        && spec.option(vesper_harness::agentdef::OPTION_VESPER_WEB_SEARCH) != "true";
     without_code_mode_tools(CHAT_TOOLS, spec)
         .into_iter()
         .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
+        .filter(|name| !hide_vesper_web_search || name != "web_search")
         .collect()
 }
 
