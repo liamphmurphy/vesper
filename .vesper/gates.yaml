@@ -127,7 +127,7 @@ checks:
   - id: mac-build
     name: macOS Swift build
     gate: build
-    run: mac make -C macos swift-build
+    run: scripts/run-mac.sh make -C macos swift-build
     needs: [mac, "artifact:rust-ffi"]
     pool: mac
     skip_if_only: [docs-only, rust-server-only]
@@ -137,7 +137,7 @@ checks:
   - id: ios-build
     name: iOS Simulator build
     gate: build
-    run: mac make build-ios
+    run: scripts/run-mac.sh make build-ios
     needs: [mac, "artifact:rust-ffi"]
     pool: mac
     skip_if_only: [docs-only, rust-server-only]
@@ -169,7 +169,7 @@ checks:
   - id: mac-tests
     name: Changed macOS Swift tests
     gate: tests
-    run: mac make test-mac-changed
+    run: scripts/run-mac.sh make test-mac-changed
     needs: [mac, "artifact:rust-ffi"]
     pool: mac
     skip_if_only: [docs-only, rust-server-only]

@@ -248,7 +248,18 @@ pub fn run(repo_root: &Path) -> Result<bool> {
         }
 
         if where_val != "ci" && !run_cmd.is_empty() {
-            let stripped_cmd = run_cmd.strip_prefix("mac ").unwrap_or(&run_cmd).trim();
+            if run_cmd.starts_with("scripts/run-mac.sh ")
+                && !repo_root.join("scripts/run-mac.sh").is_file()
+            {
+                errors.push(format!(
+                    "check {cid:?}: wrapper script \"scripts/run-mac.sh\" does not exist"
+                ));
+            }
+            let stripped_cmd = run_cmd
+                .strip_prefix("mac ")
+                .or_else(|| run_cmd.strip_prefix("scripts/run-mac.sh "))
+                .unwrap_or(&run_cmd)
+                .trim();
             if let Some(caps) = submake_re.captures(stripped_cmd) {
                 let subdir = caps.get(1).map_or("", |m| m.as_str());
                 let target = caps.get(2).map_or("", |m| m.as_str());
@@ -836,5 +847,129 @@ jobs:
             .and_then(Path::parent)
             .unwrap();
         assert!(run(root).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_gate_wrappers_behave_on_darwin_and_without_test_db() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .unwrap();
+        let run_mac = root.join("scripts/run-mac.sh");
+        let with_db = root.join("scripts/with-test-db.sh");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_bin = tmp.path().join("empty-bin");
+        std::fs::create_dir_all(&empty_bin).unwrap();
+
+        // 1. run-mac.sh runs directly on Darwin when `mac` is not on PATH.
+        let out = Command::new(&run_mac)
+            .env("VESPER_FORCE_UNAME_S", "Darwin")
+            .env("PATH", "/usr/bin:/bin")
+            .args(["echo", "direct-ok"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "direct-ok");
+
+        // 2. run-mac.sh delegates to `mac` when present on PATH.
+        let fake_mac_dir = tmp.path().join("mac-bin");
+        std::fs::create_dir_all(&fake_mac_dir).unwrap();
+        let fake_mac = fake_mac_dir.join("mac");
+        std::fs::write(&fake_mac, "#!/bin/sh\necho \"bridged:$*\"\n").unwrap();
+        std::fs::set_permissions(&fake_mac, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(&run_mac)
+            .env("VESPER_FORCE_UNAME_S", "Linux")
+            .env("PATH", format!("{}:/usr/bin:/bin", fake_mac_dir.display()))
+            .args(["make", "build-ios"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "bridged:make build-ios"
+        );
+
+        // 3. run-mac.sh exits 2 with no args.
+        let out = Command::new(&run_mac).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+
+        // 4. with-test-db.sh passes straight through when TEST_DATABASE_URL is already set.
+        let out = Command::new(&with_db)
+            .env("TEST_DATABASE_URL", "postgres://preset/db")
+            .env("TEST_PG_BIN", &empty_bin)
+            .args(["/bin/sh", "-c", "printf '%s' \"$TEST_DATABASE_URL\""])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "postgres://preset/db");
+
+        // 5. with-test-db.sh fails clearly when TEST_DATABASE_URL is unset and TEST_PG_BIN is invalid.
+        let out = Command::new(&with_db)
+            .env_remove("TEST_DATABASE_URL")
+            .env("TEST_PG_BIN", &empty_bin)
+            .args(["echo", "nope"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("TEST_PG_BIN="));
+
+        // 6. with-test-db.sh initializes, starts, exports TEST_DATABASE_URL, stops, and cleans up even on failure.
+        let pg_bin = tmp.path().join("pg-bin");
+        let events = tmp.path().join("events.log");
+        std::fs::create_dir_all(&pg_bin).unwrap();
+        let initdb = pg_bin.join("initdb");
+        std::fs::write(
+            &initdb,
+            format!(
+                "#!/bin/sh\necho initdb >> \"{}\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-D\" ]; then mkdir -p \"$2\"; break; fi; shift; done\n",
+                events.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&initdb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pg_ctl = pg_bin.join("pg_ctl");
+        std::fs::write(
+            &pg_ctl,
+            format!(
+                "#!/bin/sh\ndir=\"\"; act=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -D) dir=\"$2\"; shift 2;; start|stop) act=\"$1\"; shift;; *) shift;; esac; done\necho \"pg_ctl:$act:$dir\" >> \"{}\"\nif [ \"$act\" = \"start\" ]; then touch \"$dir/postmaster.pid\"; elif [ \"$act\" = \"stop\" ]; then rm -f \"$dir/postmaster.pid\"; fi\n",
+                events.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pg_ctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = Command::new(&with_db)
+            .env_remove("TEST_DATABASE_URL")
+            .env("TEST_PG_BIN", &pg_bin)
+            .env("TEST_PG_PORT", "55432")
+            .args([
+                "/bin/sh",
+                "-c",
+                "printf '%s' \"$TEST_DATABASE_URL\"; exit 7",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(7));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "postgres://vesper:vesper@127.0.0.1:55432/postgres?sslmode=disable"
+        );
+        let log = std::fs::read_to_string(&events).unwrap();
+        assert!(log.contains("initdb"), "{log}");
+        assert!(log.contains("pg_ctl:start:"), "{log}");
+        assert!(log.contains("pg_ctl:stop:"), "{log}");
+        let pgdata = log
+            .lines()
+            .find_map(|l| l.strip_prefix("pg_ctl:start:"))
+            .expect("start line");
+        assert!(
+            !Path::new(pgdata).exists(),
+            "ephemeral pgdata must be removed on exit: {pgdata}"
+        );
     }
 }

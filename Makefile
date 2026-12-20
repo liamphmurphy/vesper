@@ -118,7 +118,7 @@ lint-rust-changed: ## Run the lint-rust checks scoped to Rust crates affected by
 	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed lint
 
 test-rust-changed: ## Run Rust tests scoped to crates affected by changed files (VESPER_CHANGED_FILES or git diff)
-	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed test
+	@scripts/with-test-db.sh env VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed test
 
 build-rust-bins-changed: ## Build the Rust binaries affected by changed files (VESPER_CHANGED_FILES or git diff)
 	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed bins
@@ -126,7 +126,7 @@ build-rust-bins-changed: ## Build the Rust binaries affected by changed files (V
 # Runs xtask from the shared target dir (not $(XTASK)): check-sql's in-process
 # `cargo run -p vesper migrate` must build into rust/target like check-rust-sql.
 check-rust-sql-changed: ## Run check-rust-sql only when SQL or migrations changed (needs TEST_DATABASE_URL then)
-	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- rust-changed sql
+	@scripts/with-test-db.sh env CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- rust-changed sql
 
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo build --manifest-path rust/Cargo.toml --bins
