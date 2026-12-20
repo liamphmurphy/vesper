@@ -95,7 +95,7 @@ impl<'a> Media<'a> {
             return PictureState::Missing;
         };
         match briefing::preview_image_load(&client, epoch, &path, w, cx) {
-            briefing::PreviewImageLoad::Ready(im) => PictureState::Ready(im),
+            briefing::PreviewImageLoad::Ready(im, _) => PictureState::Ready(im),
             briefing::PreviewImageLoad::Loading => PictureState::Loading,
             briefing::PreviewImageLoad::Failed => PictureState::Missing,
         }
