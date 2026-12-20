@@ -421,6 +421,50 @@ impl Plan {
     }
 }
 
+/// The first fenced block in `markdown` that is itself a visual (`gallery`,
+/// `briefing`, `hero` or `recommend`), ignoring fences quoted inside other
+/// code blocks. A reply with one gets no automatic photo strip on top.
+pub fn visual_fence(markdown: &str) -> Option<&'static str> {
+    let mut active_fence: Option<(u8, usize)> = None;
+    for raw_line in markdown.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim_start();
+        let leading_spaces = line.len().saturating_sub(trimmed.len());
+        if leading_spaces > 3 {
+            continue;
+        }
+        if let Some((marker, min_len)) = active_fence {
+            let close_len = trimmed.bytes().take_while(|&b| b == marker).count();
+            if close_len >= min_len && trimmed[close_len..].trim().is_empty() {
+                active_fence = None;
+            }
+            continue;
+        }
+        let first = trimmed.as_bytes().first().copied();
+        if !matches!(first, Some(b'`' | b'~')) {
+            continue;
+        }
+        let marker = first.unwrap_or(b'`');
+        let open_len = trimmed.bytes().take_while(|&b| b == marker).count();
+        if open_len < 3 {
+            continue;
+        }
+        let info = trimmed[open_len..]
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        match info.to_ascii_lowercase().as_str() {
+            "gallery" => return Some("gallery"),
+            "briefing" => return Some("briefing"),
+            "hero" => return Some("hero"),
+            "recommend" => return Some("recommend"),
+            _ => {}
+        }
+        active_fence = Some((marker, open_len));
+    }
+    None
+}
+
 /// A photograph the conversation already showed: its page, its pixel count
 /// and the brightness-gradient fingerprints that survive re-encoding and
 /// modest cropping.
@@ -595,6 +639,21 @@ mod tests {
         assert_eq!(
             Plan::new("Is she married?", None, None, false).search_query(),
             None
+        );
+    }
+
+    #[test]
+    fn visual_fences_are_found_outside_quoted_code() {
+        assert_eq!(visual_fence("Plain text\n\n```json\n{}\n```"), None);
+        assert_eq!(
+            visual_fence("Intro\n\n```gallery\n{\"items\":[]}\n```"),
+            Some("gallery")
+        );
+        assert_eq!(visual_fence("~~~ hero\n{}\n~~~"), Some("hero"));
+        assert_eq!(
+            visual_fence("````md\n```gallery\n{}\n```\n````"),
+            None,
+            "a fence quoted inside another is an example, not a visual"
         );
     }
 

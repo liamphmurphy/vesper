@@ -622,6 +622,8 @@ struct ChatMessageDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     suggested_prompts: Option<Vec<ChatSuggestedPromptDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    photos: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     bookmarked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bookmarked_at: Option<DateTime<Utc>>,
@@ -2051,6 +2053,7 @@ async fn to_messages(
             git_commit_sha: m.git_commit_sha.clone(),
             checklist_state,
             suggested_prompts,
+            photos: m.photos.clone().filter(|_| m.role == "assistant"),
             bookmarked: m.bookmarked.then_some(true),
             bookmarked_at: m.bookmarked.then_some(m.bookmarked_at).flatten(),
             scheduled_run: sched_runs_by_msg.remove(&m.id),

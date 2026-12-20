@@ -543,6 +543,16 @@ pub struct NodeSettleDeps<'a> {
     pub images: Option<NodeImageStore<'a>>,
     /// Records which skills the turn read, for Skill Curator.
     pub skill_usage: Option<&'a dyn super::skill_telemetry::SkillUsageRecorder>,
+    /// Chooses the photos a stored reply shows, once it is committed.
+    pub photos: Option<&'a dyn ReplyPhotos>,
+}
+
+/// The control plane's photo pass over a settled reply. Called after the
+/// settlement transaction commits, so the reply row is visible; the
+/// implementation does its work off the settlement path and stores the
+/// result on the message itself.
+pub trait ReplyPhotos: Send + Sync {
+    fn reply_settled(&self, workspace_id: Uuid, message_id: Uuid);
 }
 
 /// Where [`settle_node_chat_turn`] keeps the images a node staged for the
@@ -558,6 +568,8 @@ pub struct NodeImageStore<'a> {
 pub struct NodeChatTurnOutcome {
     pub replied: bool,
     pub reply: String,
+    /// The stored assistant reply, when the turn produced one.
+    pub reply_message_id: Option<Uuid>,
 }
 
 /// Settles a chat turn a Node Link node ran through the legacy runner's own
@@ -748,6 +760,10 @@ pub async fn settle_node_chat_turn(
         super::node_images::discard(store.blobs, store.bucket, &f.imgs).await;
     }
     let out = last?;
+    // The reply is committed: choose its photos off this path.
+    if let (Some(photos), Some(message_id)) = (deps.photos, out.reply_message_id) {
+        photos.reply_settled(t.workspace_id, message_id);
+    }
     // Like the legacy `flush_skill_usage`, with its own deadline.
     let read = skill_reads.snapshot();
     if let Some(recorder) = deps.skill_usage
@@ -791,6 +807,7 @@ pub async fn settle_node_chat_turn(
     Ok(NodeChatTurnOutcome {
         replied: out.replied,
         reply: out.reply,
+        reply_message_id: out.reply_message_id,
     })
 }
 
@@ -879,6 +896,7 @@ struct TurnOutcome {
     bound: bool,
     replied: bool,
     reply: String,
+    reply_message_id: Option<Uuid>,
     remediation_attempt: i32,
 }
 
@@ -1064,6 +1082,7 @@ async fn settle_chat_turn(
         .await)?;
         if role == "assistant" {
             saved_msg_id = Some(msg.id);
+            out.reply_message_id = saved_msg_id;
             pre_synthesize_reply(
                 f.voicer.as_deref(),
                 turn,

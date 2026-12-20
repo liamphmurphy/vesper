@@ -76,43 +76,7 @@ pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// visual fence (`gallery`, `briefing`, `hero`, or `recommend`). Fences nested
 /// inside outer code blocks are ignored.
 pub fn should_show_topic_images(markdown: &str) -> bool {
-    let mut active_fence: Option<(u8, usize)> = None;
-    for raw_line in markdown.split('\n') {
-        let line = raw_line.trim_end_matches('\r');
-        let trimmed = line.trim_start();
-        let leading_spaces = line.len().saturating_sub(trimmed.len());
-        if leading_spaces > 3 {
-            continue;
-        }
-        if let Some((marker, min_len)) = active_fence {
-            let close_len = trimmed.bytes().take_while(|&b| b == marker).count();
-            if close_len >= min_len && trimmed[close_len..].trim().is_empty() {
-                active_fence = None;
-            }
-            continue;
-        }
-        let first = trimmed.as_bytes().first().copied();
-        if !matches!(first, Some(b'`' | b'~')) {
-            continue;
-        }
-        let marker = first.unwrap_or(b'`');
-        let open_len = trimmed.bytes().take_while(|&b| b == marker).count();
-        if open_len < 3 {
-            continue;
-        }
-        let info = trimmed[open_len..]
-            .split_whitespace()
-            .next()
-            .unwrap_or_default();
-        if matches!(
-            info.to_ascii_lowercase().as_str(),
-            "gallery" | "briefing" | "hero" | "recommend"
-        ) {
-            return false;
-        }
-        active_fence = Some((marker, open_len));
-    }
-    true
+    vesper_proto::photos::visual_fence(markdown).is_none()
 }
 
 /// Look for a single named subject introducing the reply. Stay neutral on

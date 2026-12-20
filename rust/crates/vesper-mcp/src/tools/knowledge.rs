@@ -8675,7 +8675,7 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     }
 
     let history = Resolved::history(
-        &chat_photo_history(&ctx.deps.pool, scope.chat_id)
+        &chat_photo_history(&ctx.deps.pool, scope.chat_id, None)
             .await
             .map_err(|e| McpError::internal(format!("photo history: {e}")))?,
     );

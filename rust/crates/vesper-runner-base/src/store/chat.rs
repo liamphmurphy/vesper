@@ -482,16 +482,19 @@ pub async fn set_chat_message_photos<'e>(
     Ok(())
 }
 
-/// `ChatPhotoHistory`: the photo payloads of a chat's earlier replies, oldest
-/// first, so a new reply can skip what the conversation already showed.
+/// `ChatPhotoHistory`: the photo payloads of a chat's replies before
+/// `before_seq` (all of them when `None`), oldest first, so a new reply can
+/// skip what the conversation already showed.
 pub async fn chat_photo_history<'e>(
     db: impl PgExecutor<'e>,
     session_id: Uuid,
+    before_seq: Option<i64>,
 ) -> sqlx::Result<Vec<serde_json::Value>> {
     sqlx::query_scalar(
-        r#"SELECT photos FROM chat_messages WHERE session_id = $1 AND photos IS NOT NULL ORDER BY seq"#,
+        r#"SELECT photos FROM chat_messages WHERE session_id = $1 AND photos IS NOT NULL AND ($2::bigint IS NULL OR seq < $2::bigint) ORDER BY seq"#,
     )
     .bind(session_id)
+    .bind(before_seq)
     .fetch_all(db)
     .await
 }
