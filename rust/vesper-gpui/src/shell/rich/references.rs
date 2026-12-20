@@ -511,13 +511,7 @@ fn source_rows(
     let previews = if briefing::identifier(&message)
         && refs.iter().any(|r| matches!(r.to, Destination::Web(_)))
     {
-        lookup(
-            format!("/api/v1/chat-messages/{message}/link-previews"),
-            &reply,
-            0,
-            w,
-            cx,
-        )
+        reply.previews(w, cx)
     } else {
         Value::Null
     };
@@ -617,7 +611,12 @@ fn source_rows(
                 && let Some(client) = client
                 && let Some(path) = briefing::preview_path(meta)
             {
-                image = briefing::preview_image(&client, epoch, &path, w, cx);
+                image = ws
+                    .media
+                    .previews
+                    .clone()
+                    .image(&client, epoch, &path, w, cx)
+                    .ready();
             }
             if let Mode::Edit(index, editor) = mode.read(cx)
                 && *index == n

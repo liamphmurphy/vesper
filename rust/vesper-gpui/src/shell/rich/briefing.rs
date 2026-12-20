@@ -1,11 +1,10 @@
-//! Editorial cards. Web media is resolved only by the stored assistant message's
+//! Editorial cards. Web media is resolved only by the assistant turn's
 //! preview endpoint. Neither the publisher nor a model-supplied API path is fetched.
 use super::*;
 use controls::State;
 use gpui_kit_assets::IconName as Glyph;
 use interactive::briefing::{RbBriefing, RbBriefingItem as Story, RbBriefingLayout as Layout};
 use special::{stack, strong, title};
-use vesper_transport::Method;
 
 pub(super) fn accent(token: Option<&str>) -> u32 {
     match token.unwrap_or_default() {
@@ -60,6 +59,7 @@ pub(super) fn preview_path(row: &Value) -> Option<String> {
 // Scope requests and decoded artwork to the authenticated row, card and account.
 // A stable key prevents repeat requests on redraw, including failed lookups.
 struct Artwork {
+    cache: PreviewCache,
     client: crate::live::Client,
     epoch: u64,
     paths: Vec<Option<String>>,
@@ -71,7 +71,7 @@ impl Artwork {
         let ws = owner.read(cx);
         let client = ws.client.clone()?;
         let epoch = ws.account.epoch;
-        let id = reply.message.as_deref().filter(|id| identifier(id))?;
+        let cache = ws.media.previews.clone();
         reply.current(ws)?;
         let web = v.items.iter().any(|s| {
             s.image
@@ -79,29 +79,15 @@ impl Artwork {
                 .or(s.url.as_ref())
                 .is_some_and(|u| safe_link(u))
         });
-        let previews = web.then(|| {
-            window.use_keyed_state(format!("briefing-{epoch}-{id}"), cx, |w, cx| {
-                let rx = client.request(
-                    Method::GET,
-                    format!("/api/v1/chat-messages/{id}/link-previews"),
-                    None,
-                );
-                cx.spawn_in(w, async move |this, cx| {
-                    if let Ok(Ok(data)) = rx.recv().await {
-                        let _ = this.update_in(cx, |value, _, cx| {
-                            *value = data;
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-                Value::Null
-            })
-        });
-        let data = previews.as_ref().map_or(&Value::Null, |p| p.read(cx));
+        let data = if web {
+            reply.previews(window, cx)
+        } else {
+            Value::Null
+        };
         let meta = &reply.current(owner.read(cx))?.meta;
-        let paths = v.items.iter().map(|s| picture(s, data, meta)).collect();
+        let paths = v.items.iter().map(|s| picture(s, &data, meta)).collect();
         Some(Self {
+            cache,
             client,
             epoch,
             paths,
@@ -110,7 +96,9 @@ impl Artwork {
 
     fn image(&self, index: usize, window: &mut Window, cx: &mut App) -> Option<Arc<Image>> {
         let path = self.paths[index].as_ref()?;
-        preview_image(&self.client, self.epoch, path, window, cx)
+        self.cache
+            .image(&self.client, self.epoch, path, window, cx)
+            .ready()
     }
 }
 #[derive(Clone)]
@@ -120,48 +108,13 @@ pub(super) enum PreviewImageLoad {
     Failed,
 }
 
-pub(super) fn preview_image_load(
-    client: &crate::live::Client,
-    epoch: u64,
-    path: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> PreviewImageLoad {
-    let key = format!("preview-image-{epoch}-{path}");
-    let data = window.use_keyed_state(key, cx, |w, cx| {
-        let rx = client.preview(path.to_owned());
-        cx.spawn_in(w, async move |this, cx| {
-            let next = match rx.recv().await {
-                Ok(Ok(crate::live::media::Preview::Png(bytes))) => {
-                    let dims = vesper_client_chat::chat::topic_images::png_dimensions(&bytes);
-                    PreviewImageLoad::Ready(
-                        Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
-                        dims,
-                    )
-                }
-                _ => PreviewImageLoad::Failed,
-            };
-            let _ = this.update_in(cx, |slot, _, cx| {
-                *slot = next;
-                cx.notify();
-            });
-        })
-        .detach();
-        PreviewImageLoad::Loading
-    });
-    data.read(cx).clone()
-}
-
-pub(super) fn preview_image(
-    client: &crate::live::Client,
-    epoch: u64,
-    path: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Arc<Image>> {
-    match preview_image_load(client, epoch, path, window, cx) {
-        PreviewImageLoad::Ready(image, _) => Some(image),
-        PreviewImageLoad::Loading | PreviewImageLoad::Failed => None,
+impl PreviewImageLoad {
+    pub(super) fn ready(self) -> Option<Arc<Image>> {
+        if let Self::Ready(image, _) = self {
+            Some(image)
+        } else {
+            None
+        }
     }
 }
 

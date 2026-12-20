@@ -670,7 +670,7 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
             doc.page.messages[1].body = body.into();
             doc.items[1].body_md = body.into();
             doc.meta[1]["body_md"] = body.into();
-            let (client, _) = crate::live::review_fixture_with_image_size(cx, 320, 240, |path| {
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 640, 480, |path| {
                 assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
                 serde_json::json!({"previews": [
                     {
@@ -693,7 +693,7 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
                     },
                     {
                         "url": "https://billboard.com/dua",
-                        "title": "Chart History",
+                        "title": "Dua Lipa Chart History",
                         "site": "Billboard",
                         "image_url": "/api/v1/link-previews/bb/image"
                     }

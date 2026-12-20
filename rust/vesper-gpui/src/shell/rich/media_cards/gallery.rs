@@ -99,6 +99,16 @@ impl Selection {
 
 const GAP: f32 = 2.;
 
+// A tall headshot in a wide tile can lose most of the face. When filling
+// the tile would discard over a third of its height, keep the whole frame.
+fn inline_fit(photo_ratio: f32, tile_ratio: f32) -> ObjectFit {
+    if photo_ratio < tile_ratio * (2. / 3.) {
+        ObjectFit::Contain
+    } else {
+        ObjectFit::Cover
+    }
+}
+
 fn corners<T: Styled>(element: T, i: usize, count: usize) -> T {
     let radius = px(16.);
     match (i, count) {
@@ -125,7 +135,7 @@ impl Album {
             return self.fullscreen(media, &viewer, &state, w, cx);
         }
         let count = self.photos.len();
-        let tile = |index: usize| {
+        let tile = |index: usize, ratio: f32| {
             let photo = &self.photos[index];
             let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
             let key = photo.key.clone();
@@ -135,7 +145,8 @@ impl Album {
                 PictureState::Ready(image, _) => corners(
                     img(image.clone())
                         .size_full()
-                        .object_fit(ObjectFit::Cover)
+                        .bg(rgb(hig::RAISED))
+                        .object_fit(inline_fit(photo.ratio(ratio), ratio))
                         .debug_selector(|| format!("media-photo-{index}")),
                     index,
                     count,
@@ -201,17 +212,27 @@ impl Album {
             .max_h(px(400.));
         let lead = self.photos[0].ratio(1.2);
         let grid = match self.photos.as_slice() {
-            [_] => grid.aspect_ratio(lead.clamp(1.3, 2.6)).child(tile(0)),
+            [_] => {
+                let ratio = lead.clamp(1.3, 2.6);
+                grid.aspect_ratio(ratio).child(tile(0, ratio))
+            }
             [_, right] => {
                 let sum = lead + right.ratio(1.2);
-                grid.aspect_ratio(sum.clamp(1.55, 2.55))
+                let ratio = sum.clamp(1.55, 2.55);
+                let split = (lead / sum).clamp(0.4, 0.6);
+                grid.aspect_ratio(ratio)
                     .child(
                         div()
                             .min_w_0()
-                            .w(relative((lead / sum).clamp(0.4, 0.6)))
-                            .child(tile(0)),
+                            .w(relative(split))
+                            .child(tile(0, ratio * split)),
                     )
-                    .child(div().flex_1().min_w_0().child(tile(1)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tile(1, ratio * (1. - split))),
+                    )
             }
             [_, top, bottom, ..] => {
                 // Side photos share a width, so the taller one needs more height.
@@ -220,9 +241,16 @@ impl Album {
                 // Keep the 60/40 composition near the approved 680 × 338
                 // layout, allowing a little extra width for wide lead photos.
                 let lead_fraction = (0.596 + 0.08 * (lead - 1.2)).clamp(0.55, 0.64);
-                grid.aspect_ratio(680. / 338.)
+                let ratio = 680. / 338.;
+                let side = ratio * (1. - lead_fraction);
+                grid.aspect_ratio(ratio)
                     .debug_selector(|| "gallery-mosaic".into())
-                    .child(div().min_w_0().w(relative(lead_fraction)).child(tile(0)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .w(relative(lead_fraction))
+                            .child(tile(0, ratio * lead_fraction)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -230,8 +258,18 @@ impl Album {
                             .gap(px(GAP))
                             .min_w_0()
                             .flex_1()
-                            .child(div().h(relative(fraction)).min_h_0().child(tile(1)))
-                            .child(div().flex_1().min_h_0().child(tile(2))),
+                            .child(
+                                div()
+                                    .h(relative(fraction))
+                                    .min_h_0()
+                                    .child(tile(1, side / fraction)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(tile(2, side / (1. - fraction))),
+                            ),
                     )
             }
             [] => unreachable!(),
@@ -634,5 +672,16 @@ impl Photo {
                     ),
             );
         (stage, Some(fit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ObjectFit, inline_fit};
+    #[test]
+    fn portrait_in_wide_side_tile_keeps_the_whole_frame() {
+        assert!(matches!(inline_fit(0.75, 1.6), ObjectFit::Contain));
+        assert!(matches!(inline_fit(0.8, 1.1), ObjectFit::Cover));
+        assert!(matches!(inline_fit(1.5, 1.6), ObjectFit::Cover));
     }
 }

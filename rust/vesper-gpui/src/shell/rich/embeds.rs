@@ -65,6 +65,16 @@ impl RenderOnce for View {
         if self.1.current(ws).is_none() {
             return div();
         }
+        // Never execute provisional HTML, even if the streaming Markdown
+        // parser has synthesized a closing delimiter. Saved results still
+        // pass the normal provenance checks at settlement.
+        if self.1.live.is_some()
+            && matches!(self.0.as_ref(), Content::App(_) | Content::SavedApp(_))
+        {
+            return panel()
+                .debug_selector(|| "pending-app".into())
+                .child("Interactive preview will open when the reply is saved.");
+        }
         match self.0.as_ref() {
             Content::Canvas(id) => references::canvas(self.1, id, ws),
             Content::Pdf(id) => references::pdf(self.1, id, w, cx),
@@ -460,6 +470,9 @@ impl Review {
     }
 
     fn reviewable(&self) -> Option<EmMockupReview> {
+        if self.reply.live.is_some() {
+            return None;
+        }
         match &self.standing {
             EmMockupStanding::Current { review, .. } if self.shown == self.card.version_id => {
                 Some(*review)

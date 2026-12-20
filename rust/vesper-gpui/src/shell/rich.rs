@@ -48,6 +48,9 @@ pub(super) mod linked;
 mod marks;
 mod media_cards;
 mod planning_cards;
+mod previews;
+mod progressive;
+pub(super) use previews::PreviewCache;
 mod plans;
 pub(super) use plans::comparison;
 mod references;
@@ -645,13 +648,22 @@ impl RenderOnce for Body {
         } else {
             Reply::for_body(id, &text, window, cx)
         };
-        let topic_strip = (!streaming)
-            .then(|| {
-                reply
-                    .as_ref()
-                    .and_then(|r| topic_images::render(&text, id, r, window, cx))
-            })
+        let live = streaming
+            .then(|| Reply::for_stream(id, window, cx))
             .flatten();
+        let topic_strip = reply
+            .as_ref()
+            .or(live.as_ref())
+            .filter(|_| {
+                !streaming
+                    || pending.as_ref().is_none_or(|p| {
+                        !matches!(
+                            p.kind.as_str(),
+                            "gallery" | "hero" | "briefing" | "recommend"
+                        )
+                    })
+            })
+            .and_then(|r| topic_images::render(&text, id, r, window, cx));
         let references = references::strip(&mut text, id, streaming, window, cx);
         let checklist = reply
             .as_ref()
@@ -666,7 +678,22 @@ impl RenderOnce for Body {
             })
         });
         if let (Some(hold), Some(block)) = (&hold, &mut pending) {
-            block.raw_body = String::new();
+            if matches!(
+                block.kind.as_str(),
+                "stats"
+                    | "gallery"
+                    | "timeline"
+                    | "waterfall"
+                    | "datatable"
+                    | "data-table"
+                    | "chart"
+            ) {
+                block
+                    .raw_body
+                    .truncate(block.raw_body.floor_char_boundary(64 * 1024));
+            } else {
+                block.raw_body = String::new();
+            }
             hold.update(cx, |last, _| *last = Some((text.len(), block.clone())));
         }
         let task_target = reply.clone();
@@ -690,7 +717,8 @@ impl RenderOnce for Body {
                     }))
             });
         let make_extensions = |base_offset: usize| {
-            let target = reply.clone();
+            let target = reply.clone().or_else(|| live.clone());
+            let streaming_target = live.clone();
             let card_reply = reply.clone();
             let card_states = cards.clone();
             base_chat
@@ -736,9 +764,13 @@ impl RenderOnce for Body {
                                         card::Target::Stored(r)
                                     })
                                     .or_else(|| {
-                                        card_states
-                                            .clone()
-                                            .map(|c| card::Target::Streaming(c, offset))
+                                        card_states.clone().map(|c| {
+                                            card::Target::Streaming(
+                                                c,
+                                                offset,
+                                                streaming_target.clone(),
+                                            )
+                                        })
                                     }),
                             )
                         }))
@@ -749,6 +781,7 @@ impl RenderOnce for Body {
             .then(|| split_sync_markdown_chunks(&text, MAX_SYNC_MARKDOWN_BYTES))
             .filter(|chunks| chunks.len() > 1);
         let toggle_tasks = checklist.clone();
+        let pending_offset = text.len();
         div()
             .flex()
             .flex_col()
@@ -826,6 +859,11 @@ impl RenderOnce for Body {
             })
             .children(references.and_then(|(card, _)| card))
             .children(pending.map(|p| {
+                if let Some(view) = window.with_id(("progressive", id), |w| {
+                    w.with_id(pending_offset, |w| progressive::preview(&p, w, cx))
+                }) {
+                    return view;
+                }
                 let chart = streaming::rb_streaming_visual_category(p.kind.clone())
                     == streaming::RbStreamingVisualCategory::Chart;
                 let height = if chart {
