@@ -106,6 +106,10 @@ pub(super) fn started_by(lanes: &[Lane], step: usize) -> bool {
     lanes.iter().any(|lane| lane.step == Some(step))
 }
 
+pub(super) fn all_succeeded(lanes: &[Lane]) -> bool {
+    lanes.iter().all(|lane| lane.phase(false) == Phase::Done)
+}
+
 pub(super) fn working(lanes: &[Lane]) -> bool {
     lanes
         .iter()

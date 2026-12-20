@@ -2,6 +2,7 @@
 //! height so a virtualized transcript doesn't scroll it out of existence.
 use super::*;
 pub(super) mod files;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit_assets::IconName as Glyph;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
@@ -83,6 +84,11 @@ impl Viewer {
         w.refresh()
     }
 
+    pub(super) fn focus(&self, w: &mut Window, cx: &mut App) {
+        let focus = self.state.read(cx).focus.clone();
+        w.focus(&focus, cx);
+    }
+
     pub fn button(&self) -> Button {
         let v = self.clone();
         let title = if self.full {
@@ -94,11 +100,8 @@ impl Viewer {
             .debug_selector(|| "card-fullscreen".into())
             .small()
             .ghost()
-            .bg(rgb(if self.full {
-                style::SELECTED
-            } else {
-                style::RAISED
-            }))
+            .when(self.full, |b| b.size(px(36.)))
+            .when(!self.full, |b| b.bg(rgb(style::RAISED)))
             .icon(if self.full {
                 Glyph::Minimize
             } else {
@@ -106,7 +109,6 @@ impl Viewer {
             })
             .accessibility_label(title)
             .tooltip(title)
-            .when(self.full && self.size.width > px(720.), |b| b.label(title))
             .on_click(move |_, w, cx| {
                 cx.stop_propagation();
                 v.toggle(w, cx)
@@ -122,6 +124,27 @@ impl Viewer {
         cx: &App,
         key: impl Fn(&str, &mut Window, &mut App) + 'static,
     ) -> Div {
+        self.present(None, body, cx, key)
+    }
+
+    /// A pinned toolbar owns the native controls inset. Its stage owns scrolling.
+    pub(super) fn wrap_toolbar_keys(
+        &self,
+        toolbar: Div,
+        stage: Div,
+        cx: &App,
+        key: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.present(Some(toolbar), stage, cx, key)
+    }
+
+    fn present(
+        &self,
+        toolbar: Option<Div>,
+        body: Div,
+        cx: &App,
+        key: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Div {
         let s = self.state.read(cx);
         if !self.full {
             let height = s.height.clone();
@@ -133,6 +156,27 @@ impl Viewer {
         }
         let viewer = self.clone();
         let exit = viewer.clone();
+        let content = if let Some(toolbar) = toolbar {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(toolbar)
+                .child(body)
+        } else {
+            // Existing cards have their own headers. Keep even scrolled content
+            // below the Mac controls without insetting the opaque overlay.
+            let inset = px(if cfg!(target_os = "macos") { 40. } else { 0. });
+            let height = (self.size.height - inset).max(px(1.));
+            div().pt(inset).child(
+                div()
+                    .id("card-scroll")
+                    .h(height)
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(body.w_full().min_h(height).rounded_none().border_0()),
+            )
+        };
         let overlay = div()
             .id("card-overlay")
             .debug_selector(|| "card-overlay".into())
@@ -140,7 +184,7 @@ impl Viewer {
             .key_context("CardFullscreen")
             .on_action(move |_: &ExitCardFullscreen, w, cx| {
                 cx.stop_propagation();
-                if exit.state.read(cx).open {
+                if exit.state.read(cx).open && !gpui_base::GlobalState::is_in_deferred_context(cx) {
                     exit.toggle(w, cx)
                 }
             })
@@ -149,33 +193,65 @@ impl Viewer {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .occlude()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .capture_key_down(move |event, w, cx| {
+                // Let the open picker handle its own arrows and Escape first.
+                if gpui_base::GlobalState::is_in_deferred_context(cx) {
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     viewer.toggle(w, cx);
-                } else {
+                } else if !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                {
                     key(&event.keystroke.key, w, cx)
                 }
             })
-            .child(
-                body.w_full()
-                    .min_h(self.size.height)
-                    .rounded_none()
-                    .border_0(),
-            );
+            .child(content);
         div().w_full().h(s.height.get()).child(
             deferred(anchored().position(point(px(0.), px(0.))).child(overlay)).with_priority(1),
         )
     }
 }
 
+pub(super) const TOOLBAR_HEIGHT: f32 = 52.;
+pub(super) const TOOLBAR_LEFT: f32 = if cfg!(target_os = "macos") { 102. } else { 16. };
+
+pub(super) fn toolbar() -> Div {
+    div()
+        .debug_selector(|| "viewer-toolbar".into())
+        .w_full()
+        .h(px(TOOLBAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .pl(px(TOOLBAR_LEFT))
+        .pr(px(10.))
+        .bg(rgb(style::CHROME))
+        .border_b_1()
+        .border_color(rgb(style::LINE))
+}
+
+pub(super) fn exit_controls(viewer: &Viewer, menu: impl IntoElement) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(menu)
+        .child(div().w(px(1.)).h(px(18.)).bg(rgb(BORDER)))
+        .child(viewer.button())
+}
+
 pub(super) fn more() -> Button {
     Button::new("card-more")
         .ghost()
         .small()
-        .bg(rgb(style::RAISED))
+        .debug_selector(|| "card-more".into())
         .icon(Glyph::Ellipsis)
         .accessibility_label("More actions")
         .tooltip("More actions")
@@ -221,7 +297,6 @@ pub(super) fn interactive_header(
     collapsed: bool,
     change: impl Fn(&'static str, &mut Window, &mut App) + 'static,
 ) -> Div {
-    use gpui_component::menu::{DropdownMenu, PopupMenuItem};
     let change = Rc::new(change);
     let choose = change.clone();
     let fullscreen = viewer.full;
@@ -264,8 +339,13 @@ pub(super) fn interactive_header(
                 .label(label)
                 .on_click(move |_, w, cx| choose("source", w, cx)),
         )
-        .when(!collapsed, |h| h.child(viewer.button()))
-        .child(more)
+        .map(|h| {
+            if fullscreen {
+                h.child(exit_controls(viewer, more))
+            } else {
+                h.when(!collapsed, |h| h.child(viewer.button())).child(more)
+            }
+        })
 }
 
 /// Use the intrinsic pixel dimensions for 100%, independent of viewport size.
@@ -274,36 +354,86 @@ pub(super) fn zoom_controls(
     fit: f32,
     change: impl Fn(f32, &mut Window, &mut App) + 'static,
 ) -> Div {
+    zoom_menu(zoom, fit, false, change)
+}
+
+pub(super) fn zoom_step(zoom: f32, fit: f32, factor: f32) -> f32 {
     let ratio = if zoom == 0. { fit } else { zoom };
+    (ratio * factor).clamp(fit.min(0.05), fit.max(8.))
+}
+
+pub(super) fn zoom_menu(
+    zoom: f32,
+    fit: f32,
+    compact: bool,
+    change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Div {
     let change = Rc::new(change);
-    let mut row = div().flex().items_center().gap_1().text_sm();
-    for (name, tip, value) in [
-        ("−", "Zoom out", ratio * 0.8),
-        ("+", "Zoom in", ratio * 1.25),
-        ("Fit", "Fit to window", 0.),
-        ("100%", "Actual size", 1.),
-    ] {
+    let step = |name: &'static str, tip: &'static str, icon: Glyph, factor| {
         let target = change.clone();
-        let value = if value == 0. {
-            0.
-        } else {
-            value.clamp(fit.min(0.05), fit.max(8.))
-        };
-        row = row.child(
-            Button::new(name)
-                .small()
-                .ghost()
-                .label(name)
-                .accessibility_label(tip)
-                .tooltip(tip)
-                .when(matches!(name, "Fit" | "100%") && value == zoom, |b| {
-                    b.bg(rgb(style::SELECTED))
-                })
-                .on_click(move |_, w, cx| target(value, w, cx)),
-        );
-        if name == "−" {
-            row = row.child(format!("{:.0}%", ratio * 100.))
-        }
-    }
-    row
+        Button::new(name)
+            .debug_selector(move || name.into())
+            .ghost()
+            .small()
+            .size(px(32.))
+            .icon(icon)
+            .accessibility_label(tip)
+            .tooltip(tip)
+            .on_click(move |_, w, cx| target(zoom_step(zoom, fit, factor), w, cx))
+    };
+    let label = if zoom == 0. {
+        "Fit".into()
+    } else {
+        format!("{:.0}%", zoom * 100.)
+    };
+    let target = change.clone();
+    let picker = Button::new("viewer-zoom")
+        .debug_selector(|| "viewer-zoom".into())
+        .ghost()
+        .small()
+        .accessibility_label(format!("Zoom, {label}"))
+        .tooltip("Zoom")
+        .when(compact, |b| b.icon(Glyph::ZoomIn).size(px(34.)))
+        .when(!compact, |b| {
+            b.label(label).min_w(px(64.)).dropdown_caret(true)
+        })
+        .dropdown_menu_with_anchor(Anchor::TopCenter, move |mut menu, _, _| {
+            for (name, value) in [
+                ("Fit to window", 0.),
+                ("50%", 0.5),
+                ("100%", 1.),
+                ("150%", 1.5),
+                ("200%", 2.),
+            ] {
+                let change = target.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name)
+                        .checked(zoom == value)
+                        .on_click(move |_, w, cx| change(value, w, cx)),
+                );
+            }
+            if compact {
+                menu = menu.separator();
+                for (name, factor) in [("Zoom out", 0.8), ("Zoom in", 1.25)] {
+                    let change = target.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name)
+                            .on_click(move |_, w, cx| change(zoom_step(zoom, fit, factor), w, cx)),
+                    );
+                }
+            }
+            menu.scrollable(true)
+        });
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .when(!compact, |row| {
+            row.child(step("viewer-zoom-out", "Zoom out", Glyph::Minus, 0.8))
+        })
+        .child(picker)
+        .when(!compact, |row| {
+            row.child(step("viewer-zoom-in", "Zoom in", Glyph::Plus, 1.25))
+        })
 }

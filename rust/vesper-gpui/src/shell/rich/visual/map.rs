@@ -429,8 +429,7 @@ impl Map {
     pub(super) fn render(
         &self,
         base: Div,
-        title: Option<&str>,
-        subtitle: Option<&str>,
+        (title, subtitle): (Option<&str>, Option<&str>),
         state: &Entity<State>,
         s: &State,
         window: &mut Window,

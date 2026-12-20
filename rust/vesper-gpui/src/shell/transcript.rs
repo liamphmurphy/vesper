@@ -5,12 +5,75 @@ use gpui_kit_assets::IconName as Glyph;
 impl Workspace {
     pub(super) fn chat_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
+        let personal = self.personal_chat_view(i);
         div()
             .flex()
             .items_center()
             .gap_2()
             .text_xs()
             .text_color(rgb(MUTED))
+            .when(!personal, |v| v.child(self.execution_info(i, narrow, cx)))
+            .when_some(d.pending_card(), |v, item| {
+                v.child(
+                    Button::new(("pending-card", i))
+                        .small()
+                        .ghost()
+                        .text_color(rgb(style::ORANGE))
+                        .icon(Glyph::CircleAlert)
+                        .tooltip("Jump to pending review")
+                        .accessibility_label("Jump to pending review")
+                        .when(!narrow, |b| b.label("Review"))
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.pages[i].scroll.scroll_to_top_of_item(item);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!personal && !d.results.entries.is_empty(), |v| {
+                let label = format!("{} results", d.results.entries.len());
+                v.child(
+                    Button::new("open-results")
+                        .small()
+                        .ghost()
+                        .text_color(rgb(hig::BLUE))
+                        .bg(rgb(hig::SELECTED))
+                        .icon(Glyph::LayoutGrid)
+                        .tooltip(label.clone())
+                        .accessibility_label(label.clone())
+                        .when(!narrow, |b| b.label(label))
+                        .on_click(cx.listener(|ws, _, w, cx| ws.show_results(w, cx))),
+                )
+            })
+            .when(!personal && !d.canvases.is_empty(), |v| {
+                v.child(
+                    Button::new("canvases")
+                        .ghost()
+                        .small()
+                        .text_color(rgb(hig::BLUE))
+                        .icon(Glyph::Layers)
+                        .tooltip("Canvases")
+                        .accessibility_label("Canvases")
+                        .when(!narrow, |v| {
+                            v.when(d.results.entries.is_empty(), |b| {
+                                b.label(format!("Canvases · {}", d.canvases.len()))
+                            })
+                        })
+                        .disabled(d.existing.is_none())
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.pages[i].results.showing = false;
+                            this.inspect_chat(false, w, cx)
+                        })),
+                )
+            })
+    }
+    pub(super) fn execution_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let d = &self.pages[i];
+        div()
+            .debug_selector(|| "chat-execution-info".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(self.personal_chat_view(i), |v| v.flex_wrap())
             .when_some(d.execution["backend"].as_str(), |v, s| {
                 v.child(self.execution_menu(i, s, cx))
             })
@@ -62,57 +125,8 @@ impl Workspace {
                     v.child(format!("{} tokens", label(t)))
                 }
             })
-            .when_some(d.pending_card(), |v, item| {
-                v.child(
-                    Button::new(("pending-card", i))
-                        .small()
-                        .ghost()
-                        .text_color(rgb(style::ORANGE))
-                        .icon(Glyph::CircleAlert)
-                        .tooltip("Jump to pending review")
-                        .when(!narrow, |b| b.label("Review"))
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.pages[i].scroll.scroll_to_top_of_item(item);
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(!d.results.entries.is_empty(), |v| {
-                let label = format!("{} results", d.results.entries.len());
-                v.child(
-                    Button::new("open-results")
-                        .small()
-                        .ghost()
-                        .text_color(rgb(hig::BLUE))
-                        .bg(rgb(hig::SELECTED))
-                        .icon(Glyph::LayoutGrid)
-                        .tooltip(label.clone())
-                        .accessibility_label(label.clone())
-                        .when(!narrow, |b| b.label(label))
-                        .on_click(cx.listener(|ws, _, w, cx| ws.show_results(w, cx))),
-                )
-            })
-            .when(!d.canvases.is_empty(), |v| {
-                v.child(
-                    Button::new("canvases")
-                        .ghost()
-                        .small()
-                        .text_color(rgb(hig::BLUE))
-                        .icon(Glyph::Layers)
-                        .tooltip("Canvases")
-                        .when(!narrow, |v| {
-                            v.when(d.results.entries.is_empty(), |b| {
-                                b.label(format!("Canvases · {}", d.canvases.len()))
-                            })
-                        })
-                        .disabled(d.existing.is_none())
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.pages[i].results.showing = false;
-                            this.inspect_chat(false, w, cx)
-                        })),
-                )
-            })
     }
+
     pub(super) fn message_row(
         &self,
         i: usize,
@@ -127,6 +141,7 @@ impl Workspace {
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let live = d.items.get(n).is_some() && d.existing.is_some();
         let is_assistant = meta["role"] == "assistant";
+        let personal = self.personal_chat_view(i);
         let turn_key = meta["id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -147,9 +162,15 @@ impl Workspace {
                 Button::new(("turn-details", n))
                     .small()
                     .ghost()
-                    .label(details_label)
+                    .aria_expanded(details_open)
+                    .when(!personal, |b| b.label(details_label))
+                    .when(personal, |b| b.icon(Glyph::Ellipsis).w(px(24.)).h(px(24.)))
                     .text_color(rgb(MUTED))
-                    .tooltip(details_label)
+                    .tooltip(if personal {
+                        "Turn details and activity"
+                    } else {
+                        details_label
+                    })
                     .accessibility_label(a11y)
                     .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
                     .debug_selector(move || format!("turn-details-btn-{n}"))
@@ -158,6 +179,7 @@ impl Workspace {
                         if !open.remove(&turn_key) {
                             open.insert(turn_key.clone());
                         }
+                        this.pages[i].scroll.invalidate();
                         cx.notify();
                     })),
             )
@@ -173,7 +195,7 @@ impl Workspace {
         };
         let mid = meta["id"].as_str().unwrap_or_default();
         let mut cards = self.message_cards(i, mid, cx);
-        let mut log = self.turn_steps(i, n, cx);
+        let mut log = self.turn_steps(i, n, personal && !details_open, cx);
         for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
             p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
         }) {
@@ -305,7 +327,7 @@ impl Workspace {
         let mut row = div()
             .group("chat-message")
             .when(m.author == "You", |v| v.mb(px(-1.)))
-            .when(m.author != "You", |v| v.mb_4())
+            .when(m.author != "You" && !personal, |v| v.mb_4())
             .flex()
             .flex_col()
             .items_center()
@@ -317,17 +339,18 @@ impl Workspace {
                 None,
                 meta,
                 self.hub.appearance,
-                (
+                row::MessageChrome {
                     log,
                     details,
-                    is_assistant
+                    personal,
+                    fade: is_assistant
                         && n + 1 == d.page.messages.len()
                         && !self.hub.appearance.still
                         && !cx.reduce_motion()
                         && d.activity
                             .settled
                             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(380)),
-                ),
+                },
             ));
         if self.nav.current() != i {
             return row.children(cards).child(self.reply_controls(i, n, cx));
@@ -415,7 +438,7 @@ impl Workspace {
                 );
                 continue;
             }
-            row = row.child(self.attachment(file, false, cx));
+            row = row.child(self.chat_attachment(i, file, m.author == "You", cx));
         }
         row.children(cards)
             .child(self.research_controls(i, n, cx))
@@ -432,7 +455,24 @@ impl Workspace {
                     .bg(rgb(SURFACE))
                     .border_1()
                     .border_color(rgb(BORDER));
-                for (label, value, mono) in row::turn_detail_rows(meta) {
+                let mut fields = row::turn_detail_rows(meta);
+                if personal
+                    && let Some(time) = meta["created_at"]
+                        .as_str()
+                        .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                {
+                    fields.insert(
+                        0,
+                        (
+                            "Time",
+                            time.to_zoned(jiff::tz::TimeZone::system())
+                                .strftime("%b %-d, %Y · %-I:%M %p")
+                                .to_string(),
+                            false,
+                        ),
+                    );
+                }
+                for (label, value, mono) in fields {
                     let mut val = div()
                         .flex_1()
                         .min_w_0()
@@ -463,7 +503,9 @@ impl Workspace {
                         .debug_selector(move || format!("turn-details-panel-{n}"))
                         .w_full()
                         .max_w(px(self.hub.appearance.column()))
-                        .pl(px(self.hub.appearance.diameter() + 10.))
+                        .when(!personal, |v| {
+                            v.pl(px(self.hub.appearance.diameter() + 10.))
+                        })
                         .pt_1()
                         .child(list),
                 )

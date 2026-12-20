@@ -238,6 +238,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let doc = &self.pages[i];
+        let personal = self.personal_chat_view(i);
         let compact = small || self.pane_width < 640. * self.interface_scale;
         let opts = &doc.options;
         let home = doc.route == Some(Route::Home);
@@ -370,8 +371,10 @@ impl Workspace {
                 .text_color(rgb(MUTED))
         };
         let persona = button("Persona")
-            .child(character::badge(&speaker, portrait))
-            .child(text(abbreviated(&speaker)))
+            .when(!personal, |b| b.child(character::badge(&speaker, portrait)))
+            .child(text(abbreviated(&speaker)).when(personal, |v| {
+                v.text_color(rgb(TEXT)).font_weight(FontWeight::SEMIBOLD)
+            }))
             .when(!people.is_empty(), |b| b.child(chevron()));
         let repo = button("Repository")
             .child(
@@ -382,7 +385,8 @@ impl Workspace {
             .tooltip(format!("Repository · {repository}"))
             .when(!compact, |b| b.child(text(abbreviated(repository))))
             .when(!repos.is_empty(), |b| b.child(chevron()));
-        let show_repo = !home || !repos.is_empty() && !self.repos.is_empty();
+        let show_repo = (!home && !personal)
+            || (!repos.is_empty() && (!self.repos.is_empty() || opts.repo.is_some()));
         let mut repo = Some(self.picker(i, repo, repos, cx));
         let leading = div()
             .flex()
@@ -419,10 +423,13 @@ impl Workspace {
             .w_full()
             .justify_end()
             .child(leading)
-            .when(!compact, |v| v.child(div().flex_1()))
+            .when(!compact && (!personal || busy), |v| v.child(div().flex_1()))
+            .when(!compact && personal && !busy, |v| {
+                v.child(div().h(px(18.)).w(px(1.)).bg(rgb(hig::LINE)))
+            })
             .when(!busy, |v| {
                 v.child(self.model_button(i, compact, cx))
-                    .when(compact, |v| v.child(div().flex_1()))
+                    .when(compact || personal, |v| v.child(div().flex_1()))
                     .when(!compact && show_repo, |v| v.child(repo.take().unwrap()))
                     .when(!home && !self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
@@ -493,16 +500,15 @@ impl Workspace {
         let locked = doc.deleted || doc.archived;
         let editor = doc.editor.clone();
         let inline = self.is_inline_draft(i);
+        let personal = self.personal_chat_view(i);
         let panel =
             div()
                 .debug_selector(|| "composer".into())
                 .w_full()
-                .when(!inline, |v| {
-                    v.max_w(px(self.hub.appearance.column())).mb(px(16.))
-                })
+                .when(!inline, |v| v.max_w(px(self.chat_column(i))).mb(px(16.)))
                 .px_3()
-                .py(px(8.))
-                .rounded(px(16.))
+                .py(px(if personal { 11. } else { 8. }))
+                .rounded(px(if personal { 18. } else { 16. }))
                 .shadow_sm()
                 .bg(rgb(crate::shell::SURFACE))
                 .border_1()
@@ -609,9 +615,11 @@ impl Workspace {
                                 .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .min_h(px(38.))
-                                .max_h(px((self.pane_height * 0.17)
-                                    .clamp(38., if small { 140. } else { 180. }))),
+                                .min_h(px(if personal { 46. } else { 38. }))
+                                .max_h(px((self.pane_height * 0.17).clamp(
+                                    if personal { 46. } else { 38. },
+                                    if small { 140. } else { 180. },
+                                ))),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));
@@ -644,14 +652,15 @@ impl Workspace {
             .flex_col()
             .items_center()
             .w_full()
-            .when(!inline, |v| v.px_6())
+            .when(!inline && !personal, |v| v.px_6())
+            .when(personal, |v| v.px(px(24.)))
             .when(!status.is_empty(), |v| v.child(controls))
             .when(!doc.followups.is_empty(), |v| {
                 v.child(
                     div()
                         .id(("queued-followups", i))
                         .w_full()
-                        .max_w(px(self.hub.appearance.column()))
+                        .max_w(px(self.chat_column(i)))
                         .max_h(px(110.))
                         .overflow_y_scroll()
                         .child(self.queue_shelf(i, cx)),

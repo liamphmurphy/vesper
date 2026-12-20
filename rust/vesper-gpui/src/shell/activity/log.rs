@@ -353,7 +353,13 @@ impl Workspace {
         self.work_log(i, log, None, cx)
     }
 
-    pub(in crate::shell) fn turn_steps(&self, i: usize, n: usize, cx: &mut Context<Self>) -> Div {
+    pub(in crate::shell) fn turn_steps(
+        &self,
+        i: usize,
+        n: usize,
+        hide_completed: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let doc = &self.pages[i];
         let Some(m) = doc.meta.get(n).filter(|m| m["role"] == "assistant") else {
             return div();
@@ -400,6 +406,19 @@ impl Workspace {
         }
         log.include_opening();
         let gates = self.gate_views(i, id, seq, m["id"].as_str(), cx);
+        // Fold successful work only. Gates, memory changes, runner alerts and
+        // recalled sources are independent of the turn details disclosure.
+        if hide_completed
+            && history.is_none_or(|h| !h.failed && h.active != Some(seq))
+            && log.calls.iter().all(|step| step.done == Some(true))
+            && lanes::all_succeeded(log.lanes)
+        {
+            return div().children(gates).children(
+                history
+                    .and_then(|r| r.cards.get(&seq))
+                    .map(|c| c.view(i, id, seq, self.hub.appearance.still, true, cx)),
+            );
+        }
         let needs_fetch = history.is_none_or(|h| h.failed);
         if needs_fetch && (log.chapters.is_empty() || history.is_some()) {
             let key = log.key.clone();

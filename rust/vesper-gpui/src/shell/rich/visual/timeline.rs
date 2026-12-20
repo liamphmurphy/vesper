@@ -80,12 +80,117 @@ fn duration(v: &RbTimelineSpec, value: f64) -> String {
     }
 }
 
+fn milestone_time(v: &RbTimelineSpec, item: &RbTimelineItem) -> String {
+    if v.mode == RbTimelineAxisMode::Numeric && matches!(v.unit.as_str(), "year" | "years") {
+        number(item.start)
+    } else {
+        span_text(v, item)
+            .trim_end_matches(" 00:00:00 UTC")
+            .to_owned()
+    }
+}
+
+fn milestones(base: Div, v: &RbTimelineSpec) -> Div {
+    let short = v
+        .items
+        .iter()
+        .all(|item| milestone_time(v, item).chars().count() <= 5);
+    let base = title(base, &v.title)
+        .children(v.subtitle.clone().map(muted))
+        .children(
+            v.lanes
+                .first()
+                .filter(|l| l.as_str() != "Timeline")
+                .cloned()
+                .map(muted),
+        );
+    let mut list = stack().gap_0();
+    for (index, item) in v.items.iter().enumerate() {
+        let role = if item.tone.is_some() {
+            tint(item, 0, 1)
+        } else {
+            [hig::PINK, GREEN, GOLD, VIOLET][index % 4]
+        };
+        let accent = crate::shell::rgb(role);
+        let last = index + 1 == v.items.len();
+        let marker = div()
+            .size(px(18.))
+            .rounded_full()
+            .border_1()
+            .border_color(accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(BG))
+            .child(
+                div()
+                    .size(px(12.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.)).rounded_full().bg(accent)),
+            );
+        let time = div()
+            .text_color(rgb(MUTED))
+            .text_size(rems(0.8125))
+            .font_weight(FontWeight::MEDIUM)
+            .child(milestone_time(v, item));
+        let mut row = div()
+            .w_full()
+            .flex()
+            .gap_3()
+            .debug_selector(|| format!("milestone-{index}"));
+        let mut words = stack().gap(px(3.)).flex_1().when(!last, |d| d.pb_4());
+        if short {
+            row = row.child(time.w(rems(2.6)).flex_none());
+        } else {
+            words = words.child(time);
+        }
+        list = list.child(
+            row.child(
+                div()
+                    .relative()
+                    .w(px(18.))
+                    .flex_none()
+                    .when(!last, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(8.5))
+                                .top(px(9.))
+                                .bottom(px(-9.))
+                                .w(px(1.))
+                                .bg(rgb(BORDER)),
+                        )
+                    })
+                    .child(marker),
+            )
+            .child(
+                words
+                    .child(strong(item.label.clone()).text_size(rems(0.9375)))
+                    .children(
+                        item.annotation
+                            .clone()
+                            .map(|note| div().text_sm().text_color(rgb(MUTED)).child(note)),
+                    ),
+            ),
+        );
+    }
+    base.child(list)
+}
+
 pub(in crate::shell::rich) fn timeline(
     base: Div,
     v: &RbTimelineSpec,
     state: &Entity<State>,
     s: &State,
 ) -> Div {
+    if v.lanes.len() == 1 && v.items.iter().all(RbTimelineItem::is_point) {
+        return milestones(base, v);
+    }
     let selected = s.isolate.unwrap_or(0);
     let ticks = v.axis_ticks(5);
     let mut box_view = stack()
@@ -112,7 +217,7 @@ pub(in crate::shell::rich) fn timeline(
                     };
                     div()
                         .absolute()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(rgb(MUTED))
                         .truncate()
                         .w(relative(if f == 0. || f == 1. { 0.125 } else { 0.25 }))

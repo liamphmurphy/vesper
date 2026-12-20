@@ -67,6 +67,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let personal = self.personal_chat_view(i);
         let d = &mut self.pages[i];
         let space = self.space_view.get("space");
         let space_default = d
@@ -100,6 +101,8 @@ impl Workspace {
                 Mode::Interrupt => format!("Stop and redirect {person}…"),
                 _ => format!("What should {person} do next?"),
             }
+        } else if personal && d.existing.is_some() {
+            format!("Reply to {}…", d.speaker(self.account.demo))
         } else {
             format!("Message {}…", d.speaker(self.account.demo))
         };

@@ -348,8 +348,10 @@ fn orbit_disclosure_and_sticky_quiet_follow_three_turn_tiers() {
     };
 
     // Tier 0: Pure Chat with housekeeping only (set_chat_title + read_memory).
-    let mut act = Activity::default();
-    act.live = Some("run-t0".into());
+    let mut act = Activity {
+        live: Some("run-t0".into()),
+        ..Default::default()
+    };
     act.runs.insert(
         "run-t0".into(),
         run_with_tools(&["set_chat_title", "read_memory"]),

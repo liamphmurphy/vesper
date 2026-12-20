@@ -681,24 +681,49 @@ pub(super) fn chart(
     base
 }
 
-pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
-    base.children(v.title.clone())
+fn stat_columns(width: f32, scale: f32) -> usize {
+    (width / (185. * scale)).floor().clamp(1., 4.) as usize
+}
+
+pub(super) fn stats(base: Div, v: &charts::RbStatsSpec, width: f32, scale: f32) -> Div {
+    let columns = stat_columns(width, scale);
+    special::title(base, &v.title)
         .children(v.subtitle.clone().map(muted))
-        .child(
+        .children(v.items.chunks(columns).map(|row| {
             div()
                 .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(v.items.iter().map(|i| {
-                    panel()
-                        .bg(rgb(BG))
-                        .flex_grow_1()
-                        .child(muted(i.label.clone()))
+                .w_full()
+                .gap_y_2()
+                .children(row.iter().enumerate().map(|(n, i)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .flex_1()
+                        .gap_1()
+                        .when(n > 0, |d| d.pl_4().border_l_1().border_color(rgb(BORDER)))
+                        .when(n + 1 < row.len(), |d| d.pr_3())
+                        .debug_selector(|| format!("stat-{}", i.id))
                         .child(
                             div()
-                                .text_size(px(21.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(i.value.clone()),
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_x_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(rems(1.3125))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i.value.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_color(rgb(MUTED))
+                                        .text_sm()
+                                        .child(i.label.clone()),
+                                ),
                         )
                         .when((2..=500).contains(&i.sparkline.len()), |b| {
                             b.child(sparkline(i.id as usize, i.label.clone(), &i.sparkline))
@@ -713,8 +738,17 @@ pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
                                 .child(d)
                         }))
                         .children(i.subtitle.clone().map(muted))
-                })),
-        )
+                }))
+        }))
+}
+
+#[cfg(test)]
+#[test]
+fn stats_wrap_by_available_reading_width() {
+    assert_eq!(stat_columns(680., 1.), 3);
+    assert_eq!(stat_columns(320., 1.), 1);
+    assert_eq!(stat_columns(680., 1.75), 2);
+    assert_eq!(stat_columns(0., 1.), 1);
 }
 
 #[cfg(test)]

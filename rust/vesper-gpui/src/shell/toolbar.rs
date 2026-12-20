@@ -546,6 +546,8 @@ impl Workspace {
             Inspector => {
                 if self.inspector {
                     self.close_inspector(w, cx);
+                } else if self.personal_chat_view(self.nav.current()) {
+                    self.reopen_chat_inspector(w, cx);
                 } else {
                     self.inspector = true;
                     self.pages[self.nav.current()].inspector_open=true;
@@ -844,6 +846,111 @@ impl Workspace {
             })
     }
 
+    fn tabs(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("tabs")
+            .debug_selector(|| "open-tabs".into())
+            .role(Role::TabList)
+            .aria_label("Open tabs")
+            .tab_group()
+            .flex()
+            .min_w_0()
+            .gap(px(2.))
+            .overflow_x_scroll()
+            .track_scroll(&self.strip)
+            .children((0..self.nav.len()).map(|i| self.tab(i, cx)))
+    }
+
+    fn chat_title(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        use Command::*;
+        let doc = &self.pages[i];
+        let title = &doc.page.title;
+        let trigger = Button::new("chat-title")
+            .debug_selector(|| "chat-title".into())
+            .ghost()
+            .small()
+            .min_w_0()
+            .flex_shrink_1()
+            .accessibility_label(format!("{title} · Tabs and tools"))
+            .tooltip(format!("{title} · Tabs and tools"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.clone()),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(12.))
+                    .text_color(rgb(MUTED)),
+            );
+        let tabs = self.tabs(cx);
+        let owner = cx.weak_entity();
+        let split = self.split.is_some();
+        let pinned = doc.saved;
+        bubble::popup(
+            ("chat-tools", i),
+            false,
+            trigger,
+            self.hub.appearance.still,
+            move |state, w, _| {
+                let mut content = div()
+                    .w((w.viewport_size().width - px(48.)).min(px(416.)))
+                    .child(bubble::header("Tabs and tools", state.clone()))
+                    .child(tabs);
+                for (label, command) in [
+                    ("New tab", Some(New)),
+                    ("All tabs…", Some(AllTabs)),
+                    ("Split pane right", Some(Split(false))),
+                    ("Split pane below", Some(Split(true))),
+                    ("Close split", Some(Unsplit)),
+                    (
+                        "Toggle host terminal",
+                        Some(HostTerminal(terminal::Shortcut::Toggle)),
+                    ),
+                    (
+                        if pinned {
+                            "Unpin from saved pages"
+                        } else {
+                            "Pin to saved pages"
+                        },
+                        None,
+                    ),
+                ] {
+                    if command == Some(Unsplit) && !split {
+                        continue;
+                    }
+                    let owner = owner.clone();
+                    let popup = state.clone();
+                    content = content.child(
+                        Button::new(label)
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .label(label)
+                            .on_click(move |_, w, cx| {
+                                bubble::dismiss(&popup, w, cx);
+                                let _ = owner.update(cx, |ws, cx| {
+                                    if let Some(command) = command {
+                                        ws.command(command, w, cx);
+                                    } else if ws.nav.current() == i {
+                                        ws.pages[i].saved = !ws.pages[i].saved;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                content
+            },
+        )
+        .min_w_0()
+        .flex_shrink_1()
+    }
+
     pub(super) fn navbar(
         &self,
         side_width: f32,
@@ -867,7 +974,24 @@ impl Workspace {
                 .flex_1()
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
         };
-        div()
+        let i = self.nav.current();
+        let personal = self.personal_chat_view(i);
+        // The Mac traffic lights occupy the leading part of the title bar,
+        // even when the sidebar is collapsed or overlaid.
+        let mac = cfg!(target_os = "macos");
+        let nav_width = if personal && mac {
+            side_width.max(170.)
+        } else {
+            side_width
+        };
+        let show_brand = personal && nav_width >= if mac { 254. } else { 210. };
+        static LOGO: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../../../../assets/logo.svg").to_vec(),
+            ))
+        });
+        let chrome = div()
             .flex()
             .items_center()
             .h(px(52.))
@@ -881,38 +1005,81 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(if tight || wide_tool {
+                    .w(px(if !personal && (tight || wide_tool) {
                         side_width.min(128.)
                     } else {
-                        side_width
+                        nav_width
                     }))
                     .flex_shrink_0()
                     .pr_3()
                     .mr_2()
                     .border_r_1()
                     .border_color(rgb(BORDER))
+                    .when(personal && mac, |v| v.pl(px(90.)))
+                    .when(show_brand, |v| {
+                        v.when(!mac, |v| v.pl_4())
+                            .gap_1()
+                            .child(img(LOGO.clone()).size(px(24.)).flex_none())
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Vesper"),
+                            )
+                    })
                     .child(drag())
+                    .when(personal, |v| {
+                        v.child(
+                            button("Command palette", IconName::Search, Search)
+                                .debug_selector(|| "chat-global-search".into()),
+                        )
+                    })
                     .child(button("Toggle Sidebar", IconName::PanelLeft, Sidebar)),
             )
-            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)))
+            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)));
+        if personal {
+            let doc = &self.pages[i];
+            let toggle_inspector = button("Toggle Inspector", IconName::PanelRight, Inspector);
+            return chrome
+                .when(self.nav.can_step(false), |v| {
+                    v.child(button("Forward", IconName::ChevronRight, Forward))
+                })
+                .child(self.chat_title(i, cx))
+                .child(drag())
+                .when(self.client.is_some() && self.inspector, |v| {
+                    v.child(self.usage_button(viewport, cx))
+                        .child(self.needs_button(cx))
+                })
+                .when(!doc.deleted, |v| {
+                    v.children(self.permission_warning(i, cx))
+                        .child(self.chat_info(i, true, cx))
+                        .child(
+                            tool("Share conversation", gpui_kit_assets::IconName::Share2)
+                                .disabled(doc.existing.is_none())
+                                .on_click(
+                                    cx.listener(move |ws, _, w, cx| ws.share_chat(i, None, w, cx)),
+                                ),
+                        )
+                        .child(self.action_menu(i, cx))
+                })
+                .child(divider())
+                .child(
+                    div()
+                        .w(px(self.inspector_rail_width() - 8.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            toggle_inspector.debug_selector(|| "topbar-inspector-toggle".into()),
+                        ),
+                );
+        }
+        chrome
             .child(
                 button("Forward", IconName::ChevronRight, Forward)
                     .disabled(!self.nav.can_step(false)),
             )
             .child(divider())
-            .child(
-                div()
-                    .id("tabs")
-                    .role(Role::TabList)
-                    .aria_label("Open tabs")
-                    .tab_group()
-                    .flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.strip)
-                    .children((0..self.nav.len()).map(|i| self.tab(i, cx))),
-            )
+            .child(self.tabs(cx))
             .when(!wide_tool, |v| {
                 v.child(button("New Tab", IconName::Plus, New))
             })
@@ -1019,6 +1186,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let title = self.pages[index].page.title.clone();
+        let personal = self.personal_chat_view(self.nav.current());
         let active = self.nav.current() == index;
         let cue = Cue::for_page(&self.pages[index], active, index, cx);
         let label = cue.map_or_else(|| title.clone(), |c| format!("{title} — {}", c.label()));
@@ -1048,12 +1216,14 @@ impl Workspace {
                 v.bg(rgb(hig::SELECTED))
                     .border_l_2()
                     .border_color(rgb(hig::BLUE))
-                    .text_color(rgb(hig::BLUE))
+                    .text_color(rgb(if personal { TEXT } else { hig::BLUE }))
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
             .child(style::icon(
-                if index == NOTE {
+                if personal && self.pages[index].saved {
+                    gpui_kit_assets::IconName::Pin
+                } else if index == NOTE {
                     gpui_kit_assets::IconName::BookOpen
                 } else if index == SPACES {
                     gpui_kit_assets::IconName::Layers

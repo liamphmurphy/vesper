@@ -8,6 +8,15 @@ use serde_json::json;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 use vesper_transport::Method;
 
+// Keep the focus style on the actual tab stop. A transparent parent would
+// also hide the focused control, even when its own focus ring is painted.
+pub(super) fn reveal_action(button: Button) -> Button {
+    button
+        .opacity(0.)
+        .group_hover("chat-message", |v| v.opacity(1.))
+        .focus(|v| v.opacity(1.))
+}
+
 #[derive(Clone, Copy)]
 enum Command {
     Save,
@@ -255,6 +264,7 @@ impl Workspace {
     ) -> Div {
         let d = &self.pages[i];
         let user = m.author == "You";
+        let personal = self.personal_chat_view(i);
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let id = meta["id"].as_str().unwrap_or_default().to_owned();
         let assistant = meta["role"] == "assistant";
@@ -264,8 +274,10 @@ impl Workspace {
             .as_ref()
             .filter(|(key, _, _)| *key == id)
             .map(|(_, label, _)| *label);
+        let quiet = personal && flash.is_none() && !d.feedback.bookmarks.contains_key(&id);
         let button = |label: &'static str| {
             Button::new((label, n))
+                .when(quiet, reveal_action)
                 .small()
                 .ghost()
                 .tooltip(label)
@@ -283,7 +295,9 @@ impl Workspace {
             .text_xs()
             .text_color(rgb(MUTED))
             .when(user, |v| v.justify_end())
-            .when(!user, |v| v.pl(px(self.hub.appearance.diameter() + 10.)))
+            .when(!user && !personal, |v| {
+                v.pl(px(self.hub.appearance.diameter() + 10.))
+            })
             .child(
                 button(if user { "Copy message" } else { "Copy reply" })
                     .debug_selector(move || format!("reply-copy-{n}"))
@@ -457,6 +471,7 @@ impl Workspace {
                                                     if !open.remove(&id) {
                                                         open.insert(id.clone());
                                                     }
+                                                    ws.pages[i].scroll.invalidate();
                                                     cx.notify()
                                                 }
                                                 Command::Other => ws.message_actions(i, n, w, cx),
@@ -492,7 +507,7 @@ impl Workspace {
                 v.child(div().text_color(rgb(style::GREEN)).child(label))
             })
             .when(
-                user && flash.is_none() && !d.feedback.bookmarks.contains_key(&id),
+                !personal && user && flash.is_none() && !d.feedback.bookmarks.contains_key(&id),
                 |v| {
                     v.opacity(0.)
                         .group_hover("chat-message", |v| v.opacity(1.))

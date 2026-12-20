@@ -1,0 +1,638 @@
+//! One photo surface for authored galleries and selected web previews.
+use super::*;
+
+pub(super) struct Photo {
+    // A later preview can change the order of the automatic gallery.
+    pub key: String,
+    pub item: cards::RbGalleryItem,
+    pub picture: PictureState,
+}
+
+impl Photo {
+    fn link(&self) -> Option<&str> {
+        self.item
+            .url
+            .as_deref()
+            .or(self.item.image.as_deref())
+            .filter(|url| safe_link(url))
+    }
+
+    fn caption(&self) -> String {
+        self.item
+            .caption
+            .clone()
+            .unwrap_or_else(|| host(self.link().unwrap_or_default()))
+    }
+
+    fn dimensions(&self) -> Option<(u32, u32)> {
+        match &self.picture {
+            PictureState::Ready(_, dims) => dims.filter(|&(x, y)| x > 0 && y > 0),
+            _ => None,
+        }
+    }
+
+    fn ratio(&self, fallback: f32) -> f32 {
+        self.dimensions()
+            .map_or(fallback, |(x, y)| x as f32 / y as f32)
+    }
+
+    fn placeholder(&self) -> Div {
+        let loading = matches!(self.picture, PictureState::Loading);
+        div()
+            .size_full()
+            .bg(rgb(hig::RAISED))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .items_center()
+            .justify_center()
+            .p_2()
+            .text_color(rgb(MUTED))
+            .text_xs()
+            .child(hig::icon(
+                if loading { Glyph::Clock } else { Glyph::Image },
+                MUTED,
+                20.,
+            ))
+            .child(div().max_w_full().truncate().child(if loading {
+                "Loading…".to_string()
+            } else {
+                self.caption()
+            }))
+    }
+}
+
+pub(super) struct Album {
+    pub photos: Vec<Photo>,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub automatic: bool,
+}
+
+#[derive(Default)]
+struct Selection {
+    key: String,
+    zoom: f32,
+    pan: Point<Pixels>,
+    drag: Option<Point<Pixels>>,
+}
+
+impl Selection {
+    fn select(state: &Entity<Self>, key: &str, cx: &mut App) {
+        state.update(cx, |s, cx| {
+            *s = Self {
+                key: key.to_owned(),
+                ..Self::default()
+            };
+            cx.notify();
+        })
+    }
+
+    fn zoom(&mut self, value: f32) {
+        self.zoom = value;
+        self.drag = None;
+        if value == 0. {
+            self.pan = Point::default();
+        }
+    }
+}
+
+const GAP: f32 = 2.;
+
+fn corners<T: Styled>(element: T, i: usize, count: usize) -> T {
+    let radius = px(16.);
+    match (i, count) {
+        (_, 1) => element.rounded(radius),
+        (0, _) => element.rounded_l(radius),
+        (_, 2) => element.rounded_r(radius),
+        (1, _) => element.rounded_tr(radius),
+        _ => element.rounded_br(radius),
+    }
+}
+
+impl Album {
+    pub(super) fn render(self, media: &Media, w: &mut Window, cx: &mut App) -> Div {
+        if self.photos.is_empty() {
+            return div();
+        }
+        let viewer = w.with_id("gallery", |w| viewer::Viewer::new(w, cx));
+        let state = w.use_keyed_state("gallery-selection", cx, |_, _| Selection::default());
+        // Keep keyboard origins alive while the overlay reserves the inline height.
+        let focus = w.use_keyed_state("gallery-focus", cx, |_, cx| {
+            [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()]
+        });
+        if viewer.full {
+            return self.fullscreen(media, &viewer, &state, w, cx);
+        }
+        let count = self.photos.len();
+        let tile = |index: usize| {
+            let photo = &self.photos[index];
+            let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
+            let key = photo.key.clone();
+            let state = state.clone();
+            let open = viewer.clone();
+            let content = match &photo.picture {
+                PictureState::Ready(image, _) => corners(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .debug_selector(|| format!("media-photo-{index}")),
+                    index,
+                    count,
+                )
+                .into_any_element(),
+                _ => corners(photo.placeholder(), index, count).into_any_element(),
+            };
+            Button::new(("gallery-photo", index))
+                .ghost()
+                .cursor_pointer()
+                .size_full()
+                .p_0()
+                .border_0()
+                .rounded(px(0.))
+                .track_focus(&focus.read(cx)[index])
+                .accessibility_label(label.clone())
+                .tooltip(label)
+                .debug_selector(|| {
+                    if self.automatic {
+                        format!("topic-image-tile-{index}")
+                    } else {
+                        format!("frame-{index}")
+                    }
+                })
+                .child(div().relative().size_full().child(content).when(
+                    index + 1 == count.min(3) && count > 1,
+                    |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_3()
+                                .right_3()
+                                .rounded_full()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(hig::CHROME))
+                                .text_color(rgb(TEXT))
+                                .debug_selector(|| format!("gallery-count-{count}"))
+                                .child(hig::icon(Glyph::Images, TEXT, 15.))
+                                .child(count.to_string()),
+                        )
+                    },
+                ))
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    Selection::select(&state, &key, cx);
+                    open.toggle(w, cx);
+                })
+        };
+        let grid = div()
+            .flex()
+            .w_full()
+            .flex_none()
+            .gap(px(GAP))
+            .min_w_0()
+            .max_w_full()
+            .min_h(px(96.))
+            .max_h(px(400.));
+        let lead = self.photos[0].ratio(1.2);
+        let grid = match self.photos.as_slice() {
+            [_] => grid.aspect_ratio(lead.clamp(1.3, 2.6)).child(tile(0)),
+            [_, right] => {
+                let sum = lead + right.ratio(1.2);
+                grid.aspect_ratio(sum.clamp(1.55, 2.55))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .w(relative((lead / sum).clamp(0.4, 0.6)))
+                            .child(tile(0)),
+                    )
+                    .child(div().flex_1().min_w_0().child(tile(1)))
+            }
+            [_, top, bottom, ..] => {
+                // Side photos share a width, so the taller one needs more height.
+                let (a, b) = (top.ratio(1.6), bottom.ratio(1.6));
+                let fraction = (b / (a + b)).clamp(0.4, 0.6);
+                // Keep the 60/40 composition near the approved 680 × 338
+                // layout, allowing a little extra width for wide lead photos.
+                let lead_fraction = (0.596 + 0.08 * (lead - 1.2)).clamp(0.55, 0.64);
+                grid.aspect_ratio(680. / 338.)
+                    .debug_selector(|| "gallery-mosaic".into())
+                    .child(div().min_w_0().w(relative(lead_fraction)).child(tile(0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(GAP))
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().h(relative(fraction)).min_h_0().child(tile(1)))
+                            .child(div().flex_1().min_h_0().child(tile(2))),
+                    )
+            }
+            [] => unreachable!(),
+        };
+        let inline = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap_2()
+            .debug_selector(|| {
+                if self.automatic {
+                    "topic-images-strip".into()
+                } else {
+                    "gallery-strip".into()
+                }
+            })
+            .child(grid)
+            .children(self.title.map(|title| {
+                div()
+                    .mt_2()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title)
+            }))
+            .children(self.subtitle.map(muted));
+        viewer.wrap(inline, cx)
+    }
+}
+
+impl Album {
+    fn fullscreen(
+        &self,
+        media: &Media,
+        viewer: &viewer::Viewer,
+        state: &Entity<Selection>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+        let count = self.photos.len();
+        let current = state.read(cx);
+        let index = self
+            .photos
+            .iter()
+            .position(|p| p.key == current.key)
+            .unwrap_or(0);
+        let zoom = current.zoom;
+        let photo = &self.photos[index];
+        let previous = self.photos[(index + count - 1) % count].key.clone();
+        let next = self.photos[(index + 1) % count].key.clone();
+        let source = photo.link().unwrap_or_default();
+        let original = photo.item.image.as_deref().filter(|url| safe_link(url));
+        let has_original = original.is_some();
+        let original = original.unwrap_or(source);
+        let title = self.title.clone().unwrap_or_else(|| photo.caption());
+        let caption = photo.caption();
+        let original_link = original.to_owned();
+        let menu = viewer::more().dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let link = original_link.clone();
+            menu.item(
+                PopupMenuItem::new(if has_original {
+                    "Copy original link"
+                } else {
+                    "Copy source link"
+                })
+                .disabled(original_link.is_empty())
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                }),
+            )
+        });
+
+        let (stage, fit) = photo.stage(state, w, cx);
+        let focus = viewer.clone();
+        let stage = stage.on_mouse_down(MouseButton::Left, move |_, w, cx| focus.focus(w, cx));
+        let change = state.clone();
+        let zoom_focus = viewer.clone();
+        let toolbar = viewer::toolbar()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when_some(fit, |d, fit| {
+                d.child(viewer::zoom_menu(
+                    zoom,
+                    fit,
+                    viewer.size.width < px(560.),
+                    move |z, w, cx| {
+                        zoom_focus.focus(w, cx);
+                        change.update(cx, |s, cx| {
+                            s.zoom(z);
+                            cx.notify();
+                        })
+                    },
+                ))
+            })
+            .child(div().flex_1().min_w_0())
+            .child(viewer::exit_controls(viewer, menu));
+
+        let nav = |id: &'static str, name: &'static str, icon: Glyph, target: String| {
+            let state = state.clone();
+            Button::new(id)
+                .debug_selector(|| id.into())
+                .small()
+                .ghost()
+                .icon(icon)
+                .accessibility_label(name)
+                .tooltip(name)
+                .on_click(move |_, _, cx| Selection::select(&state, &target, cx))
+        };
+        let open = |id: &'static str, label: &'static str, url: &str| {
+            let url = url.to_owned();
+            Button::new(id)
+                .debug_selector(|| id.into())
+                .small()
+                .ghost()
+                .label(label)
+                .tooltip(url.clone())
+                .disabled(!safe_link(&url))
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        };
+        let credit = photo.item.source.clone().unwrap_or_else(|| host(source));
+        let footer = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_wrap()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(180.))
+                    .flex_1()
+                    .when(viewer.size.width < px(800.), |d| d.flex_none().w_full())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(caption.clone()),
+                    )
+                    .when(credit != caption && !credit.is_empty(), |d| {
+                        d.child(muted(credit))
+                    }),
+            )
+            .when(count > 1, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_sm()
+                        .child(nav(
+                            "gallery-prev",
+                            "Previous image",
+                            Glyph::ChevronLeft,
+                            previous.clone(),
+                        ))
+                        .child(format!("{} of {count}", index + 1))
+                        .child(nav(
+                            "gallery-next",
+                            "Next image",
+                            Glyph::ChevronRight,
+                            next.clone(),
+                        )),
+                )
+            })
+            .when(original != source, |d| {
+                d.child(open("gallery-source", "Source", source))
+            })
+            .child(open(
+                "gallery-original",
+                if has_original {
+                    "Open original"
+                } else {
+                    "Open source"
+                },
+                original,
+            ))
+            .child(
+                media
+                    .bookmark("save", photo.link().into_iter(), false, cx)
+                    .debug_selector(|| "gallery-save".into()),
+            )
+            .when(count > 1, |d| {
+                d.child(media.bookmark(
+                    "album-save",
+                    self.photos.iter().filter_map(Photo::link),
+                    false,
+                    cx,
+                ))
+            });
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .debug_selector(|| {
+                if self.automatic {
+                    "topic-images-fullscreen".into()
+                } else {
+                    "gallery-fullscreen".into()
+                }
+            })
+            .child(stage.debug_selector(|| format!("gallery-photo-{index}")))
+            // Long captions at large text sizes must leave room for the photo.
+            .child(
+                div()
+                    .id(("gallery-details", index))
+                    .w_full()
+                    .flex_none()
+                    .max_h(relative(0.45))
+                    .overflow_y_scroll()
+                    .child(footer),
+            );
+
+        let keys = state.clone();
+        viewer.wrap_toolbar_keys(toolbar, body, cx, move |key, _, cx| {
+            match (key, fit) {
+                ("left" | "right", _) if count > 1 => {
+                    Selection::select(&keys, if key == "left" { &previous } else { &next }, cx)
+                }
+                ("+" | "=" | "-" | "0" | "1", Some(fit)) => {
+                    let z = match key {
+                        "0" => 0.,
+                        "1" => 1.,
+                        "-" => viewer::zoom_step(zoom, fit, 0.8),
+                        _ => viewer::zoom_step(zoom, fit, 1.25),
+                    };
+                    keys.update(cx, |s, cx| {
+                        s.zoom(z);
+                        cx.notify();
+                    });
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+    }
+}
+
+impl Photo {
+    fn stage(&self, state: &Entity<Selection>, w: &mut Window, cx: &mut App) -> (Div, Option<f32>) {
+        let stage = div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden();
+        let PictureState::Ready(image, _) = &self.picture else {
+            return (
+                stage.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(MUTED))
+                        .text_sm()
+                        .debug_selector(|| "gallery-placeholder".into())
+                        .child(if matches!(self.picture, PictureState::Loading) {
+                            "Loading photo…"
+                        } else {
+                            "Preview unavailable"
+                        }),
+                ),
+                None,
+            );
+        };
+        let Some((x, y)) = self.dimensions() else {
+            return (
+                stage.child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                None,
+            );
+        };
+
+        // Measure the remaining space after the toolbar and reflowing caption.
+        let size_state = w.use_keyed_state("gallery-stage", cx, |_, _| Size::<Pixels>::default());
+        let available = *size_state.read(cx);
+        let measure = canvas(
+            move |bounds, w, cx| {
+                if available != bounds.size {
+                    w.defer(cx, move |w, cx| {
+                        size_state.update(cx, |s, cx| {
+                            *s = bounds.size;
+                            cx.notify();
+                        });
+                        w.refresh();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let stage = stage.child(measure);
+        let fit =
+            (f32::from(available.width) / x as f32).min(f32::from(available.height) / y as f32);
+        if fit <= 0. {
+            return (
+                stage.child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                None,
+            );
+        }
+        let selected = state.read(cx);
+        let scale = if selected.zoom == 0. {
+            fit
+        } else {
+            selected.zoom
+        };
+        let width = px(x as f32 * scale);
+        let height = px(y as f32 * scale);
+        let left = (available.width - width) * 0.5;
+        let top = (available.height - height) * 0.5;
+        let clamp = move |p: Point<Pixels>| {
+            let dx = (-left).max(px(0.));
+            let dy = (-top).max(px(0.));
+            point(p.x.clamp(-dx, dx), p.y.clamp(-dy, dy))
+        };
+        let pan = clamp(selected.pan);
+        let pinch = state.clone();
+        let stage = stage
+            .on_pinch(move |event, _, cx| {
+                pinch.update(cx, |s, cx| {
+                    s.zoom(viewer::zoom_step(s.zoom, fit, 1. + event.delta));
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            })
+            .when(left < px(0.) || top < px(0.), |d| {
+                let down = state.clone();
+                let drag = state.clone();
+                let scroll = state.clone();
+                let end = state.clone();
+                let release = move |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
+                    end.update(cx, |s, cx| {
+                        if s.drag.take().is_some() {
+                            cx.notify();
+                        }
+                    })
+                };
+                d.cursor_grab()
+                    .when(selected.drag.is_some(), |d| d.cursor_grabbing())
+                    .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                        down.update(cx, |s, cx| {
+                            s.drag = Some(e.position - pan);
+                            cx.notify();
+                        });
+                    })
+                    .on_mouse_move(move |e, _, cx| {
+                        if e.dragging()
+                            && let Some(start) = drag.read(cx).drag
+                        {
+                            drag.update(cx, |s, cx| {
+                                s.pan = clamp(e.position - start);
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, release.clone())
+                    .on_mouse_up_out(MouseButton::Left, release)
+                    .on_scroll(move |e, _, cx| {
+                        scroll.update(cx, |s, cx| {
+                            s.pan = clamp(pan + e.delta.pixel_delta(px(16.)));
+                            cx.notify();
+                        });
+                        cx.stop_propagation();
+                    })
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(left + pan.x)
+                    .top(top + pan.y)
+                    .w(width)
+                    .h(height)
+                    .debug_selector(|| "gallery-image".into())
+                    .child(
+                        img(image.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            );
+        (stage, Some(fit))
+    }
+}
