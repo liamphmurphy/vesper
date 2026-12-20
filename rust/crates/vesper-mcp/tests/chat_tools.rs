@@ -675,7 +675,7 @@ async fn list_turn_timings_strips_other_titles_and_excludes_temp_and_other_users
         (sage_run, "claude-code", "opened", 80, 1400, 900),
         (temp_run, "claude-code", "opened", 5, 5, 5),
     ] {
-        let payload = json!({
+        let mut payload = json!({
             "state": "turn_timing",
             "turn": 1,
             "harness": harness,
@@ -693,6 +693,13 @@ async fn list_turn_timings_strips_other_titles_and_excludes_temp_and_other_users
             "node_total_ms": setup + ft + 100,
             "total_ms": q + setup + ft + 100,
         });
+        if rid == sage_run {
+            payload["workspace_ms"] = json!(200);
+            payload["spawn_ms"] = json!(1200);
+            payload["process_spawn_ms"] = json!(900);
+            payload["open_session_ms"] = json!(280);
+            payload["prepare_model_ms"] = json!(20);
+        }
         sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
             .bind(rid)
             .bind(payload)
@@ -720,6 +727,10 @@ async fn list_turn_timings_strips_other_titles_and_excludes_temp_and_other_users
         .find(|t| t["run_id"] == sage_run.to_string())
         .unwrap();
     assert_eq!(sage_row["persona"], "Sage");
+    assert_eq!(sage_row["process_spawn_ms"], 900);
+    assert_eq!(sage_row["open_session_ms"], 280);
+    assert_eq!(sage_row["prepare_model_ms"], 20);
+    assert!(scout_row.get("process_spawn_ms").is_none());
     assert!(sage_row.get("chat_title").is_none());
     assert_eq!(sage_row["send_to_first_text_ms"], 2380);
 

@@ -1001,14 +1001,14 @@ async fn list_turn_timings_scopes_filters_and_summarizes() {
             })
         };
 
-    add_run_event(
-        pool,
-        old_run.id,
-        "lifecycle",
-        &timing_event(1, "codex", "opened", 100, 1800, Some(1000)),
-    )
-    .await
-    .unwrap();
+    let mut opening = timing_event(1, "codex", "opened", 100, 1800, Some(1000));
+    opening["process_spawn_ms"] = json!(90);
+    opening["open_session_ms"] = json!(50);
+    opening["initialize_ms"] = json!(12);
+    opening["prepare_model_ms"] = json!(10);
+    add_run_event(pool, old_run.id, "lifecycle", &opening)
+        .await
+        .unwrap();
     add_run_event(
         pool,
         cur_run.id,
@@ -1103,6 +1103,15 @@ async fn list_turn_timings_scopes_filters_and_summarizes() {
     assert_eq!(turn1.len(), 1);
     assert_eq!(turn1[0].run_id, old_run.id);
     assert_eq!(turn1[0].send_to_first_text_ms, Some(3100));
+    assert_eq!(turn1[0].process_spawn_ms, Some(90));
+    assert_eq!(turn1[0].open_session_ms, Some(50));
+    assert_eq!(turn1[0].initialize_ms, Some(12));
+    assert_eq!(turn1[0].prepare_model_ms, Some(10));
+    assert!(
+        all.iter()
+            .filter(|t| t.run_id != old_run.id)
+            .all(|t| t.open_session_ms.is_none())
+    );
     assert_eq!(turn1[0].node_id.as_deref(), Some("node-a"));
 
     // Harness and session_mode filters match cleanly.

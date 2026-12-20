@@ -19,11 +19,15 @@ invocations. An explicit `1` also enables the default.
 
 Opening New Chat or attaching an existing idle chat in GPUI sends a
 best-effort `POST /api/v1/chats/prepare` with the chat ID or selection.
-The request never contains a draft, files or context references. An idle
-microVM node can start the harness handshake for an eligible chat without
-a repository. No turn is queued, no inference runs and the MCP bearer
+For a new chat, GPUI waits 300 ms for picker changes to settle and replaces
+the request when the persona, harness, model, effort, temporary status or
+repository selection changes. The request never contains a draft, files or
+context references. An idle microVM node can start the harness handshake
+for an eligible chat without a repository. No turn is queued, no inference runs and the MCP bearer
 only permits discovery until an actual Send. A node handles one preparation
-at a time and drops unfinished preparation for real work.
+at a time. While a handshake runs it remembers only the latest eligible
+request and rechecks eligibility before starting it. Real work or a
+disconnect cancels both outstanding requests.
 
 New reservations are hidden, capped at four per person and expire in two
 minutes. Send never waits for the optional request. It checks the current
@@ -79,14 +83,25 @@ plane adds the part only it can see when it stores the event
 | Field | Measured by | Meaning |
 |---|---|---|
 | `queue_wait_ms` | control plane | turn created → a node claimed it (`run_turns.started_at` → `process_started_at`): run promotion and scheduling |
-| `workspace_ms` | node | node received the turn → workspace (and VM) ready, including Nix packages and repository setup |
+| `workspace_ms` | node | node received the turn → workspace files ready, including any Nix and repository setup. VM acquisition can occur later at process launch |
 | `prepare_ms` | node | workspace ready → about to start the harness (credentials, test environment, sidecars) |
-| `spawn_ms` | node | starting the harness process |
+| `spawn_ms` | node | harness launch, including session establishment, configuration and any fallback |
+| `process_spawn_ms` | node | starting the persistent process and getting its I/O handles, including any VM acquisition and guest setup |
+| `open_session_ms` | node | adapter handshake, including initialization and session creation or restore |
+| `initialize_ms` | adapter | part of `open_session_ms` spent on initialization, currently the Antigravity ACP initialize exchange |
+| `prepare_model_ms` | node | adapter model and effort configuration before the prompt |
 | `setup_ms` | node | node received the turn → harness running (`workspace_ms + prepare_ms + spawn_ms`) |
 | `first_text_ms` | node | harness running → first text (includes the model's own time to first token) |
 | `harness_ms` | node | harness running → turn ended |
 | `node_total_ms` | node | node received the turn → turn ended |
 | `total_ms` | control plane | `queue_wait_ms + node_total_ms` |
+
+The three persistent launch stages are parts of `spawn_ms` on successful
+`opened` and `stream_only` turns. They are absent on cache hits, one-shot
+launches, failed opens and older nodes. Do not add them to `setup_ms`.
+For Antigravity, subtract `initialize_ms` from `open_session_ms` to estimate
+the remaining handshake, including any authentication retry. These stages
+cannot isolate VM boot from other guest setup or measure provider latency alone.
 
 Stages a turn never reached (a failure while preparing, a turn with no text)
 are `null`. `session_mode` distinguishes `one_shot`, `stream_only`, `opened`,
@@ -95,7 +110,11 @@ Both `prepared` (opened before Send) and `reused` (follow-up) set `warm_session`
 that the server supplied a session ID. For sessions, `spawn_ms`
 includes checkout or handshake and model configuration.
 
-Time from send to first text is `queue_wait_ms + setup_ms + first_text_ms`.
+The server estimates time from send to first text as
+`queue_wait_ms + setup_ms + first_text_ms`. This excludes client requests
+before turn creation, delivery between machines and desktop rendering.
+On the session path the first text is what the output pump can forward
+after redaction. Thinking and tool execution can precede it.
 Both clocks involved are single-sided: the control plane's difference of two
 database timestamps, and the node's own monotonic durations, so skew between
 the machines doesn't enter.
