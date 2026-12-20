@@ -527,6 +527,42 @@ fn chat_spec_code_mode() {
 }
 
 #[test]
+fn unconfigured_cloud_harnesses_hide_vesper_web_search_tool() {
+    for harness in ["claude-code", "codex", "antigravity"] {
+        let unconfigured = Resolved {
+            harness: harness.into(),
+            ..Default::default()
+        };
+        assert!(
+            !chat_tools_for(&unconfigured)
+                .iter()
+                .any(|t| t == "web_search"),
+            "{harness} without a configured backend must hide web_search"
+        );
+
+        let mut configured = unconfigured;
+        configured
+            .harness_options
+            .insert(OPTION_VESPER_WEB_SEARCH.into(), "true".into());
+        assert!(
+            chat_tools_for(&configured)
+                .iter()
+                .any(|t| t == "web_search"),
+            "{harness} with a configured backend should expose web_search as fallback"
+        );
+    }
+
+    let local = Resolved {
+        harness: "local".into(),
+        ..Default::default()
+    };
+    assert!(
+        chat_tools_for(&local).iter().any(|t| t == "web_search"),
+        "local has no native search and must keep web_search"
+    );
+}
+
+#[test]
 fn first_line_trims_and_cuts() {
     assert_eq!(
         first_line("  Plan the refund flow\nwith details", 80),
