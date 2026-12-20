@@ -60,6 +60,8 @@ struct Snapshot {
     appearance: hub::Appearance,
     #[serde(default)]
     local_appearance: Value,
+    #[serde(default)]
+    terminal: Value,
     inspector: bool,
     #[serde(default)]
     locations: std::collections::BTreeMap<u64, spaces::Location>,
@@ -253,6 +255,7 @@ impl Workspace {
             compact: self.compact,
             appearance: self.hub.appearance,
             local_appearance: self.desktop.local_appearance.clone(),
+            terminal: serde_json::to_value(&self.terminal.read(cx).preferences).unwrap_or_default(),
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             locations: self.locations(cx),
@@ -438,6 +441,10 @@ impl Workspace {
     fn apply_snapshot(&mut self, saved: Snapshot, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ids = HashMap::new();
         self.desktop.dismissed_receipts = saved.dismissed_receipts;
+        self.terminal.update(cx, |term, cx| {
+            term.preferences = serde_json::from_value(saved.terminal).unwrap_or_default();
+            cx.notify();
+        });
         for draft in saved.pages {
             let index = if let Some(route) = draft.route {
                 self.route_index(route, w, cx)

@@ -4,6 +4,12 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use vesper_terminal::{HostShell, Pane, SessionId, Status, Tabs, Target};
 
+mod dock;
+mod layout;
+mod shortcuts;
+pub(super) use layout::Dock;
+use shortcuts::Preferences;
+pub(super) use shortcuts::Shortcut;
 mod paint;
 mod view;
 
@@ -46,10 +52,12 @@ pub(super) struct Terminal {
     pub(super) tabs: Tabs,
     pub(super) visible: bool,
     pub(super) maximized: bool,
-    fraction: f32,
+    pub(super) preferences: Preferences,
+    area: std::cell::Cell<layout::Area>,
+    origin: std::cell::Cell<Point<Pixels>>,
+    drag: Option<dock::Drag>,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
-    _keys: Subscription,
     strip: ScrollHandle,
     panel: Option<Panel>,
     error: Option<String>,
@@ -62,13 +70,12 @@ pub(super) struct Terminal {
 impl Terminal {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let weak = cx.weak_entity();
-        let handle = w.window_handle();
-        let keys = cx.intercept_keystrokes(move |e, w, cx| {
-            if w.window_handle() == handle {
-                let _ = weak.update(cx, |term, cx| term.key(&e.keystroke, w, cx));
+        cx.observe_window_activation(w, |t, w, cx| {
+            if !w.is_window_active() {
+                t.cancel_drag(cx);
             }
-        });
+        })
+        .detach();
         cx.on_app_quit(|term, _| term.tabs.sessions.shutdown())
             .detach();
         cx.on_blur(&focus, w, |_, _, cx| cx.notify()).detach();
@@ -77,10 +84,12 @@ impl Terminal {
             tabs: Tabs::default(),
             visible: false,
             maximized: false,
-            fraction: 0.4,
+            preferences: Preferences::default(),
+            area: Default::default(),
+            origin: Default::default(),
+            drag: None,
             focus,
             previous: None,
-            _keys: keys,
             strip: ScrollHandle::new(),
             panel: None,
             error: None,
@@ -88,18 +97,6 @@ impl Terminal {
             scroll: HashMap::new(),
             #[cfg(test)]
             launch: None,
-        }
-    }
-
-    pub(super) fn height(&self, available: f32) -> f32 {
-        if !self.visible {
-            0.
-        } else if self.maximized {
-            available
-        } else {
-            (available * self.fraction)
-                .max(152.)
-                .min((available - 168.).max(100.))
         }
     }
 
@@ -311,6 +308,7 @@ impl Terminal {
             }
             Cancel => Ok(()),
             Hide => {
+                self.drag = None;
                 self.visible = false;
                 self.panel = None;
                 if self.focus.contains_focused(w, cx)
@@ -323,6 +321,7 @@ impl Terminal {
                 return;
             }
             Maximize => {
+                self.drag = None;
                 self.maximized = !self.maximized;
                 cx.emit(LayoutChanged);
                 Ok(())
@@ -338,25 +337,18 @@ impl Terminal {
         self.present(w, cx);
     }
 
-    fn key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, k: &Keystroke, pass: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.visible {
             return;
         }
         let key = k.key.as_str();
         let m = k.modifiers;
-        let command = if cfg!(target_os = "macos") {
-            m.platform
-        } else {
-            m.control && m.shift
-        };
-        let toggle = m.control
-            && !m.platform
-            && !m.shift
-            && m.alt == cfg!(target_os = "linux")
-            && key == "\\";
-        if toggle {
-            return;
-        }
+        let command = !pass
+            && if cfg!(target_os = "macos") {
+                m.platform
+            } else {
+                m.control && m.shift
+            };
         if let Some(Panel::Edit { field, .. }) = &self.panel
             && field.focus_handle(cx).is_focused(w)
         {
@@ -410,7 +402,6 @@ impl Terminal {
             })),
             "r" if command && m.shift => Some(Rename),
             "p" if command && m.shift => Some(Picker),
-            "enter" if command && m.shift => Some(Maximize),
             "[" | "]" if command => Some(NextPane(key == "[")),
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if command => {
                 Some(Select((key.as_bytes()[0] - b'1') as usize))
@@ -441,7 +432,7 @@ impl Terminal {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             return;
-        } else if m.platform || command {
+        } else if (m.platform && !pass) || command {
             cx.propagate();
             return;
         } else if let Some(bytes) = sequence(
@@ -482,6 +473,12 @@ fn sequence(k: &Keystroke, app: bool) -> Option<Vec<u8>> {
                 "home" => b'H',
                 _ => b'F',
             };
+            // Preserve modifiers when a position shortcut is passed to a TUI.
+            let m = k.modifiers;
+            let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control);
+            if modifier != 1 {
+                return Some(vec![27, b'[', b'1', b';', b'0' + modifier, code]);
+            }
             vec![27, if app { b'O' } else { b'[' }, code]
         }
         "delete" => b"\x1b[3~".to_vec(),

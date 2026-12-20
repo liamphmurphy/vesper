@@ -523,6 +523,15 @@ impl Workspace {
                     rows.push(h);
                 }
             }
+            for action in terminal::Shortcut::ALL {
+                if matches(action.label()) {
+                    rows.push(Hit::new(
+                        action.label(),
+                        "Commands",
+                        Target::Action(Command::HostTerminal(action)),
+                    ));
+                }
+            }
             for (name, cmd) in [
                 ("New chat", Command::New),
                 ("New window", Command::NewWindow),

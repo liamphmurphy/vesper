@@ -181,6 +181,99 @@ impl Workspace {
                 ),
             ));
         }
+        let prefs = &self.terminal.read(cx).preferences;
+        let rows = crate::shell::terminal::Shortcut::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, action)| {
+                let title = action.label();
+                let recording = p.recording == Some(title);
+                let binding = prefs.binding(action);
+                let display = Keystroke::parse_with_os(binding, cx.platform_info().os)
+                    .ok()
+                    .filter(|_| !binding.is_empty())
+                    .map(|k| k.display(cx.platform_info().os).to_string())
+                    .unwrap_or_else(|| "Unassigned".into());
+                let row = option(
+                    None,
+                    title,
+                    if recording {
+                        "Press new keys…"
+                    } else {
+                        &display
+                    },
+                )
+                .child(link(
+                    title,
+                    if recording { "Cancel" } else { "Record" },
+                    cx,
+                    move |s, w, cx| {
+                        s.hub.tools.prefs.mac.conflict = None;
+                        s.hub.tools.prefs.recording = (!recording).then_some(title);
+                        w.focus(&s.focus, cx);
+                    },
+                ))
+                .when(!binding.is_empty() && !recording, |v| {
+                    v.child(link(
+                        ("clear-terminal-key", i),
+                        "Clear",
+                        cx,
+                        move |s, _, cx| {
+                            s.terminal.update(cx, |t, _| t.preferences.clear(action));
+                            s.hub.tools.prefs.recording = None;
+                        },
+                    ))
+                });
+                stack().child(row).when(recording, |v| {
+                    v.child(
+                        div().px_5().pb_3().child(pref_hint(
+                            p.mac
+                                .conflict
+                                .clone()
+                                .unwrap_or_else(|| "Press Esc to cancel.".into()),
+                            if p.mac.conflict.is_some() {
+                                hig::ORANGE
+                            } else {
+                                MUTED
+                            },
+                        )),
+                    )
+                })
+            });
+        let pass = prefs.passthrough;
+        let passthrough = option(
+            None,
+            "Pass shortcuts through",
+            "Let the focused shell receive these shortcuts. Use the toolbar to hide it.",
+        )
+        .child(link(
+            "terminal-pass",
+            if pass { "Turn off" } else { "Turn on" },
+            cx,
+            |s, _, cx| {
+                s.terminal.update(cx, |t, _| {
+                    t.preferences.passthrough = !t.preferences.passthrough
+                });
+            },
+        ));
+        let defaults = option(
+            None,
+            "Terminal shortcuts for this window",
+            "Restore the toggle and maximize shortcuts and clear custom bindings.",
+        )
+        .child(link(
+            "terminal-reset",
+            "Restore defaults",
+            cx,
+            |s, _, cx| {
+                s.hub.tools.prefs.recording = None;
+                s.terminal.update(cx, |t, _| t.preferences.reset_keys());
+            },
+        ));
+        d = d.child(section(
+            "Terminal shortcuts",
+            group(rows.chain([passthrough, defaults])),
+        ));
         let filter = &p.mac.commands;
         let query = filter.read(cx).value().trim().to_lowercase();
         let mut commands = KEYS
@@ -225,5 +318,46 @@ mod tests {
         assert!(conflict(&n, "quickCapture.shortcut", "Alt+Shift+Space").is_none());
         n["quickCapture"]["enabled"] = json!(false);
         assert!(conflict(&n, "screenshot.shortcut", "Alt+Shift+Space").is_none());
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn host_terminal_recorder_blocks_conflicts_before_dispatch(cx: &mut TestAppContext) {
+        use crate::shell::terminal::Shortcut;
+        cx.update(gpui_component::init);
+        cx.update(crate::shell::install_menu);
+        let mut view = None;
+        let window = cx.open_window(size(px(1090.), px(800.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            ws.update(cx, |s, cx| {
+                s.show_route(Route::Settings, w, cx);
+                s.hub.tools.prefs.select("shortcuts");
+                s.hub.tools.prefs.recording = Some(Shortcut::Left.label());
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut v = VisualTestContext::from_window(window.into(), cx);
+        v.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "ctrl-\\"
+        } else {
+            "ctrl-alt-\\"
+        });
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(ws.recording_shortcut());
+            assert!(ws.hub.tools.prefs.mac.conflict.is_some());
+            assert!(!ws.terminal.read(cx).visible);
+        });
+        v.simulate_keystrokes("ctrl-alt-9");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(!ws.recording_shortcut());
+            assert_eq!(
+                ws.terminal.read(cx).preferences.binding(Shortcut::Left),
+                "ctrl-alt-9"
+            );
+        });
     }
 }

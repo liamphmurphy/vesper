@@ -30,7 +30,7 @@ enum Command {
     Number(i64),
     Sidebar,
     Inspector,
-    HostTerminal,
+    HostTerminal(terminal::Shortcut),
     Print,
     Search,
     Scoped,
@@ -118,7 +118,6 @@ pub fn install_menu(cx: &mut App) {
         ("secondary-shift-[", Previous),
         (platform("ctrl-cmd-s", "ctrl-shift-s"), Sidebar),
         ("secondary-\\", Inspector),
-        (platform("ctrl-\\", "ctrl-alt-\\"), HostTerminal),
         ("secondary-p", Print),
         ("secondary-k", Search),
         ("secondary-shift-k", Scoped),
@@ -215,7 +214,10 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Search Messages…", SearchMessages),
             MenuItem::action("Show All Tabs", AllTabs),
             MenuItem::action("Toggle Sidebar", Sidebar),
-            MenuItem::action("Toggle Host Terminal", HostTerminal),
+            MenuItem::action(
+                "Toggle Host Terminal",
+                HostTerminal(terminal::Shortcut::Toggle),
+            ),
             MenuItem::action("Toggle Inspector", Inspector),
             MenuItem::action("Toggle Compact Tabs", Compact),
         ]),
@@ -433,9 +435,9 @@ impl Workspace {
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
         match command {
-            HostTerminal => {
+            HostTerminal(action) => {
                 if (!host::managed() || self.client.is_some()) && self.library_fullscreen(cx).is_none() {
-                    self.terminal.update(cx, |term, cx| term.toggle(w, cx));
+                    self.terminal.update(cx, |term, cx| term.invoke(action,w, cx));
                 }
                 return;
             }
@@ -972,7 +974,9 @@ impl Workspace {
                 .when(self.terminal.read(cx).visible, |b| {
                     b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
                 })
-                .on_click(cx.listener(|ws, _, w, cx| ws.command(HostTerminal, w, cx))),
+                .on_click(cx.listener(|ws, _, w, cx| {
+                    ws.command(HostTerminal(terminal::Shortcut::Toggle), w, cx)
+                })),
             )
             .when(workspace_tool && !tight, |v| {
                 v.child(

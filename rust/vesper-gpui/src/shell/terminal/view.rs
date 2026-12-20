@@ -18,7 +18,7 @@ impl Render for DragTab {
     }
 }
 #[derive(Clone)]
-struct Divider(Option<Vec<bool>>);
+struct Divider(Vec<bool>);
 impl Render for Divider {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -48,7 +48,9 @@ fn button(cx: &Context<Terminal>, label: &'static str, action: TerminalAction) -
 impl Terminal {
     fn header(&self, w: &Window, cx: &Context<Self>) -> Div {
         use TerminalAction::*;
-        let compact = w.rem_size() > px(21.) || w.viewport_size().width < px(650.);
+        let compact = w.rem_size() > px(21.)
+            || w.viewport_size().width < px(650.)
+            || (!self.maximized && self.preferences.layout.frame(self.area()).width < 540.);
         let tabs = div()
             .id("host-tab-strip")
             .flex_shrink(1.)
@@ -129,7 +131,8 @@ impl Terminal {
             .child(div().flex_none().w(px(6.)))
             .child(icon(cx, "New host tab", Glyph::Plus, New))
             .child(icon(cx, "Find a terminal tab", Glyph::ChevronDown, Picker))
-            .child(div().flex_1())
+            .child(self.grip(cx))
+            .child(self.position_control(cx))
             .when(!compact, |v| {
                 v.child(icon(cx, "Split right", Glyph::Columns2, Split(false)))
                     .child(icon(cx, "Split down", Glyph::Rows2, Split(true)))
@@ -170,9 +173,7 @@ impl Terminal {
                         v.w(px(5.)).h_full().cursor(CursorStyle::ResizeLeftRight)
                     })
                     .hover(|v| v.bg(rgb(BLUE)))
-                    .on_drag(Divider(Some(path.clone())), |d, _, _, cx| {
-                        cx.new(|_| d.clone())
-                    });
+                    .on_drag(Divider(path.clone()), |d, _, _, cx| cx.new(|_| d.clone()));
                 div()
                     .size_full()
                     .min_w_0()
@@ -195,7 +196,7 @@ impl Terminal {
                             .child(self.pane(second, right, w, cx)),
                     )
                     .on_drag_move(cx.listener(move |term, e: &DragMoveEvent<Divider>, _, cx| {
-                        if e.drag(cx).0.as_ref() != Some(&path) {
+                        if e.drag(cx).0 != path {
                             return;
                         }
                         let delta = e.event.position - e.bounds.origin;
@@ -467,35 +468,14 @@ impl Render for Terminal {
             .bg(rgb(SIDE))
             .border_t_2()
             .border_color(rgb(if focused { BLUE } else { BORDER }))
+            .relative()
             .when(!self.maximized, |v| {
-                v.child(
-                    div()
-                        .id("host-resize")
-                        .debug_selector(|| "host-resize".into())
-                        .h(px(5.))
-                        .flex_none()
-                        .bg(rgb(SURFACE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(CursorStyle::ResizeUpDown)
-                        .child(
-                            div()
-                                .rounded_full()
-                                .h(px(3.))
-                                .w(px(38.))
-                                .bg(rgb(style::SOFT)),
-                        )
-                        .on_drag(Divider(None), |d, _, _, cx| cx.new(|_| d.clone()))
-                        .on_drag_move(cx.listener(|t, e: &DragMoveEvent<Divider>, w, cx| {
-                            if e.drag(cx).0.is_none() {
-                                let h = f32::from(w.viewport_size().height);
-                                t.fraction = ((h - f32::from(e.event.position.y)) / (h - 52.))
-                                    .clamp(0.25, 0.75);
-                                cx.emit(LayoutChanged);
-                            }
-                        })),
-                )
+                match self.area().effective(self.preferences.layout.dock) {
+                    Dock::Bottom => v.pt(px(6.)),
+                    Dock::Left => v.pr(px(6.)),
+                    Dock::Right => v.pl(px(6.)),
+                    Dock::Floating => v.rounded(px(13.)).p(px(6.)),
+                }
             })
             .child(self.header(w, cx))
             .when_some(self.error.clone(), |v, error| {
@@ -561,5 +541,6 @@ impl Render for Terminal {
                     )
                 },
             )
+            .when(!self.maximized, |v| v.children(self.resize_handles(cx)))
     }
 }
