@@ -6862,6 +6862,40 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /wisps/settings:
+    get:
+      operationId: getWispSettings
+      summary: Get the signed-in person's Wisp settings for the workspace
+      tags: [chats]
+      responses:
+        "200":
+          description: Current Wisp settings and revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispSettings" }
+        "401": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateWispSettings
+      summary: Set whether Wisps are enabled for the signed-in person
+      description: Send the revision from the latest settings response. Read the current settings again if the revision is stale.
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WispSettingsUpdateRequest" }
+      responses:
+        "200":
+          description: Updated Wisp settings and revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispSettings" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /goals/{goal_id}/sleep:
     parameters:
       - name: goal_id
@@ -13028,6 +13062,20 @@ components:
       required: [wisps]
       properties:
         wisps: { type: array, items: { $ref: "#/components/schemas/GoalRun" } }
+    WispSettings:
+      type: object
+      required: [enabled, auto_release, revision]
+      properties:
+        enabled: { type: boolean }
+        auto_release: { type: boolean }
+        revision: { type: integer, format: int64 }
+    WispSettingsUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled, revision]
+      properties:
+        enabled: { type: boolean }
+        revision: { type: integer, format: int64, description: Revision last read by the client }
     GoalWakeRequest:
       type: object
       properties:
