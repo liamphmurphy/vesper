@@ -60,6 +60,8 @@ struct Snapshot {
     appearance: hub::Appearance,
     #[serde(default)]
     local_appearance: Value,
+    #[serde(default)]
+    terminal: Value,
     inspector: bool,
     #[serde(default)]
     locations: std::collections::BTreeMap<u64, spaces::Location>,
@@ -253,6 +255,7 @@ impl Workspace {
             compact: self.compact,
             appearance: self.hub.appearance,
             local_appearance: self.desktop.local_appearance.clone(),
+            terminal: serde_json::to_value(&self.terminal.read(cx).preferences).unwrap_or_default(),
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             locations: self.locations(cx),
@@ -438,6 +441,10 @@ impl Workspace {
     fn apply_snapshot(&mut self, saved: Snapshot, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ids = HashMap::new();
         self.desktop.dismissed_receipts = saved.dismissed_receipts;
+        self.terminal.update(cx, |term, cx| {
+            term.preferences = serde_json::from_value(saved.terminal).unwrap_or_default();
+            cx.notify();
+        });
         for draft in saved.pages {
             let index = if let Some(route) = draft.route {
                 self.route_index(route, w, cx)
@@ -706,6 +713,91 @@ mod tests {
     use super::*;
     use gpui_component::Root;
     use vesper_transport::{AuthConfig, Profile};
+
+    #[gpui::test]
+    fn host_terminal_survives_navigation_outside_saved_drafts(cx: &mut TestAppContext) {
+        use vesper_terminal::{Close, HostShell, dimensions, text};
+        cx.update(gpui_component::init);
+        let home = tempfile::tempdir().unwrap();
+        for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+            let harness = group["harness"].as_str().unwrap();
+            let mut workspace = None;
+            let window = cx.open_window(size(px(760.), px(760.)), |w, cx| {
+                let view = cx.new(|cx| Workspace::new(w, cx));
+                workspace = Some(view.clone());
+                Root::new(view, w, cx)
+            });
+            let view = workspace.unwrap();
+            let launch = HostShell {
+                shell: "/bin/sh".into(),
+                home: home.path().into(),
+                cwd: home.path().into(),
+            };
+            let (id, pid) = window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.navigate(0, w, cx);
+                        ws.pages[0].options.harness = Some(harness.into());
+                        ws.terminal.update(cx, |term, _| {
+                            let id = term
+                                .tabs
+                                .sessions
+                                .open(launch.clone(), dimensions(80, 24))
+                                .unwrap();
+                            let session = term.tabs.sessions.get(id).unwrap();
+                            session.hide();
+                            session.send(b"printf 'terminal-%s' private\r").unwrap();
+                            (id, session.pid())
+                        })
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.simulate_keystrokes(window.into(), "d r a f t");
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.navigate(NOTE, w, cx);
+                        let mut bad = launch.clone();
+                        bad.cwd = home.path().join("unavailable");
+                        ws.terminal.update(cx, |term, _| {
+                            let sessions = &mut term.tabs.sessions;
+                            assert!(sessions.open(bad, dimensions(80, 24)).is_err());
+                            let second = sessions.open(launch.clone(), dimensions(80, 24)).unwrap();
+                            assert!(matches!(sessions.request_close(second), Close::Confirm(_)));
+                            sessions.confirm_close(second);
+                        });
+                        ws.navigate(0, w, cx);
+                        let session = ws.terminal.read(cx).tabs.sessions.get(id).unwrap();
+                        assert_eq!(session.pid(), pid);
+                        let start = std::time::Instant::now();
+                        while !session.inspect(text).contains("terminal-private") {
+                            assert!(start.elapsed() < Duration::from_secs(5));
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        assert_eq!(
+                            ws.terminal.read(cx).tabs.sessions.destination(id),
+                            Some(&launch)
+                        );
+                        assert_eq!(ws.pages[0].options.harness.as_deref(), Some(harness));
+                        let encoded = serde_json::to_string(&ws.snapshot(cx)).unwrap();
+                        assert!(!encoded.contains("terminal-private"));
+                        assert!(!encoded.contains(home.path().to_str().unwrap()));
+                        ws.terminal
+                            .update(cx, |term, _| term.tabs.sessions.confirm_close(id));
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.simulate_keystrokes(window.into(), "s");
+            cx.read(|cx| {
+                assert_eq!(
+                    view.read(cx).pages[0].editor.read(cx).value().to_string(),
+                    "drafts"
+                )
+            });
+        }
+    }
 
     #[gpui::test]
     fn scratch_temporary_and_deleted_drafts_never_enter_the_account_file(cx: &mut TestAppContext) {

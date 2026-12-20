@@ -65,18 +65,13 @@ pub(super) fn validate(path: &str, raw: &str) -> Result<Value, String> {
 }
 
 impl Workspace {
-    pub(in crate::shell) fn record_shortcut(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        cx: &mut Cx,
-    ) {
+    pub(in crate::shell) fn record_shortcut(&mut self, stroke: &Keystroke, cx: &mut Cx) {
         let Some(path) = self.hub.tools.prefs.recording.take() else {
             return;
         };
         self.hub.tools.prefs.mac.conflict = None;
         cx.stop_propagation();
-        let stroke = &event.keystroke;
+
         if stroke.key == "escape" {
             cx.notify();
             return;
@@ -105,11 +100,33 @@ impl Workspace {
         };
         parts.push(&key);
         let raw = parts.join("+");
+        if let Some(action) = crate::shell::terminal::Shortcut::ALL
+            .into_iter()
+            .find(|a| a.label() == path)
+        {
+            let conflict =
+                super::mac::conflict(&self.desktop.preferences, path, &raw).or_else(|| {
+                    self.terminal
+                        .update(cx, |t, cx| t.preferences.assign(action, stroke, cx).err())
+                });
+            if conflict.is_some() {
+                self.hub.tools.prefs.recording = Some(path);
+            }
+            self.hub.tools.prefs.mac.conflict = conflict;
+            cx.notify();
+            return;
+        }
         match vesper_client_shell::bridge::capture::sh_br_capture_validate_global_shortcut(Some(
             raw,
         )) {
             Ok(valid) => {
                 if let Some(message) = super::mac::conflict(&self.desktop.preferences, path, &valid)
+                    .or_else(|| {
+                        self.terminal
+                            .read(cx)
+                            .preferences
+                            .conflict(stroke, cx, None)
+                    })
                 {
                     self.hub.tools.prefs.mac.conflict = Some(message);
                     self.hub.tools.prefs.recording = Some(path);

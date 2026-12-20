@@ -1,0 +1,296 @@
+use super::*;
+use gpui_component::Root;
+use std::time::{Duration, Instant};
+
+#[gpui::test]
+fn host_terminal_shortcuts_preserve_drafts_and_target_the_active_split(cx: &mut TestAppContext) {
+    // The real PTY worker wakes GPUI from its own thread.
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(760.), px(825.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.terminal.update(cx, |term, _| {
+                term.launch = Some(HostShell {
+                    shell: "/bin/sh".into(),
+                    home: home.path().into(),
+                    cwd: home.path().into(),
+                })
+            });
+            ws.navigate(0, w, cx);
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let term = cx.read(|cx| ws.read(cx).terminal.clone());
+    let docs = cx.read(|cx| ws.read(cx).nav.len());
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let toggle = if cfg!(target_os = "macos") {
+        "ctrl-\\"
+    } else {
+        "ctrl-alt-\\"
+    };
+    visual.simulate_keystrokes("d r a f t");
+    visual.simulate_keystrokes(toggle);
+    assert!(visual.debug_bounds("host-terminal").is_some());
+    let first = cx.read(|cx| term.read(cx).tabs.current().unwrap().focus);
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-t cmd-d cmd-shift-d"
+    } else {
+        "ctrl-shift-t ctrl-shift-d ctrl-shift-alt-d"
+    });
+    let focused = cx.read(|cx| {
+        let t = term.read(cx);
+        assert_eq!(t.tabs.items().len(), 2);
+        assert_eq!(t.tabs.current().unwrap().layout.leaves().len(), 3);
+        t.tabs.current().unwrap().focus
+    });
+    for (selector, dx, dy) in [
+        ("host-resize", 0., -60.),
+        ("host-divider-[]", 55., 0.),
+        ("host-divider-[true]", 0., -28.),
+    ] {
+        let start = visual.debug_bounds(selector).unwrap().center();
+        let end = start + point(px(dx), px(dy));
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            start + point(px(dx / 2.), px(dy / 2.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        let moved = visual.debug_bounds(selector).unwrap().center();
+        assert!(
+            (moved.x - start.x).abs() + (moved.y - start.y).abs() > px(8.),
+            "divider {selector} did not move"
+        );
+    }
+    visual.simulate_keystrokes("e c h o space 4 2 enter");
+    cx.read(|cx| {
+        let t = term.read(cx);
+        let session = t.tabs.sessions.get(focused).unwrap();
+        let start = Instant::now();
+        while !session.inspect(vesper_terminal::text).contains("42") {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !t.tabs
+                .sessions
+                .get(first)
+                .unwrap()
+                .inspect(vesper_terminal::text)
+                .contains("42")
+        );
+    });
+    visual.simulate_keystrokes("ctrl-tab");
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().focus),
+        first
+    );
+    let tab = visual.debug_bounds("host-tab-1").unwrap().center();
+    visual.simulate_click(tab, Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().focus),
+        focused
+    );
+    visual.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-shift-w"
+    });
+    assert!(cx.read(|cx| matches!(term.read(cx).panel, Some(Panel::Confirm(_)))));
+    visual.simulate_keystrokes("escape");
+    visual.simulate_keystrokes(toggle);
+    visual.simulate_keystrokes("s");
+    cx.read(|cx| {
+        assert!(!term.read(cx).visible);
+        assert_eq!(ws.read(cx).nav.len(), docs);
+        assert_eq!(
+            ws.read(cx).pages[0].editor.read(cx).value().to_string(),
+            "drafts"
+        );
+    });
+    visual.simulate_keystrokes(toggle);
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().focus),
+        focused
+    );
+    visual.simulate_keystrokes("secondary-shift-r l o g s enter");
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().name.clone()),
+        Some("logs".into())
+    );
+    visual.simulate_keystrokes("secondary-shift-p l o g enter");
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().focus),
+        focused
+    );
+}
+
+#[test]
+fn host_terminal_sizes_survive_constraints_and_round_trip_independently() {
+    use layout::{Area, Handle};
+    let wide = Area {
+        width: 1200.,
+        height: 800.,
+        document_min: 390.,
+    };
+    let small = Area {
+        width: 500.,
+        height: 420.,
+        ..wide
+    };
+    assert_eq!(
+        sequence(&Keystroke::parse("ctrl-shift-up").unwrap(), false),
+        Some(b"\x1b[1;6A".to_vec())
+    );
+    assert_eq!(
+        sequence(&Keystroke::parse("ctrl-\\").unwrap(), false),
+        Some(vec![28])
+    );
+    let mut prefs = Preferences::default();
+    let layout = &mut prefs.layout;
+    assert_eq!(layout.frame(wide).height, 320.);
+    layout.step(wide, 0.05);
+    layout.dock = Dock::Left;
+    layout.resize(wide, Handle::Edge(1, 0), 80., 0.);
+    assert_eq!(layout.frame(wide).width, 680.);
+    layout.dock = Dock::Right;
+    assert_eq!(layout.frame(wide).width, 600.);
+    layout.resize(wide, Handle::Edge(-1, 0), 90., 0.);
+    assert_eq!(layout.frame(wide).width, 510.);
+    assert_eq!(small.effective(layout.dock), Dock::Bottom);
+    assert_eq!(layout.frame(small).width, small.width);
+    assert_eq!(layout.frame(wide).width, 510.);
+    layout.dock = Dock::Floating;
+    layout.move_to(wide, 90., 50.);
+    let original = layout.frame(wide);
+    for x in -1..=1 {
+        for y in -1..=1 {
+            let mut candidate = *layout;
+            candidate.resize(wide, Handle::Edge(x, y), 19., 21.);
+            let r = candidate.frame(wide);
+            assert!((r.width - original.width - 19. * f32::from(x)).abs() < 0.01);
+            assert!((r.height - original.height - 21. * f32::from(y)).abs() < 0.01);
+            assert!(candidate.frame(small).right() <= small.width);
+            assert!(candidate.frame(small).bottom() <= small.height);
+        }
+    }
+    layout.dock = Dock::Bottom;
+    assert_eq!(layout.frame(wide).height, 360.);
+    layout.reset(wide);
+    assert_eq!(layout.frame(wide).height, 320.);
+    layout.dock = Dock::Floating;
+    assert_eq!(layout.frame(wide), original);
+    let encoded = serde_json::to_string(&prefs).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Preferences>(&encoded).unwrap(),
+        prefs
+    );
+}
+
+#[gpui::test]
+fn host_terminal_drag_and_shortcut_move_the_same_shell(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1440.), px(825.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.inspector = false;
+            ws.navigate(0, w, cx);
+            ws.terminal.update(cx, |term, cx| {
+                term.launch = Some(HostShell {
+                    shell: "/bin/sh".into(),
+                    home: home.path().into(),
+                    cwd: home.path().into(),
+                });
+                let key = Keystroke::parse("ctrl-alt-9").unwrap();
+                term.preferences.assign(Shortcut::Right, &key, cx).unwrap();
+                assert!(term.preferences.assign(Shortcut::Left, &key, cx).is_err());
+                assert!(
+                    term.preferences
+                        .assign(Shortcut::Left, &Keystroke::parse("a").unwrap(), cx)
+                        .is_err()
+                );
+                term.preferences
+                    .assign(
+                        Shortcut::Previous,
+                        &Keystroke::parse("ctrl-alt-8").unwrap(),
+                        cx,
+                    )
+                    .unwrap();
+            });
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let term = cx.read(|cx| ws.read(cx).terminal.clone());
+    let mut v = VisualTestContext::from_window(handle.into(), cx);
+    v.simulate_keystrokes("a b left ctrl-alt-9");
+    let id = cx.read(|cx| term.read(cx).tabs.current().unwrap().focus);
+    let area = v.debug_bounds("terminal-area").unwrap();
+    let right = v.debug_bounds("host-terminal").unwrap();
+    assert!((right.size.width - area.size.width / 2.).abs() < px(2.));
+    v.simulate_keystrokes("ctrl-alt-8 x ctrl-alt-9");
+    assert!(cx.read(|cx| term.read(cx).visible));
+    v.simulate_keystrokes("ctrl-alt-9");
+    assert!(!cx.read(|cx| term.read(cx).visible));
+    assert_eq!(
+        cx.read(|cx| ws.read(cx).pages[0].editor.read(cx).value().to_string()),
+        "axb"
+    );
+    v.simulate_keystrokes("ctrl-alt-9");
+    let left = point(area.origin.x + px(20.), area.center().y);
+    for cancel in [true, false] {
+        let start = v.debug_bounds("move-terminal").unwrap().center();
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_move(left, MouseButton::Left, Modifiers::default());
+        v.run_until_parked();
+        assert!(cx.read(|cx| term.read(cx).drag.is_some()));
+        if cancel {
+            v.simulate_keystrokes("escape");
+        }
+        v.simulate_mouse_up(left, MouseButton::Left, Modifiers::default());
+        v.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| term.read(cx).preferences.layout.dock),
+            if cancel { Dock::Right } else { Dock::Left }
+        );
+    }
+    let start = v.debug_bounds("move-terminal").unwrap().center();
+    let end = area.center();
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    v.run_until_parked();
+    let start = v.debug_bounds("host-edge-1-1").unwrap().center();
+    let end = start - point(px(80.), px(60.));
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    v.run_until_parked();
+    let resized = v.debug_bounds("host-terminal").unwrap();
+    assert!(resized.size.width < area.size.width * 0.75);
+    v.simulate_keystrokes("secondary-shift-enter");
+    assert_eq!(v.debug_bounds("host-terminal").unwrap().size, area.size);
+    v.simulate_keystrokes("secondary-shift-enter");
+    assert_eq!(v.debug_bounds("host-terminal").unwrap(), resized);
+    v.simulate_keystrokes("ctrl-alt-9");
+    assert_eq!(v.debug_bounds("host-terminal").unwrap(), right);
+    cx.read(|cx| assert_eq!(term.read(cx).tabs.current().unwrap().focus, id));
+    term.update(cx, |t, _| t.preferences.passthrough = true);
+    v.simulate_keystrokes("ctrl-alt-9");
+    assert!(cx.read(|cx| term.read(cx).visible));
+}

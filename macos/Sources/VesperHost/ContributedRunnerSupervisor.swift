@@ -206,8 +206,8 @@ final class ContributedRunnerSupervisor {
             self.stopLeftoverRunners = { @Sendable _, _ in }
         } else {
             self.stopLeftoverRunners = { @Sendable stateDirectory, excluding in
-                await Task.detached {
-                    await LeftoverRunnerReaper.stopLeftoverRunners(
+                await Task<Void, Never>.detached {
+                    _ = await LeftoverRunnerReaper.stopLeftoverRunners(
                         stateDirectory: stateDirectory,
                         excluding: excluding
                     )

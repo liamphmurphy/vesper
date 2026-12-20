@@ -30,6 +30,7 @@ enum Command {
     Number(i64),
     Sidebar,
     Inspector,
+    HostTerminal(terminal::Shortcut),
     Print,
     Search,
     Scoped,
@@ -213,6 +214,10 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Search Messages…", SearchMessages),
             MenuItem::action("Show All Tabs", AllTabs),
             MenuItem::action("Toggle Sidebar", Sidebar),
+            MenuItem::action(
+                "Toggle Host Terminal",
+                HostTerminal(terminal::Shortcut::Toggle),
+            ),
             MenuItem::action("Toggle Inspector", Inspector),
             MenuItem::action("Toggle Compact Tabs", Compact),
         ]),
@@ -430,6 +435,12 @@ impl Workspace {
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
         match command {
+            HostTerminal(action) => {
+                if (!host::managed() || self.client.is_some()) && self.library_fullscreen(cx).is_none() {
+                    self.terminal.update(cx, |term, cx| term.invoke(action,w, cx));
+                }
+                return;
+            }
             SaveNote if self.nav.current() != NOTE || self.client.is_none() => {
                 cx.propagate();
                 return;
@@ -955,6 +966,18 @@ impl Workspace {
                 v.child(drag())
                     .child(button("New Tab", IconName::Plus, New))
             })
+            .child(
+                tool(
+                    "Toggle host terminal",
+                    gpui_kit_assets::IconName::SquareTerminal,
+                )
+                .when(self.terminal.read(cx).visible, |b| {
+                    b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                })
+                .on_click(cx.listener(|ws, _, w, cx| {
+                    ws.command(HostTerminal(terminal::Shortcut::Toggle), w, cx)
+                })),
+            )
             .when(workspace_tool && !tight, |v| {
                 v.child(
                     Button::new("split-tool")
