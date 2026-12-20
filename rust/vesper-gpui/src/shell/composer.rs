@@ -568,6 +568,7 @@ impl Workspace {
                     )
                 })
                 .child(self.suggestions(i, cx))
+                .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
                 .when_some(self.mode_issue(i), |v, issue| {
                     v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
                 })

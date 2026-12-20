@@ -128,3 +128,139 @@ fn copy_and_bookmark_recovery_are_local_to_the_reply(cx: &mut TestAppContext) {
     });
     assert!(ui.debug_bounds("bookmark-retry-1").is_none());
 }
+
+#[test]
+fn runner_chip_and_wait_notice_respect_visibility_gate() {
+    // Hidden on single-node / Mac two-class profiles.
+    let single = json!({
+        "backend": "microvm",
+        "show_runner_chip": false,
+        "alternatives": [],
+        "waiting_for_runner": false,
+        "waiting_for_host": false,
+        "stranded": false,
+    });
+    assert_eq!(actions::runner_chip_info(&single), None);
+    assert_eq!(actions::runner_wait_notice(&single), None);
+
+    // Chip visible when show_runner_chip is true.
+    let multi = json!({
+        "backend": "microvm",
+        "show_runner_chip": true,
+        "assigned_node": { "id": "mac-m5", "name": "Mac M5", "sandbox_kind": "vm", "online": true },
+        "alternatives": [{ "id": "gke-0", "name": "GKE 0", "online": true }],
+    });
+    let (label, tip) = actions::runner_chip_info(&multi).expect("chip visible");
+    assert_eq!(label, "Mac M5");
+    assert!(tip.contains("vm") && tip.contains("1 other runner online"));
+
+    // Stranded chat shows Run on Y instead.
+    let stranded = json!({
+        "backend": "microvm",
+        "current_backend": "microvm",
+        "show_runner_chip": true,
+        "stranded": true,
+        "waiting_node_name": "Mac M5",
+        "alternatives": [{ "id": "gke-0", "name": "GKE 0", "online": true }],
+    });
+    assert_eq!(
+        actions::runner_wait_notice(&stranded),
+        Some(actions::RunnerWaitNotice::Stranded {
+            waiting_name: "Mac M5".into(),
+            alt_id: "gke-0".into(),
+            alt_name: "GKE 0".into(),
+            is_host_class: false,
+        })
+    );
+
+    // Single-runner offline shows passive Waiting for a runner line.
+    let passive = json!({
+        "backend": "microvm",
+        "show_runner_chip": false,
+        "stranded": false,
+        "waiting_for_runner": true,
+        "unplaced_reason": "all_offline",
+        "alternatives": [],
+    });
+    assert_eq!(
+        actions::runner_wait_notice(&passive),
+        Some(actions::RunnerWaitNotice::Passive {
+            text: "Waiting for a runner · offline".into(),
+        })
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn runner_chip_and_waiting_banner_render_only_when_gated_on(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(1080.), px(900.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.pages[0].execution = json!({
+                "backend": "microvm",
+                "show_runner_chip": false,
+                "waiting_for_runner": false,
+                "stranded": false,
+                "alternatives": [],
+            });
+            ws.hub.appearance.still = true;
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("runner-chip").is_none());
+    assert!(ui.debug_bounds("runner-wait-banner").is_none());
+
+    // Stranded multi-runner state shows chip and banner.
+    let handle2 = cx.open_window(size(px(1080.), px(900.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.pages[0].execution = json!({
+                "backend": "microvm",
+                "current_backend": "microvm",
+                "show_runner_chip": true,
+                "stranded": true,
+                "waiting_node_name": "Mac M5",
+                "assigned_node": { "id": "mac-m5", "name": "Mac M5", "sandbox_kind": "vm", "online": false },
+                "alternatives": [{ "id": "gke-0", "name": "GKE 0", "online": true }],
+            });
+            ws.hub.appearance.still = true;
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui2 = VisualTestContext::from_window(handle2.into(), cx);
+    ui2.run_until_parked();
+    assert!(ui2.debug_bounds("runner-chip").is_some());
+    assert!(ui2.debug_bounds("runner-wait-banner").is_some());
+    assert!(ui2.debug_bounds("run-on-alternative").is_some());
+
+    // Passive waiting line renders with no action button.
+    let handle3 = cx.open_window(size(px(1080.), px(900.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.pages[0].execution = json!({
+                "backend": "microvm",
+                "show_runner_chip": false,
+                "stranded": false,
+                "waiting_for_runner": true,
+                "unplaced_reason": "all_offline",
+                "alternatives": [],
+            });
+            ws.hub.appearance.still = true;
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui3 = VisualTestContext::from_window(handle3.into(), cx);
+    ui3.run_until_parked();
+    assert!(ui3.debug_bounds("runner-chip").is_none());
+    assert!(ui3.debug_bounds("runner-wait-banner").is_some());
+    assert!(ui3.debug_bounds("run-on-alternative").is_none());
+}
