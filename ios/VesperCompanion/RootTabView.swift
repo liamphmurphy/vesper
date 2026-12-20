@@ -34,6 +34,9 @@ struct RootTabView: View {
                 }
             }
         }
+        .sheet(item: $router.wispDraftRequest) { request in
+            WispDraftView(connection: connection, request: request)
+        }
         .sheet(item: $router.captureRequest) { request in
             QuickCaptureView(connection: connection, initialText: request.text)
         }

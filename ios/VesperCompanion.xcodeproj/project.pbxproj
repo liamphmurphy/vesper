@@ -12,6 +12,8 @@
 		AA00000A000000000000000A /* VesperShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB00009A000000000000009A /* VesperShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA00000B000000000000000B /* VesperCore in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000040000000000000004 /* VesperCore */; };
 		AA00000C000000000000000C /* VesperWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB00009B000000000000009B /* VesperWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA00000D000000000000000D /* VesperWatch.app */ = {isa = PBXBuildFile; fileRef = BB00009C000000000000009C /* VesperWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA00000E000000000000000E /* VesperWatchWidgets.appex */ = {isa = PBXBuildFile; fileRef = BB00009D000000000000009D /* VesperWatchWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,6 +31,20 @@
 			remoteGlobalIDString = FF0000030000000000000003;
 			remoteInfo = VesperWidgets;
 		};
+		330000030000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FF0000990000000000000099 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000040000000000000004;
+			remoteInfo = VesperWatch;
+		};
+		330000040000000000000004 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FF0000990000000000000099 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000050000000000000005;
+			remoteInfo = VesperWatchWidgets;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -44,12 +60,36 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC00000B000000000000000B /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				AA00000D000000000000000D,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC00000F000000000000000F /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA00000E000000000000000E,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		BB0000990000000000000099 /* VesperCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VesperCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB00009A000000000000009A /* VesperShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VesperShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB00009B000000000000009B /* VesperWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VesperWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB00009C000000000000009C /* VesperWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VesperWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB00009D000000000000009D /* VesperWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VesperWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -77,6 +117,21 @@
 			);
 			target = FF0000030000000000000003 /* VesperWidgets */;
 		};
+		EF0000080000000000000008 /* Exceptions for "VesperWatch" folder */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				VesperWatch.entitlements,
+			);
+			target = FF0000040000000000000004 /* VesperWatch */;
+		};
+		EF0000090000000000000009 /* Exceptions for "VesperWatchWidgets" folder */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				VesperWatchWidgets.entitlements,
+				Info.plist,
+			);
+			target = FF0000050000000000000005 /* VesperWatchWidgets */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -102,6 +157,32 @@
 				EF0000030000000000000003 /* Exceptions for "VesperWidgets" folder in "VesperWidgets" target */,
 			);
 			path = VesperWidgets;
+			sourceTree = "<group>";
+		};
+		EE0000060000000000000006 /* WispActivityShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WispActivityShared;
+			sourceTree = "<group>";
+		};
+		EE0000070000000000000007 /* WispWatchShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WispWatchShared;
+			sourceTree = "<group>";
+		};
+		EE0000080000000000000008 /* VesperWatch */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				EF0000080000000000000008 /* Exceptions for "VesperWatch" folder */,
+			);
+			path = VesperWatch;
+			sourceTree = "<group>";
+		};
+		EE0000090000000000000009 /* VesperWatchWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				EF0000090000000000000009 /* Exceptions for "VesperWatchWidgets" folder */,
+			);
+			path = VesperWatchWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -131,6 +212,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC00000D000000000000000D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000110000000000000011 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -140,6 +235,10 @@
 				EE0000020000000000000002 /* VesperCompanion */,
 				EE0000040000000000000004 /* VesperShare */,
 				EE0000050000000000000005 /* VesperWidgets */,
+				EE0000060000000000000006 /* WispActivityShared */,
+				EE0000070000000000000007 /* WispWatchShared */,
+				EE0000080000000000000008 /* VesperWatch */,
+				EE0000090000000000000009 /* VesperWatchWidgets */,
 				EE0000030000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -150,6 +249,8 @@
 				BB0000990000000000000099 /* VesperCompanion.app */,
 				BB00009A000000000000009A /* VesperShare.appex */,
 				BB00009B000000000000009B /* VesperWidgets.appex */,
+				BB00009C000000000000009C /* VesperWatch.app */,
+				BB00009D000000000000009D /* VesperWatchWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -165,15 +266,19 @@
 				CC0000010000000000000001 /* Frameworks */,
 				CC0000030000000000000003 /* Resources */,
 				CC0000070000000000000007 /* Embed Foundation Extensions */,
+				CC00000B000000000000000B /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				440000010000000000000001 /* PBXTargetDependency */,
 				440000020000000000000002 /* PBXTargetDependency */,
+				440000030000000000000003 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				EE0000020000000000000002 /* VesperCompanion */,
+				EE0000060000000000000006 /* WispActivityShared */,
+				EE0000070000000000000007 /* WispWatchShared */,
 			);
 			name = VesperCompanion;
 			packageProductDependencies = (
@@ -220,6 +325,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				EE0000050000000000000005 /* VesperWidgets */,
+				EE0000060000000000000006 /* WispActivityShared */,
 			);
 			name = VesperWidgets;
 			packageProductDependencies = (
@@ -227,6 +333,50 @@
 			);
 			productName = VesperWidgets;
 			productReference = BB00009B000000000000009B /* VesperWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		FF0000040000000000000004 /* VesperWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000050000000000000005 /* Build configuration list for PBXNativeTarget "VesperWatch" */;
+			buildPhases = (
+				CC00000C000000000000000C /* Sources */,
+				CC00000D000000000000000D /* Frameworks */,
+				CC00000E000000000000000E /* Resources */,
+				CC00000F000000000000000F /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				440000040000000000000004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				EE0000080000000000000008 /* VesperWatch */,
+				EE0000070000000000000007 /* WispWatchShared */,
+			);
+			name = VesperWatch;
+			productName = VesperWatch;
+			productReference = BB00009C000000000000009C;
+			productType = "com.apple.product-type.application";
+		};
+		FF0000050000000000000005 /* VesperWatchWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000060000000000000006 /* Build configuration list for PBXNativeTarget "VesperWatchWidgets" */;
+			buildPhases = (
+				CC0000100000000000000010 /* Sources */,
+				CC0000110000000000000011 /* Frameworks */,
+				CC0000120000000000000012 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				EE0000090000000000000009 /* VesperWatchWidgets */,
+				EE0000070000000000000007 /* WispWatchShared */,
+			);
+			name = VesperWatchWidgets;
+			productName = VesperWatchWidgets;
+			productReference = BB00009D000000000000009D;
 			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
@@ -258,6 +408,8 @@
 				FF0000010000000000000001 /* VesperCompanion */,
 				FF0000020000000000000002 /* VesperShare */,
 				FF0000030000000000000003 /* VesperWidgets */,
+				FF0000050000000000000005 /* VesperWatchWidgets */,
+				FF0000040000000000000004 /* VesperWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -278,6 +430,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		CC00000A000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC00000E000000000000000E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000120000000000000012 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -308,6 +474,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC00000C000000000000000C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000100000000000000010 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -320,6 +500,16 @@
 			isa = PBXTargetDependency;
 			target = FF0000030000000000000003 /* VesperWidgets */;
 			targetProxy = 330000020000000000000002 /* PBXContainerItemProxy */;
+		};
+		440000030000000000000003 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000040000000000000004 /* VesperWatch */;
+			targetProxy = 330000030000000000000003 /* PBXContainerItemProxy */;
+		};
+		440000040000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000050000000000000005 /* VesperWatchWidgets */;
+			targetProxy = 330000040000000000000004 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -474,6 +664,92 @@
 			};
 			name = Release;
 		};
+		220000090000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = VesperWatch/VesperWatch.entitlements;
+				DEVELOPMENT_TEAM = 9NF7WHQFMQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Vesper;
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.liamphmurphy.vesper.companion;
+				IPHONEOS_DEPLOYMENT_TARGET = "";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liamphmurphy.vesper.companion.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		2200000A000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = VesperWatch/VesperWatch.entitlements;
+				DEVELOPMENT_TEAM = 9NF7WHQFMQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Vesper;
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.liamphmurphy.vesper.companion;
+				IPHONEOS_DEPLOYMENT_TARGET = "";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liamphmurphy.vesper.companion.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		2200000B000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = VesperWatchWidgets/VesperWatchWidgets.entitlements;
+				DEVELOPMENT_TEAM = 9NF7WHQFMQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = VesperWatchWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = "";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liamphmurphy.vesper.companion.watchkitapp.wisps;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		2200000C000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = VesperWatchWidgets/VesperWatchWidgets.entitlements;
+				DEVELOPMENT_TEAM = 9NF7WHQFMQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = VesperWatchWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = "";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liamphmurphy.vesper.companion.watchkitapp.wisps;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -512,6 +788,24 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
+		};
+		110000050000000000000005 /* Build configuration list for PBXNativeTarget "VesperWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				220000090000000000000009 /* Debug */,
+				2200000A000000000000000A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		110000060000000000000006 /* Build configuration list for PBXNativeTarget "VesperWatchWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2200000B000000000000000B /* Debug */,
+				2200000C000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 
