@@ -22,6 +22,7 @@ pub mod keyboard_export;
 pub mod live_caption;
 pub mod live_turn_reconcile;
 pub mod outline;
+pub mod photos;
 pub mod pr_gate_config;
 pub mod pr_gate_pipeline;
 pub mod prompt_template;

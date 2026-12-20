@@ -2626,7 +2626,7 @@ async fn list_message_link_previews(
     if msg.1 != "assistant" {
         return Ok(json_response(StatusCode::OK, &json!({ "previews": [] })));
     }
-    reply_previews(&state, user, &msg.2, query).await
+    reply_previews(&state, user, &msg.2, query, Some(mid), None).await
 }
 
 /// A caller cannot nominate a URL or supply the text for an in-flight preview.
@@ -2645,7 +2645,15 @@ async fn list_live_link_previews(
         .ok_or_else(|| {
             ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "turn not found")
         })?;
-    reply_previews(&state, user, complete_preview_lines(&text), query).await
+    reply_previews(
+        &state,
+        user,
+        complete_preview_lines(&text),
+        query,
+        None,
+        Uuid::parse_str(&turn).ok(),
+    )
+    .await
 }
 
 /// Never resolve a partial source URL. Allow a closing fence to mount even
@@ -2667,8 +2675,44 @@ async fn reply_previews(
     user: &vesper_db::identity::User,
     text: &str,
     query: PreviewQuery,
+    message: Option<Uuid>,
+    turn: Option<Uuid>,
 ) -> Handled {
-    let recs = vesper_knowledge::linkpreview::previewable(text);
+    use vesper_knowledge::linkpreview::{MAX_PREVIEW_URLS_PER_MESSAGE, Recommendation, valid};
+    let mut recs = vesper_knowledge::linkpreview::previewable(text);
+    // Only consider new Markdown image targets for web-enabled personal
+    // replies. Caller ownership and the live lease were checked above.
+    let mut photos = vesper_proto::subject::markdown_photos(text).peekable();
+    if photos.peek().is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM runs r
+         JOIN chat_messages m ON m.run_id=r.id
+         JOIN chat_sessions s ON s.id=m.session_id AND s.workspace_id=r.workspace_id
+         WHERE r.workspace_id=$1 AND s.created_by=$2 AND s.space_id IS NULL
+         AND NOT s.local_only AND NOT s.temporary AND s.repo_url IS NULL
+         AND r.resolved_spec->'harness_options'->>'web_search'='true'
+         AND (m.id=$3 OR r.id=(SELECT run_id FROM run_turns WHERE id=$4)))",
+        )
+        .bind(user.workspace_id)
+        .bind(user.id)
+        .bind(message)
+        .bind(turn)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("check web previews", e))?
+    {
+        for (url, caption) in photos {
+            if recs.len() >= MAX_PREVIEW_URLS_PER_MESSAGE {
+                break;
+            }
+            if valid(url) && !recs.iter().any(|r| r.url == url) {
+                recs.push(Recommendation {
+                    url: url.into(),
+                    note: caption.into(),
+                });
+            }
+        }
+    }
     if query.plan.unwrap_or(false) {
         return Ok(json_response(
             StatusCode::OK,

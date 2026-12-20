@@ -109,12 +109,14 @@ fn inline_fit(photo_ratio: f32, tile_ratio: f32) -> ObjectFit {
     }
 }
 
-fn corners<T: Styled>(element: T, i: usize, count: usize) -> T {
+fn corners<T: Styled>(element: T, i: usize, count: usize, columns: bool) -> T {
     let radius = px(16.);
     match (i, count) {
         (_, 1) => element.rounded(radius),
         (0, _) => element.rounded_l(radius),
         (_, 2) => element.rounded_r(radius),
+        (1, _) if columns => element,
+        (2, _) if columns => element.rounded_r(radius),
         (1, _) => element.rounded_tr(radius),
         _ => element.rounded_br(radius),
     }
@@ -148,6 +150,10 @@ impl Album {
             .root::<gpui_component::Root>()
             .flatten()
             .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok());
+        // Head-to-toe shots and posters lose most of their content in
+        // stacked landscape tiles. Give each portrait the full row height.
+        let columns =
+            count >= 3 && self.photos[..3].iter().filter(|p| p.ratio(1.) < 1.).count() >= 2;
         let tile = |index: usize, ratio: f32| {
             let photo = &self.photos[index];
             let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
@@ -172,9 +178,10 @@ impl Album {
                         .debug_selector(|| format!("media-photo-{index}")),
                     index,
                     count,
+                    columns,
                 )
                 .into_any_element(),
-                _ => corners(photo.placeholder(), index, count).into_any_element(),
+                _ => corners(photo.placeholder(), index, count, columns).into_any_element(),
             };
             Button::new(("gallery-photo", index))
                 .ghost()
@@ -259,6 +266,18 @@ impl Album {
                             .min_w_0()
                             .child(tile(1, ratio * (1. - split))),
                     )
+            }
+            [_, second, third, ..] if columns => {
+                let widths = [lead, second.ratio(1.), third.ratio(1.)].map(|r| r.clamp(0.6, 1.2));
+                let sum = widths.iter().sum::<f32>();
+                grid.aspect_ratio(sum)
+                    .debug_selector(|| "gallery-columns".into())
+                    .children(widths.into_iter().enumerate().map(|(i, width)| {
+                        div()
+                            .min_w_0()
+                            .w(relative(width / sum))
+                            .child(tile(i, width))
+                    }))
             }
             [_, top, bottom, ..] => {
                 // Side photos share a width, so the taller one needs more height.

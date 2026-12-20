@@ -21,4 +21,4 @@ pub use error::{AppCoreError, Result};
 pub use offline::{FlushReport, OfflineMutationOutcome, OfflineQueueWorker};
 pub use query::{QueryEngine, QueryFetchResult, QueryInvalidationNotice};
 pub use runtime::{AppRuntimeConfig, VesperAppRuntime};
-pub use vesper_proto::subject::Subject;
+pub use vesper_proto::subject::{Subject, markdown_photos};

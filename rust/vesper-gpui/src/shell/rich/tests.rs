@@ -791,3 +791,127 @@ More text here",
         });
     }
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn personal_facts_collapse_authored_photos_until_requested(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = calls.clone();
+        let handle=cx.open_window(size(px(960.),px(920.)),|w,cx|{
+            let view=cx.new(|cx|{
+                let mut ws=Workspace::new(w,cx);
+                ws.reference(false,w,cx);
+                ws.area=sidebar::Area::Chats;
+                let doc=&mut ws.pages[0];
+                doc.options.harness=Some(harness.into());
+                doc.space_id=None;
+                doc.pushes.clear();
+                for (i,body) in ["What was her first movie?", "In interviews she discusses her debut.\n\n~~~gallery\n{\"items\":[{\"url\":\"https://example.org/story\",\"source\":\"News\"}]}\n~~~"].iter().enumerate() {
+                    doc.items[i].run_id=Some("run".into());
+                    doc.items[i].body_md=body.to_string();
+                    doc.page.messages[i].body=body.to_string();
+                    doc.meta[i]["body_md"]=json!(body);
+                }
+                let (client,_)=crate::live::review_fixture_with_image_size(cx,640,480,move|_|{
+                    counter.set(counter.get()+1);
+                    json!({"previews":[{"url":"https://example.org/story","image_url":"/api/v1/link-previews/story/image"}]})
+                });
+                ws.client=Some(client);
+                ws
+            });
+            gpui_component::Root::new(view,w,cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        assert_eq!(calls.get(), 0, "{harness}");
+        for (action, shown) in [("view-photos", true), ("hide-photos", false)] {
+            let button = ui.debug_bounds(action).unwrap();
+            ui.simulate_click(button.center(), Default::default());
+            ui.run_until_parked();
+            assert_eq!(
+                ui.debug_bounds("media-photo-0").is_some(),
+                shown,
+                "{harness}"
+            );
+        }
+        assert_eq!(calls.get(), 1, "{harness}");
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(1020.), px(900.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            ws.area = sidebar::Area::Chats;
+            let doc = &mut ws.pages[0];
+            doc.space_id = None;
+            doc.pushes.clear();
+            let body = "In interviews...\n\nSources:\n1. [News](https://example.org/a)";
+            doc.page.messages[1].body = body.into();
+            doc.items[1].body_md = body.into();
+            doc.meta[1]["body_md"] = json!(body);
+            doc.page.messages[0].body = "Show me more photos of her".into();
+            doc.items[0].body_md = doc.page.messages[0].body.clone();
+            for m in &mut doc.items {
+                m.run_id = Some("run".into());
+            }
+            let mut first = doc.items[0].clone();
+            first.id = "first".into();
+            first.body_md = "Who is Alex Rivera?".into();
+            let intro = crate::model::Message {
+                author: "You".into(),
+                body: first.body_md.clone(),
+            };
+            doc.page.messages.insert(0, intro);
+            doc.meta.insert(
+                0,
+                json!({"id":"first","role":"user","body_md":first.body_md}),
+            );
+            doc.items.insert(0, first);
+            doc.card_states.photos.borrow_mut().insert(
+                "first".into(),
+                vec![vesper_client_chat::chat::photos::Seen {
+                    source: "https://example.org/a".into(),
+                    pixels: 0,
+                    hashes: vec![],
+                }],
+            );
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 480, 780, |path| {
+                assert!(path.contains("link-previews"));
+                json!({"previews":(["a","b","c","d","other"]).map(|key|json!({
+                    "url":format!("https://example.org/{key}"),
+                    "title":if key=="other" {"Other Person"} else {"Alex Rivera"},
+                    "image_url":format!("/api/v1/link-previews/{key}/image")
+                }))})
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("gallery-count-3").is_some());
+    for width in [1020., 760.] {
+        ui.simulate_resize(size(px(width), px(900.)));
+        ui.run_until_parked();
+        let grid = ui.debug_bounds("gallery-columns").unwrap();
+        let last = ui.debug_bounds("topic-image-tile-2").unwrap();
+        assert_eq!(last.size.height, grid.size.height);
+        assert!((last.right() - grid.right()).abs() <= px(1.));
+        ui.simulate_click(last.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("gallery-photo-2").is_some());
+        ui.simulate_keystrokes("escape");
+        ui.run_until_parked();
+    }
+}

@@ -1095,6 +1095,12 @@ fn walk_json_ld(node: &serde_json::Value, out: &mut PageMeta, depth: usize) {
                 &[
                     "article",
                     "newsarticle",
+                    "photograph",
+                    "person",
+                    "movie",
+                    "musicalbum",
+                    "event",
+                    "touristattraction",
                     "blogposting",
                     "review",
                     "recipe",
@@ -1104,7 +1110,7 @@ fn walk_json_ld(node: &serde_json::Value, out: &mut PageMeta, depth: usize) {
                     "offer",
                 ],
             ) {
-                for k in ["image", "thumbnailUrl"] {
+                for k in ["image", "primaryImageOfPage", "thumbnailUrl"] {
                     if let Some(i) = v.get(k) {
                         out.other_ld_images.extend(extract_ld_images(i, 0));
                     }
