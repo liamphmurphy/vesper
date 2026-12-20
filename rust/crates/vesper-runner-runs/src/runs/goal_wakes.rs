@@ -667,6 +667,12 @@ impl Service {
         let started = qg::start_goal_iteration_on_run(&mut *conn, goal.id, next_num)
             .await
             .map_err(db)?;
+        let wisp_host: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wisp_host_grants WHERE goal_id=$1)")
+                .bind(goal.id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(db)?;
         let prompt = build_standing_worker_prompt(
             &started,
             next_num,
@@ -685,6 +691,7 @@ impl Service {
                 0,
                 0,
                 ChatTurnOptions {
+                    wisp_host,
                     person_initiated: false,
                     trigger_override: Some(TRIGGER_GOAL_WORKER),
                     ..ChatTurnOptions::default()

@@ -34,6 +34,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/rewind"),
     ("GET", "/wisps"),
     ("POST", "/wisps"),
+    ("PUT", "/wisps/{id}/placement"),
     ("POST", "/wisps/{id}/contract"),
     ("POST", "/wisps/drafts/{id}/release"),
     ("POST", "/wisps/draft"),
@@ -72,6 +73,10 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
+        .route(
+            "/api/v1/wisps/{id}/placement",
+            axum::routing::put(edit_placement),
+        )
         .route("/api/v1/wisps/{id}/contract", post(approve_contract))
         .route("/api/v1/wisps/drafts/{id}/release", post(decide_release))
         .route("/api/v1/wisps/draft", post(draft_wisp))
@@ -162,10 +167,26 @@ async fn get_chat_goal_state(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
-    let bundle = state
+    let mut bundle = state
         .runs
         .get_goal_state_for_chat(u.workspace_id, chat_id)
         .await?;
+    let pinned: Vec<_> = state
+        .node_leases
+        .connected_nodes(u.workspace_id)
+        .into_iter()
+        .filter(|n| n.pinned_chat_id.is_some())
+        .map(|n| n.node_id)
+        .collect();
+    for proposal in &mut bundle.proposals {
+        if let Some(nodes) = proposal
+            .draft_contract
+            .get_mut("runner_choices")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            nodes.retain(|n| !pinned.iter().any(|id| n["id"] == *id));
+        }
+    }
     Ok(json_response(StatusCode::OK, &bundle))
 }
 
@@ -430,6 +451,25 @@ async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body)
 #[serde(deny_unknown_fields)]
 struct ContractDecision {
     proposal_id: Uuid,
+}
+
+async fn edit_placement(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let view = state
+        .runs
+        .edit_wisp_placement(
+            u.workspace_id,
+            u.id,
+            parse_uuid(&id, "id")?,
+            read_json(body).await?,
+        )
+        .await?;
+    Ok(json_response(StatusCode::OK, &view))
 }
 
 async fn approve_contract(

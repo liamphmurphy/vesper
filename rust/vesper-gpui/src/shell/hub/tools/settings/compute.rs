@@ -19,6 +19,131 @@ fn last_report(value: &str) -> String {
     }
 }
 impl Workspace {
+    fn runner_placement(&self, cx: &Cx) -> Div {
+        let data = self.hub.data("Placement");
+        let mut body = pref_body().child(pref_header("Placement").child(link(
+            "refresh-placement",
+            "Refresh",
+            cx,
+            Self::refresh_hub,
+        )));
+        if !data["nodes"].is_array() {
+            return body.child(meta(if self.hub.pending.contains_key("Placement") {
+                "Loading runners…"
+            } else {
+                "Runner settings unavailable. Refresh to try again."
+            }));
+        }
+        body = body.child(meta(
+            "Only eligible runners can be selected. Host access needs separate approval.",
+        ));
+        let mut defaults = pref_group();
+        for (key, title) in [
+            ("chat", "Interactive chats"),
+            ("wisp", "Wisps"),
+            ("workflow", "Workflows and schedules"),
+            ("trigger", "Event triggers"),
+            ("coding", "Coding agents"),
+        ] {
+            let p = &data["defaults"][key];
+            let previous = p.clone();
+            let edit = link(
+                format!("placement-{key}"),
+                "Edit…",
+                cx,
+                move |s, w, cx| {
+                    let sheet = Sheet::new(
+                        title,
+                        "Separate targets with commas. Prefer allows fallback. Require waits for any listed target.",
+                    );
+                    let sheet = placement::controls(sheet, &previous, None, w, cx).action(
+                        "Save",
+                        move |s, fields, w, cx| {
+                            let policy = placement::policy(&fields[0], &fields[1], false)?;
+                            let body = json!({"workload":key,"placement":policy});
+                            s.sheet_request(
+                                Method::PUT,
+                                "/api/v1/runner-nodes".into(),
+                                Some(body),
+                                w,
+                                cx,
+                                |s, _, w, cx| {
+                                    s.close_sheet(cx);
+                                    s.refresh_hub(w, cx);
+                                },
+                            );
+                            Ok(())
+                        },
+                    );
+                    s.show_sheet(sheet, w, cx);
+                },
+            );
+            let edit = edit.debug_selector(move || format!("edit-{key}-placement"));
+            defaults = defaults.child(
+                pref_row()
+                    .child(setting(title, placement::summary(p)))
+                    .child(edit),
+            );
+        }
+        body = body.child(defaults).child(pref_header("Runner labels"));
+        let mut group = pref_group();
+        for (i, node) in array(data, "nodes").iter().enumerate() {
+            let id = string(node, "id");
+            let labels = placement::list(&node["user_labels"]);
+            let name = string(node, "name");
+            let status = if node["connected"] == true {
+                "Connected"
+            } else {
+                "Offline"
+            };
+            let facts = placement::runner(node);
+            let backends = placement::list(&node["backends"]);
+            let edit = link(
+                ("runner-labels", i),
+                "Edit labels…",
+                cx,
+                move |s, w, cx| {
+                    let encoded = url::form_urlencoded::byte_serialize(id.as_bytes())
+                        .collect::<String>()
+                        .replace('+', "%20");
+                    let path = format!("/api/v1/runner-nodes/{encoded}");
+                    let sheet = Sheet::new(
+                        "Runner labels",
+                        "Separate labels with commas. OS and hardware facts update automatically.",
+                    )
+                    .line("Labels", labels.clone(), w, cx)
+                    .action("Save", move |s, fields, w, cx| {
+                        let tags: Vec<_> = fields[0]
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .collect();
+                        let body = json!({"labels":tags});
+                        s.sheet_request(
+                            Method::PATCH,
+                            path.clone(),
+                            Some(body),
+                            w,
+                            cx,
+                            |s, _, w, cx| {
+                                s.close_sheet(cx);
+                                s.refresh_hub(w, cx);
+                            },
+                        );
+                        Ok(())
+                    });
+                    s.show_sheet(sheet, w, cx);
+                },
+            );
+            group = group.child(
+                pref_row()
+                    .child(setting(&name, format!("{status} · {facts} · {backends}")))
+                    .child(edit),
+            );
+        }
+        body.child(group)
+    }
+
     fn runner_environment(&self, v: &Value, cx: &Cx) -> Div {
         let snapshots = self.hub.rows("Runner environments", "snapshots");
         let storage = self.hub.rows("Runner storage", "runners");
@@ -462,7 +587,18 @@ impl Workspace {
         let v = self.hub.data("Runner");
         let mut d = pref_body();
         if page == "runners" {
-            d = d.child(self.pref_tabs(&["Overview", "Host folders", "Environment & cache"], cx));
+            d = d.child(self.pref_tabs(
+                &[
+                    "Overview",
+                    "Host folders",
+                    "Environment & cache",
+                    "Placement",
+                ],
+                cx,
+            ));
+            if self.pref_tab() == 3 {
+                return d.child(self.runner_placement(cx));
+            }
             if let Some(id) = self
                 .hub
                 .tools
@@ -709,6 +845,49 @@ mod tests {
             .unwrap_or_else(|| panic!("Missing {name}"));
         ui.simulate_click(bounds.center(), Default::default());
         ui.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn runners_placement_keeps_targets_on_save_failure(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = writes.clone();
+        let mut view = None;
+        let handle =
+            cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+                let ws=cx.new(|cx|{
+                let mut s=Workspace::new(w,cx);
+                s.client=Some(crate::live::documents_fixture_result(cx,move |method,path,body|{
+                    if path!="/api/v1/runner-nodes"{return Ok(json!({}));}
+                    let policy=json!({"mode":"require","targets":["label:always-on","node:gke-0"]});
+                    if method==Method::PUT {
+                        assert_eq!(body,json!({"workload":"wisp","placement":policy}));
+                        recorded.borrow_mut().push(body);
+                        if recorded.borrow().len()==1{return Err("Offline");}
+                    }
+                    Ok(json!({"nodes":[],"defaults":{"wisp":policy}}))
+                },|_|Vec::new()));
+                s
+            });
+                view = Some(ws.clone());
+                gpui_component::Root::new(ws, w, cx)
+            });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.settings_page("runners", w, cx);
+                s.switch_pref_tab(3, w, cx);
+            })
+        });
+        ui.run_until_parked();
+        click(&mut ui, "edit-wisp-placement");
+        for expected in [true, false] {
+            ui.update(|w, cx| ws.update(cx, |s, cx| s.submit_sheet(0, w, cx)));
+            ui.run_until_parked();
+            ui.read(|cx| assert_eq!(ws.read(cx).sheet_open(), expected));
+        }
+        assert_eq!(writes.borrow().len(), 2);
     }
 
     #[gpui::test]

@@ -24,7 +24,7 @@ pub const NODE_HEARTBEAT_STALE_SECS: i64 = 45;
 const ENROLLMENT_TOKEN_COLUMNS: &str = "id, workspace_id, created_by_user_id, label, token_hash, \
      expires_at, redeemed_at, redeemed_node_id, created_at";
 
-const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
+const RUNNER_NODE_COLUMNS: &str = "id, labels, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
      disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 

@@ -25,6 +25,7 @@ use crate::store::models::GoalRun;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WispContractUpdateInput {
+    pub placement: Option<crate::store::placement::Placement>,
     pub goal_id: Uuid,
     /// A complete replacement for the check instructions, including any thresholds.
     pub instructions: Option<String>,
@@ -36,6 +37,8 @@ pub struct WispContractUpdateInput {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct ContractChanges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement: Option<crate::store::placement::Placement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     original_prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,7 +102,12 @@ impl ContractChanges {
             })?;
             *policy = json!({ "text": text });
         }
-        if self.original_prompt.is_none()
+        if let Some(p) = &self.placement {
+            p.validate()
+                .map_err(|msg| AppError::invalid("placement", msg))?;
+        }
+        if self.placement.is_none()
+            && self.original_prompt.is_none()
             && self.wake_sources.is_none()
             && self.notify_policy.is_none()
         {
@@ -204,6 +212,18 @@ fn validate_status(goal: &GoalRun, approving: bool) -> Result<(), AppError> {
 
 /// Compare the reviewed contract, excluding scheduler and iteration activity.
 async fn base_contract(conn: &mut PgConnection, goal: &GoalRun) -> Result<Value, AppError> {
+    let placement: Option<Value> =
+        sqlx::query_scalar("SELECT placement FROM wisp_placements WHERE goal_id=$1")
+            .bind(goal.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(AppError::internal)?;
+    let host: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM wisp_host_grants WHERE goal_id=$1)")
+            .bind(goal.id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(AppError::internal)?;
     let wake_sources = qw::list_goal_wake_sources(conn, goal.id)
         .await
         .map_err(AppError::internal)?
@@ -216,13 +236,64 @@ async fn base_contract(conn: &mut PgConnection, goal: &GoalRun) -> Result<Value,
         }))
         .collect::<Vec<_>>();
     Ok(json!({
+        "placement":placement,"allow_host":host,
         "original_prompt": goal.original_prompt,
         "notify_policy": goal.notify_policy_json,
         "wake_sources": wake_sources,
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementEdit {
+    pub previous: crate::store::placement::Placement,
+    pub previous_host: bool,
+    pub placement: crate::store::placement::Placement,
+    pub allow_host: bool,
+}
+
 impl Service {
+    /// Direct owner action from Wisp details. A running wake keeps its reviewed contract.
+    pub async fn edit_wisp_placement(
+        &self,
+        workspace_id: Uuid,
+        user_id: Uuid,
+        goal_id: Uuid,
+        input: PlacementEdit,
+    ) -> Result<GoalRunView, AppError> {
+        let mut tx = self.pool.begin().await.map_err(AppError::internal)?;
+        let goal = lock_owned_wisp(&mut tx, workspace_id, user_id, goal_id).await?;
+        validate_status(&goal, true)?;
+        let base = base_contract(&mut tx, &goal).await?;
+        let previous = if base["placement"].is_null() {
+            json!(crate::store::placement::Placement::default())
+        } else {
+            base["placement"].clone()
+        };
+        if previous != json!(input.previous) || base["allow_host"] != input.previous_host {
+            return Err(AppError::conflict(
+                "Placement changed. Refresh the Wisp and try again.",
+            ));
+        }
+        if input.allow_host {
+            let chat = crate::store::chat::get_chat_session(&mut *tx, goal.chat_id, workspace_id)
+                .await
+                .map_err(AppError::internal)?
+                .ok_or(AppError::NotFound)?;
+            let execution = super::execution::resolve_chat_execution(&mut tx, &chat).await?;
+            if execution.locked
+                || execution.backend == crate::execution::BACKEND_CONTAINED
+                || goal.source == "automatic"
+            {
+                return Err(AppError::conflict("This Wisp requires an isolated runner."));
+            }
+        }
+        super::goals::save_placement(&mut tx, goal.id, &input.placement, input.allow_host).await?;
+        let mut view = GoalRunView::from(goal);
+        attach_characters(&mut tx, std::slice::from_mut(&mut view)).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        Ok(view)
+    }
     /// Stage an edit for review in the requesting chat. Never alter the Wisp here.
     pub async fn propose_wisp_contract_update(
         &self,
@@ -233,6 +304,7 @@ impl Service {
         input: WispContractUpdateInput,
     ) -> Result<GoalProposalView, AppError> {
         let changes = ContractChanges {
+            placement: input.placement,
             original_prompt: input.instructions,
             wake_sources: input.wake_sources,
             notify_policy: input.notify_policy,
@@ -340,6 +412,9 @@ impl Service {
         .execute(&mut *tx)
         .await
         .map_err(AppError::internal)?;
+        if let Some(policy) = &changes.placement {
+            super::goals::save_placement(&mut tx, goal.id, policy, false).await?;
+        }
         if let Some(sources) = &changes.wake_sources {
             // Retain the event history. Pending events from replaced sources
             // may no longer match the reviewed wake rules.

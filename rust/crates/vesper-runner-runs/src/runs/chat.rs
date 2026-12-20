@@ -720,6 +720,8 @@ impl ChatMessageInput {
 /// How a turn treats the conversation before it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ChatTurnOptions {
+    /// Manual per-Wisp grant. Never set by a Persona or by workload defaults.
+    pub(crate) wisp_host: bool,
     pub(crate) fresh_context: bool,
     pub(crate) skip_first_turn_note: bool,
     /// Optional per-turn Code Mode override (used by Eval Lab A/B runs).
@@ -1577,11 +1579,29 @@ impl Service {
             PURPOSE_CHAT
         };
         // A Space Coordinator only orchestrates: it never runs on host.
-        let exec = desired_execution(
-            &resolve_chat_execution(conn, &chat).await?,
-            opts.person_initiated,
-            opts.force_microvm || coord_chat,
-        );
+        let resolved = resolve_chat_execution(conn, &chat).await?;
+        let exec = if opts.wisp_host {
+            if resolved.locked
+                || coord_chat
+                || opts.force_microvm
+                || resolved.backend == crate::execution::BACKEND_CONTAINED
+            {
+                return Err(AppError::conflict(
+                    "This chat does not permit direct host execution. Choose microVM placement.",
+                ));
+            }
+            super::execution::DesiredExecution {
+                isolation: crate::execution::BACKEND_HOST,
+                host_node_id: resolved.host_node_id,
+                approval_mode: crate::execution::APPROVAL_PROMPT,
+            }
+        } else {
+            desired_execution(
+                &resolved,
+                opts.person_initiated,
+                opts.force_microvm || coord_chat,
+            )
+        };
         let build_spec = |base: &Resolved, caps: &ChatCaps| {
             if coord_chat {
                 space_coordinator_spec(base, caps)

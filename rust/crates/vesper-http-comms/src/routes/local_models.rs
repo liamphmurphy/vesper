@@ -428,6 +428,7 @@ mod tests {
     fn status_payload_serializes_mesh_models_and_appends_unique_catalog_ids() {
         let now = chrono::Utc::now();
         let node = vesper_db::models::RunnerNode {
+            labels: vec![],
             id: "studio-m3".into(),
             workspace_id: Uuid::nil(),
             name: "Mac Studio M3".into(),

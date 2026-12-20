@@ -28,6 +28,17 @@ Choose **Review contract** and then **Release Wisp**. Confirming starts the firs
 
 [Previous goal card](wisp-before.png) · [Wisp contract review](wisp-after.png) · Linux GPUI captures with sample data
 
+### Keep a Wisp running while your laptop sleeps
+
+1. Open **Settings → Runners → Placement**. Give the cloud runner the label `always-on`. A recent heartbeat only tells you that a runner is online right now.
+2. Edit **Wisps** and choose **Require** with `label:always-on`. **Automatic** uses the workspace default. **Prefer** tries the listed targets first and then allows another eligible runner. **Require** waits for one of the listed targets. Separate alternatives with commas, in preference order. Use `node:gke-0` to target one machine.
+3. Check **Execution** before release. Wisps start in a microVM. For a host-only GKE runner choose **Edit Wisp → Require**, enter the target, and explicitly select **Direct host access**. This permits access to files and tools outside the sandbox on every check. Host approval prompts, Space locks and machine pins still apply. Automatic release never grants host access.
+4. Check Wisp details for the last worker, next check and pending work. When no eligible match has capacity, the turn stays pending and retries automatically. Edit placement between checks. A reviewed Persona change to placement uses microVM execution unless you separately grant host access from Wisp details.
+
+Personas can call `list_runners` to inspect runner IDs, OS, architecture, isolation and labels. For example, ask for a contract requiring `label:always-on`. Discovered labels such as `os=linux`, `arch=aarch64` and `sandbox=vm` describe runner reports. They never grant capabilities. Keep the control plane online and check whether an integration still depends on a particular device.
+
+[Before](placement-before-study.png) · [Runner review](placement-final-study.png) · [Compact review](placement-final-760.png) · Native GPUI captures with sample data
+
 ### Character design
 
 People can describe a companion when asking for an errand. A sleepy fox can watch builds and a tiny robot can check the calendar. Keep the flame as the default and the shared toolbar symbol. A Persona determines who does the work. The contract determines what it can do. Changing the artwork changes neither.

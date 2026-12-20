@@ -574,8 +574,16 @@ impl Workspace {
             }
         } else if t.kind == Kind::Goal && a == Decision::Approve && wisp::is_draft(t.data()) {
             (
-                "Release this Wisp and run the first check now?".into(),
-                "Release Wisp",
+                if t.data()["draft_contract"]["updates_goal_id"].is_string() {
+                    "Apply these Wisp changes?".into()
+                } else {
+                    "Release this Wisp and queue the first check now?".into()
+                },
+                if t.data()["draft_contract"]["updates_goal_id"].is_string() {
+                    "Apply changes"
+                } else {
+                    "Release Wisp"
+                },
             )
         } else {
             (format!("{}?", ui::label(&t, a)), "Confirm")
@@ -584,8 +592,9 @@ impl Workspace {
             push::confirmation(t.data(), &self.pages[i].meta, a)
         } else if t.kind == Kind::Goal && a == Decision::Approve && wisp::is_draft(t.data()) {
             format!(
-                "{}\nNotify me · {}",
+                "{}\nExecution · {}\nNotify me · {}",
                 ui::summary(reviewed),
+                placement::execution(&reviewed.data()["draft_contract"]),
                 wisp::policy(&reviewed.data()["draft_contract"])
             )
         } else {

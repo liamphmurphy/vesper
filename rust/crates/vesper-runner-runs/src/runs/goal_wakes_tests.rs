@@ -1081,3 +1081,120 @@ async fn wisp_undo_deadline_and_settings_revision_fence_the_first_assignment() {
     }
     e._db.close().await;
 }
+
+#[tokio::test]
+async fn wisp_placement_waits_for_a_matching_host_and_recovers_on_the_same_turn() {
+    use crate::store::{
+        node_scheduler as ns,
+        placement::{Mode, Placement},
+    };
+    let Some(e) = env().await else { return };
+    let pool = &e.svc.pool;
+    let policy = Placement {
+        mode: Mode::Require,
+        targets: vec!["label:always-on".into()],
+    };
+    let mut input = ci_wisp();
+    input.goal.standing.allow_host = true;
+    assert!(e.svc.create_wisp(e.ws, e.user, input).await.is_err());
+    sqlx::query("INSERT INTO runner_placement_defaults VALUES ($1,'wisp',$2)")
+        .bind(e.ws)
+        .bind(json!(policy))
+        .execute(pool)
+        .await
+        .unwrap();
+    let inherited = e
+        .svc
+        .create_wisp(e.ws, e.user, ci_wisp())
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    assert_eq!(inherited.effective_placement, policy);
+    assert!(!inherited.allow_host);
+    let mut input = ci_wisp();
+    input.goal.standing.placement = policy.clone();
+    input.goal.standing.allow_host = true;
+    let goal = e
+        .svc
+        .create_wisp(e.ws, e.user, input)
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    assert!(goal.waiting_for_runner && goal.allow_host);
+    let turn = e.latest_iteration(goal.id).await.worker_turn_id.unwrap();
+    let (run, spec): (Uuid, serde_json::Value) = sqlx::query_as(
+        "SELECT r.id,r.resolved_spec FROM run_turns t JOIN runs r ON r.id=t.run_id WHERE t.id=$1",
+    )
+    .bind(turn)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(crate::execution::run_isolation(&spec), "host");
+    assert_eq!(crate::execution::run_host_approval_mode(&spec), "prompt");
+    for (node, labels) in [("laptop", vec!["personal"]), ("gke", vec!["always-on"])] {
+        sqlx::query("INSERT INTO runner_nodes (id,workspace_id,name,hostname,os,arch,backends,slot_limit,token_hash,labels,last_heartbeat_at) VALUES($1,$2,$1,$1,'linux','x86_64',ARRAY['host'],2,$3,$4,now())")
+            .bind(node).bind(e.ws).bind(vec![node.len() as u8;32]).bind(labels).execute(pool).await.unwrap();
+    }
+    let req = ns::NodeScheduleRequirements::new().with_allowed_node_ids(["laptop"]);
+    assert!(
+        ns::peek_runner_node_for_turn(pool, run, &req)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    ns::promote_queued_run_for_dispatch(pool, run)
+        .await
+        .unwrap();
+    assert!(
+        ns::claim_turn_for_eligible_node(pool, &req, None, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let req = req.with_allowed_node_ids(["laptop", "gke"]);
+    let claim = ns::claim_turn_for_eligible_node(pool, &req, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.turn.id, turn);
+    assert_eq!(claim.decision.node.id, "gke");
+}
+
+#[tokio::test]
+async fn wisp_placement_owner_edits_are_conditional_and_do_not_grant_host_by_default() {
+    use crate::runs::wisp_edits::PlacementEdit;
+    use crate::store::placement::{Mode, Placement};
+    let Some(e) = env().await else { return };
+    let g = e
+        .svc
+        .create_wisp(e.ws, e.user, ci_wisp())
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    let edit = |user| {
+        e.svc.edit_wisp_placement(
+            e.ws,
+            user,
+            g.id,
+            PlacementEdit {
+                previous: Placement::default(),
+                previous_host: false,
+                placement: Placement {
+                    mode: Mode::Require,
+                    targets: vec!["label:os=linux".into()],
+                },
+                allow_host: false,
+            },
+        )
+    };
+    assert!(edit(e.user).await.is_err());
+    e.park(g.id).await;
+    assert!(edit(Uuid::new_v4()).await.is_err());
+    let changed = edit(e.user).await.unwrap();
+    assert_eq!(changed.effective_placement.mode, Mode::Require);
+    assert!(!changed.allow_host);
+    assert!(edit(e.user).await.is_err());
+}

@@ -1760,7 +1760,7 @@ async fn dispatch_pinned_chat_turns(
 
         let exec_token = Uuid::now_v7();
         let claimed_turn: Option<RunTurn> =
-            claim_next_pinned_turn(pool, run_id, exec_token, renew_expires)
+            claim_next_pinned_turn(pool, &snap.node_id, run_id, exec_token, renew_expires)
                 .await
                 .inspect_err(
                     |err| tracing::warn!(%err, %run_id, "node dispatch: pinned turn claim failed"),

@@ -36,6 +36,7 @@ use crate::store::goals::{
 use crate::store::models::{
     ChatSession, GoalIteration, GoalProposal, GoalRun, GoalWakeEvent, GoalWakeSource,
 };
+use crate::store::placement::{Mode, Placement};
 
 /// `run_turns.trigger` for a fresh worker iteration in Goal mode.
 pub const TRIGGER_GOAL_WORKER: &str = "goal_worker";
@@ -182,6 +183,11 @@ pub struct GoalRunCreateInput {
 /// its per-period budget. All optional so a bounded goal ignores it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StandingGoalInput {
+    #[serde(default)]
+    pub placement: Placement,
+    /// Only accepted on a manual, owner-authenticated release.
+    #[serde(default)]
+    pub allow_host: bool,
     #[serde(default)]
     pub character_svg: Option<String>,
     /// bounded (default) | standing.
@@ -363,6 +369,16 @@ impl From<GoalWakeEvent> for GoalWakeEventView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalRunView {
+    #[serde(default)]
+    pub placement: Placement,
+    #[serde(default)]
+    pub effective_placement: Placement,
+    #[serde(default)]
+    pub allow_host: bool,
+    #[serde(default)]
+    pub last_runner: Option<Value>,
+    #[serde(default)]
+    pub waiting_for_runner: bool,
     pub next_wake_at: Option<chrono::DateTime<Utc>>,
     pub last_summary: Option<String>,
     pub last_verdict: Option<String>,
@@ -508,6 +524,11 @@ impl From<GoalRun> for GoalRunView {
             id: r.id,
             character_svg: None,
             next_wake_at: None,
+            placement: Placement::default(),
+            effective_placement: Placement::default(),
+            allow_host: false,
+            last_runner: None,
+            waiting_for_runner: false,
             last_summary: None,
             last_verdict: None,
             chat_id: r.chat_id,
@@ -1265,12 +1286,49 @@ impl Service {
                 .collect(),
             None => Vec::new(),
         };
-        let proposals = qg::list_goal_proposals_for_chat(&mut *conn, chat_id, 20)
+        let mut proposals: Vec<_> = qg::list_goal_proposals_for_chat(&mut *conn, chat_id, 20)
             .await
             .map_err(db)?
             .into_iter()
             .map(GoalProposalView::from)
             .collect();
+        // Stable facts only. Transient load and slot counts would invalidate
+        // edits on every refresh of the review card.
+        let pending_wisp = |p: &GoalProposalView| {
+            p.status == "pending"
+                && (p.draft_contract["lifetime"] == "standing"
+                    || p.draft_contract["surface"] == "wisp")
+        };
+        if proposals.iter().any(pending_wisp) {
+            let (nodes, now) =
+                crate::store::node_scheduler::list_workspace_runner_nodes(&mut conn, workspace_id)
+                    .await
+                    .map_err(db)?;
+            let choices: Vec<_> = nodes
+                .iter()
+                .filter(|n| n.revoked_at.is_none())
+                .map(|n| {
+                    let r = crate::store::node_scheduler::RunnerChoice::from_node(n, now);
+                    json!({
+                        "id": r.id, "name": r.name, "os": r.os, "arch": r.arch,
+                        "labels": r.labels, "isolation": r.isolation
+                    })
+                })
+                .collect();
+            let default: Option<Value> = sqlx::query_scalar(
+                "SELECT placement FROM runner_placement_defaults WHERE workspace_id=$1 AND workload='wisp'",
+            )
+            .bind(workspace_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?;
+            for p in &mut proposals {
+                if pending_wisp(p) {
+                    p.draft_contract["runner_choices"] = json!(choices);
+                    p.draft_contract["placement_default"] = json!(default);
+                }
+            }
+        }
         let suppress = qg::get_goal_chat_suppress_suggestions(&mut *conn, chat_id)
             .await
             .map_err(db)?;
@@ -1429,6 +1487,7 @@ impl Service {
             if let Some(art) = character(&input.standing)? {
                 draft_contract["character_svg"] = json!(art);
             }
+            draft_contract["placement"] = json!(input.standing.placement);
             draft_contract["lifetime"] = json!(shape.lifetime);
             draft_contract["surface"] = json!(shape.surface);
             draft_contract["budget_period"] = json!(shape.budget_period);
@@ -1497,6 +1556,12 @@ impl Service {
     ) -> Result<GoalStateBundle, AppError> {
         let standing_in = std::mem::take(&mut input.standing);
         let mut shape = standing_shape(&standing_in)?;
+        if automatic && standing_in.allow_host {
+            return Err(AppError::invalid(
+                "allow_host",
+                "Host access requires manual review",
+            ));
+        }
         if automatic {
             shape.source = "automatic";
         }
@@ -1680,6 +1745,13 @@ impl Service {
                 sqlx::query("UPDATE wisp_drafts SET released_goal_id=$1, release_after=CASE WHEN $3 THEN release_after END WHERE proposal_id=$2")
                     .bind(goal.id).bind(proposal).bind(automatic).execute(&mut *tx).await.map_err(db)?;
             }
+            save_placement(
+                &mut tx,
+                goal.id,
+                &standing_in.placement,
+                standing_in.allow_host,
+            )
+            .await?;
             if let Some(art) = character(&standing_in)? {
                 sqlx::query("INSERT INTO wisp_characters (goal_id, character_svg) VALUES ($1, $2)")
                     .bind(goal.id)
@@ -2519,6 +2591,46 @@ fn character(input: &StandingGoalInput) -> Result<Option<String>, AppError> {
         .transpose()
 }
 
+pub(super) async fn save_placement(
+    conn: &mut PgConnection,
+    id: Uuid,
+    policy: &Placement,
+    host: bool,
+) -> Result<(), AppError> {
+    policy
+        .validate()
+        .map_err(|msg| AppError::invalid("placement", msg))?;
+    if host && policy.mode != Mode::Require {
+        return Err(AppError::invalid(
+            "allow_host",
+            "Host access needs a required runner or label",
+        ));
+    }
+    sqlx::query("DELETE FROM wisp_host_grants WHERE goal_id=$1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    if host {
+        sqlx::query("INSERT INTO wisp_host_grants (goal_id) VALUES ($1)")
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+    }
+    if policy.mode == Mode::Automatic {
+        sqlx::query("DELETE FROM wisp_placements WHERE goal_id=$1")
+            .bind(id)
+            .execute(conn)
+            .await
+            .map_err(db)?;
+    } else {
+        sqlx::query("INSERT INTO wisp_placements (goal_id,placement) VALUES ($1,$2) ON CONFLICT(goal_id) DO UPDATE SET placement=excluded.placement")
+            .bind(id).bind(sqlx::types::Json(policy)).execute(conn).await.map_err(db)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn attach_characters(
     conn: &mut PgConnection,
     goals: &mut [GoalRunView],
@@ -2533,6 +2645,11 @@ pub(super) async fn attach_characters(
     }
     #[derive(sqlx::FromRow)]
     struct Activity {
+        placement: Option<sqlx::types::Json<Placement>>,
+        effective: Option<sqlx::types::Json<Placement>>,
+        host: bool,
+        last_runner: Option<Value>,
+        waiting: bool,
         id: Uuid,
         character_svg: Option<String>,
         next_wake_at: Option<chrono::DateTime<Utc>>,
@@ -2540,12 +2657,22 @@ pub(super) async fn attach_characters(
         last_verdict: Option<String>,
     }
     let rows: Vec<Activity> = sqlx::query_as(
-        "SELECT g.id,c.character_svg,
+        "SELECT g.id,c.character_svg,p.placement,coalesce(p.placement,d.placement) AS effective,
+            h.goal_id IS NOT NULL AS host,
+            EXISTS (SELECT 1 FROM goal_iterations j JOIN run_turns t ON t.id IN(j.worker_turn_id,j.verifier_turn_id)
+                    WHERE j.goal_run_id=g.id AND t.status='pending') AS waiting,
+            (SELECT jsonb_build_object('id',t.leased_node_id,'name',n.name,'os',n.os,'arch',n.arch,'labels',n.labels,'at',t.process_started_at)
+             FROM goal_iterations j JOIN run_turns t ON t.id=j.worker_turn_id
+             LEFT JOIN runner_nodes n ON n.id=t.leased_node_id AND n.workspace_id=g.workspace_id
+             WHERE j.goal_run_id=g.id AND t.leased_node_id IS NOT NULL ORDER BY j.iteration_num DESC LIMIT 1) AS last_runner,
             CASE WHEN g.status='waiting_wake' THEN
                 (SELECT min(next_wake_at) FROM goal_wake_sources WHERE goal_run_id=g.id AND enabled)
             END AS next_wake_at,
             i.verdict_json->>'summary' AS last_summary,i.verdict AS last_verdict
          FROM goal_runs g LEFT JOIN wisp_characters c ON c.goal_id=g.id
+         LEFT JOIN wisp_placements p ON p.goal_id=g.id
+         LEFT JOIN wisp_host_grants h ON h.goal_id=g.id
+         LEFT JOIN runner_placement_defaults d ON d.workspace_id=g.workspace_id AND d.workload='wisp'
          LEFT JOIN LATERAL (SELECT verdict,verdict_json FROM goal_iterations
              WHERE goal_run_id=g.id AND verdict<>'' ORDER BY iteration_num DESC LIMIT 1) i ON true
          WHERE g.id = ANY($1)",
@@ -2558,6 +2685,11 @@ pub(super) async fn attach_characters(
         rows.into_iter().map(|row| (row.id, row)).collect();
     for goal in goals {
         if let Some(row) = art.remove(&goal.id) {
+            goal.placement = row.placement.map(|v| v.0).unwrap_or_default();
+            goal.effective_placement = row.effective.map(|v| v.0).unwrap_or_default();
+            goal.allow_host = row.host;
+            goal.waiting_for_runner = row.waiting;
+            goal.last_runner = row.last_runner;
             goal.character_svg = row.character_svg;
             goal.next_wake_at = row.next_wake_at;
             goal.last_verdict = row.last_verdict;
@@ -2570,6 +2702,16 @@ pub(super) async fn attach_characters(
 /// Checks the standing fields of a create request and turns them into the
 /// goal's shape. Bounded goals take the default shape.
 pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, AppError> {
+    input
+        .placement
+        .validate()
+        .map_err(|msg| AppError::invalid("placement", msg))?;
+    if input.allow_host && input.placement.mode != Mode::Require {
+        return Err(AppError::invalid(
+            "allow_host",
+            "Host access needs a required runner or label",
+        ));
+    }
     let pick = |v: &Option<String>,
                 allowed: &[&'static str],
                 default: &'static str,

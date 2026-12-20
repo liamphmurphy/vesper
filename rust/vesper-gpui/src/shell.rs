@@ -21,6 +21,7 @@ mod interruptions;
 mod knowledge;
 mod media;
 mod permissions;
+mod placement;
 mod proposals;
 mod reply_actions;
 mod research;

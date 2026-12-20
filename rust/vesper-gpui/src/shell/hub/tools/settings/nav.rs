@@ -27,6 +27,7 @@ fn matches(query: &str) -> Vec<Hit> {
             "deep standard fast parent model effort",
             0,
         ),
+        ("runners", "Placement", "labels defaults always-on wisp", 3),
         ("runners", "Host folders", "workspace checkout", 1),
         ("runners", "Environment & cache", "toolbox storage", 2),
         (

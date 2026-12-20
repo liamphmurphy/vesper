@@ -100,6 +100,9 @@ impl Workspace {
             .flex_wrap()
             .children(self.wisp_owner(wisp).map(|name| meta(name.to_owned())))
             .when(wisp["lifetime"] == "bounded", |v| v.child(meta("One-shot")))
+            .when(wisp["waiting_for_runner"] == true, |v| {
+                v.child(meta(placement::waiting(wisp)))
+            })
             .children(next_wake(wisp, detail).map(|time| meta(format!("Next check {time}"))));
         let selector = format!("wisp-row-{id}");
         button((ElementId::from("wisp"), id.clone()), "")
@@ -430,6 +433,47 @@ impl Workspace {
                     cx.listener(move |s, _, w, cx| s.hub_open(&format!("/chat/{thread}"), w, cx)),
                 ),
         );
+        if enabled
+            && item["lifetime"] == "standing"
+            && matches!(
+                field(item, "status"),
+                "waiting_wake" | "paused_user" | "paused_needs_you"
+            )
+            && item["placement"].is_object()
+        {
+            let previous = item["placement"].clone();
+            let host = item["allow_host"] == true;
+            let goal = id.clone();
+            let edit = button("wisp-placement", "Edit placement…")
+                .disabled(busy)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    let target = goal.clone();
+                    let base = previous.clone();
+                    let sheet = Sheet::new(
+                        "Wisp placement",
+                        "Direct host access permits files outside the sandbox on every check.",
+                    );
+                    let sheet = placement::controls(sheet, &previous, Some(host), w, cx).action(
+                        "Save placement",
+                        move |s, fields, w, cx| {
+                            let direct = fields[2] == "host";
+                            let policy = placement::policy(&fields[0], &fields[1], direct)?;
+                            let body = json!({
+                                "previous":base, "previous_host":host,
+                                "placement":policy, "allow_host":direct
+                            });
+                            let path = format!("/api/v1/wisps/{target}/placement");
+                            s.sheet_request(Method::PUT, path, Some(body), w, cx, |s, _, w, cx| {
+                                s.close_sheet(cx);
+                                s.refresh_wisps(w, cx);
+                            });
+                            Ok(())
+                        },
+                    );
+                    s.show_sheet(sheet, w, cx);
+                }));
+            actions = actions.child(edit);
+        }
         for (action, caption) in [(WispAction::Sleep, "Sleep"), (WispAction::Wake, "Wake")] {
             if action.request(item, enabled, "").is_some() {
                 let id = id.clone();
@@ -500,6 +544,17 @@ impl Workspace {
 
         let contract = stack()
             .gap_2()
+            .child(heading("Execution"))
+            .child(copy(placement::execution(item)))
+            .when(item["waiting_for_runner"] == true, |v| {
+                v.child(meta(placement::waiting(item)))
+            })
+            .when(item["last_runner"].is_object(), |v| {
+                v.child(meta(format!(
+                    "Last runner · {}",
+                    placement::runner(&item["last_runner"])
+                )))
+            })
             .child(heading("Contract"))
             .child(copy(string(item, "original_prompt")))
             .child(meta(if item["lifetime"] == "bounded" {

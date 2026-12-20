@@ -111,6 +111,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     "type": "string",
                     "description": "Standing: self-contained instructions for each wake. Preserve the person's scope, limits and exclusions. The title alone may omit them."
                 },
+                "placement": placement_schema(),
                 "notify_policy": {
                     "type": "string",
                     "description": "Standing: when the person wants to hear about it, in their words (e.g. 'only if CI fails twice in a row')."
@@ -310,6 +311,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 "goal_id": { "type": "string", "description": "The Wisp goal ID from list_wisps" },
                 "instructions": { "type": "string", "description": "Complete replacement check instructions, including thresholds, scope and exclusions" },
                 "wake_sources": wake_sources,
+                "placement": placement_schema(),
                 "notify_policy": {
                     "description": "Replacement ping policy in the person's words",
                     "oneOf": [
@@ -392,6 +394,8 @@ struct ProposeGoalArgs {
     #[serde(default)]
     one_shot_wisp: bool,
     #[serde(default)]
+    placement: vesper_runner::store::placement::Placement,
+    #[serde(default)]
     character_svg: Option<String>,
     #[serde(default)]
     instructions: String,
@@ -471,6 +475,8 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                 estimate_summary: input.estimate_summary,
                 explicit_user_request: input.explicit_user_request,
                 standing: StandingGoalInput {
+                    placement: input.placement,
+                    allow_host: false,
                     character_svg: input.character_svg,
                     surface: input.one_shot_wisp.then(|| "wisp".to_owned()),
                     lifetime: if input.one_shot_wisp {
@@ -769,4 +775,11 @@ mod tests {
         assert!(!reg.get("update_wisp_contract").unwrap().read_only);
         assert!(!crate::tools::ASIDE_TOOLS.contains(&"update_wisp_contract"));
     }
+}
+
+fn placement_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["mode"],
+    "description":"For Wisps, call list_runners for IDs, OS, labels and isolation. Automatic inherits defaults. Prefer allows any eligible fallback. Require waits for a match. Placement never authorizes host access. The owner must explicitly select host during review.",
+    "properties":{"mode":{"type":"string","enum":["automatic","prefer","require"]},
+    "targets":{"type":"array","maxItems":16,"items":{"type":"string"},"description":"Ordered node:<id> or label:<label> alternatives, e.g. label:always-on or label:os=linux. Omit for automatic."}}})
 }

@@ -17,7 +17,10 @@ impl Workspace {
     pub(super) fn switch_pref_tab(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
         let previous = self.pref_tab();
         self.set_pref_tab(i, cx);
-        if self.hub.tools.prefs.page == "runners" && i == 2 && previous != i {
+        if self.hub.tools.prefs.page == "runners"
+            && (i == 2 || i == 3 || previous == 3)
+            && previous != i
+        {
             self.refresh_hub(w, cx)
         }
     }

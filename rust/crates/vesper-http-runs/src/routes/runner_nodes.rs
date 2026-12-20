@@ -46,6 +46,7 @@ use vesper_runner::engine::pr_gates::settle_remote_infer_result;
 use vesper_runner::engine::runner_session::session_gone;
 use vesper_runner::prgates::config::{RepoConfig, parse_repo_config_json};
 use vesper_runner::store::code_review::get_repository_push_policy;
+use vesper_runner::store::placement::{self, Placement};
 use vesper_runner::store::{
     chat as qchat, chat_image_jobs as qimages, code_review as qcr, node_scheduler as qsched,
     repositories as qrepo, runner as qrunner, runs as qruns, subagent_jobs as qsub,
@@ -92,9 +93,18 @@ struct NodeSession {
     /// Whether the node understands `ServerFrame::TurnCompleteAck`.
     acks_completions: bool,
 }
+pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/runner-nodes"),
+    ("PUT", "/runner-nodes"),
+    ("PATCH", "/runner-nodes/{id}"),
+];
+
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/runner-nodes", get(handle_list_runner_nodes))
+        .route(
+            "/api/v1/runner-nodes",
+            get(handle_list_runner_nodes).put(save_placement),
+        )
         .route(
             "/api/v1/runner-nodes/enrollment-tokens",
             post(handle_mint_enrollment_token),
@@ -174,6 +184,7 @@ pub struct MintEnrollmentTokenResponse {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct PatchRunnerNodeRequest {
+    pub labels: Option<Vec<String>>,
     pub state: Option<String>,
     pub ac_only: Option<bool>,
     pub grace_period_secs: Option<u64>,
@@ -183,6 +194,10 @@ pub struct PatchRunnerNodeRequest {
 /// Wire representation of an enrolled compute node enriched with live `NodeLeaseCoordinator` state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunnerNodeDto {
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub user_labels: Vec<String>,
     pub id: String,
     pub node_id: String,
     pub workspace_id: String,
@@ -227,6 +242,8 @@ impl RunnerNodeDto {
         };
         let node_id = row.id.clone();
         Self {
+            labels: placement::labels(&row),
+            user_labels: row.labels,
             id: row.id,
             node_id,
             workspace_id: row.workspace_id.to_string(),
@@ -448,7 +465,49 @@ async fn handle_list_runner_nodes(
         })
         .collect();
 
-    Ok(json_response(StatusCode::OK, &json!({ "nodes": nodes })))
+    let defaults:Value=sqlx::query_scalar("SELECT coalesce(jsonb_object_agg(workload,placement),'{}'::jsonb) FROM runner_placement_defaults WHERE workspace_id=$1")
+        .bind(user.workspace_id).fetch_one(&state.pool).await.map_err(|e|ApiError::internal("read placement defaults",e))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "nodes": nodes, "defaults":defaults }),
+    ))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavePlacement {
+    workload: String,
+    placement: Option<Placement>,
+}
+
+async fn save_placement(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    ext: Extensions,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let user = authenticate_owner_request(&state, &method, &headers, &ext).await?;
+    let input: SavePlacement = read_json_body(body, false).await?;
+    let invalid = |msg| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::Invalid, msg);
+    if !placement::WORKLOADS.contains(&input.workload.as_str()) {
+        return Err(invalid("Unknown workload"));
+    }
+    let policy = input
+        .placement
+        .ok_or_else(|| invalid("Missing placement"))?;
+    policy.validate().map_err(invalid)?;
+    sqlx::query(
+        "INSERT INTO runner_placement_defaults (workspace_id,workload,placement) VALUES ($1,$2,$3)
+        ON CONFLICT(workspace_id,workload) DO UPDATE SET placement=excluded.placement",
+    )
+    .bind(user.workspace_id)
+    .bind(input.workload)
+    .bind(sqlx::types::Json(&policy))
+    .execute(&state.pool)
+    .await
+    .map_err(|e| ApiError::internal("save placement", e))?;
+    Ok(json_response(StatusCode::OK, &policy))
 }
 
 async fn handle_mint_enrollment_token(
@@ -526,11 +585,11 @@ async fn handle_patch_runner_node(
         ));
     }
     let req: PatchRunnerNodeRequest = read_json_body(body, false).await?;
-    if req.state.is_none() && req.ac_only.is_none() {
+    if req.state.is_none() && req.ac_only.is_none() && req.labels.is_none() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::Invalid,
-            "at least one of 'state' or 'ac_only' must be provided",
+            "at least one of 'state', 'labels' or 'ac_only' must be provided",
         ));
     }
 
@@ -562,6 +621,7 @@ async fn handle_patch_runner_node(
                 )
             })?;
         let self_drain_only = authed.id == node_id
+            && req.labels.is_none()
             && req.ac_only.is_none()
             && matches!(
                 parsed_state,
@@ -582,6 +642,28 @@ async fn handle_patch_runner_node(
     };
 
     let mut updated_row: Option<RunnerNode> = None;
+    if let Some(mut labels) = req.labels {
+        if labels.len() > 32 || !labels.iter().all(|l| placement::valid_label(l)) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                "Use up to 32 labels of 1–64 letters, digits, periods, underscores or hyphens",
+            ));
+        }
+        labels.iter_mut().for_each(|l| l.make_ascii_lowercase());
+        labels.sort();
+        labels.dedup();
+        updated_row=sqlx::query_as("UPDATE runner_nodes SET labels=$3 WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL RETURNING *")
+            .bind(workspace_id).bind(&node_id).bind(labels).fetch_optional(&state.pool).await
+            .map_err(|e|ApiError::internal("save runner labels",e))?;
+        if updated_row.is_none() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "runner node not found",
+            ));
+        }
+    }
     if let Some(admin_state) = parsed_state {
         let row = set_node_admin_state(&state.pool, workspace_id, &node_id, admin_state.as_str())
             .await
@@ -3551,6 +3633,52 @@ mod tests {
             .unwrap();
         assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let label_body = r#"{"labels":["Always-On","cloud"]}"#;
+        let forged = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri("/api/v1/runner-nodes/node-studio-1")
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", enrolled.node_token),
+                    )
+                    .body(Body::from(label_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+        for (method, path, body) in [
+            (
+                Method::PATCH,
+                "/api/v1/runner-nodes/node-studio-1",
+                label_body,
+            ),
+            (
+                Method::PUT,
+                "/api/v1/runner-nodes",
+                r#"{"workload":"wisp","placement":{"mode":"require","targets":["label:always-on"]}}"#,
+            ),
+        ] {
+            let response = env
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
         // 5. Boot real TCP listener to exercise WebSocket `/api/v1/runner-nodes/connect` alias,
         // turn events, turn settlement, PATCH drain push, and DELETE revocation.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3714,6 +3842,11 @@ mod tests {
         let list_json: serde_json::Value =
             serde_json::from_slice(&to_bytes(list_resp.into_body(), 16 * 1024).await.unwrap())
                 .unwrap();
+        assert_eq!(list_json["defaults"]["wisp"]["mode"], "require");
+        assert_eq!(
+            list_json["nodes"][0]["user_labels"],
+            json!(["always-on", "cloud"])
+        );
         assert_eq!(list_json["nodes"][0]["connected"], true);
         assert_eq!(list_json["nodes"][0]["live_active_slots"], 1);
 

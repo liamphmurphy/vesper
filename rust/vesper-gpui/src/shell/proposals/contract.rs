@@ -417,6 +417,8 @@ impl Ticket {
                     "lifetime",
                     "surface",
                     "budget_period",
+                    "placement",
+                    "allow_host",
                     "notify_policy",
                     "worker_speed",
                     "wake_sources",

@@ -105,12 +105,13 @@ impl Workspace {
                 let once=fields.get(2).is_some_and(|v|v=="bounded");
                 let owner=fields.get(1).filter(|v|v.as_str()!="default").cloned();
                 let name=if once {"Check once · $1 total"}else{"Keep watching · $2 per week"};
-                let mut manual=Sheet::new(name,"Release starts the first check. External actions need separate approval.")
+                let mut manual=Sheet::new(name,"Release queues the first check. Direct host access permits files and tools outside the sandbox on every check.")
                     .area("Instructions",fields[0].clone(),w,cx)
                     .line("Notify me when","",w,cx);
                 if !once {
                     manual=manual.line("Check every (minutes, minimum 5)","60",w,cx);
                 }
+                manual = placement::controls(manual, &Value::Null, Some(false), w, cx);
                 s.show_sheet(manual.action("Release Wisp",move|s,values,w,cx|{
                     if epoch!=s.account.epoch{return Err("Account changed. Reopen this form.".into());}
                     let prompt=values[0].trim();
@@ -121,6 +122,10 @@ impl Workspace {
                         let seconds=values[2].trim().parse::<i32>().ok().and_then(|n|n.checked_mul(60)).filter(|n|*n>=300).ok_or("Enter an interval of at least 5 minutes.")?;
                         goal["wake_sources"]=json!([{"kind":"interval","interval_sec":seconds}]);
                     }
+                    let i=if once{2}else{3};
+                    let host=values[i+2]=="host";
+                    goal["placement"]=placement::policy(&values[i],&values[i+1],host)?;
+                    goal["allow_host"]=json!(host);
                     s.sheet_request(Method::POST,"/api/v1/wisps".into(),Some(json!({"goal":goal,"persona_id":owner})),w,cx,|s,_,w,cx|{
                         s.close_sheet(cx);
                         s.hub_open("/wisps",w,cx);
