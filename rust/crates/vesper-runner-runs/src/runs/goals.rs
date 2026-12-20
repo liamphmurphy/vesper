@@ -1517,14 +1517,26 @@ impl Service {
             .unwrap_or_default();
 
         if let Some(prop_id) = input.proposal_id {
-            let _ = qg::decide_goal_proposal(
+            let proposal = qg::decide_goal_proposal(
                 &mut *tx,
                 prop_id,
                 workspace_id,
                 GOAL_PROPOSAL_STATUS_ACCEPTED,
             )
             .await
-            .map_err(db)?;
+            .map_err(db)?
+            .ok_or_else(|| {
+                AppError::conflict("This proposal is no longer pending. Review the latest card.")
+            })?;
+            // The decision and first wake commit together. A stale card or a
+            // request for another chat must not consume the pending proposal.
+            let proposed_standing =
+                proposal.draft_contract_json["lifetime"] == GOAL_LIFETIME_STANDING;
+            if proposal.chat_id != chat.id || proposed_standing != standing {
+                return Err(AppError::conflict(
+                    "The proposal does not match this chat or goal lifetime.",
+                ));
+            }
         }
         qg::supersede_pending_goal_proposals(&mut *tx, chat.id)
             .await
