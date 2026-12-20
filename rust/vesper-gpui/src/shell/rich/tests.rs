@@ -498,9 +498,30 @@ fn split_sync_markdown_chunks_keeps_fences_footnotes_and_offsets_intact() {
 #[cfg(feature = "snapshots")]
 #[gpui::test]
 fn topic_images_render_bento_and_open_fullscreen_viewer(cx: &mut TestAppContext) {
+    let mut visual = topic_images_in_window(cx, 950.);
+    assert!(visual.debug_bounds("topic-images-bento").is_some());
+    let tile = visual.debug_bounds("topic-image-tile-0").unwrap();
+    visual.simulate_click(tile.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("topic-images-fullscreen").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("topic-images-fullscreen").is_none());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn topic_images_render_a_scrollable_strip_in_a_compact_window(cx: &mut TestAppContext) {
+    let mut visual = topic_images_in_window(cx, 480.);
+    assert!(visual.debug_bounds("topic-images-compact").is_some());
+    assert!(visual.debug_bounds("topic-images-bento").is_none());
+}
+
+#[cfg(feature = "snapshots")]
+fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestContext {
     cx.update(gpui_component::init);
     let body = "Dua Lipa is a singer and songwriter.\n\nSources:\n1. [Wikipedia](https://en.wikipedia.org/wiki/Dua_Lipa)\n2. [Rolling Stone](https://rollingstone.com/dua)\n3. [Spotify](https://spotify.com/artist/dua)\n4. [Billboard](https://billboard.com/dua)";
-    let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
+    let handle = cx.open_window(size(px(width), px(930.)), |w, cx| {
         let view = cx.new(|cx| {
             let mut ws = Workspace::new(w, cx);
             ws.reference(false, w, cx);
@@ -545,12 +566,5 @@ fn topic_images_render_bento_and_open_fullscreen_viewer(cx: &mut TestAppContext)
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
     assert!(visual.debug_bounds("topic-images-strip").is_some());
-    assert!(visual.debug_bounds("topic-images-bento").is_some());
-    let tile = visual.debug_bounds("topic-image-tile-0").unwrap();
-    visual.simulate_click(tile.center(), Default::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("topic-images-fullscreen").is_some());
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("topic-images-fullscreen").is_none());
+    visual
 }
