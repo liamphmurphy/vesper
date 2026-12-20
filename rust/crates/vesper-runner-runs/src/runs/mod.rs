@@ -60,6 +60,7 @@ pub mod subagents;
 pub mod toolpolicy;
 pub mod visuals;
 pub mod webfetch;
+pub mod wisp_settings;
 pub mod workflow;
 pub mod workflow_actions;
 pub mod workflow_graph;

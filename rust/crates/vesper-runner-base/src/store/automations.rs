@@ -483,6 +483,7 @@ RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_j
 /// A queued `automation_outbox` id.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct AutomationOutboxRow {
+    pub enqueued_at: chrono::DateTime<chrono::Utc>,
     pub id: i64,
     pub kind: String,
     pub source_id: uuid::Uuid,
@@ -498,7 +499,7 @@ pub async fn list_automation_outbox<'e>(
     limit: i64,
 ) -> sqlx::Result<Vec<AutomationOutboxRow>> {
     sqlx::query_as(
-        "SELECT id, kind, source_id, detail FROM automation_outbox ORDER BY id ASC LIMIT $1",
+        "SELECT id, kind, source_id, detail, enqueued_at FROM automation_outbox ORDER BY id ASC LIMIT $1",
     )
     .bind(limit)
     .fetch_all(db)

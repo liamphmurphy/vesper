@@ -10,6 +10,10 @@ use sqlx::{PgConnection, Row};
 /// unless it is listed here, so a migration needs no change to this module.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "wisp_settings",
+        "background execution requires new consent on the destination instance",
+    ),
+    (
         "automation_outbox",
         "transient queue of trigger events for this instance; replaying it after import would fire workflows for old writes",
     ),

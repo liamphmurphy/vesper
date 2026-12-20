@@ -80,7 +80,7 @@ impl Service {
         let mut failure = None;
         for row in &rows {
             let emitted = match self.outbox_event(row).await {
-                Ok(Some(ev)) => self.emit_event(ev).await.map(|_| ()),
+                Ok(Some(ev)) => self.emit_event_at(ev, row.enqueued_at).await.map(|_| ()),
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
             };

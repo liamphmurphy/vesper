@@ -1662,6 +1662,11 @@ async fn golden_spine_standing_goal_wakes_on_events_and_parks() {
     let chat = spine.new_chat("Standing Goal Spine").await;
     spine
         .runs
+        .update_wisp_settings(spine.workspace_id, spine.user_id, true, 0)
+        .await
+        .expect("opt in to Wisps");
+    spine
+        .runs
         .create_and_start_goal_run(
             spine.workspace_id,
             chat,
@@ -1770,7 +1775,34 @@ async fn golden_spine_standing_goal_wakes_on_events_and_parks() {
         .await
         .expect("goal state");
     assert_eq!(state.iterations.len(), 3);
-    assert_eq!(state.goal.unwrap().status, "waiting_wake");
+    let goal = state.goal.unwrap();
+    assert_eq!(goal.status, "waiting_wake");
+
+    // A real trigger and an explicit manual wake both stop at the same boundary.
+    spine
+        .runs
+        .update_wisp_settings(spine.workspace_id, spine.user_id, false, 1)
+        .await
+        .expect("turn Wisps off");
+    spine
+        .runs
+        .emit_event(pr_event("ci-3", "CI failed while off"))
+        .await
+        .expect("emit");
+    assert!(
+        spine
+            .runs
+            .wake_goal_now(spine.workspace_id, goal.id, true, None)
+            .await
+            .is_err()
+    );
+    let state = spine
+        .runs
+        .get_goal_state_for_chat(spine.workspace_id, chat)
+        .await
+        .expect("goal state");
+    assert_eq!(state.goal.unwrap().status, "paused_user");
+    assert_eq!(state.iterations.len(), 3);
     spine.stop().await;
 }
 mod control_plane;

@@ -132,6 +132,8 @@ pub async fn claim_due_goal_wake_sources<'e>(
             s.filter_json, s.enabled, s.next_wake_at, s.last_fired_at, s.created_at, s.updated_at
          FROM goal_wake_sources s
          JOIN goal_runs g ON g.id = s.goal_run_id
+         JOIN chat_sessions c ON c.id = g.chat_id
+         JOIN wisp_settings w ON w.workspace_id=g.workspace_id AND w.user_id=c.created_by AND w.enabled
          WHERE s.enabled
            AND s.kind IN ('schedule', 'interval')
            AND s.next_wake_at IS NOT NULL
@@ -194,6 +196,7 @@ pub async fn list_trigger_wake_sources<'e>(
          FROM goal_wake_sources s
          JOIN goal_runs g ON g.id = s.goal_run_id
          JOIN chat_sessions c ON c.id = g.chat_id
+         JOIN wisp_settings w ON w.workspace_id=g.workspace_id AND w.user_id=c.created_by AND w.enabled
          WHERE s.workspace_id = $1
            AND s.enabled
            AND s.kind = 'trigger'
@@ -322,6 +325,8 @@ pub async fn list_waiting_goals_with_queued_wakes<'e>(
 ) -> Result<Vec<(Uuid, Uuid)>> {
     sqlx::query_as(
         "SELECT g.id, g.workspace_id FROM goal_runs g
+         JOIN chat_sessions c ON c.id = g.chat_id
+         JOIN wisp_settings w ON w.workspace_id=g.workspace_id AND w.user_id=c.created_by AND w.enabled
          WHERE g.status = 'waiting_wake'
            AND EXISTS (
                SELECT 1 FROM goal_wake_events e
@@ -478,6 +483,183 @@ pub async fn list_standing_goal_runs<'e>(
     .bind(limit)
     .fetch_all(db)
     .await
+}
+
+/// Missing grants (including after import) are deliberately off.
+pub async fn wisps_enabled<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
+    Ok(wisp_settings(db, workspace_id, user_id).await?.0)
+}
+
+pub async fn wisp_settings<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<(bool, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT enabled, revision FROM wisp_settings WHERE workspace_id=$1 AND user_id=$2",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or_default())
+}
+
+pub async fn change_wisp_settings<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    enabled: bool,
+    revision: i64,
+) -> Result<Option<i64>> {
+    let sql = if revision == 0 {
+        "INSERT INTO wisp_settings (workspace_id,user_id,enabled,revision)
+         SELECT $1,$2,$3,1 FROM users WHERE workspace_id=$1 AND id=$2 AND $4::bigint=0
+         ON CONFLICT DO NOTHING RETURNING revision"
+    } else {
+        "UPDATE wisp_settings SET enabled=$3, revision=revision+1,
+             granted_at=CASE WHEN enabled=$3 THEN granted_at ELSE clock_timestamp() END,
+             grant_id=CASE WHEN enabled=$3 THEN grant_id ELSE uuid_v7() END
+         WHERE workspace_id=$1 AND user_id=$2 AND revision=$4 RETURNING revision"
+    };
+    sqlx::query_scalar(sql)
+        .bind(workspace_id)
+        .bind(user_id)
+        .bind(enabled)
+        .bind(revision)
+        .fetch_optional(db)
+        .await
+}
+
+/// Hold consent until the admission transaction finishes. A concurrent
+/// disable may already hold the grant and be waiting for our goal lock.
+/// NOWAIT makes that request win without a lock-order cycle.
+pub async fn lock_wisp_permission<'e>(db: impl PgExecutor<'e>, chat_id: Uuid) -> Result<bool> {
+    lock_wisp_permission_at(db, chat_id, None).await
+}
+
+pub async fn lock_wisp_permission_at<'e>(
+    db: impl PgExecutor<'e>,
+    chat_id: Uuid,
+    occurred_at: Option<DateTime<Utc>>,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.enabled FROM wisp_settings s JOIN chat_sessions c
+          ON c.workspace_id=s.workspace_id AND c.created_by=s.user_id
+         WHERE c.id=$1 AND ($2::timestamptz IS NULL OR s.granted_at <= $2) FOR SHARE OF s NOWAIT",
+    )
+    .bind(chat_id)
+    .bind(occurred_at)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or(false))
+}
+
+pub async fn lock_owner_wisps<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<Vec<(Uuid, Uuid)>> {
+    sqlx::query_as(
+        "SELECT g.id,g.chat_id FROM goal_runs g JOIN chat_sessions c ON c.id=g.chat_id
+         WHERE g.workspace_id=$1 AND c.created_by=$2 AND g.lifetime='standing'
+           AND g.status NOT IN ('done','stopped')
+         ORDER BY g.id FOR UPDATE OF g",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+}
+
+/// Only stop a turn belonging to this goal. A parked Wisp can share a
+/// visible conversation with unrelated work.
+pub async fn has_open_wisp_turn<'e>(
+    db: impl PgExecutor<'e>,
+    goal_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM goal_iterations i JOIN run_turns t
+           ON t.id IN (i.worker_turn_id,i.verifier_turn_id)
+         WHERE i.goal_run_id=$1 AND t.run_id=$2 AND t.status <> 'done')",
+    )
+    .bind(goal_id)
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+}
+
+pub async fn park_disabled_wisp(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE goal_wake_events SET outcome='skipped',detail='wisps_disabled'
+         WHERE goal_run_id=$1 AND outcome='queued'",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    // Keep unresolved decisions and explicit sleep intact.
+    sqlx::query(
+        "UPDATE goal_runs SET status='paused_user',pause_reason='wisps_disabled',
+             pause_summary='Wisps turned off. Resume this errand individually.',updated_at=now()
+         WHERE id=$1 AND status NOT IN ('paused_needs_you','paused_user','done','stopped')",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A fresh grant after disable or import cannot authorize an old worker or verifier.
+pub async fn bind_wisp_grant<'e>(
+    db: impl PgExecutor<'e>,
+    iteration: Uuid,
+    chat: Uuid,
+) -> Result<()> {
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE goal_iterations i SET wisp_grant=s.grant_id
+         FROM chat_sessions c JOIN wisp_settings s
+           ON c.workspace_id=s.workspace_id AND c.created_by=s.user_id
+         WHERE c.id=$2 AND s.enabled AND i.id=$1 RETURNING i.id",
+    )
+    .bind(iteration)
+    .bind(chat)
+    .fetch_one(db)
+    .await?;
+    Ok(())
+}
+
+/// Keep the shared lock through assignment so Off and dispatch have a
+/// single order even when compilation took longer than a settings change.
+pub async fn turn_permitted(conn: &mut sqlx::PgConnection, turn: Uuid) -> Result<bool> {
+    let row: Option<(String, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT g.lifetime,g.chat_id,i.wisp_grant
+         FROM goal_iterations i JOIN goal_runs g ON g.id=i.goal_run_id
+         WHERE i.worker_turn_id=$1 OR i.verifier_turn_id=$1",
+    )
+    .bind(turn)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((lifetime, chat, grant)) = row else {
+        return Ok(false);
+    };
+    if lifetime != GOAL_LIFETIME_STANDING {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT s.enabled FROM chat_sessions c JOIN wisp_settings s
+         ON c.workspace_id=s.workspace_id AND c.created_by=s.user_id
+         WHERE c.id=$1 AND s.grant_id=$2 FOR SHARE OF s",
+    )
+    .bind(chat)
+    .bind(grant)
+    .fetch_optional(conn)
+    .await?
+    .unwrap_or(false))
 }
 
 #[cfg(test)]

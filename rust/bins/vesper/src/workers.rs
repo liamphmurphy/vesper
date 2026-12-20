@@ -1811,7 +1811,21 @@ async fn dispatch_pinned_chat_turns(
             }
         };
 
-        match leases.assign_turn(&snap.node_id, compiled, 0).await {
+        let guard = match goal_dispatch_guard(pool, &turn).await {
+            Ok(guard) => guard,
+            Err(sqlx::Error::RowNotFound) => {
+                fail_non_retryable_turn(pool, &run, turn.id, "Wisp permission expired.").await;
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "Could not check pinned goal permission");
+                requeue_claimed_turn(pool, turn.id).await;
+                continue;
+            }
+        };
+        let assigned = leases.assign_turn(&snap.node_id, compiled, 0).await;
+        drop(guard);
+        match assigned {
             Ok(_) => record_context_reads(pool, &turn, run.agent_id, versions).await,
             Err(NodeLeaseError::TurnAlreadyAssigned(_)) => {}
             Err(err) => {
@@ -4111,10 +4125,29 @@ async fn dispatch_turns_via_scheduler(
             }
         };
 
-        if let Err(err) = leases
+        let guard = match goal_dispatch_guard(pool, &claimed.turn).await {
+            Ok(guard) => guard,
+            Err(sqlx::Error::RowNotFound) => {
+                fail_non_retryable_turn(pool, &run, claimed.turn.id, "Wisp permission expired.")
+                    .await;
+                log_db_err(
+                    "release node turn slot",
+                    release_node_turn_slot(pool, &node_id).await,
+                );
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "Could not check goal permission");
+                rollback_unassigned_claim(pool, &claimed, &node_id).await;
+                local_exclusions.push(run.id);
+                continue;
+            }
+        };
+        let assigned = leases
             .assign_turn(&node_id, compiled, leases.lease_ttl_secs())
-            .await
-        {
+            .await;
+        drop(guard);
+        if let Err(err) = assigned {
             match err {
                 NodeLeaseError::TurnAlreadyAssigned(_) => {
                     // The node is already running this turn: keep the claim and
@@ -4164,6 +4197,26 @@ async fn dispatch_turns_via_scheduler(
         }
         record_context_reads(pool, &claimed.turn, run.agent_id, versions).await;
     }
+}
+
+/// Only goal turns require a final authorization check. Drop the read-only
+/// transaction immediately after sending the assignment.
+async fn goal_dispatch_guard(
+    pool: &PgPool,
+    turn: &RunTurn,
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, sqlx::Error> {
+    use vesper_runner::runs::goals::{TRIGGER_GOAL_VERIFIER, TRIGGER_GOAL_WORKER};
+    if !matches!(
+        turn.trigger.as_str(),
+        TRIGGER_GOAL_WORKER | TRIGGER_GOAL_VERIFIER
+    ) {
+        return Ok(None);
+    }
+    let mut tx = pool.begin().await?;
+    if !vesper_runner::store::goal_wakes::turn_permitted(&mut tx, turn.id).await? {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    Ok(Some(tx))
 }
 
 /// Requeues a claimed turn that never reached `leases.assign_turn`, releasing
