@@ -156,6 +156,7 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                     .unwrap();
                 assert!(visual.body.contains("publisher's caption"));
                 assert!(visual.body.contains("someone else alone"));
+                assert!(visual.body.contains("trailing `Sources:` numbered list"));
             }
             let md = vesper_harness::instructions::chat_agents_md(&spec, &[], "", "", None);
             assert!(
@@ -163,6 +164,10 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "{harness}"
             );
             assert!(md.contains("fenced `gallery`"), "{harness}");
+            assert!(
+                md.contains("cite gallery publisher URLs in the trailing `Sources:` numbered list"),
+                "{harness}"
+            );
             assert!(md.contains("Check each photo"), "{harness}");
             assert!(
                 md.contains("Keep factual follow-ups text-only"),
