@@ -14,3 +14,4 @@ uniffi = "0.33"
 vesper-client-foundation = { path = "../vesper-client-foundation" }
 vesper-client-rich-blocks = { path = "../vesper-client-rich-blocks" }
 vesper-client-store = { path = "../vesper-client-store" }
+vesper-proto = { path = "../../vesper-proto" }

@@ -35,4 +35,5 @@ pub mod codechanges;
 pub mod error;
 pub mod events;
 pub mod health;
+pub mod photos;
 pub mod subject;

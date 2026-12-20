@@ -1,0 +1,502 @@
+//! One copy of the chat photo decisions, shared by the server's photo pass
+//! and the clients' fallback. Neither the question nor its history is a
+//! search query. Only the server-approved subject lookup and public URLs in
+//! the answer can supply pixels.
+
+use serde::{Deserialize, Serialize};
+
+pub const MIN_IMAGE_DIMENSION: u32 = 320;
+pub const MAX_ASPECT_RATIO: f32 = 3.0;
+
+/// Developer, package-registry, and local utility hosts whose OpenGraph cards
+/// are typically generic text/logo banners rather than topic imagery.
+const NOISY_DOMAINS: &[&str] = &[
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "stackoverflow.com",
+    "stackexchange.com",
+    "serverfault.com",
+    "superuser.com",
+    "docs.rs",
+    "crates.io",
+    "npmjs.com",
+    "pypi.org",
+    "pkg.go.dev",
+    "localhost",
+    "127.0.0.1",
+];
+
+/// A cached preview image candidate associated with a cited web source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicImageCandidate {
+    /// Original cited page URL.
+    pub source_url: String,
+    /// Authenticated Vesper preview image path (`/api/v1/link-previews/{id}/image`).
+    pub image_path: String,
+    /// Optional page title for caption/lightbox display.
+    pub title: String,
+    /// Optional page site label returned by link previews.
+    pub site: String,
+    /// Natural image width in pixels, when decoded.
+    pub width: Option<u32>,
+    /// Natural image height in pixels, when decoded.
+    pub height: Option<u32>,
+}
+
+impl TopicImageCandidate {
+    /// Width / height ratio when both dimensions are valid and non-zero.
+    pub fn aspect_ratio(&self) -> Option<f32> {
+        let (w, h) = (self.width?, self.height?);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(w as f32 / h as f32)
+    }
+
+    pub fn is_portrait(&self) -> bool {
+        self.aspect_ratio().is_some_and(|r| r < 1.0)
+    }
+
+    pub fn pixel_area(&self) -> u64 {
+        match (self.width, self.height) {
+            (Some(w), Some(h)) => u64::from(w) * u64::from(h),
+            _ => 0,
+        }
+    }
+
+    pub fn domain(&self) -> String {
+        display_domain(&self.source_url, &self.site)
+    }
+}
+
+/// Extracts a clean lowercase hostname from an `http(s)` URL.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    (!lower.is_empty()).then_some(lower)
+}
+
+/// Returns a short display domain (`en.wikipedia.org`, `rollingstone.com`).
+pub fn display_domain(url: &str, site: &str) -> String {
+    if let Some(host) = host_of(url) {
+        return host.strip_prefix("www.").unwrap_or(&host).to_owned();
+    }
+    let trimmed = site.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    String::new()
+}
+
+/// Reports whether a cited URL belongs to a noisy developer/utility domain
+/// whose OG images should not be auto-promoted into a topic strip.
+pub fn is_noisy_source(url: &str, site: &str) -> bool {
+    let host = host_of(url).unwrap_or_else(|| site.trim().to_ascii_lowercase());
+    if host.is_empty() {
+        return false;
+    }
+    let normalized = host.strip_prefix("www.").unwrap_or(&host);
+    NOISY_DOMAINS
+        .iter()
+        .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Plan {
+    pub limit: usize,
+    profile: bool,
+    identity: Vec<String>,
+    context: Vec<String>,
+    fashion: bool,
+    artwork: bool,
+    supplied: Vec<String>,
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+const STYLE: &[&str] = &[
+    "outfit", "outfits", "dress", "dresses", "fashion", "looks", "style", "gown", "gowns", "wore",
+    "wear", "wearing", "carpet", "couture", "look",
+];
+const ART: &[&str] = &[
+    "film", "films", "movie", "movies", "poster", "posters", "artwork", "album", "albums", "cover",
+    "covers", "still", "stills",
+];
+
+impl Plan {
+    /// A recognized name is stronger evidence than a pronoun. Only inherit
+    /// the previous subject on an actual reference to that subject.
+    pub fn new(
+        question: &str,
+        subject: Option<&str>,
+        previous: Option<&str>,
+        repeated: bool,
+    ) -> Self {
+        // URL slugs and dimensions are not part of the question.
+        let (links, prose): (Vec<_>, Vec<_>) = question
+            .split_whitespace()
+            .partition(|w| w.starts_with("https://"));
+        let supplied: Vec<_> = links.into_iter().take(12).map(str::to_string).collect();
+        let q = words(&prose.join(" "));
+        let has = |terms: &[&str]| q.iter().any(|s| terms.contains(&s.as_str()));
+        let phrase = |s: &str| {
+            !s.trim().is_empty()
+                && q.windows(s.split_whitespace().count())
+                    .any(|w| w.iter().map(String::as_str).eq(s.split_whitespace()))
+        };
+        let veto = [
+            "text only",
+            "no image",
+            "no images",
+            "no photo",
+            "no photos",
+            "no pictures",
+            "without images",
+            "without pictures",
+            "without photos",
+            "just text",
+            "skip the photos",
+            "do not show",
+            "don t show",
+        ]
+        .iter()
+        .any(|s| phrase(s));
+        let explicit = has(&[
+            "photos",
+            "photographs",
+            "pictures",
+            "images",
+            "gallery",
+            "portraits",
+            "posters",
+            "stills",
+            "outfits",
+            "dresses",
+            "gowns",
+            "landscapes",
+            "screenshots",
+        ]);
+        let single = has(&[
+            "photo",
+            "picture",
+            "image",
+            "portrait",
+            "photograph",
+            "poster",
+            "outfit",
+            "wear",
+            "wore",
+            "wearing",
+            "screenshot",
+        ]) || phrase("look like");
+        let fashion = has(&[
+            "outfit", "outfits", "dress", "dresses", "fashion", "gown", "gowns", "wore", "wear",
+            "wearing", "carpet", "couture",
+        ]) || phrase("style evolved")
+            || phrase("best looks");
+        let artwork = has(ART)
+            && (has(&[
+                "best",
+                "favorite",
+                "favourite",
+                "top",
+                "recommend",
+                "artwork",
+                "posters",
+                "poster",
+                "covers",
+                "stills",
+            ]) || explicit
+                || single);
+        let visual = explicit || single || fashion || artwork || phrase("side by side");
+        let profile = subject.is_some() && !visual && !repeated && !veto;
+        let requested = q.iter().find_map(|s| match s.as_str() {
+            "one" | "1" => Some(1),
+            "two" | "2" => Some(2),
+            "three" | "3" => Some(3),
+            "four" | "4" => Some(4),
+            "five" | "5" => Some(5),
+            _ => None,
+        });
+        let limit = if veto || (!profile && !visual) {
+            0
+        } else if profile || (single && !explicit) {
+            1
+        } else {
+            requested.unwrap_or(6)
+        };
+        let identity = subject
+            .or_else(|| {
+                previous.filter(|name| {
+                    has(&[
+                        "her", "she", "his", "he", "their", "they", "him", "them", "it", "its",
+                    ]) || phrase("more photos")
+                        || phrase(&name.to_lowercase())
+                })
+            })
+            .map(words)
+            .unwrap_or_default();
+        let context = q
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "oscars" | "oscar" | "cannes" | "bafta" | "grammys" | "gala" | "emmys"
+                ) || (s.len() == 4 && s.parse::<u16>().is_ok())
+            })
+            .cloned()
+            .collect();
+        Self {
+            limit,
+            profile,
+            identity,
+            context,
+            fashion,
+            artwork,
+            supplied,
+        }
+    }
+
+    /// Rank publisher evidence and specific event matches before resolution.
+    /// An authored caption can establish the context of an opaque CDN URL.
+    pub fn score(
+        &self,
+        item: &TopicImageCandidate,
+        caption: Option<&str>,
+        description: &str,
+    ) -> Option<(usize, bool, u64)> {
+        let (w, h) = item.width.zip(item.height)?;
+        if self.limit == 0
+            || w.min(h) < MIN_IMAGE_DIMENSION
+            || !(1. / MAX_ASPECT_RATIO..=MAX_ASPECT_RATIO).contains(&item.aspect_ratio()?)
+            || is_noisy_source(&item.source_url, &item.site)
+        {
+            return None;
+        }
+        let path = item
+            .source_url
+            .split(['?', '#'])
+            .next()?
+            .split_once("://")?
+            .1
+            .split_once('/')
+            .map_or("", |(_, path)| path);
+        let mut evidence = words(&item.title);
+        evidence.extend(words(path));
+        let publisher_match =
+            !self.identity.is_empty() && self.identity.iter().all(|s| evidence.contains(s));
+        if let Some(c) = caption {
+            evidence.extend(words(c));
+        }
+        let has = |terms: &[&str]| evidence.iter().any(|s| terms.contains(&s.as_str()));
+        if has(&["logo", "favicon", "placeholder", "watermark"])
+            || (self.profile && has(&["spouse", "wife", "husband", "boyfriend", "girlfriend"]))
+        {
+            return None;
+        }
+        if !self.artwork
+            && !self.supplied.contains(&item.source_url)
+            && !self.identity.is_empty()
+            && !self.identity.iter().all(|s| evidence.contains(s))
+        {
+            return None;
+        }
+        if self.fashion
+            && (has(&["headshot", "cropped"])
+                || !(has(STYLE)
+                    || words(description)
+                        .iter()
+                        .any(|w| STYLE.contains(&w.as_str()))))
+        {
+            return None;
+        }
+        if self.artwork && caption.is_none() && !has(ART) {
+            return None;
+        }
+        if !self.supplied.contains(&item.source_url)
+            && !self.context.iter().all(|term| {
+                evidence
+                    .iter()
+                    .any(|s| s.trim_end_matches('s') == term.trim_end_matches('s'))
+            })
+        {
+            return None;
+        }
+        let relevance = usize::from(publisher_match)
+            + usize::from(caption.is_some())
+            + usize::from(self.fashion && item.is_portrait() || self.artwork && has(ART));
+        Some((relevance, w.min(h) >= 480, item.pixel_area()))
+    }
+}
+
+/// A photograph the conversation already showed: its page, its pixel count
+/// and the brightness-gradient fingerprints that survive re-encoding and
+/// modest cropping.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub source: String,
+    pub pixels: u64,
+    #[serde(default)]
+    pub hashes: Vec<u64>,
+}
+
+impl Seen {
+    pub fn matches(&self, other: &Self) -> bool {
+        self.pixels == other.pixels
+            || self.source == other.source
+            || self
+                .hashes
+                .iter()
+                .any(|a| other.hashes.iter().any(|b| (a ^ b).count_ones() <= 5))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn introductions_followups_opt_out_and_new_subjects() {
+        let previous = Some("Alex Rivera");
+        for q in [
+            "What was Alex Rivera’s first movie?",
+            "What's her first film?",
+            "Is she married?",
+            "How did she get into acting?",
+            "How old is she?",
+            "Text only, what did she wear?",
+            "Show me more code",
+        ] {
+            assert_eq!(Plan::new(q, None, previous, false).limit, 0, "{q}");
+        }
+        assert_eq!(
+            Plan::new("Who is Alex Rivera?", previous, None, false).limit,
+            1
+        );
+        assert_eq!(
+            Plan::new("Tell me about Alex Rivera", previous, previous, true).limit,
+            0
+        );
+        assert_eq!(
+            Plan::new("Who is Sam Reed?", Some("Sam Reed"), previous, false).limit,
+            1
+        );
+        for q in [
+            "Show me more photos of her",
+            "How has her style evolved?",
+            "What are her best films?",
+            "Show me Alex Rivera's most striking outfits",
+        ] {
+            assert_eq!(Plan::new(q, None, previous, false).limit, 6, "{q}");
+        }
+    }
+
+    fn sample(title: &str) -> TopicImageCandidate {
+        TopicImageCandidate {
+            source_url: "https://publisher.example/feature".into(),
+            image_path: "cached".into(),
+            title: title.into(),
+            site: "News".into(),
+            width: Some(640),
+            height: Some(900),
+        }
+    }
+
+    #[test]
+    fn must_match_subject_and_requested_appearance_even_when_intro_is_neutral() {
+        let plan = Plan::new(
+            "What did she wear to the Oscars in 2024?",
+            None,
+            Some("Alex Rivera"),
+            false,
+        );
+        assert_eq!(plan.limit, 1);
+        for bad in [
+            "Alex Rivera portrait",
+            "Alex Rivera Oscars dress 2023",
+            "Sam Reed Oscars dress 2024",
+            "Alex Rivera Cannes dress 2024",
+        ] {
+            assert!(plan.score(&sample(bad), None, "").is_none(), "{bad}");
+        }
+        let photo = sample("Alex Rivera Oscars gown 2024");
+        assert!(plan.score(&photo, None, "").is_some());
+        assert!(plan.score(&sample(""), Some(&photo.title), "").is_some());
+        assert!(
+            plan.score(
+                &TopicImageCandidate {
+                    width: Some(80),
+                    ..photo
+                },
+                None,
+                ""
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn prefer_a_full_length_publisher_photo_to_a_cropped_gallery_pick() {
+        let plan = Plan::new(
+            "Show three of her red carpet outfits",
+            None,
+            Some("Alex Rivera"),
+            false,
+        );
+        assert_eq!(plan.limit, 3);
+        assert!(
+            plan.score(&sample("Alex Rivera cropped"), Some("green dress"), "")
+                .is_none()
+        );
+        assert!(
+            plan.score(&sample("Alex Rivera at the premiere"), None, "A green gown")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn history_recognizes_reencoded_and_center_cropped_copies() {
+        let a = Seen {
+            source: "a".into(),
+            pixels: 1,
+            hashes: vec![123456789, 0xfedcba98],
+        };
+        let b = Seen {
+            source: "b".into(),
+            pixels: 2,
+            hashes: vec![0xfedcba99],
+        };
+        assert!(a.matches(&b));
+        assert!(!a.matches(&Seen {
+            hashes: vec![0x8923edac],
+            ..b
+        }));
+    }
+
+    #[test]
+    fn noisy_hosts_and_display_domains() {
+        assert!(is_noisy_source("https://www.github.com/x/y", ""));
+        assert!(is_noisy_source("https://gist.github.com/x", ""));
+        assert!(!is_noisy_source("https://www.vogue.com/article", ""));
+        assert!(is_noisy_source("", "GitHub.com"));
+        assert_eq!(display_domain("https://www.vogue.com/a", ""), "vogue.com");
+        assert_eq!(display_domain("not a url", " Vogue "), "Vogue");
+        assert_eq!(host_of("https://user@[::1]:8080/p"), Some("::1".into()));
+    }
+}
