@@ -101,8 +101,6 @@ impl TurnCards {
                 .flex()
                 .when(!inline, |d| d.my_1())
                 .child(bubble::Sources {
-                    citation: None,
-                    numbers: vec![],
                     id: format!("recall-{run}-{seq}"),
                     title: "Recalled context",
                     label: Some(format!("{count} recalled")),

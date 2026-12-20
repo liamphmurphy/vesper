@@ -469,7 +469,7 @@ fn split_sync_markdown_chunks(markdown: &str, max_bytes: usize) -> Vec<(usize, S
 fn linked_view(
     view: TextView,
     extensions: MarkdownExtensions,
-    preview: Option<Entity<Option<i64>>>,
+    preview: Option<Entity<references::CitationSelection>>,
 ) -> TextView {
     let cites = preview.is_some();
     view
@@ -492,9 +492,15 @@ fn linked_view(
                 .unwrap_or_else(|| url.clone());
             gpui_component::tooltip::Tooltip::new(label).build(window, cx)
         })
-        .on_link_click(move |url, _, w, cx| {
+        .on_link_click(move |url, event, w, cx| {
             if let Some(state)=&preview && let Some(number)=url.strip_prefix("cite:").and_then(|v|v.parse().ok()) {
-                state.update(cx,|v,_| *v=if *v==Some(number){None}else{Some(number)});
+                let pos = event.position();
+                let anchor = if pos.x != px(0.) || pos.y != px(0.) {
+                    pos
+                } else {
+                    w.mouse_position()
+                };
+                state.update(cx,|v,cx| v.toggle(number, anchor, w, cx));
                 w.refresh();return;
             }
             if cites
@@ -803,7 +809,11 @@ impl RenderOnce for Body {
                         }))
                 })
         };
-        let preview = references.as_ref().map(|(_, v)| v.clone());
+        let preview = references.as_ref().map(|r| r.preview.clone());
+        let (ref_card, ref_overlay) = match references {
+            Some(r) => (r.card, r.overlay),
+            None => (None, None),
+        };
         let mut body_offset = 0;
         let intro = profile.map(|profile| {
             let compact = window.viewport_size().width < px(900.);
@@ -941,7 +951,8 @@ impl RenderOnce for Body {
                     .child(view)
                     .children(cursor.map(|state| stream_cursor(state, timing, motion)))
             })
-            .children(references.and_then(|(card, _)| card))
+            .children(ref_card)
+            .children(ref_overlay)
             .children(pending.map(|p| {
                 if let Some(view) = window.with_id(("progressive", id), |w| {
                     w.with_id(pending_offset, |w| {
