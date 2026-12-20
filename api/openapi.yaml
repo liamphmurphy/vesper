@@ -6553,6 +6553,79 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /k8s/control-plane-upgrades:
+    get:
+      operationId: listControlPlaneUpgrades
+      summary: Read recent control plane upgrades on the selected host
+      tags: [chats]
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+        - { name: context, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ControlPlaneUpgradeResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /k8s/control-plane-upgrades/prepare:
+    post:
+      operationId: prepareControlPlaneUpgrade
+      summary: Review a pinned vesper release for a single approval
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [node_id, context, version]
+              properties:
+                node_id: { type: string }
+                context: { type: string }
+                version: { type: string }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ControlPlaneUpgradeResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /k8s/control-plane-upgrades/approve:
+    post:
+      operationId: approveControlPlaneUpgrade
+      summary: Accept a specific control plane plan once or return its existing status
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [node_id, context, plan_id, confirm_release, acknowledge_downtime]
+              properties:
+                node_id: { type: string }
+                context: { type: string }
+                plan_id: { type: string }
+                acknowledge_downtime: { type: boolean, enum: [true] }
+                confirm_release: { type: string, enum: [vesper] }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ControlPlaneUpgradeResponse" }
+        "202":
+          description: Accepted on the host. Read history to check rollout progress.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ControlPlaneUpgradeResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
   /k8s/runner-deployments:
     get:
       operationId: listRunnerDeployments
@@ -13459,6 +13532,51 @@ components:
         total_pods: { type: integer }
         truncated: { type: boolean }
         warnings: { type: array, items: { type: string } }
+    ControlPlaneUpgradeResponse:
+      type: object
+      required: [node_id, context, namespace, release, tainted]
+      properties:
+        node_id: { type: string }
+        context: { type: string }
+        namespace: { type: string }
+        release: { type: string }
+        tainted: { type: boolean }
+        reason: { type: string, nullable: true }
+        report:
+          type: object
+          nullable: true
+          required: [operations]
+          properties:
+            plan:
+              type: object
+              nullable: true
+              required: [plan_id, expires_at, previous_revision, previous_version, current_schema, target_schema, backup_at, image_sha256, preview]
+              properties:
+                plan_id: { type: string }
+                expires_at: { type: integer, format: int64, description: Unix seconds }
+                previous_revision: { type: integer, format: int64 }
+                previous_version: { type: string }
+                current_schema: { type: integer, format: int64 }
+                target_schema: { type: integer, format: int64 }
+                backup_at: { type: integer, format: int64, description: Unix seconds }
+                image_sha256: { type: string }
+                preview: { $ref: "#/components/schemas/HelmChartPreview" }
+            operations:
+              type: array
+              maxItems: 10
+              items:
+                type: object
+                required: [plan_id, version, previous_revision, started_at, updated_at, stage]
+                properties:
+                  plan_id: { type: string }
+                  version: { type: string }
+                  image_tag: { type: string, nullable: true }
+                  previous_revision: { type: integer, format: int64 }
+                  started_at: { type: integer, format: int64 }
+                  updated_at: { type: integer, format: int64 }
+                  stage:
+                    type: string
+                    enum: [checking, upgrading, verifying, reconnecting, reconnect_failed, succeeded, stale, check_failed, upgrade_failed, verification_failed, interrupted]
     RunnerDeploymentResponse:
       type: object
       required: [node_id, context, namespace, release, tainted]
@@ -13542,6 +13660,7 @@ components:
       type: object
       required: [tainted, node_id, context, namespace]
       properties:
+        control_plane_upgrade_available: { type: boolean }
         runner_deployment_available: { type: boolean }
         control_plane_activity:
           type: object
