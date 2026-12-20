@@ -7,6 +7,7 @@ pub mod enroll;
 pub mod error;
 pub mod executor;
 pub mod git;
+pub mod helm;
 pub mod host_facts;
 pub mod images;
 pub mod instant;

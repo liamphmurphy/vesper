@@ -15,6 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use vesper_node_proto::helm::{HelmRelease, HelmReview, HelmReviewRequest};
 use vesper_node_proto::{
     K8sClusterSnapshot, K8sSnapshotRequest, NodeJobKind, NodeJobRequest, sanitize_cluster_snapshot,
     validate_k8s_context_name, validate_k8s_namespace, validate_k8s_node_id,
@@ -25,7 +26,7 @@ use crate::error::{ApiError, json_response};
 use crate::{AppState, CompanionAuth, acting_user};
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
-pub const OPENAPI_ROUTES: &[(&str, &str)] = &[("GET", "/k8s/snapshot")];
+pub const OPENAPI_ROUTES: &[(&str, &str)] = &[("GET", "/k8s/snapshot"), ("GET", "/k8s/releases")];
 
 const SNAPSHOT_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -63,19 +64,16 @@ struct K8sSnapshotResponse {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/k8s/snapshot", get(get_k8s_snapshot))
+    Router::new()
+        .route("/api/v1/k8s/snapshot", get(get_k8s_snapshot))
+        .route("/api/v1/k8s/releases", get(get_releases))
 }
 
 fn opt_trimmed(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
-async fn get_k8s_snapshot(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Query(query): Query<K8sSnapshotQuery>,
-) -> Handled {
-    let user = acting_user(&ext)?;
+fn require_owner(ext: &Extensions) -> Result<(), ApiError> {
     if ext.get::<CompanionAuth>().is_some_and(|c| !c.owner_scope) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -84,6 +82,120 @@ async fn get_k8s_snapshot(
         ));
     }
 
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleasesQuery {
+    node_id: String,
+    context: String,
+    release: Option<HelmRelease>,
+    version: Option<String>,
+}
+
+async fn get_releases(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<ReleasesQuery>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    require_owner(&ext)?;
+    let invalid = |s| ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::Invalid, s);
+    let node = validate_k8s_node_id(&q.node_id).map_err(invalid)?;
+    let review = HelmReviewRequest {
+        context: validate_k8s_context_name(&q.context).map_err(invalid)?,
+        release: q.release,
+        version: q.version,
+    };
+    if !review.valid() {
+        return Err(invalid(
+            "Select a Vesper release and a stable chart version such as 0.9.9.",
+        ));
+    }
+    let respond = |data: Option<HelmReview>, reason: Option<&str>| {
+        Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({
+                "tainted":true,"node_id":node,"context":review.context,"namespace":"vesper",
+                "review":data,"reason":reason
+            }),
+        ))
+    };
+    let jobs = &state.node_jobs;
+    let stale = chrono::Duration::seconds(vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS);
+    if !jobs
+        .explicit_capable_nodes(user.workspace_id, NodeJobKind::HelmReview)
+        .iter()
+        .any(|n| n.node_id == node && chrono::Utc::now() - n.last_heartbeat_at < stale)
+    {
+        return respond(
+            None,
+            Some(
+                "This runner does not advertise Helm review. Install Helm and kubectl, reconnect the runner and retry.",
+            ),
+        );
+    }
+    let req = NodeJobRequest {
+        job_id: Uuid::now_v7().to_string(),
+        workspace_id: user.workspace_id.to_string(),
+        kind: NodeJobKind::HelmReview,
+        secrets: Default::default(),
+        payload: serde_json::to_value(&review)
+            .map_err(|e| ApiError::internal("encode Helm review", e))?,
+    };
+    let Ok(result) = jobs
+        .dispatch_to_node(&node, req, None, Duration::from_secs(50))
+        .await
+    else {
+        return respond(
+            None,
+            Some("The runner disconnected or timed out. Reconnect and retry."),
+        );
+    };
+    if !result.ok || result.kind != NodeJobKind::HelmReview {
+        let reason = match result.error.as_deref() {
+            Some("values") => {
+                "Set RUNNER_VESPER_INFRA_DIR to the absolute vesper-infra checkout on this runner. Check k8s/vesper and restart the runner."
+            }
+            Some("list") => {
+                "Cannot list releases. Check context access and Helm read permissions in the vesper namespace."
+            }
+            Some("chart") => "The installed chart does not match the expected Vesper chart.",
+            Some("pull") => {
+                "Cannot fetch the chart. Check the version and the runner’s GHCR access."
+            }
+            Some("render") => {
+                "Helm could not render the chart. Check the values and pinned version."
+            }
+            Some("manifest") => "Cannot compare manifests. Check release history and permissions.",
+            Some("policy") => {
+                "Cannot compare the runner NetworkPolicy. Check the policy file and read permissions."
+            }
+            _ => "Helm review failed. Check the runner and retry.",
+        };
+        return respond(None, Some(reason));
+    }
+    let data = serde_json::from_value::<HelmReview>(result.output)
+        .ok()
+        .filter(|r| r.valid_for(&review))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "Invalid Helm review from runner",
+            )
+        })?;
+    respond(Some(data), None)
+}
+
+async fn get_k8s_snapshot(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(query): Query<K8sSnapshotQuery>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    require_owner(&ext)?;
     let context = match opt_trimmed(query.context.as_deref()) {
         Some(raw) => Some(validate_k8s_context_name(raw).map_err(|msg| {
             ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, msg, "context")
@@ -316,7 +428,10 @@ mod tests {
 
     #[test]
     fn openapi_routes_cover_the_k8s_contract() {
-        assert_eq!(OPENAPI_ROUTES, &[("GET", "/k8s/snapshot")]);
+        assert_eq!(
+            OPENAPI_ROUTES,
+            &[("GET", "/k8s/snapshot"), ("GET", "/k8s/releases")]
+        );
     }
 
     #[tokio::test]
@@ -427,5 +542,63 @@ mod tests {
         assert_eq!(body["runner_node_id"], json!("host-1"));
         assert_eq!(body["snapshot"]["provider"], json!("gcp"));
         assert!(body["snapshot"].get("rogue_secret").is_none());
+    }
+
+    #[tokio::test]
+    async fn helm_requires_an_explicit_workspace_runner_and_valid_review() {
+        let state = test_state();
+        let ws = Uuid::now_v7();
+        let uri = "/api/v1/k8s/releases?context=dev&node_id=host";
+        let companion = CompanionAuth {
+            device_id: Uuid::now_v7(),
+            owner_scope: false,
+        };
+        assert_eq!(
+            call_route(state.clone(), uri, test_user(ws), Some(companion))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        for query in ["&version=1.0.0", "&release=vesper&version=latest"] {
+            assert_eq!(
+                call_route(state.clone(), &format!("{uri}{query}"), test_user(ws), None)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let _wild = register_node(&state, ws, "wild", vec!["job:*"]);
+        let _foreign = register_node(&state, Uuid::now_v7(), "foreign", vec!["job:helm_review"]);
+        let mut conn = register_node(&state, ws, "host", vec!["job:helm_review"]);
+        for id in ["wild", "foreign", "missing"] {
+            let (_, body) =
+                call_route(state.clone(), &uri.replace("host", id), test_user(ws), None).await;
+            assert!(body["review"].is_null() && body["reason"].is_string());
+        }
+        let jobs = Arc::clone(&state.node_jobs);
+        let responder = tokio::spawn(async move {
+            for revision in [1, 0] {
+                let ServerFrame::NodeJobRequest(req) = conn.rx.recv().await.unwrap() else {
+                    panic!("wrong frame")
+                };
+                assert_eq!(req.kind, NodeJobKind::HelmReview);
+                assert_eq!(req.payload["context"], "dev");
+                assert!(req.secrets.is_empty());
+                jobs.handle_result("host",NodeJobResult{job_id:req.job_id,kind:req.kind,ok:true,error:None,output:json!({
+                    "installed":[{"release":"vesper","version":"0.9.9","revision":revision,"status":"deployed","raw":"private"}],
+                    "preview":null,"extra":"private"
+                })});
+            }
+        });
+        let (status, body) = call_route(state.clone(), uri, test_user(ws), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["tainted"], true);
+        assert_eq!(body["review"]["installed"][0]["revision"], 1);
+        assert!(!body.to_string().contains("private"));
+        assert_eq!(
+            call_route(state, uri, test_user(ws), None).await.0,
+            StatusCode::CONFLICT
+        );
+        responder.await.unwrap();
     }
 }

@@ -1,8 +1,13 @@
 //! Two projections of the same snapshot. Graph interactions never fetch or
 //! execute anything on the runner.
 use super::*;
-use std::cell::{Cell, OnceCell};
-use vesper_client_workbenches::engineering::clusters::{Ownership, ownership, placement};
+mod viewport;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use vesper_client_workbenches::engineering::clusters::{
+    Ownership, OwnershipLayout, ownership, placement,
+};
+use viewport::{Camera, Map};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
@@ -10,11 +15,22 @@ pub(super) struct State {
     expanded: BTreeSet<Resource>,
     reveal: Cell<bool>,
     modes: [OnceCell<FocusHandle>; 2],
-    scroll: ScrollHandle,
-    grid_scroll: ScrollHandle,
+    cameras: [Rc<Camera>; 2],
+    layout: RefCell<OwnershipLayout>,
 }
 
 impl State {
+    fn camera(&self) -> &Rc<Camera> {
+        &self.cameras[usize::from(self.placement)]
+    }
+    fn map(&self, toolbar: Div, content: Div, selection: String) -> Div {
+        div().child(div().id("cluster-map").child(Map {
+            toolbar,
+            content,
+            selection,
+            camera: self.camera().clone(),
+        }))
+    }
     fn mode_focus(&self, placement: bool, cx: &App) -> &FocusHandle {
         self.modes[usize::from(placement)].get_or_init(|| cx.focus_handle())
     }
@@ -67,7 +83,7 @@ fn status(id: &Resource, v: &Value) -> (String, u32) {
     }
 }
 
-fn tile(id: &Resource, v: &Value, selected: bool, cx: &Cx) -> Button {
+fn tile(id: &Resource, v: &Value, selected: bool, state: &State, cx: &Cx) -> Button {
     let (summary, color) = status(id, v);
     let mut header = row()
         .w_full()
@@ -87,6 +103,7 @@ fn tile(id: &Resource, v: &Value, selected: bool, cx: &Cx) -> Button {
         id.name
     );
     let target = id.clone();
+    let camera = state.camera().clone();
     let button = Button::new(SharedString::from(format!(
         "resource-{:?}/{}/{}",
         id.kind, id.namespace, id.name
@@ -103,7 +120,7 @@ fn tile(id: &Resource, v: &Value, selected: bool, cx: &Cx) -> Button {
             .w_full()
             .h_full()
             .justify_center()
-            .px(px(10.))
+            .px(rems(0.625))
             .rounded(px(8.))
             .bg(rgb(if selected { hig::SELECTED } else { SURFACE }))
             .border_1()
@@ -130,7 +147,10 @@ fn tile(id: &Resource, v: &Value, selected: bool, cx: &Cx) -> Button {
                     .child(summary),
             ),
     )
-    .on_click(cx.listener(move |s, _, _, cx| {
+    .on_click(cx.listener(move |s, event: &ClickEvent, _, cx| {
+        if camera.moved.get() && matches!(event, ClickEvent::Mouse(_)) {
+            return;
+        }
         s.hub.tools.pages.clusters.selected = Some(target.clone());
         cx.notify();
     }));
@@ -161,7 +181,6 @@ impl Workspace {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let state = &mut s.hub.tools.pages.clusters.topology;
                         state.placement = to_grid;
-                        state.reveal.set(true);
                         cx.notify();
                     })),
             );
@@ -280,10 +299,17 @@ impl Workspace {
                 )),
             );
         }
-        (view.child(frame), inspector.child(links))
+        (
+            state.map(
+                view,
+                frame,
+                format!("{} · {} · {}", id.kind.label(), id.name, status(id, v).0),
+            ),
+            inspector.child(links),
+        )
     }
 
-    fn cluster_placement(&self, mut view: Div, snap: &Value, query: &str, cx: &Cx) -> (Div, Div) {
+    fn cluster_placement(&self, view: Div, snap: &Value, query: &str, cx: &Cx) -> (Div, Div) {
         let st = &self.hub.tools.pages.clusters;
         let state = &st.topology;
         let mut inspector =
@@ -298,6 +324,7 @@ impl Workspace {
             );
         }
         let mut grid = Vec::new();
+        let mut selection = String::from("Select a node or pod");
         for (i, group) in groups.into_iter().enumerate() {
             let mut panel = stack()
                 .gap_2()
@@ -312,6 +339,7 @@ impl Workspace {
                 let id = Resource::new(Kind::Node, node);
                 if st.selected.as_ref() == Some(&id) {
                     reveal = true;
+                    selection = id.name.clone();
                     inspector = self.topology_inspector(&id, node, cx);
                 }
                 let (summary, color) = status(&id, node);
@@ -346,30 +374,26 @@ impl Workspace {
                 let selected = st.selected.as_ref() == Some(&id);
                 if selected {
                     inspector = self.topology_inspector(&id, pod, cx);
-                    reveal = true;
+                    selection = format!("{} · {}", id.name, status(&id, pod).0);
                 }
                 tiles = tiles.child(
-                    tile(&id, pod, selected, cx)
+                    div()
+                        .relative()
                         .w(rems(12.5))
-                        .max_w_full()
-                        .h(rems(6.)),
+                        .h(rems(6.))
+                        .child(tile(&id, pod, selected, state, cx).size_full())
+                        .when(selected && state.reveal.replace(false), |d| {
+                            d.child(state.camera().reveal())
+                        }),
                 );
             }
             if reveal && state.reveal.replace(false) {
-                state.grid_scroll.scroll_to_top_of_item(i);
+                panel = panel.relative().child(state.camera().reveal());
             }
             grid.push(panel.child(tiles).flex_none());
         }
-        view = view.child(
-            stack()
-                .gap_3()
-                .id("cluster-grid")
-                .max_h(rems(28.))
-                .overflow_y_scroll()
-                .track_scroll(&state.grid_scroll)
-                .children(grid),
-        );
-        (view, inspector)
+        let content = stack().w(rems(41.)).gap_3().children(grid);
+        (state.map(view, content, selection), inspector)
     }
 
     fn topology_inspector(&self, id: &Resource, v: &Value, cx: &Cx) -> Div {
@@ -482,12 +506,17 @@ fn ownership_canvas(
     }
     let width = 200. * scale;
     let height = 96. * scale;
-    let Ok(layout) = graph.layout(width as f64, height as f64) else {
+    let Ok(layout) = state
+        .layout
+        .borrow_mut()
+        .resolve(graph, width as f64, height as f64)
+    else {
         return meta("Could not arrange this topology. Use the resource tables or refresh.");
     };
     let w = layout.width.unwrap_or_default() as f32 + 24.;
     let h = layout.height.unwrap_or_default() as f32 + 24.;
-    let mut diagram = div().relative().flex_none().w(px(w)).h(px(h));
+    let zoom = state.camera().zoom.get();
+    let mut diagram = div().relative().flex_none().w(px(w * zoom)).h(px(h * zoom));
     let mut paths = Vec::new();
     for (edge, &(from, to)) in layout.edges.iter().zip(&graph.edges) {
         let route = matches!(graph.items[from].0.kind, Kind::Service | Kind::Ingress);
@@ -506,7 +535,8 @@ fn ownership_canvas(
             move |bounds, _, window, _| {
                 for (a, b, route, active) in paths {
                     let at = |x: f64, y: f64| {
-                        bounds.origin + point(px(x as f32 + 12.), px(y as f32 + 12.))
+                        bounds.origin
+                            + point(px((x as f32 + 12.) * zoom), px((y as f32 + 12.) * zoom))
                     };
                     let mut path = PathBuilder::stroke(px(if active { 2. } else { 1.5 }));
                     let mid = (a.x + b.x) * 0.5;
@@ -536,30 +566,18 @@ fn ownership_canvas(
     for (i, (node, (key, value))) in layout.children.iter().zip(&graph.items).enumerate() {
         let x = node.x.unwrap_or_default() as f32;
         let y = node.y.unwrap_or_default() as f32;
-        if i == selected && state.reveal.replace(false) {
-            state.scroll.set_offset(point(px(-x), px(-y)));
-        }
         diagram = diagram.child(
             div()
                 .absolute()
-                .left(px(x + 12.))
-                .top(px(y + 12.))
-                .w(px(width))
-                .h(px(height))
-                .child(tile(key, value, i == selected, cx).size_full()),
+                .left(px((x + 12.) * zoom))
+                .top(px((y + 12.) * zoom))
+                .w(px(width * zoom))
+                .h(px(height * zoom))
+                .child(tile(key, value, i == selected, state, cx).size_full())
+                .when(i == selected && state.reveal.replace(false), |d| {
+                    d.child(state.camera().reveal())
+                }),
         );
     }
-    let frame = div()
-        .id("ownership-canvas")
-        .w_full()
-        .h(px(h.min(410. * scale)))
-        .flex_none()
-        .bg(rgb(hig::SUNKEN))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .overflow_scroll()
-        .track_scroll(&state.scroll)
-        .child(diagram);
-    div().child(frame)
+    diagram
 }

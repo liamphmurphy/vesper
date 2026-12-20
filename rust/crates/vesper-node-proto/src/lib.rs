@@ -7,6 +7,7 @@
 //! `VesperClientFFI` or trigger Swift/iOS rebuilds.
 
 pub mod harness_caps;
+pub mod helm;
 pub mod k8s;
 pub mod runner_node;
 

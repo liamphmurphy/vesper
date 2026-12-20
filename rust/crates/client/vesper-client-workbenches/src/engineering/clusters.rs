@@ -217,6 +217,37 @@ pub fn matches_query(v: &Value, query: &str) -> bool {
     query.is_empty() || contains(v, &query.to_ascii_lowercase())
 }
 
+/// Panning and zooming only change the projection. The layout depends on
+/// ordered edges, the number of equally sized tiles, and their dimensions.
+#[derive(Debug, Clone, Default)]
+pub struct OwnershipLayout {
+    dimensions: (f64, f64),
+    edges: Vec<(usize, usize)>,
+    graph: Option<std::sync::Arc<ElkGraph>>,
+}
+
+impl OwnershipLayout {
+    pub fn resolve(
+        &mut self,
+        source: &Ownership<'_>,
+        width: f64,
+        height: f64,
+    ) -> Result<std::sync::Arc<ElkGraph>, ElkError> {
+        if self.dimensions == (width, height)
+            && self.edges == source.edges
+            && let Some(g) = &self.graph
+            && g.children.len() == source.items.len()
+        {
+            return Ok(g.clone());
+        }
+        let layout = std::sync::Arc::new(source.layout(width, height)?);
+        self.dimensions = (width, height);
+        self.edges.clone_from(&source.edges);
+        self.graph = Some(layout.clone());
+        Ok(layout)
+    }
+}
+
 impl Ownership<'_> {
     pub fn layout(&self, width: f64, height: f64) -> Result<ElkGraph, ElkError> {
         let children = (0..self.items.len())
@@ -353,6 +384,25 @@ mod tests {
             ],
             "nodes":[{"name":"x","zone":"east"},{"name":"y","zone":"west"}]
         })
+    }
+
+    #[test]
+    fn camera_moves_reuse_layout_until_graph_or_text_size_changes() {
+        let snap = snapshot();
+        let mut graph = ownership(&snap, "", "", &BTreeSet::new(), None);
+        let mut cache = OwnershipLayout::default();
+        let layout = cache.resolve(&graph, 200., 96.).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &layout,
+            &cache.resolve(&graph, 200., 96.).unwrap()
+        ));
+        graph.edges.pop();
+        let changed = cache.resolve(&graph, 200., 96.).unwrap();
+        assert_eq!(changed.edges.len(), graph.edges.len());
+        assert!(!std::sync::Arc::ptr_eq(
+            &changed,
+            &cache.resolve(&graph, 350., 168.).unwrap()
+        ));
     }
 
     #[test]

@@ -12,9 +12,11 @@ use super::*;
 use vesper_client_workbenches::engineering::clusters::{
     Kind, Resource, matches_query as row_matches_query,
 };
+mod releases;
 mod topology;
 const TOPOLOGY: usize = 4;
-const DOCKER: usize = 5;
+const RELEASES: usize = 5;
+const DOCKER: usize = 6;
 
 #[derive(Debug, Clone)]
 pub(in crate::shell) struct ClusterViewState {
@@ -24,6 +26,7 @@ pub(in crate::shell) struct ClusterViewState {
     selected: Option<Resource>,
     tables: [ScrollHandle; TOPOLOGY],
     topology: topology::State,
+    chart_version: Option<Entity<InputState>>,
     pub(super) sort_col: &'static str,
     pub(super) sort_asc: bool,
 }
@@ -37,6 +40,7 @@ impl Default for ClusterViewState {
             selected: None,
             tables: Default::default(),
             topology: Default::default(),
+            chart_version: None,
             sort_col: "name",
             sort_asc: true,
         }
@@ -371,6 +375,12 @@ fn cluster_meta_summary(snap: &Value) -> String {
 
 impl Workspace {
     pub(in crate::shell::hub) fn init_cluster_search(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.hub
+            .tools
+            .pages
+            .clusters
+            .chart_version
+            .get_or_insert_with(|| input("Latest stable", w, cx));
         self.hub
             .tools
             .pages
@@ -799,6 +809,7 @@ impl Workspace {
                 (services.len() + ingresses.len()).to_string(),
             ),
             ("Topology", String::new()),
+            ("Releases", String::new()),
             ("Docker", "P3".into()),
         ];
         let mut tabs_bar = row().gap_1().flex_wrap();
@@ -815,6 +826,9 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.hub.tools.pages.section.insert(Clusters, i);
+                    if i == RELEASES {
+                        s.review_release(None, w, cx);
+                    }
                     if i == TOPOLOGY && active_tab != TOPOLOGY {
                         let st = &mut s.hub.tools.pages.clusters;
                         st.topology.open(active_tab == 2, w, cx);
@@ -822,6 +836,10 @@ impl Workspace {
                     cx.notify();
                 })),
             );
+        }
+
+        if active_tab == RELEASES {
+            return page.child(tabs_bar).child(self.releases_view(cx));
         }
 
         // Filter row (namespace chips + search input + sort label)
@@ -2024,6 +2042,17 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                             req_log.borrow_mut().push(path.to_string());
                             return Ok(sample_snapshot());
                         }
+                        if path.starts_with("/api/v1/k8s/releases?") {
+                            req_log.borrow_mut().push(path.to_string());
+                            let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","review":{"installed":[]}});
+                            if path.contains("release=vesper-runner"){
+                                data["review"]=Value::Null;
+                                data["reason"]=json!("Cannot fetch the chart.");
+                            }else if path.contains("release=vesper"){
+                                data["review"]["preview"]=json!({"release":"vesper","version":"0.9.10","changes":[{"action":"change","kind":"Deployment","name":"vesper"}]});
+                            }
+                            return Ok(data);
+                        }
                         Ok(json!({"chats":[],"messages":[],"has_more":false}))
                     },
                     |_| vec![],
@@ -2140,6 +2169,16 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
         ui.simulate_event(KeyUpEvent { keystroke });
         ui.run_until_parked();
         ui.read(|cx| assert!(ws.read(cx).hub.tools.pages.clusters.topology.placement));
+        // Auto-framing uses the measured viewport on the next draw. Settle
+        // that frame before using the tile bounds for the next mouse event.
+        let settle = |ui: &mut gpui::VisualTestContext| {
+            ui.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+            ui.run_until_parked();
+        };
+        settle(&mut ui);
         if i == 0 {
             click(&mut ui, pod);
             click(&mut ui, "hub-Show in table");
@@ -2154,7 +2193,37 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             click(&mut ui, "hub-Open in Topology");
             assert!(ui.debug_bounds(pod).is_some());
         }
+        let inline = ui.debug_bounds("topology-surface").unwrap();
+        click(&mut ui, "hub-Enlarge");
+        settle(&mut ui);
+        let enlarged = ui.debug_bounds("topology-surface").unwrap();
+        assert!(
+            enlarged.size.height > inline.size.height,
+            "{enlarged:?} {inline:?}"
+        );
+        click(&mut ui, "hub-Fit");
+        settle(&mut ui);
+        let before = ui.debug_bounds(pod).unwrap();
+        let start = enlarged.center();
+        let delta = point(px(40.), px(24.));
+        ui.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_move(start + delta, MouseButton::Left, Modifiers::default());
+        ui.simulate_mouse_up(start + delta, MouseButton::Left, Modifiers::default());
+        ui.run_until_parked();
+        let moved = ui.debug_bounds(pod).unwrap();
+        assert!(
+            (moved.origin.x - before.origin.x - delta.x).abs() <= px(1.),
+            "{before:?} {moved:?}"
+        );
+        assert!((moved.origin.y - before.origin.y - delta.y).abs() <= px(1.));
+        click(&mut ui, "hub-+");
+        assert!(ui.debug_bounds(pod).unwrap().size.width > before.size.width);
         click(&mut ui, "hub-Ownership");
+        assert!(ui.debug_bounds("card-overlay").is_some());
+        click(&mut ui, "hub-Fit");
+        ui.simulate_keystrokes("escape");
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("card-overlay").is_none());
         ui.update(|w, cx| {
             let filter = ws.read(cx).hub.tools.pages.filters[&Clusters].clone();
             filter.update(cx, |input, cx| input.set_value("crashloop", w, cx));
@@ -2173,6 +2242,40 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             "Topology must reuse the snapshot"
         );
 
+        click(&mut ui, "hub-Releases");
+        assert!(requested.borrow().last().unwrap().ends_with(
+            "k8s/releases?node_id=local-app-host&context=gke_project_us-west1-a_vesper"
+        ));
+        ui.update(|w, cx| {
+            let version = ws
+                .read(cx)
+                .hub
+                .tools
+                .pages
+                .clusters
+                .chart_version
+                .clone()
+                .unwrap();
+            version.update(cx, |v, cx| v.set_value("0.9.10", w, cx));
+        });
+        click(&mut ui, "hub-Preview control plane");
+        assert!(
+            requested
+                .borrow()
+                .last()
+                .unwrap()
+                .ends_with("&release=vesper&version=0.9.10")
+        );
+        ui.read(|cx| {
+            assert_eq!(
+                ws.read(cx).hub.data("Helm review")["review"]["preview"]["version"],
+                "0.9.10"
+            )
+        });
+        click(&mut ui, "hub-Preview runner");
+        assert!(ui.debug_bounds("hub-Preview control plane").is_none());
+        click(&mut ui, "hub-Reload releases");
+        assert!(ui.debug_bounds("hub-Preview control plane").is_some());
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
                 s.hub.tools.pages.section.insert(Clusters, 1);

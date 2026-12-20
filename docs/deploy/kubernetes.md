@@ -12,6 +12,37 @@ Vesper ships OCI container images and signed, vendor-agnostic OCI Helm charts un
 | `vesper-runner` | `oci://ghcr.io/liamphmurphy/charts/vesper-runner` | **Plane 2 (`vesper runner`)**: **Zero-DB, Zero-Secret** compute runner pool. Connects outbound over HTTPS/WSS to Plane 1 using a revocable `vrn_…` credential redeemed from a single-use `vre_…` enrollment code. Never receives `DATABASE_URL`, `BLOB_DIR`, or `SECRETS_KEY`. |
 | `vesper` (Umbrella) | `oci://ghcr.io/liamphmurphy/charts/vesper` | Composes `vesper-control-plane` (`controlPlane:`) and `vesper-runner` (`runner:`) into a single Helm release with independent `enabled` toggles. |
 
+### Preview a release in Clusters
+
+Select a runner and kubeconfig context in **Clusters**, then open **Releases**. This reads the
+`vesper` and `vesper-runner` Helm releases in the `vesper` namespace. The resource table’s
+namespace filter has no effect here. Opening a resource table or Topology does not run Helm.
+
+1. Make `kubectl` and `helm` available on the host or process runner’s PATH. Reconnect the
+   runner to advertise `job:helm_review`. The selected context needs read access to Helm’s
+   release storage, normally Kubernetes Secrets. That access is sensitive. Use a trusted
+   runner and an appropriately scoped context.
+2. To enable previews, set `RUNNER_VESPER_INFRA_DIR` in the runner environment to the absolute
+   path of a trusted local `vesper-infra` checkout and restart the runner. Review uses the
+   current files on disk, including uncommitted changes. It never checks out or fetches Git.
+3. Enter a stable chart version such as `0.9.9` or leave the field blank for the latest stable
+   chart on GHCR. Choose **Preview control plane** or **Preview runner**. The runner needs
+   read access to the corresponding OCI chart.
+
+The runner compares the installed revision’s stored manifest against a local `helm template`
+render using `k8s/vesper/control-plane-values.yaml` or `k8s/vesper/runner-values.yaml`.
+The runner preview also compares the separate `k8s/vesper/runner-networkpolicy.yaml` spec
+with the live `vesper-runner-to-control-plane` NetworkPolicy. That requires permission to read
+the policy. A first install shows additions. The API returns release metadata, chart archive
+and values file SHA-256 digests, and the action, kind and name of each changed resource.
+Raw values, manifests, Secret objects and command output stay on the runner.
+
+This is a read-only comparison. It excludes Helm hooks, image tag overrides and live drift
+in Helm-managed resources. Template lookups, admission and server defaults can change the
+actual result. A digest identifies the reviewed bytes and does not verify publisher identity.
+Before upgrading the single control plane, check backups, database migrations and the impact
+of the Recreate rollout. Deployment still uses the existing infrastructure workflow.
+
 ### Verifying Signed OCI Releases with Cosign
 
 Container manifests and OCI Helm charts pushed on `v*` tags are signed keyless with Sigstore Cosign OIDC:

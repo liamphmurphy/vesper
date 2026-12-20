@@ -542,14 +542,8 @@ fn is_rbac_or_missing_kind_error(err: &str) -> bool {
         || lower.contains("no matches for kind \"ingress\"")
 }
 
-async fn run_kubectl_get(
-    cfg: &KubectlSnapshotConfig,
-    cancel: &CancellationToken,
-    context_name: &str,
-    namespace_scope: Option<&str>,
-    resources: &str,
-) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new(&cfg.kubectl_bin);
+pub(crate) fn cluster_command(cfg: &KubectlSnapshotConfig, bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
     cmd.env_clear();
     cmd.env("PATH", &cfg.path_env);
     if let Some(home) = &cfg.home_dir {
@@ -564,6 +558,17 @@ async fn run_kubectl_get(
         }
     }
 
+    cmd
+}
+
+async fn run_kubectl_get(
+    cfg: &KubectlSnapshotConfig,
+    cancel: &CancellationToken,
+    context_name: &str,
+    namespace_scope: Option<&str>,
+    resources: &str,
+) -> Result<Vec<u8>, String> {
+    let mut cmd = cluster_command(cfg, &cfg.kubectl_bin);
     cmd.arg(format!("--context={context_name}"))
         .arg("--request-timeout=15s")
         .arg("get")
@@ -631,7 +636,7 @@ async fn run_kubectl_get(
     Ok(stdout_bytes)
 }
 
-async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+pub(crate) async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     max_bytes: usize,
 ) -> std::io::Result<(Vec<u8>, bool)> {
