@@ -661,7 +661,12 @@ async fn messages() {
     let c2 = get_chat_session(p, c.id, e.ws).await.unwrap().unwrap();
     assert_eq!(c2.last_read_seq, 4);
 
-    // Forking copies messages up to a seq.
+    // Forking copies messages up to a seq, including the chosen photos.
+    let payload = serde_json::json!({"v":1,"items":[]});
+    let reply = list_chat_messages_up_to_seq(p, c.id, 2).await.unwrap();
+    set_chat_message_photos(p, reply[1].id, &payload)
+        .await
+        .unwrap();
     let upto = list_chat_messages_up_to_seq(p, c.id, 2).await.unwrap();
     assert_eq!(upto.len(), 2);
     let copy = copy_chat_message_for_fork(
@@ -679,6 +684,7 @@ async fn messages() {
             persona_id: upto[1].persona_id,
             git_branch: upto[1].git_branch.clone(),
             git_commit_sha: upto[1].git_commit_sha.clone(),
+            photos: upto[1].photos.clone(),
         },
     )
     .await
@@ -686,6 +692,7 @@ async fn messages() {
     .unwrap();
     assert_eq!(copy.body_md, "a reply about foxes");
     assert_eq!(copy.session_id, other.id);
+    assert_eq!(copy.photos, Some(payload));
 
     // Deletion.
     delete_chat_message_by_id(p, sys.id, c.id).await.unwrap();

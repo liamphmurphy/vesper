@@ -124,6 +124,7 @@ fn copy_params(m: &ChatMessage) -> CopyChatMessageForForkParams {
         persona_id: m.persona_id,
         git_branch: m.git_branch.clone(),
         git_commit_sha: m.git_commit_sha.clone(),
+        photos: m.photos.clone(),
     }
 }
 

@@ -8,12 +8,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_knowledge::linkpreview::{previewable, valid};
-use vesper_knowledge::photos::{Candidate, Request, Resolved, Service};
+use vesper_knowledge::photos::{Candidate, Request, Resolved, Service, gallery_candidates};
 use vesper_proto::photos::{Plan, visual_fence};
 use vesper_proto::subject::{Subject, markdown_photos};
 use vesper_runner::engine::chat::ReplyPhotos;
@@ -35,55 +34,6 @@ struct Reply {
     session_id: Uuid,
     seq: i64,
     body_md: String,
-}
-
-/// The items of the reply's own `gallery` fences, with their captions.
-fn gallery_candidates(markdown: &str) -> Vec<Candidate> {
-    let mut out = Vec::new();
-    let mut body: Option<(u8, usize, String)> = None;
-    for raw in markdown.split('\n') {
-        let line = raw.trim_end_matches('\r');
-        let trimmed = line.trim_start();
-        if let Some((marker, len, text)) = &mut body {
-            let close = trimmed.bytes().take_while(|&b| b == *marker).count();
-            if close >= *len && trimmed[close..].trim().is_empty() {
-                if let Ok(spec) = serde_json::from_str::<Value>(text) {
-                    for item in spec["items"].as_array().into_iter().flatten() {
-                        let caption = item["caption"]
-                            .as_str()
-                            .or_else(|| item["title"].as_str())
-                            .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
-                            .filter(|c| !c.is_empty());
-                        for key in ["image", "url"] {
-                            if let Some(url) = item[key].as_str() {
-                                out.push(Candidate {
-                                    url: url.trim().to_owned(),
-                                    caption: caption.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-                body = None;
-            } else {
-                text.push_str(line);
-                text.push('\n');
-            }
-            continue;
-        }
-        let Some(first @ (b'`' | b'~')) = trimmed.as_bytes().first().copied() else {
-            continue;
-        };
-        let len = trimmed.bytes().take_while(|&b| b == first).count();
-        if len < 3 {
-            continue;
-        }
-        let info = trimmed[len..].split_whitespace().next().unwrap_or_default();
-        if info.eq_ignore_ascii_case("gallery") {
-            body = Some((first, len, String::new()));
-        }
-    }
-    out
 }
 
 impl PhotoPass {
@@ -119,7 +69,9 @@ impl PhotoPass {
             return Ok(None);
         };
         let questions: Vec<String> = sqlx::query_scalar(
-            "SELECT body_md FROM chat_messages WHERE session_id = $1 AND seq < $2 AND role = 'user'
+            "SELECT CASE WHEN context_refs='[]'::jsonb AND NOT EXISTS
+             (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id) THEN body_md ELSE '' END
+             FROM chat_messages m WHERE session_id = $1 AND seq < $2 AND role = 'user'
              ORDER BY seq DESC LIMIT $3",
         )
         .bind(reply.session_id)
@@ -171,26 +123,34 @@ impl PhotoPass {
             return Ok(Resolved::new(vec![]));
         }
         let mut candidates: Vec<Candidate> = Vec::new();
-        let mut add = |url: &str, caption: Option<String>| {
-            if url.starts_with("https://") && valid(url) && !candidates.iter().any(|c| c.url == url)
+        let mut add = |item: Candidate| {
+            if item.url.starts_with("https://")
+                && valid(&item.url)
+                && !candidates.iter().any(|c| c.url == item.url)
             {
-                candidates.push(Candidate {
-                    url: url.to_owned(),
-                    caption,
-                });
+                candidates.push(item);
             }
         };
-        // Authored captions can place a photo; a citation's label cannot.
-        for (url, caption) in markdown_photos(&reply.body_md) {
-            add(url, Some(caption.to_owned()));
+        let gallery = gallery_candidates(&reply.body_md);
+        let from_tool = !gallery.is_empty() && gallery.iter().all(|item| item.preview_id.is_some());
+        for item in gallery {
+            add(item);
         }
-        for item in gallery_candidates(&reply.body_md) {
-            add(&item.url, item.caption);
-        }
-        if !contextual {
-        for cited in previewable(&reply.body_md) {
-            add(&cited.url, None);
-        }
+        if !contextual && !from_tool {
+            for (url, caption) in markdown_photos(&reply.body_md) {
+                add(Candidate {
+                    preview_id: None,
+                    url: url.to_owned(),
+                    caption: Some(caption.to_owned()),
+                });
+            }
+            for cited in previewable(&reply.body_md) {
+                add(Candidate {
+                    preview_id: None,
+                    url: cited.url,
+                    caption: None,
+                });
+            }
         }
         let ambiguous = subject.as_ref().is_some_and(|s| s.affiliation.is_some());
         if ambiguous {
@@ -206,7 +166,11 @@ impl PhotoPass {
         );
         let request = Request {
             workspace_id,
-            search: if ambiguous || contextual { None } else { plan.search_query() },
+            search: if ambiguous || contextual || from_tool {
+                None
+            } else {
+                plan.search_query()
+            },
             plan,
             subject: portrait,
             candidates,
@@ -235,6 +199,7 @@ impl ReplyPhotos for PhotoPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use vesper_db::testdb;
     use vesper_knowledge::linkpreview::Fetcher;
 
@@ -370,6 +335,92 @@ mod tests {
 
         // Someone else's user message is not this chat's reply.
         assert!(e.pass.run(e.ws, Uuid::now_v7()).await.unwrap().is_none());
+        e.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn bracketed_sources_recover_without_a_tool_on_every_harness() {
+        let Some(e) = setup().await else { return };
+        for (index, harness) in vesper_harness::agentdef::HARNESSES.into_iter().enumerate() {
+            sqlx::query("UPDATE runs SET harness=$2, resolved_spec=$3 WHERE id=$1")
+                .bind(e.run)
+                .bind(harness)
+                .bind(serde_json::json!({"harness_options":{"web_search":"true"}}))
+                .execute(&e.db.pool)
+                .await
+                .unwrap();
+            let url = format!("https://redirect.example/token-{index}");
+            let final_url = format!("https://publisher.example/gala-gown-{index}");
+            sqlx::query(
+                "INSERT INTO link_previews
+                (workspace_id,url,final_url,kind,title,blob_key,image_width,image_height)
+                VALUES ($1,$2,$3,'site','A gala gown','fixture',800,1200)",
+            )
+            .bind(e.ws)
+            .bind(&url)
+            .bind(&final_url)
+            .execute(&e.db.pool)
+            .await
+            .unwrap();
+            let seq = 4 * index as i64 + 1;
+            message(&e, seq, "user", "Show me photos of the gala outfits").await;
+            let text = format!("A gown [1].\n\nSources:\n[1] [News]({url})");
+            let reply = message(&e, seq + 1, "assistant", &text).await;
+            let out = e.pass.run(e.ws, reply).await.unwrap().unwrap();
+            assert_eq!(out.items.len(), 1, "{harness}");
+            assert_eq!(out.items[0].page_url, final_url);
+            message(&e, seq + 2, "user", "How old is she?").await;
+            let fact = message(&e, seq + 3, "assistant", &text).await;
+            assert!(
+                e.pass
+                    .run(e.ws, fact)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .items
+                    .is_empty(),
+                "{harness}"
+            );
+        }
+        e.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn gallery_ids_reuse_the_publisher_and_history_survives_reloading() {
+        let Some(e) = setup().await else { return };
+        sqlx::query("UPDATE runs SET resolved_spec=$2 WHERE id=$1")
+            .bind(e.run)
+            .bind(serde_json::json!({"harness_options":{"web_search":"true"}}))
+            .execute(&e.db.pool)
+            .await
+            .unwrap();
+        let page = "https://example.org/alex-rivera-gala";
+        let preview:Uuid=sqlx::query_scalar("INSERT INTO link_previews
+            (workspace_id,url,final_url,kind,title,blob_key,image_width,image_height)
+            VALUES ($1,'https://redirect.example/token',$2,'site','Alex Rivera gala gown','test',800,1200) RETURNING id")
+            .bind(e.ws).bind(page).fetch_one(&e.db.pool).await.unwrap();
+        let gallery =
+            serde_json::json!({"items":[{"preview_id":preview,"url":page,"caption":"Gala gown"}]});
+        let body = format!("~~~gallery\n{gallery}\n~~~");
+        message(&e, 1, "user", "Tell me about Alex Rivera").await;
+        message(&e, 2, "assistant", "A singer.").await;
+        message(&e, 3, "user", "Show me her outfits").await;
+        let first = message(&e, 4, "assistant", &body).await;
+        let photos = e.pass.run(e.ws, first).await.unwrap().unwrap();
+        assert_eq!(photos.items[0].preview_id, preview);
+        assert_eq!(photos.items[0].page_url, page);
+        message(&e, 5, "user", "Show me more photos of her").await;
+        let next = message(&e, 6, "assistant", &body).await;
+        let reloaded = PhotoPass::new(e.db.pool.clone(), e.pass.photos.clone());
+        assert!(
+            reloaded
+                .run(e.ws, next)
+                .await
+                .unwrap()
+                .unwrap()
+                .items
+                .is_empty()
+        );
         e.db.close().await;
     }
 

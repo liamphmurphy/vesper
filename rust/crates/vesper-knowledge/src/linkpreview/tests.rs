@@ -750,3 +750,14 @@ fn publisher_photos_include_official_and_editorial_artwork() {
         assert_eq!(parse_page(html.as_bytes()).other_ld_images, ["/cover.jpg"]);
     }
 }
+
+#[test]
+fn bracketed_sources_provide_the_same_preview_candidates_as_numbered_lists() {
+    let urls = previewable(
+        "Two outfits [1][2].\n\nSources:\n[1] [Style](https://example.org/style)\n[2] https://example.org/gala",
+    );
+    assert_eq!(
+        urls.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+        ["https://example.org/style", "https://example.org/gala"]
+    );
+}

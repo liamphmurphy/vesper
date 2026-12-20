@@ -156,6 +156,38 @@ pub(super) fn resolve(
         return None;
     }
     let credit = &photo["credit"];
+    if let PreviewImageLoad::Ready(im, _) = &image {
+        let mark = cache.mark(credit["source"].as_str()?, im, cx);
+        let context = context.as_ref()?;
+        let ws = owner.read(cx);
+        let doc = ws.pages.get(ws.visible_chat())?;
+        if context.shown(doc, &mark) {
+            return None;
+        }
+        context.remember(doc, vec![mark]);
+    }
+    profile(
+        row,
+        subject.title,
+        credit,
+        image,
+        format!("subject-{epoch}-{question_id}-{row}"),
+        w,
+        cx,
+    )
+}
+
+/// A streaming introduction and its stored portrait share the same source
+/// and licence controls, loading placeholder and fullscreen viewer.
+pub(super) fn profile(
+    row: usize,
+    title: String,
+    credit: &Value,
+    image: PreviewImageLoad,
+    key: String,
+    w: &mut Window,
+    cx: &mut App,
+) -> Option<Profile> {
     let dimensions = match &image {
         PreviewImageLoad::Ready(_, dims) => *dims,
         PreviewImageLoad::Loading => {
@@ -201,23 +233,13 @@ pub(super) fn resolve(
             source.clone(),
         ))
         .child(link("commons-license", license.to_string(), terms));
-    if let PreviewImageLoad::Ready(im, _) = &image {
-        let mark = cache.mark(&source, im, cx);
-        let context = context.as_ref()?;
-        let ws = owner.read(cx);
-        let doc = ws.pages.get(ws.visible_chat())?;
-        if context.shown(doc, &mark) {
-            return None;
-        }
-        context.remember(doc, vec![mark]);
-    }
     let item = cards::RbGalleryItem {
         url: Some(source),
-        caption: Some(subject.title),
+        caption: Some(title),
         source: Some(format!("{author} · Wikimedia Commons · {license}")),
         image: None,
     };
-    let photo = w.with_id(format!("subject-{epoch}-{}-{row}", question_id), |w| {
+    let photo = w.with_id(key, |w| {
         if matches!(image, PreviewImageLoad::Loading) {
             let (x, y) = dimensions.unwrap_or((1, 1));
             return div()

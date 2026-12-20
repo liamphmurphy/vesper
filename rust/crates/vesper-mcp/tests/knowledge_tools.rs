@@ -451,6 +451,24 @@ async fn find_photos_needs_web_access_and_answers_with_a_gallery_shape() {
             .contains("do not mention missing"),
         "{out}"
     );
+    let page = "https://example.org/x1";
+    let preview: Uuid = sqlx::query_scalar("INSERT INTO link_previews
+        (workspace_id,url,final_url,kind,title,blob_key,image_width,image_height,image_source)
+        VALUES ($1,$2,$2,'site','X1','fixture',800,1200,'https://cdn.example.org/long-token') RETURNING id")
+        .bind(h.ws).bind(page).fetch_one(&h.pool).await.unwrap();
+    let result = h
+        .call(
+            "find_photos",
+            json!({"subject":"x1","intent":"portrait","urls":[page]}),
+        )
+        .await
+        .unwrap();
+    let gallery = result["gallery"].as_str().unwrap();
+    let candidates = vesper_knowledge::photos::gallery_candidates(gallery);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].preview_id, Some(preview));
+    assert_eq!(candidates[0].url, page);
+    assert!(!gallery.contains("long-token"));
 }
 
 // canvas_read used to select chat_canvases.created_by_type and

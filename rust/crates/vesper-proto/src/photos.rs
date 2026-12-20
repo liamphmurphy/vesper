@@ -1,7 +1,6 @@
 //! One copy of the chat photo decisions, shared by the server's photo pass
-//! and the clients' fallback. Neither the question nor its history is a
-//! search query. Only the server-approved subject lookup and public URLs in
-//! the answer can supply pixels.
+//! and the clients' fallback. Only recognized subjects and selected context
+//! terms go to Commons, never the conversation or the full question.
 
 use serde::{Deserialize, Serialize};
 
@@ -597,20 +596,35 @@ pub fn visual_fence(markdown: &str) -> Option<&'static str> {
     None
 }
 
-/// A photograph the conversation already showed: its page, its pixel count
+/// A photograph the conversation already showed: its page, its local image id
 /// and the brightness-gradient fingerprints that survive re-encoding and
 /// modest cropping.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub source: String,
     pub pixels: u64,
-    #[serde(default)]
+    #[serde(default, with = "wire_hashes")]
     pub hashes: Vec<u64>,
+}
+
+// The database and OpenAPI clients use signed int64. Preserve all 64
+// bits when crossing that boundary, including a set high bit.
+mod wire_hashes {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(values: &[u64], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(values.iter().map(|v| *v as i64))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u64>, D::Error> {
+        Ok(Vec::<i64>::deserialize(deserializer)?
+            .into_iter()
+            .map(|v| v as u64)
+            .collect())
+    }
 }
 
 impl Seen {
     pub fn matches(&self, other: &Self) -> bool {
-        self.pixels == other.pixels
+        (self.pixels != 0 && self.pixels == other.pixels)
             || self.source == other.source
             || self
                 .hashes
@@ -720,6 +734,31 @@ mod tests {
             plan.score(&sample("Alex Rivera at the premiere"), None, "A green gown")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn fingerprints_round_trip_through_signed_api_integers() {
+        let mark = Seen {
+            hashes: vec![u64::MAX],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&mark).unwrap();
+        assert_eq!(json["hashes"][0], -1);
+        assert_eq!(serde_json::from_value::<Seen>(json).unwrap(), mark);
+    }
+
+    #[test]
+    fn missing_local_image_ids_do_not_collapse_distinct_photos() {
+        let a = Seen {
+            source: "one".into(),
+            pixels: 0,
+            hashes: vec![],
+        };
+        assert!(!a.matches(&Seen {
+            source: "two".into(),
+            ..a.clone()
+        }));
+        assert!(a.matches(&a));
     }
 
     #[test]

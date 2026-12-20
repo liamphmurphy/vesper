@@ -11215,7 +11215,7 @@ components:
         v: { type: integer, description: "Payload version, currently 1" }
         items:
           type: array
-          maxItems: 12
+          maxItems: 6
           items: { $ref: "#/components/schemas/ChatPhoto" }
     ChatPhoto:
       type: object
@@ -11229,6 +11229,16 @@ components:
         source: { type: string, description: "Who to credit: a publisher domain, or a Commons author and licence" }
         width: { type: integer }
         height: { type: integer }
+        credit:
+          type: object
+          description: "Attribution for a Commons file"
+          properties:
+            author: { type: string }
+            source: { type: string, format: uri }
+            license: { type: string }
+            license_url: { type: string, format: uri }
+            entity: { type: string }
+            dimensions: { type: array, items: { type: integer } }
         profile: { type: boolean, description: "The subject's introduction portrait rather than a topic photo" }
         seen:
           type: object

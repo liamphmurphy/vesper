@@ -8671,7 +8671,11 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             skipped.push(url);
             continue;
         }
-        candidates.push(Candidate { url, caption });
+        candidates.push(Candidate {
+            preview_id: None,
+            url,
+            caption,
+        });
     }
 
     let history = Resolved::history(
@@ -8705,15 +8709,12 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         .items
         .iter()
         .map(|p| {
-            let mut item = json!({
+            json!({
+                "preview_id": p.preview_id,
                 "url": p.page_url,
                 "caption": p.caption,
                 "source": p.source,
-            });
-            if !p.image_source.is_empty() {
-                item["image"] = json!(p.image_source);
-            }
-            item
+            })
         })
         .collect();
     let gallery = if items.is_empty() {
@@ -8733,7 +8734,7 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
                 "caption": p.caption,
                 "source": p.source,
                 "page_url": p.page_url,
-                "image_url": p.image_source,
+                "preview_id": p.preview_id,
                 "width": p.width,
                 "height": p.height,
                 "portrait": p.profile,

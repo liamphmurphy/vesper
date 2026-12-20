@@ -23,20 +23,33 @@ pub(super) struct ServedPhoto {
     #[serde(default)]
     pub profile: bool,
     #[serde(default)]
+    pub credit: Value,
+    #[serde(default)]
     pub seen: Seen,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub(super) struct Served {
-    #[serde(default)]
     pub items: Vec<ServedPhoto>,
 }
 
 pub(super) fn parse(payload: &Value) -> Option<Served> {
-    payload
-        .is_object()
-        .then(|| serde_json::from_value(payload.clone()).ok())
-        .flatten()
+    if payload["v"] != 1 {
+        return None;
+    }
+    let items = payload["items"].as_array()?;
+    if items.len() > 6 {
+        return None;
+    }
+    let items = items
+        .iter()
+        .filter_map(|item| {
+            briefing::preview_path(item)?;
+            let photo: ServedPhoto = serde_json::from_value(item.clone()).ok()?;
+            (safe_link(&photo.page_url) && photo.width > 0 && photo.height > 0).then_some(photo)
+        })
+        .collect();
+    Some(Served { items })
 }
 
 /// The payload of the stored reply at `row`, when the row shows that reply.
@@ -104,56 +117,24 @@ pub(super) fn profile(
 ) -> Option<subject::Profile> {
     let photo = served.items.iter().find(|p| p.profile)?;
     let image = picture(&photo.image_url, w, cx);
-    if matches!(image, PreviewImageLoad::Failed) {
-        return None;
-    }
-    let (x, y) = (photo.width.max(1), photo.height.max(1));
-    let page = photo.page_url.clone();
-    let credit = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .min_w_0()
-        .child(
-            Button::new(("served-credit", row))
-                .ghost()
-                .small()
-                .px_1()
-                .max_w_full()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .tooltip(page.clone())
-                .label(format!("Photo · {}", photo.source))
-                .on_click(move |_, _, cx| cx.open_url(&page)),
-        );
-    let item = cards::RbGalleryItem {
-        url: Some(photo.page_url.clone()),
-        caption: Some(photo.caption.clone()).filter(|c| !c.trim().is_empty()),
-        source: Some(photo.source.clone()),
-        image: None,
-    };
-    let view = w.with_id(format!("served-profile-{}-{row}", photo.image_url), |w| {
-        if matches!(image, PreviewImageLoad::Loading) {
-            return div()
-                .w_full()
-                .aspect_ratio((x as f32 / y as f32).clamp(0.6, 2.6))
-                .min_h(px(96.))
-                .max_h(px(400.))
-                .rounded(px(16.))
-                .bg(rgb(hig::RAISED));
-        }
-        media_cards::subject_photo(item, image, w, cx)
-    });
-    Some(subject::Profile {
-        photo: view,
-        credit,
-        wide: x > y,
-    })
+    subject::profile(
+        row,
+        photo.caption.clone(),
+        &photo.credit,
+        image,
+        format!("served-profile-{}-{row}", photo.image_url),
+        w,
+        cx,
+    )
 }
 
 /// The topic photos (everything but the portrait) whose pixels have loaded,
 /// in the server's order.
-pub(super) fn selected(served: &Served, w: &mut Window, cx: &mut App) -> Vec<topic_images::Selected> {
+pub(super) fn selected(
+    served: &Served,
+    w: &mut Window,
+    cx: &mut App,
+) -> Vec<topic_images::Selected> {
     served
         .items
         .iter()
@@ -197,11 +178,9 @@ pub(super) fn strip(
     if images.is_empty() {
         return None;
     }
-    let previews = reply.previews(w, cx);
+    let previews = Value::Null;
     let key = reply.message.clone().unwrap_or_default();
-    Some(
-        w.with_id(format!("served-photos-{key}-{row}"), |w| {
-            media_cards::topic_gallery(reply, previews, images, None, w, cx).into_any_element()
-        }),
-    )
+    Some(w.with_id(format!("served-photos-{key}-{row}"), |w| {
+        media_cards::topic_gallery(reply, previews, images, None, w, cx).into_any_element()
+    }))
 }

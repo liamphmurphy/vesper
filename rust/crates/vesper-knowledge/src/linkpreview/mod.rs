@@ -71,15 +71,15 @@ static SOURCES_HEADING: LazyLock<Regex> = LazyLock::new(|| {
 });
 #[allow(clippy::expect_used)]
 static SOURCE_LIST_ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+").expect("static list regex"));
+    LazyLock::new(|| Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+").expect("static list regex"));
 #[allow(clippy::expect_used)]
 static SOURCE_ITEM_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+\[([^\]]*)\]\((https?://[^)\s]+)\)")
+    Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+\[([^\]]*)\]\((https?://[^)\s]+)\)")
         .expect("static source link regex")
 });
 #[allow(clippy::expect_used)]
 static SOURCE_ITEM_BARE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+(https?://\S+)").expect("static bare source regex")
+    Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+(https?://\S+)").expect("static bare source regex")
 });
 
 /// One recommend fence: a URL and the persona's reason.
@@ -91,7 +91,7 @@ pub struct Recommendation {
 
 /// Finds fenced blocks, skipping any fence quoted inside another: calls
 /// `f(info_words, body_start, end, lines)` for each fence that closed.
-fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize)) {
+pub(crate) fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize)) {
     let mut i = 0;
     while i < lines.len() {
         let Some(m) = FENCE_OPEN.captures(lines[i].trim_end_matches('\r')) else {

@@ -1764,7 +1764,7 @@ pub async fn set_chat_message_checklist_state<'e>(
         r#"UPDATE chat_messages
 SET checklist_state = $3
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id, photos"#,
     )
     .bind(id)
     .bind(session_id)
@@ -1785,7 +1785,7 @@ pub async fn set_chat_message_bookmark<'e>(
 SET bookmarked = $3,
     bookmarked_at = CASE WHEN $3 THEN now() ELSE NULL END
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id, photos"#,
     )
     .bind(id)
     .bind(session_id)
@@ -2467,6 +2467,7 @@ pub struct CopyChatMessageForForkParams {
     pub persona_id: Option<Uuid>,
     pub git_branch: Option<String>,
     pub git_commit_sha: Option<String>,
+    pub photos: Option<serde_json::Value>,
 }
 
 /// `CopyChatMessageForFork` (`chat.sql`).
@@ -2476,10 +2477,10 @@ pub async fn copy_chat_message_for_fork<'e>(
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
         r#"INSERT INTO chat_messages (
-  session_id, seq, role, body_md, harness, model, context_refs, citations, code_changes, persona_id, git_branch, git_commit_sha
+  session_id, seq, role, body_md, harness, model, context_refs, citations, code_changes, persona_id, git_branch, git_commit_sha, photos
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id, photos"#,
     )
     .bind(p.session_id)
     .bind(p.seq)
@@ -2493,6 +2494,7 @@ RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_i
     .bind(p.persona_id)
     .bind(&p.git_branch)
     .bind(&p.git_commit_sha)
+    .bind(&p.photos)
     .fetch_optional(db)
     .await
 }
@@ -2517,7 +2519,7 @@ pub async fn set_chat_message_git_ref<'e>(
 #[path = "chat_tests.rs"]
 mod tests;
 
-const CHAT_MESSAGE_COLUMNS: &str = "id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id";
+const CHAT_MESSAGE_COLUMNS: &str = "id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id, photos";
 
 /// `DesignFeedbackBetween` (`designs.sql`): the review feedback notices
 /// (system messages that carry a canvas ref) posted after one user message

@@ -59,8 +59,42 @@ pub struct Service {
 /// its author gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
+    /// A tool result is only reusable for the same workspace and publisher.
+    pub preview_id: Option<Uuid>,
     pub url: String,
     pub caption: Option<String>,
+}
+
+/// Extract authored gallery items without interpreting examples inside code.
+pub fn gallery_candidates(markdown: &str) -> Vec<Candidate> {
+    let lines: Vec<_> = markdown.lines().collect();
+    let mut out = Vec::new();
+    crate::linkpreview::each_fence(&lines, |info, start, end| {
+        if !info[0].eq_ignore_ascii_case("gallery") {
+            return;
+        }
+        let Ok(spec) = serde_json::from_str::<Value>(&lines[start + 1..end].join("\n")) else {
+            return;
+        };
+        for item in spec["items"].as_array().into_iter().flatten() {
+            let caption = item["caption"]
+                .as_str()
+                .or_else(|| item["title"].as_str())
+                .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|c| !c.is_empty());
+            let preview_id = item["preview_id"].as_str().and_then(|v| v.parse().ok());
+            for key in ["image", "url"] {
+                if let Some(url) = item[key].as_str() {
+                    out.push(Candidate {
+                        preview_id,
+                        url: url.trim().to_owned(),
+                        caption: caption.clone(),
+                    });
+                }
+            }
+        }
+    });
+    out
 }
 
 /// One photo pass.
@@ -97,6 +131,8 @@ pub struct Photo {
     pub caption: String,
     /// Who to credit: a publisher's domain, or a Commons author and license.
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
     pub width: u32,
     pub height: u32,
     /// The subject's introduction portrait rather than a topic photo.
@@ -171,6 +207,12 @@ fn page_id(url: &str) -> String {
 /// re-encoded, resized or lightly cropped copy still matches. A flat tile
 /// has too little structure to identify and gets no fingerprint.
 pub fn fingerprints(bytes: &[u8]) -> Vec<u64> {
+    // Do not inflate oversized or malformed preview headers on a worker.
+    if !crate::linkpreview::image_dimensions(bytes)
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 32_000_000)
+    {
+        return vec![];
+    }
     let Ok(frame) = image::load_from_memory(bytes) else {
         return vec![];
     };
@@ -260,7 +302,7 @@ impl Service {
         if let Some(r) = row
             && (!r.blob_key.is_empty() || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
         {
-            return Ok(r);
+            return self.with_metadata(r).await;
         }
         let p = {
             let _permit = SLOTS.acquire().await;
@@ -408,6 +450,7 @@ impl Service {
             }
             self.store_preview(ws, &key, p).await?
         };
+        let row = self.with_metadata(row).await?;
         Ok(Some(row).filter(|r| !r.blob_key.is_empty()))
     }
 
@@ -418,14 +461,18 @@ impl Service {
         ws: Uuid,
         search: &str,
         plan: &Plan,
+        deadline: tokio::time::Instant,
     ) -> Vec<(CommonsPhoto, LinkPreview)> {
         let found = {
-            let Ok(_permit) = SLOTS.acquire().await else {
+            let Ok(Ok(_permit)) = tokio::time::timeout_at(deadline, SLOTS.acquire()).await else {
                 return vec![];
             };
-            self.fetcher
-                .commons_search(search, MAX_SEARCH_RESULTS)
-                .await
+            tokio::time::timeout_at(
+                deadline,
+                self.fetcher.commons_search(search, MAX_SEARCH_RESULTS),
+            )
+            .await
+            .unwrap_or_default()
         };
         let keep: Vec<CommonsPhoto> = found
             .into_iter()
@@ -438,12 +485,16 @@ impl Service {
                     width: Some(p.width),
                     height: Some(p.height),
                 };
-                plan.score(&probe, Some(search), &p.description).is_some()
+                plan.score(&probe, Some(&p.description), &p.description)
+                    .is_some()
             })
             .take(plan.limit + COMMONS_SPARE)
             .collect();
         join_all(keep.into_iter().map(|photo| async move {
-            let row = self.commons_preview(ws, &photo).await.ok()?;
+            let row = tokio::time::timeout_at(deadline, self.commons_preview(ws, &photo))
+                .await
+                .ok()?
+                .ok()?;
             (!row.blob_key.is_empty()).then_some((photo, row))
         }))
         .await
@@ -493,39 +544,60 @@ impl Service {
         Ok(row)
     }
 
-    /// What history remembers of a stored preview. Rows cached before
-    /// fingerprints existed get theirs from the stored image, once.
-    async fn seen(&self, row: &LinkPreview, page_url: &str) -> Seen {
-        let mut hashes = hashes_of(row);
-        if hashes.is_empty()
-            && !row.blob_key.is_empty()
-            && let Some(blobs) = &self.blobs
-            && let Ok(mut obj) = blobs.get(&self.bucket, &row.blob_key).await
-        {
-            let mut bytes = Vec::new();
-            if tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut bytes)
-                .await
-                .is_ok()
-            {
-                hashes = tokio::task::spawn_blocking(move || fingerprints(&bytes))
-                    .await
-                    .unwrap_or_default();
-                if !hashes.is_empty() {
-                    let stored: Vec<i64> = hashes.iter().map(|h| *h as i64).collect();
-                    let _ = sqlx::query("UPDATE link_previews SET image_hashes = $2 WHERE id = $1")
-                        .bind(row.id)
-                        .bind(&stored)
-                        .execute(&self.pool)
-                        .await;
-                }
-            }
+    /// Upgrade pre-migration previews from the stored raster without another
+    /// web request. This runs inside the same deadline as a fresh preview.
+    async fn with_metadata(&self, mut row: LinkPreview) -> Result<LinkPreview, Error> {
+        if dimensions(&row).is_some() || row.blob_key.is_empty() {
+            return Ok(row);
         }
-        let (w, h) = dimensions(row).unwrap_or_default();
+        let Some(blobs) = &self.blobs else {
+            return Ok(row);
+        };
+        let mut obj = blobs.get(&self.bucket, &row.blob_key).await?;
+        let mut bytes = Vec::new();
+        if tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut bytes)
+            .await
+            .is_err()
+        {
+            return Ok(row);
+        }
+        if let Some((w, h)) = crate::linkpreview::image_dimensions(&bytes) {
+            row.image_width = i32::try_from(w).ok();
+            row.image_height = i32::try_from(h).ok();
+            row.image_hashes = tokio::task::spawn_blocking(move || fingerprints(&bytes))
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| v as i64)
+                .collect();
+            sqlx::query("UPDATE link_previews SET image_width=$2,image_height=$3,image_hashes=$4 WHERE id=$1")
+                .bind(row.id).bind(row.image_width).bind(row.image_height).bind(&row.image_hashes)
+                .execute(&self.pool).await?;
+        }
+        Ok(row)
+    }
+
+    fn seen(row: &LinkPreview, page_url: &str) -> Seen {
         Seen {
             source: page_id(page_url),
-            pixels: u64::from(w) * u64::from(h),
-            hashes,
+            // Only the client has a local image id. Pixel area is not unique.
+            pixels: 0,
+            hashes: hashes_of(row),
         }
+    }
+
+    async fn candidate_preview(
+        &self,
+        ws: Uuid,
+        candidate: &Candidate,
+    ) -> Result<LinkPreview, Error> {
+        if let Some(id) = candidate.preview_id
+            && let Some(row) = sqlx::query_as::<_, LinkPreview>(
+                "SELECT * FROM link_previews WHERE workspace_id=$1 AND id=$2 AND blob_key<>'' AND final_url=$3"
+            ).bind(ws).bind(id).bind(&candidate.url).fetch_optional(&self.pool).await? {
+                return Ok(row);
+            }
+        self.preview(ws, &candidate.url).await
     }
 
     /// Runs the pass: everything the plan allows is fetched at once within
@@ -538,7 +610,7 @@ impl Service {
         let deadline = tokio::time::Instant::now() + req.budget;
         let candidates: Vec<&Candidate> = req.candidates.iter().take(MAX_CANDIDATE_URLS).collect();
         let pages = join_all(candidates.iter().map(|c| async {
-            tokio::time::timeout_at(deadline, self.preview(ws, &c.url))
+            tokio::time::timeout_at(deadline, self.candidate_preview(ws, c))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -558,9 +630,8 @@ impl Service {
         let commons = async {
             match &req.search {
                 Some(query) if !req.plan.is_profile() => {
-                    tokio::time::timeout_at(deadline, self.commons_candidates(ws, query, &req.plan))
+                    self.commons_candidates(ws, query, &req.plan, deadline)
                         .await
-                        .unwrap_or_default()
                 }
                 _ => vec![],
             }
@@ -590,10 +661,22 @@ impl Service {
                 .caption
                 .as_deref()
                 .filter(|c| !c.trim().is_empty());
-            let Some(score) = req.plan.score(&item, caption, &row.description) else {
+            let credit = row
+                .url
+                .starts_with("commons:")
+                .then(|| serde_json::from_str::<Credit>(&row.description).ok())
+                .flatten();
+            let evidence = if credit.is_some() {
+                // Commons stores attribution in description. A credit is not
+                // evidence of what appears in the image.
+                row.title.as_str()
+            } else {
+                row.description.as_str()
+            };
+            let Some(score) = req.plan.score(&item, caption, evidence) else {
                 continue;
             };
-            let seen = self.seen(&row, &page_url).await;
+            let seen = Self::seen(&row, &page_url);
             picks.push(Pick {
                 score,
                 order,
@@ -605,7 +688,11 @@ impl Service {
                     caption: caption
                         .map(str::to_owned)
                         .unwrap_or_else(|| row.title.clone()),
-                    source: display_domain(&item.source_url, &row.site),
+                    source: credit
+                        .as_ref()
+                        .map(credit_label)
+                        .unwrap_or_else(|| display_domain(&item.source_url, &row.site)),
+                    credit,
                     width: w,
                     height: h,
                     profile: false,
@@ -631,11 +718,11 @@ impl Service {
             };
             let Some(score) = req
                 .plan
-                .score(&item, req.search.as_deref(), &photo.description)
+                .score(&item, Some(&photo.description), &photo.description)
             else {
                 continue;
             };
-            let seen = self.seen(&row, &credit.source).await;
+            let seen = Self::seen(&row, &credit.source);
             picks.push(Pick {
                 score,
                 order: MAX_CANDIDATE_URLS + i,
@@ -646,6 +733,7 @@ impl Service {
                     image_source: row.image_source.clone(),
                     caption: row.title.clone(),
                     source: credit_label(&credit),
+                    credit: Some(credit),
                     width: w,
                     height: h,
                     profile: false,
@@ -655,13 +743,13 @@ impl Service {
         }
         picks.sort_by(|a, b| b.score.cmp(&a.score).then(a.order.cmp(&b.order)));
 
-        let mut shown = req.history.clone();
+        let mut shown = req.history;
         let mut chosen: Vec<(usize, Photo)> = vec![];
         if let Some(row) = portrait
             && let Some((w, h)) = dimensions(&row)
             && let Ok(credit) = serde_json::from_str::<Credit>(&row.description)
         {
-            let seen = self.seen(&row, &credit.source).await;
+            let seen = Self::seen(&row, &credit.source);
             if !shown.iter().any(|s| s.matches(&seen)) {
                 shown.push(seen.clone());
                 chosen.push((
@@ -673,6 +761,7 @@ impl Service {
                         image_source: row.image_source.clone(),
                         caption: row.title.clone(),
                         source: credit_label(&credit),
+                        credit: Some(credit),
                         width: w,
                         height: h,
                         profile: true,

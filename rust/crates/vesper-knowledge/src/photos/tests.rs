@@ -161,6 +161,7 @@ fn request(e: &Env, plan: Plan, urls: &[&str], history: Vec<Seen>) -> Request {
         candidates: urls
             .iter()
             .map(|u| Candidate {
+                preview_id: None,
                 url: format!("{}{u}", e.base),
                 caption: None,
             })

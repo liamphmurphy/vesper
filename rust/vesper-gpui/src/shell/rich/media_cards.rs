@@ -601,7 +601,7 @@ pub(super) fn gallery(
         if let Some(served) = reply.served(cx) {
             let images = served::selected(&served, w, cx);
             if !images.is_empty() {
-                let previews = reply.previews(w, cx);
+                let previews = Value::Null;
                 return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
             }
             return base.child(gallery_links(v, state));
