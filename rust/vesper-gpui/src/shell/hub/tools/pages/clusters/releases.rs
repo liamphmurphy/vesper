@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) mod deployment;
 mod readiness;
+pub(super) mod upgrade;
 const KEY: &str = "Helm review";
 
 fn target(data: &Value) -> Option<(&str, &str)> {
@@ -56,6 +57,7 @@ impl Workspace {
             }
         }
         self.hub.tools.pages.clusters.deploy.reset();
+        self.hub.tools.pages.clusters.upgrade = Default::default();
         self.fetch_hub(KEY, format!("k8s/releases?{}", params.finish()), w, cx);
     }
 
@@ -90,6 +92,12 @@ impl Workspace {
             return view.child(meta("Checking releases on the runner…"));
         }
         let data = self.hub.data(KEY);
+        if let Some(panel) = self.upgrade_panel(data, cx) {
+            if self.hub.tools.pages.clusters.upgrade.focused() {
+                return stack().gap_3().child(panel);
+            }
+            view = view.child(panel);
+        }
         if field(data, "node_id") != node
             || field(data, "context") != context
             || data["namespace"] != "vesper"
@@ -114,7 +122,7 @@ impl Workspace {
         }
         let review = &data["review"];
         if review["preview"]["release"] == "vesper" {
-            return changes(stack().gap_3().child(readiness::panel(data, cx)), &review["preview"])
+            return changes(view.child(readiness::panel(data, cx)), &review["preview"])
                 .child(meta("The diff compares the installed Helm manifest with the rendered chart. Secrets and hooks are excluded.").whitespace_normal());
         }
         if self.hub.tools.pages.clusters.deploy.data["report"]["plan"].is_object() {
@@ -190,8 +198,13 @@ fn changes(mut view: Div, preview: &Value) -> Div {
     let short = |key| field(preview, key).chars().take(12).collect::<String>();
     view = view.child(
         meta(format!(
-            "{} changes · SHA-256 · chart {}… · values {}…",
+            "{} {} · SHA-256 · chart {}… · values {}…",
             changes.len(),
+            if changes.len() == 1 {
+                "change"
+            } else {
+                "changes"
+            },
             short("chart_sha256"),
             short("values_sha256")
         ))

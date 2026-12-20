@@ -33,12 +33,14 @@ fn active(status: &str) -> bool {
     )
 }
 
-fn stage(status: &str) -> (&'static str, u32) {
+pub(super) fn stage(status: &str) -> (&'static str, u32) {
     match status {
         "checking" => ("Checking approved inputs", BLUE),
         "applying_policy" => ("Applying NetworkPolicy", BLUE),
         "upgrading" => ("Helm rollout in progress", BLUE),
         "verifying" => ("Verifying rollout and revision", BLUE),
+        "reconnecting" => ("Checking API health and host reconnection", BLUE),
+        "reconnect_failed" => ("API health or host reconnection unconfirmed", GOLD),
         "succeeded" => ("✓ Deployed", GREEN),
         "stale" => ("Review changed or expired · prepare again", GOLD),
         "check_failed" => ("Preflight failed · no changes applied", RED),
@@ -61,13 +63,16 @@ pub(super) fn local_time(seconds: i64) -> String {
 
 impl Workspace {
     fn deployment_target(&self) -> Option<(&str, &str)> {
+        self.release_target("runner_deployment_available")
+    }
+    pub(super) fn release_target(&self, capability: &str) -> Option<(&str, &str)> {
         let review = self.hub.data(KEY);
         let (node, context) = target(self.hub.data("Clusters"))?;
         (self.route() == Some(Route::Page(Clusters))
             && self.section(Clusters) == RELEASES
             && !self.hub.pending.contains_key("Clusters")
             && !self.hub.pending.contains_key(KEY)
-            && review["runner_deployment_available"] == true
+            && review[capability] == true
             && review["node_id"] == node
             && review["context"] == context
             && review["namespace"] == "vesper")
