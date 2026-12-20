@@ -4,6 +4,12 @@ kind: Deployment
 metadata:
   name: {{ include "vesper-control-plane.fullname" . }}
   namespace: {{ .Release.Namespace }}
+  {{- if eq (trimPrefix "v" (default .Chart.AppVersion .Values.image.tag)) .Chart.AppVersion }}
+  {{- with index .Chart.Annotations "vesper.dev/schema-version" }}
+  annotations:
+    vesper.dev/schema-version: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   labels:
     {{- include "vesper-control-plane.labels" . | nindent 4 }}
 spec:
@@ -144,6 +150,10 @@ spec:
               containerPort: 8000
               protocol: TCP
           env:
+            - name: VESPER_CONTROL_PLANE_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             {{- include "vesper-control-plane.commonEnv" . | nindent 12 }}
           {{- with .Values.config.extraEnvFrom }}
           envFrom:

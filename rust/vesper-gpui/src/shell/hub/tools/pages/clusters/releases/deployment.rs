@@ -49,7 +49,7 @@ fn stage(status: &str) -> (&'static str, u32) {
     }
 }
 
-fn local_time(seconds: i64) -> String {
+pub(super) fn local_time(seconds: i64) -> String {
     jiff::Timestamp::from_second(seconds)
         .map(|t| {
             t.to_zoned(jiff::tz::TimeZone::system())

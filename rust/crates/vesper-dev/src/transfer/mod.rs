@@ -326,10 +326,16 @@ mod tests {
             replace: true,
             drop_secrets: false,
         };
-        importer_replace
-            .import_bytes(&zip_bytes, "")
+        let mut encrypted = Vec::new();
+        exporter
+            .export_with_password(&mut encrypted, "test-only backup")
             .await
-            .expect("import replace");
+            .expect("export encrypted");
+        assert!(has_encrypted_magic(&encrypted));
+        importer_replace
+            .import_bytes(&encrypted, "test-only backup")
+            .await
+            .expect("import encrypted with replace");
 
         src_db.close().await;
         dst_db.close().await;
