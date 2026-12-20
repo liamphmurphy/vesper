@@ -167,9 +167,6 @@ impl MarkdownPlugin for ImageLabel {
     fn name(&self) -> &str {
         "image-label"
     }
-    fn is_block(&self) -> bool {
-        true
-    }
     fn parse(&self, node: &Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let alt = match node {
             Node::Image(image) => &image.alt,
