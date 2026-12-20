@@ -6,13 +6,22 @@ pub(super) type Ready = Rc<dyn Fn(&mut Workspace, Value, &mut Window, &mut Cx)>;
 
 impl Workspace {
     pub(in crate::shell) fn new_wisp(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.new_wisp_with_prompt(String::new(), w, cx);
+    }
+
+    pub(in crate::shell) fn new_wisp_with_prompt(
+        &mut self,
+        initial: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let mut owners = vec![("default".to_owned(), "Default persona".to_owned())];
         owners.extend(self.personas.iter().map(|p| (p.id.clone(), p.name.clone())));
         let sheet = Sheet::new(
             "New Wisp",
             "Describe when to check and what deserves a ping. You can describe a character, too. Drafting uses one model call. Review the draft or undo an eligible automatic release.",
         )
-            .area("Errand and optional character","",w,cx)
+            .area("Errand and optional character", initial, w, cx)
             .choices("Who should handle it?", owners,vec!["default".into()],false)
             .choices("Duration",vec![("standing".into(),"Keep watching".into()),("bounded".into(),"Once".into())],vec!["standing".into()],false);
         self.wisp_prompt(sheet, None, w, cx, |s, v, w, cx| {

@@ -6,7 +6,7 @@ pub(super) enum OAuth {
     Secret,
 }
 
-fn sign_in_url(data: &Value, key: &str, id: &str) -> Option<url::Url> {
+pub(super) fn sign_in_url(data: &Value, key: &str, id: &str) -> Option<url::Url> {
     if data[key]["id"] != id {
         return None;
     }

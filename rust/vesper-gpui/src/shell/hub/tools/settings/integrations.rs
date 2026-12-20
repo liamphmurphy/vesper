@@ -14,6 +14,9 @@ pub(super) struct State {
     mailbox: Option<String>,
     repository: Option<String>,
     error: Option<String>,
+    catalog_filter: usize,
+    setup: Option<connectors::SetupDraft>,
+    copied_callback: bool,
 }
 
 fn heading(title: impl Into<SharedString>, action: Button) -> Div {

@@ -301,7 +301,10 @@ mod tests {
             .count();
         assert_eq!(dcr_count, 6);
 
-        let token_count = all.iter().filter(|p| p.auth_mode == AUTH_MODE_TOKEN).count();
+        let token_count = all
+            .iter()
+            .filter(|p| p.auth_mode == AUTH_MODE_TOKEN)
+            .count();
         assert_eq!(token_count, 2);
 
         for p in &all {

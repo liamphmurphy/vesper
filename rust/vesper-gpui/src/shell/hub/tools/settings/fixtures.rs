@@ -74,10 +74,18 @@ impl Workspace {
             {"id":"tracker","name":"ISSUE_TRACKER","space_id":"v","allowed_hosts":["api.example.com"]},
             {"id":"search","name":"WEB_SEARCH","allowed_hosts":["search.example.com"]}
         ]}));
-        data.insert("Connectors",json!({"connectors":[
-            {"id":"drive","revision":2,"name":"Drive","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[{"name":"list_documents","description":"Read documents","policy":"allow"},{"name":"save_document","description":"Save a document","policy":"ask"}]},
-            {"id":"tracker","revision":1,"name":"Issue tracker","status":"error","kind":"desktop_stdio","last_error":"Could not connect to the local process.","tools":[{"name":"list_issues","policy":"ask"}]}
-        ]}));
+        data.insert("Connectors",json!({
+            "oauth_callback_url":"https://vesper.local/api/v1/connector-oauth/callback",
+            "connectors":[
+                {"id":"drive","revision":2,"name":"Drive","url":"https://drivemcp.googleapis.com/mcp/v1","auth_kind":"oauth","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[{"name":"list_documents","description":"Read documents","write":false,"policy":"allow"},{"name":"save_document","description":"Save a document","write":true,"policy":"ask"}]},
+                {"id":"tracker","revision":1,"name":"Issue tracker","status":"error","kind":"desktop_stdio","last_error":"Could not connect to the local process.","tools":[{"name":"list_issues","policy":"ask"}]}
+            ],
+            "presets":[
+                {"id":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth_kind":"token","auth_mode":"token","category":"dev","description":"Repositories, PRs, CI failures, issues, and code search.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Watch failing PR checks","schedule":"Every 30 min","prompt":"Watch open PR checks"}},
+                {"id":"notion","name":"Notion","url":"https://mcp.notion.com/mcp","auth_kind":"oauth","auth_mode":"dcr","category":"docs","description":"Search and update Notion docs, wikis, and databases.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Daily digest of project specs","schedule":"Weekdays 9:00 AM","prompt":"Summarize updated specs"}},
+                {"id":"linear","name":"Linear","url":"https://mcp.linear.app/mcp","alt_readonly_url":"https://mcp.linear.app/mcp/readonly","auth_kind":"oauth","auth_mode":"dcr","category":"planning","description":"Triage issues, inspect cycles, and draft status updates.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Morning Linear triage","schedule":"Weekdays 8:30 AM","prompt":"Check urgent unowned Linear bugs"}}
+            ]
+        }));
         data.insert("Plugin hosts",json!({"hosts":[{"host_name":"Studio","platform":"macOS","online":true,"plugin_states":[{"id":"tracker"}]}]}));
         let primary = json!({"id":"personal","email":"liam@studio.example","provider":"icloud","is_primary":true,"enabled":true,"pending_triage_count":4,"dry_run":true,"last_synced_at":"2026-12-17T17:42:00Z","imap_host":"imap.example.com"});
         data.insert("Mail account", json!({"account":primary}));
