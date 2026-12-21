@@ -175,6 +175,7 @@ impl Document {
         }
         let next = self.outgoing.take().and_then(|o| o.saved.next);
         self.dispatch_message(raw, body, self.options.clone());
+        self.expanded_draft = false;
         if let Some(next) = next {
             self.replace_draft(next, w, cx);
         } else {

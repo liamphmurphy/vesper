@@ -149,3 +149,108 @@ impl Workspace {
             }))
     }
 }
+
+impl Workspace {
+    /// Personal chats keep the selected delivery mode legible even when the editor wraps.
+    /// Docks and Spaces continue to expose all four shortcuts directly.
+    pub(super) fn personal_mode(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let doc = &self.pages[i];
+        let active = doc.mode;
+        let editor = doc.editor.entity_id();
+        let owner = cx.weak_entity();
+        let live = self.steer_available(i);
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        let meta = cc_chat_send_mode_meta(active);
+        let button = Button::new(("choose-mode", i))
+            .small()
+            .ghost()
+            .debug_selector(|| "choose-mode".into())
+            .accessibility_label(format!("Delivery mode, {}", meta.label))
+            .tooltip(meta.hint)
+            .label(meta.label)
+            .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+            .disabled(doc.mutating || doc.interruptions.stopping())
+            .bg(rgb(style::SELECTED))
+            .text_color(rgb(if active == Mode::Interrupt {
+                style::ORANGE
+            } else {
+                style::VIOLET
+            }));
+        bubble::popup(
+            ("delivery-mode", i),
+            true,
+            button,
+            still,
+            move |state, w, _| {
+                let list = div()
+                    .id("delivery-choices")
+                    .max_h((w.viewport_size().height - px(126.)).max(px(112.)))
+                    .overflow_y_scroll()
+                    .children(MODES.into_iter().enumerate().map(|(n, (mode, icon, key))| {
+                        let item = cc_chat_send_mode_meta(mode);
+                        let hint = if mode == Mode::Steer && !live {
+                            "Unavailable during this reply".to_string()
+                        } else {
+                            item.hint
+                        };
+                        let popup = state.clone();
+                        let owner = owner.clone();
+                        Button::new(key)
+                            .debug_selector(move || key.into())
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .h_auto()
+                            .py_2()
+                            .justify_start()
+                            .icon(icon)
+                            .accessibility_label(format!("{} · {} · ⌥{}", item.label, hint, n + 1))
+                            .tooltip(hint.clone())
+                            .when(mode == active, |b| b.bg(rgb(style::SELECTED)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .when(mode == Mode::Interrupt, |v| {
+                                                v.text_color(rgb(style::ORANGE))
+                                            })
+                                            .child(item.label),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_normal()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child(hint),
+                                    ),
+                            )
+                            .when(active == mode, |b| b.child(Icon::new(IconName::Check)))
+                            .child(format!("⌥{}", n + 1))
+                            .on_click(move |_, w, cx| {
+                                bubble::dismiss(&popup, w, cx);
+                                let _ = owner.update(cx, |ws, cx| {
+                                    if ws.nav.current() == i
+                                        && ws.pages.get(i).is_some_and(|d| {
+                                            d.editor.entity_id() == editor
+                                                && !d.interruptions.stopping()
+                                        })
+                                    {
+                                        ws.choose_mode(i, mode, w, cx)
+                                    }
+                                });
+                            })
+                    }));
+                div()
+                    .w(rems(21.)
+                        .to_pixels(w.rem_size())
+                        .min(w.viewport_size().width - px(40.)))
+                    .child(list)
+            },
+        )
+    }
+}
