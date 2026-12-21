@@ -27,6 +27,17 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
         "plain text",
         "just text",
         "no image",
+        "no photo",
+        "no picture",
+        "without photo",
+        "without picture",
+        "no search",
+        "no internet",
+        "without web",
+        "do not browse",
+        "don't browse",
+        "confidential",
+        "private",
         "no graphic",
         "no visual",
         "no chart",
@@ -89,6 +100,26 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
             || (has(&["compare ", " vs "]) && has(&["’s ", "'s "]) && has(&[" and ", " vs "])))
     {
         "For album comparisons"
+    } else if public
+        && (word(&[
+            "photo",
+            "photos",
+            "photograph",
+            "photographs",
+            "pictures",
+            "picture",
+            "illustrated",
+            "posters",
+        ]) || has(&[
+            "with images",
+            "show images",
+            "side by side",
+            "visual comparison",
+            "what does it look like",
+        ]))
+        && !word(&["generate", "draw", "paint", "edit"])
+    {
+        "For illustrated answers"
     } else {
         return None;
     };
@@ -109,6 +140,8 @@ mod tests {
             for (q, tag) in [
                 ("Weather in Portland oregon", "<Weather"),
                 ("Compare two albums", "<Row>"),
+                ("Compare three sports cars with photos", "<Image url="),
+                ("Show me pictures of the Colosseum", "find_photos"),
                 ("Invest $500 a month", "<Slider"),
                 ("Build a ticket calculator", "<Toggle"),
                 ("Show a timeline of my milestones", "<Timeline"),
@@ -128,6 +161,17 @@ mod tests {
             }
         }
         assert!(example("Weather in Portland", false).is_none());
+        assert!(example("Compare cars with photos", false).is_none());
+        let guide = example("Show me photos of the Alps", true).unwrap();
+        assert!(guide.contains("native web search") && guide.contains("ui_image"));
+        let sample = guide
+            .split_once("```ui")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        vesper_proto::composition::parse(sample, false).unwrap();
         assert!(
             example("Show a timeline", false)
                 .unwrap()
@@ -154,6 +198,10 @@ mod tests {
             "Compare the two pull requests",
             "Take a train in Italy",
             "Fix this function",
+            "Compare sports cars, no photos",
+            "No web. Show me pictures",
+            "Generate a picture of a dragon",
+            "Edit my photo",
         ] {
             assert!(example(prompt, true).is_none(), "{prompt}");
         }
