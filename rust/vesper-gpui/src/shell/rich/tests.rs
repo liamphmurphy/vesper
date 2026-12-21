@@ -1099,3 +1099,48 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn chapter_selection_prepares_a_timed_reference_without_playing_or_sending(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle=cx.open_window(size(px(1150.),px(1000.)),|w,cx|{
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.reference(false,w,cx);
+            let doc=&mut ws.pages[0];
+            doc.pushes.clear();
+            let body="~~~recommend\nhttps://youtu.be/abcdefghijk\nA guide\nDuration 2:01\n0:31 Introduction\n1:10 Example\n~~~";
+            doc.page.messages[1].body=body.into();
+            doc.items[1].body_md=body.into();
+            doc.meta[1]["body_md"]=body.into();
+            doc.editor.update(cx,|e,cx|e.set_value("Why?",w,cx));
+            ws
+        });
+        workspace=Some(view.clone());
+        gpui_component::Root::new(view,w,cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for key in ["chapter-toggle", "chapter-70", "ask-moment"] {
+        let rect = ui.debug_bounds(key).unwrap_or_else(|| panic!("{key}"));
+        ui.simulate_click(rect.center(), Modifiers::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("play-video").is_some());
+    }
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert_eq!(d.editor.read(cx).value().as_ref(), "Why?");
+        assert!(
+            d.options.context_refs[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("&t=70s")
+        );
+        assert!(d.outgoing.is_none());
+    });
+}
