@@ -60,21 +60,97 @@ impl Photo {
     }
 }
 
-fn vision(d: &Document, models: &Value) -> bool {
-    let Some(harness) = d
-        .options
-        .harness
-        .as_deref()
-        .or(d.current_harness.as_deref())
-        .or(d.extra["harness"].as_str())
-    else {
+fn add_sources(d: &mut Document, targets: &[Target]) -> bool {
+    let before = d.options.context_refs.len();
+    for t in targets {
+        let region = t
+            .region
+            .map(|rect| {
+                let (x, y, dx, dy) = rect.rect();
+                format!(
+                    " · region from {:.0}%, {:.0}% to {:.0}%, {:.0}%",
+                    x * 100.,
+                    y * 100.,
+                    (x + dx) * 100.,
+                    (y + dy) * 100.
+                )
+            })
+            .unwrap_or_default();
+        let excerpt = format!("Photo · {}{region}\n{}", t.caption, t.source);
+        if !d.add_excerpt(&t.caption, &excerpt) {
+            d.options.context_refs.truncate(before);
+            return false;
+        }
+    }
+    d.notice = Some("Image support unavailable. Added photo sources and captions only.".into());
+    true
+}
+
+fn prepare_crop(d: &mut Document, image: Arc<Image>, region: Region, cx: &mut Context<Workspace>) {
+    d.pasting += 1;
+    let editor = d.editor.entity_id();
+    let job = cx.background_spawn(async move { region.crop(&image) });
+    cx.spawn(async move |owner, cx| {
+        let file = job.await;
+        let _ = owner.update(cx, |ws, cx| {
+            let Some(doc) = ws
+                .pages
+                .iter_mut()
+                .find(|doc| doc.editor.entity_id() == editor)
+            else {
+                return;
+            };
+            doc.pasting = doc.pasting.saturating_sub(1);
+            if !doc.deleted
+                && !doc.archived
+                && !doc.editing
+                && let Some(file) = file
+                && doc.options.files.len() < 5
+            {
+                doc.options.files.push(file);
+            } else {
+                doc.notice = Some(
+                    "Couldn’t attach this region. Select a larger area or use the full photo."
+                        .into(),
+                );
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn attach(d: &mut Document, targets: &[Target], cx: &mut Context<Workspace>) -> bool {
+    // Check the complete comparison before changing the draft.
+    let mut files = Vec::<Attachment>::new();
+    let crop = targets
+        .iter()
+        .find_map(|t| t.region.map(|r| (t.image.clone(), r)));
+    for target in targets.iter().filter(|t| t.region.is_none()) {
+        let Ok(file) = Attachment::pasted(target.image.bytes().to_vec()) else {
+            d.notice =
+                Some("This preview cannot be attached. Open its source for the original.".into());
+            return false;
+        };
+        if !d
+            .options
+            .files
+            .iter()
+            .chain(&files)
+            .any(|v| v.name() == file.name())
+        {
+            files.push(file);
+        }
+    }
+    if d.options.files.len() + d.pasting + files.len() + usize::from(crop.is_some()) > 5 {
+        d.notice = Some("Choose up to five images including existing attachments.".into());
         return false;
-    };
-    models
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|g| g["harness"] == harness && g["capabilities"]["vision"] == true)
+    }
+    d.options.files.extend(files);
+    if let Some((image, region)) = crop {
+        prepare_crop(d, image, region, cx);
+    }
+    true
 }
 
 pub(super) fn ask(
@@ -85,60 +161,31 @@ pub(super) fn ask(
     viewer: Option<viewer::Viewer>,
 ) -> Button {
     let reply = reply.clone();
-    button.disabled(targets.is_empty()).on_click(move|_,w,cx|{
-        cx.stop_propagation();
-        if let Some(viewer)=&viewer {viewer.toggle(w,cx)}
-        reply.update_draft(w,cx,|d,models,w,cx|{
-            if !vision(d,models){
-                if targets.len()+d.options.context_refs.len()>12{
-                    d.notice=Some("Remove a reference before adding these sources.".into());return
-                }
-                for t in &targets {
-                    let region=t.region.map(|rect|{
-                        let (x,y,dx,dy)=rect.rect();
-                        format!(" · region from {:.0}%, {:.0}% to {:.0}%, {:.0}%",x*100.,y*100.,(x+dx)*100.,(y+dy)*100.)
-                    }).unwrap_or_default();
-                    if !d.add_excerpt(&t.caption,&format!("Photo · {}{region}\n{}",t.caption,t.source)){return}
-                }
-                d.notice=Some("Image support unavailable. Added photo sources and captions only.".into());
-            }else{
-                if d.options.files.len()+d.pasting+targets.len()>5{
-                    d.notice=Some("Choose up to five images including existing attachments.".into());return
-                }
-                for target in &targets{
-                    if let Some(region)=target.region {
-                        d.pasting+=1;
-                        let image=target.image.clone();
-                        let editor=d.editor.entity_id();
-                        let job=cx.background_spawn(async move{region.crop(&image)});
-                        cx.spawn(async move|owner,cx|{
-                            let file=job.await;
-                            let _=owner.update(cx,|ws,cx|{
-                                let Some(doc)=ws.pages.iter_mut().find(|doc|doc.editor.entity_id()==editor) else{return};
-                                doc.pasting=doc.pasting.saturating_sub(1);
-                                if !doc.deleted && !doc.archived && let Some(file)=file && doc.options.files.len()<5{
-                                    doc.options.files.push(file);
-                                }else{doc.notice=Some("Couldn’t attach this region. Select a larger area or use the full photo.".into());}
-                                cx.notify();
-                            });
-                        }).detach();
-                    }else if let Ok(file)=Attachment::pasted(target.image.bytes().to_vec()){
-                        if !d.options.files.iter().any(|v|v.name()==file.name()){d.options.files.push(file)}
-                    }else{
-                        d.notice=Some("This preview cannot be attached. Open its source for the original.".into());return
-                    }
-                }
+    button
+        .disabled(targets.is_empty())
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            if let Some(viewer) = &viewer {
+                viewer.toggle(w, cx)
             }
-            if !prompt.is_empty(){
-                d.editor.update(cx,|e,cx|{
-                    let mut draft=e.value().to_string();
-                    if !draft.is_empty(){draft.push_str("\n\n")}
-                    draft.push_str(prompt);
-                    e.set_value(draft,w,cx);
-                });
-            }
-        });
-    })
+            reply.update_draft(w, cx, |d, vision, w, cx| {
+                let added = if vision {
+                    attach(d, &targets, cx)
+                } else {
+                    add_sources(d, &targets)
+                };
+                if added && !prompt.is_empty() {
+                    d.editor.update(cx, |e, cx| {
+                        let mut draft = e.value().to_string();
+                        if !draft.is_empty() {
+                            draft.push_str("\n\n")
+                        }
+                        draft.push_str(prompt);
+                        e.set_value(draft, w, cx);
+                    });
+                }
+            });
+        })
 }
 
 #[cfg(test)]

@@ -1062,10 +1062,18 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
             assert!(ui.debug_bounds("gallery-photo-1").is_some());
             assert!(ui.debug_bounds("film-0").is_some());
             assert!(ui.debug_bounds("ask-current").is_some());
+            if width == 760. {
+                for key in ["pick-photo-1", "film-0", "pick-photo-0"] {
+                    let bounds = ui.debug_bounds(key).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                }
+            }
             ui.simulate_keystrokes("escape");
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_none());
         }
+        assert!(ui.debug_bounds("compare-selected").is_some());
         let ask = ui.debug_bounds("ask-photo-0").unwrap();
         ui.simulate_mouse_move(ask.center(), None, Modifiers::default());
         ui.simulate_click(ask.center(), Modifiers::default());

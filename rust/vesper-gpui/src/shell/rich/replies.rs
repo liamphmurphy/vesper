@@ -27,7 +27,12 @@ impl Reply {
     pub(super) fn position(&self) -> usize {
         self.row
     }
-    fn new(owner: WeakEntity<Workspace>, page: usize, d: &Document, row: usize) -> Option<Self> {
+    pub(super) fn new(
+        owner: WeakEntity<Workspace>,
+        page: usize,
+        d: &Document,
+        row: usize,
+    ) -> Option<Self> {
         let m = d.page.messages.get(row)?;
         let message = match d.items.get(row) {
             Some(item) if item.role == "assistant" && item.body_md == m.body => {
@@ -159,17 +164,24 @@ impl Reply {
         &self,
         w: &mut Window,
         cx: &mut App,
-        apply: impl FnOnce(&mut Document, &Value, &mut Window, &mut Context<Workspace>),
+        apply: impl FnOnce(&mut Document, bool, &mut Window, &mut Context<Workspace>),
     ) {
         let _ = self.owner.update(cx, |ws, cx| {
             if self.current(ws).is_none() || ws.nav.current() != self.page {
                 return;
             }
+            let vision = ws.active_harness().is_some_and(|name| {
+                ws.models
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|g| g["harness"] == name && g["capabilities"]["vision"] == true)
+            });
             let d = &mut ws.pages[self.page];
             if d.archived || d.editing || d.mutating || d.session.is_none() {
                 d.notice = Some("Open a writable reply to add this reference.".into());
             } else {
-                apply(d, &ws.models, w, cx);
+                apply(d, vision, w, cx);
                 d.editor.update(cx, |e, cx| e.focus(w, cx));
             }
             cx.notify();

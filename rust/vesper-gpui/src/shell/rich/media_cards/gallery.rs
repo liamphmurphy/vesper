@@ -274,8 +274,9 @@ impl Album {
                     .flex()
                     .justify_between()
                     .child(actions::ask(ask, reply, vec![target], "", None));
-                tile = tile
-                    .child(controls.when(count > 1, |v| v.child(photo.pick(index, &marks, cx))));
+                tile = tile.child(
+                    controls.when(count > 1, |v| v.child(photo.pick(index, &marks, true, cx))),
+                );
             }
             tile
         };
@@ -372,7 +373,9 @@ impl Album {
         let chosen = self
             .photos
             .iter()
-            .filter(|photo| state.read(cx).marked.contains(&photo.key))
+            .filter(|photo| {
+                state.read(cx).marked.contains(&photo.key) && photo.target(None).is_some()
+            })
             .collect::<Vec<_>>();
         let mut inline = div()
             .flex()
@@ -414,7 +417,10 @@ impl Album {
                     ))
                     .when(targets.len() > 1, |d| {
                         d.child(actions::ask(
-                            Button::new("compare-selected").small().label("Compare"),
+                            Button::new("compare-selected")
+                                .small()
+                                .label("Compare")
+                                .debug_selector(|| "compare-selected".into()),
                             reply,
                             targets,
                             "Compare these photos.",
@@ -622,6 +628,19 @@ impl Album {
             let change = state.clone();
 
             footer = footer
+                .when(count > 1 && !marking, |v| {
+                    let label = if state.read(cx).marked.contains(&photo.key) {
+                        "Selected"
+                    } else {
+                        "Select"
+                    };
+                    v.child(
+                        photo
+                            .pick(index, state, false, cx)
+                            .rounded(px(8.))
+                            .label(label),
+                    )
+                })
                 .when(fit.is_some(), |v| {
                     v.child(
                         Button::new("crop-mode")
@@ -752,7 +771,7 @@ impl Album {
 }
 
 impl Photo {
-    fn pick(&self, index: usize, state: &Entity<Selection>, cx: &App) -> Button {
+    fn pick(&self, index: usize, state: &Entity<Selection>, hover: bool, cx: &App) -> Button {
         let key = self.key.clone();
         let marked = state.read(cx).marked.contains(&key);
         let name = if marked {
@@ -766,7 +785,7 @@ impl Photo {
             .rounded_full()
             .debug_selector(move || format!("pick-photo-{index}"))
             .bg(rgb(if marked { hig::SELECTED } else { hig::CHROME }))
-            .when(!marked, |b| {
+            .when(hover && !marked, |b| {
                 b.opacity(0.)
                     .group_hover("gallery-tile", |b| b.opacity(1.))
                     .focus(|b| b.opacity(1.))
