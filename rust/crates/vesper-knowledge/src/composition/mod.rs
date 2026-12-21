@@ -121,10 +121,10 @@ fn allowed(q: &str) -> bool {
 }
 
 fn location(q: &str) -> Option<&str> {
-    static LOCATION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:what(?:'s| is) (?:the )?)?(?:current |today.s )?(?:weather|forecast|temperature)(?: (?:in|for|at))? ([\pL .,'’-]{2,65}?)(?: (?:right now|today|now))?[?.!]*$").unwrap()
+    static LOCATION: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:what(?:'s| is) (?:the )?)?(?:current |today.s )?(?:weather|forecast|temperature)(?: (?:in|for|at))? ([\pL .,'’-]{2,65}?)(?: (?:right now|today|now))?[?.!]*$").ok()
     });
-    let loc = LOCATION.captures(q.trim())?.get(1)?.as_str();
+    let loc = LOCATION.as_ref()?.captures(q.trim())?.get(1)?.as_str();
     (loc.split_whitespace().count() <= 5
         && !["tomorrow", "next ", "week", "yesterday", "this ", " or "]
             .iter()
@@ -133,10 +133,10 @@ fn location(q: &str) -> Option<&str> {
 }
 
 fn performer(q: &str) -> Option<&str> {
-    static ARTIST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:please )?(?:compare|describe|rank|show me|tell me about|list|what are|how do|what do you think of) (?:the )?)?(?:albums (?:by|of) )?([\pL. -]{2,46}?)(?:['’]s (?:.*)| (?:studio )?albums[.?!]*$)").unwrap()
+    static ARTIST: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:(?:please )?(?:compare|describe|rank|show me|tell me about|list|what are|how do|what do you think of) (?:the )?)?(?:albums (?:by|of) )?([\pL. -]{2,46}?)(?:['’]s (?:.*)| (?:studio )?albums[.?!]*$)").ok()
     });
-    let name = ARTIST.captures(q.trim())?.get(1)?.as_str();
+    let name = ARTIST.as_ref()?.captures(q.trim())?.get(1)?.as_str();
     (artist_name(name) && name.split_whitespace().count() <= 4 && public_term(q, name))
         .then_some(name)
 }

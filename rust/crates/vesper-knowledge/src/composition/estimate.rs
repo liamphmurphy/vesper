@@ -4,13 +4,13 @@ use super::{LazyLock, Regex, allowed, each_fence};
 use vesper_proto::composition::parse;
 
 fn example(q: &str) -> Option<String> {
-    static PAYMENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:invest|save|deposit|contribute)\s+\$([1-9][0-9]{0,5})\s+(?:a month|per month|monthly)\b").unwrap()
+    static PAYMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:invest|save|deposit|contribute)\s+\$([1-9][0-9]{0,5})\s+(?:a month|per month|monthly)\b").ok()
     });
     if q.len() > 400 || !allowed(q) || q.contains(['`', '%', '/', '@']) {
         return None;
     }
-    let amount = PAYMENT.captures(q)?.get(1)?.as_str();
+    let amount = PAYMENT.as_ref()?.captures(q)?.get(1)?.as_str();
     // With other figures (including specific rates or years), leave the
     // original assumptions and any custom presentation alone.
     if q.replacen(amount, "", 1).chars().any(|c| c.is_numeric()) {
