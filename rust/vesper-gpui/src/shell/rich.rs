@@ -751,8 +751,7 @@ impl RenderOnce for Body {
         if let (Some(hold), Some(block)) = (&hold, &mut pending) {
             if matches!(
                 block.kind.as_str(),
-                "ui"
-                    | "forecast"
+                "ui" | "forecast"
                     | "scoreboard"
                     | "stats"
                     | "gallery"

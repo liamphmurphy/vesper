@@ -33,7 +33,22 @@ pub(in crate::shell) fn fixture(name: &str) -> String {
             }
             _ => serde_json::json!({}),
         };
-        return format!("```ui\n{body}\n@data {data}\n```");
+        let lead = match index {
+            0 => {
+                "I’d go **between 2 and 4 PM**. It’s the warmest, driest part of the afternoon in this sample forecast.\n\n"
+            }
+            1 => {
+                "On **Future Nostalgia**, the bass drives the song. On **Radical Optimism**, the guitars and synths get more room to breathe.\n\n"
+            }
+            _ => "",
+        };
+        return format!("{lead}```ui\n{body}\n@data {data}\n```");
+    }
+    if name == "ui-before-weather" {
+        return "It’s chilly in **Portland, Oregon**. In this sample forecast, the warmest and driest part of the afternoon is between 2 and 4 PM.\n\n- **Morning** — 39–42°F with rain likely.\n- **Afternoon** — A high of 49°F, with a 10% chance of rain at 3 PM.\n- **Evening** — Showers become more likely after 5 PM.".into();
+    }
+    if name == "ui-before-albums" {
+        return "On **Future Nostalgia**, the bass drives the song. On **Radical Optimism**, the guitars and synths get more room to breathe.\n\n## Side by side\n\n| | Future Nostalgia | Radical Optimism |\n|---|---|---|\n| Released | 2020 | 2024 |\n| Sound | Disco pop | Psychedelic pop |\n| Start with | Physical | Houdini |\n\n## Sound\n\nA tight disco groove runs through even the breakup songs on *Future Nostalgia*. The rhythm loosens up on *Radical Optimism*.".into();
     }
     if name == "forecast" {
         return r#"```forecast

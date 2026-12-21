@@ -109,7 +109,10 @@ pub(super) fn forecast(
         .bg(rgb(hig::SUNKEN))
         .when(width > 400. && width > 25. * f32::from(w.rem_size()), |d| {
             d.text_color(gpui::white()).child(
-                div().absolute().inset_0().child(img(SKY.clone()).size_full().object_fit(ObjectFit::Fill)),
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(img(SKY.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
         })
         .child(

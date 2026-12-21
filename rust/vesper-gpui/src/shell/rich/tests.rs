@@ -1245,7 +1245,7 @@ fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
                 }
             }
             "ui-albums" => {
-                for (tab, visible) in [("ui-tab-1", true), ("ui-tab-0", false)] {
+                for (tab, visible) in [("ui-tab-2", true), ("ui-tab-0", false)] {
                     let bounds = ui.debug_bounds(tab).unwrap();
                     ui.simulate_click(bounds.center(), Modifiers::default());
                     ui.run_until_parked();
@@ -1255,9 +1255,7 @@ fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
             _ => {
                 let metric = "ui-metric-4-231020";
                 assert!(ui.debug_bounds(metric).is_some());
-                let slider = ui
-                    .debug_bounds("ui-slider-7")
-                    .unwrap();
+                let slider = ui.debug_bounds("ui-slider-7").unwrap();
                 ui.simulate_click(slider.center(), Modifiers::default());
                 ui.run_until_parked();
                 assert!(

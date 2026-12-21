@@ -25,8 +25,12 @@ impl Workspace {
             page.messages[0].body = format!("Show me an example of the {name} block.");
             page.messages[1].body = rich::samples::fixture(&name);
             if let Some(prompt) = match name.as_str() {
-                "ui-albums" => Some("Compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
-                "ui-weather" => Some("When’s a good time for a walk in Portland, OR?"),
+                "ui-albums" | "ui-before-albums" => {
+                    Some("Compare Dua Lipa’s Future Nostalgia and Radical Optimism.")
+                }
+                "ui-weather" | "ui-before-weather" => {
+                    Some("When’s a good time for a walk in Portland, OR?")
+                }
                 "ui-savings" => Some("What happens if I invest $500 a month?"),
                 _ => None,
             } {
@@ -55,6 +59,7 @@ impl Workspace {
         ];
         if std::env::var("VESPER_GPUI_CARD").is_ok_and(|n| n.starts_with("ui-")) {
             d.pushes.clear();
+            d.meta[1]["suggested_prompts"] = json!([]);
         }
         if release {
             d.pushes.clear();

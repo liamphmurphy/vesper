@@ -29,8 +29,19 @@ For album comparisons, pair covers with short explanations and put longer detail
   </Column>
 </Row>
 <Tabs>
-  <Tab label="Sound">The bass drives **Future Nostalgia**. Guitars have more room on **Radical Optimism**.</Tab>
-  <Tab label="Tracks">
+  <Tab label="Sound">
+    <Row>
+      <Column>A tight disco groove runs through even the breakup songs. Listen for the springy bass on *Don’t Start Now*.</Column>
+      <Column>The rhythm loosens up. Listen for the way the guitar slips in and out of the beat on *These Walls*.</Column>
+    </Row>
+  </Tab>
+  <Tab label="Start here">
+    <Row>
+      <Column>**Physical** for the rush, then **Pretty Please** for the stripped-back groove.</Column>
+      <Column>**Houdini** for the synths, then **Happy for You** for the big, open ending.</Column>
+    </Row>
+  </Tab>
+  <Tab label="Track lists">
     <Row>
       <Tracks artist="Dua Lipa" album="Future Nostalgia" />
       <Tracks artist="Dua Lipa" album="Radical Optimism" />
@@ -39,7 +50,7 @@ For album comparisons, pair covers with short explanations and put longer detail
 </Tabs>
 ```
 
-Public lookups depend on web access. Use only public subjects from the question, never private context, attachments or repository data. Verify current facts independently. For other photography use find_photos and gallery, or give Image a verified direct HTTPS url and descriptive query. Never invent URLs or data. Do not write @data.
+Public lookups depend on web access. Use only public subjects from the question, never private context, attachments or repository data. Verify current facts independently. For a public photo use Image with kind="photo" and the exact subject as query. For multiple angles use find_photos and gallery. You can also give Image a verified direct HTTPS url and descriptive query. Never invent URLs or data. Do not write @data.
 
 For an interactive estimate, declare State once per variable. Use distinct Slider bindings with numeric min, max and step. Numeric expressions support names, parentheses, + - * / and balance(monthlyDeposit, wholeYears, annualPercent). Chart takes projection with those same arguments. Deposits are made at month end. Use a normal chart fence for arbitrary series.
 
