@@ -74,23 +74,45 @@ fn properties(tag: &str) -> Option<&'static str> {
         "Highlight" => "from to",
         "Callout" => "icon",
         "State" => "name value",
-        "Slider" => "label bind min max step suffix format",
+        "Slider" | "Stepper" => "label bind min max step suffix format",
+        "Choice" | "Toggle" => "label bind",
+        "Option" => "label value",
+        "When" => "bind equals",
+        "Reset" => "label",
         "Metric" => "label value format suffix",
         "Rating" => "label value max",
-        "Chart" => "data",
+        "Chart" => "data type title subtitle categories xLabel yLabel unit",
+        "Series" => "name values points",
+        "Timeline" => "title subtitle unit",
+        "Event" => "label at start end lane annotation",
+        "Diagram" => "title subtitle directed",
+        "Node" => "id label group",
+        "Edge" => "from to label directed",
+        "Map" => "title subtitle route",
+        "Pin" => "label lat lon detail",
+        "Route" => "label points",
         _ => return None,
     })
 }
 
 fn permits(parent: &str, tag: &str) -> bool {
     match (parent, tag) {
-        ("Tabs", "Tab") | ("Weather", "TemperatureChart" | "PrecipitationChart" | "Highlight") => {
-            true
-        }
-        ("Tabs" | "Weather", _)
-        | (_, "Tab" | "TemperatureChart" | "PrecipitationChart" | "Highlight") => false,
+        ("Choice", "Option")
+        | ("Chart", "Series" | "#")
+        | ("Timeline", "Event")
+        | ("Diagram", "Node" | "Edge")
+        | ("Map", "Pin" | "Route")
+        | ("Tabs", "Tab")
+        | ("Weather", "TemperatureChart" | "PrecipitationChart" | "Highlight") => true,
+        ("Tabs" | "Weather" | "Choice" | "Chart" | "Timeline" | "Diagram" | "Map", _)
+        | (
+            _,
+            "Tab" | "TemperatureChart" | "PrecipitationChart" | "Highlight" | "Option" | "Series"
+            | "Event" | "Node" | "Edge" | "Pin" | "Route",
+        ) => false,
         (
-            "Image" | "State" | "Metric" | "Slider" | "Rating" | "Tracks" | "Chart"
+            "Image" | "State" | "Metric" | "Slider" | "Rating" | "Tracks" | "Stepper" | "Toggle"
+            | "Option" | "Reset" | "Series" | "Event" | "Node" | "Edge" | "Pin" | "Route"
             | "TemperatureChart" | "PrecipitationChart" | "Highlight",
             _,
         ) => false,
@@ -248,6 +270,13 @@ mod tests {
             "<Row>",
             "<Row></Tabs>",
             "<Tab/>",
+            "<Pin/>",
+            "<Option/>",
+            "<Map><Image/></Map>",
+            "<Chart><State/></Chart>",
+            "<Choice><Option><Row/></Option></Choice>",
+            "<Diagram><Edge onclick=\"x\"/></Diagram>",
+            "<Timeline><Event><Callout/></Event></Timeline>",
             "<Tabs>text</Tabs>",
             "<script/>",
             "<Image onclick=\"x\"/>",

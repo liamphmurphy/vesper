@@ -1,7 +1,9 @@
 //! Local, per-reply interaction. The expression language has no general
 //! function dispatch, object access, network or user-defined loops.
+mod visuals;
 use std::collections::BTreeMap;
 pub use vesper_proto::composition::{Document, Node, Resource, parse};
+pub use visuals::visual_source;
 
 pub type Values = BTreeMap<String, f64>;
 
@@ -41,14 +43,18 @@ impl Range {
     }
 }
 
+pub fn option_value(n: &Node) -> Option<f64> {
+    finite(n.get("value").parse().ok()?)
+}
+
 pub fn initial(doc: &Document) -> Result<Values, String> {
     let mut values = Values::new();
-    let mut controls = BTreeMap::new();
+    let mut controls = std::collections::BTreeSet::new();
     let mut bad = false;
     doc.root.walk(&mut |n| match n.tag.as_str() {
         "State" => {
             let name = n.get("name");
-            if let Some(v) = n.get("value").parse().ok().and_then(finite)
+            if let Some(v) = option_value(n)
                 && name.starts_with(|c: char| c.is_ascii_alphabetic())
                 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && !matches!(name, "balance" | "projection")
@@ -58,24 +64,48 @@ pub fn initial(doc: &Document) -> Result<Values, String> {
                 bad = true;
             }
         }
-        "Slider" => {
-            if let Some(range) = Range::read(n) {
-                bad |= controls.insert(n.get("bind").to_owned(), range).is_some();
-            } else {
-                bad = true;
-            }
+        "Slider" | "Stepper" | "Toggle" | "Choice" => {
+            bad |= !controls.insert(n.get("bind").to_owned());
         }
         _ => (),
     });
-    for (key, range) in controls {
-        if let Some(v) = values.get_mut(&key) {
-            *v = range.snap(*v);
-        } else {
-            bad = true;
-        }
+    if bad || controls.iter().any(|key| !values.contains_key(key)) {
+        return Err("Declare each numeric state once and bind at most one control to it".into());
     }
+    doc.root.walk(&mut |n| {
+        if n.tag == "When" {
+            bad |= !values.contains_key(n.get("bind"))
+                || n.get("equals").parse().ok().and_then(finite).is_none();
+            return;
+        }
+        let Some(v) = values.get_mut(n.get("bind")) else {
+            return;
+        };
+        match n.tag.as_str() {
+            "Slider" | "Stepper" => match Range::read(n) {
+                Some(range) => *v = range.snap(*v),
+                None => bad = true,
+            },
+            "Toggle" => bad |= !matches!(*v, 0. | 1.),
+            "Choice" => {
+                let mut seen = Vec::new();
+                for opt in &n.children {
+                    if let Some(value) = option_value(opt)
+                        && !opt.get("label").trim().is_empty()
+                        && !seen.contains(&value)
+                    {
+                        seen.push(value);
+                    } else {
+                        bad = true;
+                    }
+                }
+                bad |= !(2..=8).contains(&seen.len()) || !seen.contains(v);
+            }
+            _ => (),
+        }
+    });
     if bad {
-        Err("Check state names, initial values and slider limits".into())
+        Err("Check control bounds, toggle values, choice options and When conditions".into())
     } else {
         Ok(values)
     }
@@ -205,6 +235,22 @@ pub fn projection(input: &str, vars: &Values) -> Option<Vec<Point>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn controls_require_finite_distinct_values_and_an_unambiguous_binding() {
+        let state = r#"<State name="n" value={1}/>"#;
+        let check = |s: &str| initial(&parse(&format!("{state}{s}"), false).unwrap());
+        assert_eq!(check(r#"<Choice bind="n"><Option label="One" value={1}/><Option label="Two" value={2}/></Choice><When bind="n" equals={1}>Yes</When>"#).unwrap()["n"],1.);
+        for bad in [
+            r#"<Choice bind="n"><Option label="One" value={1}/><Option label="Two" value={1}/></Choice>"#,
+            r#"<Toggle bind="n"/><Stepper bind="n" min={0} max={10}/>"#,
+            r#"<When bind="n" equals={inf}>x</When>"#,
+            r#"<Toggle bind="unknown"/>"#,
+            r#"<Stepper bind="n" min={0} max={10} step={0}/>"#,
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn updates_are_local_bounded_and_match_monthly_compounding() {
         let doc = parse(
