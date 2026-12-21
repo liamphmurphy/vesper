@@ -40,6 +40,15 @@ pub struct HostCapabilities {
 impl HostCapabilities {
     /// Probes the current machine for OS, architecture, `/dev/kvm`, VM drivers, and `bwrap`.
     pub fn detect() -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Self::detect_with_exe_dir(exe_dir.as_deref())
+    }
+
+    /// Same as [`Self::detect`], checking `exe_dir` first for bundled Linux
+    /// VM drivers (tarball and AppImage layouts).
+    pub fn detect_with_exe_dir(exe_dir: Option<&Path>) -> Self {
         let os = std::env::consts::OS.to_string();
         let arch = normalize_arch(std::env::consts::ARCH).to_string();
         let darwin_major = if os == "macos" {
@@ -64,13 +73,8 @@ impl HostCapabilities {
                 Some("apple-vz".to_string())
             }
         } else if os == "linux" {
-            if find_executable("cloud-hypervisor").is_some() {
-                Some("cloud-hypervisor".to_string())
-            } else if find_executable("firecracker").is_some() {
-                Some("firecracker".to_string())
-            } else {
-                None
-            }
+            let search_dirs = system_search_dirs();
+            find_linux_vm_driver(exe_dir, &search_dirs)
         } else {
             None
         };
@@ -220,7 +224,7 @@ fn detect_darwin_major() -> Option<i64> {
     release.trim().split('.').next()?.parse::<i64>().ok()
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
+fn system_search_dirs() -> Vec<PathBuf> {
     let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -230,7 +234,30 @@ fn find_executable(name: &str) -> Option<PathBuf> {
             search_dirs.push(p);
         }
     }
-    for dir in search_dirs {
+    search_dirs
+}
+
+fn find_linux_vm_driver(exe_dir: Option<&Path>, search_dirs: &[PathBuf]) -> Option<String> {
+    for name in ["cloud-hypervisor", "firecracker"] {
+        if let Some(dir) = exe_dir
+            && is_executable_file(&dir.join(name))
+        {
+            return Some(name.to_string());
+        }
+    }
+    for name in ["cloud-hypervisor", "firecracker"] {
+        if search_dirs
+            .iter()
+            .any(|dir| is_executable_file(&dir.join(name)))
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn find_executable(name: &str) -> Option<PathBuf> {
+    for dir in system_search_dirs() {
         let candidate = dir.join(name);
         if is_executable_file(&candidate) {
             return Some(candidate);
@@ -597,6 +624,48 @@ mod tests {
         assert_eq!(
             watcher.poll().unwrap(),
             vec![FolderWatchEvent::Removed(file)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_bundled_linux_vm_driver_beside_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let exe_dir = tmp.path().join("bin");
+        let path_dir = tmp.path().join("path");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        let make_exec = |p: &Path| {
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(p, perms).unwrap();
+        };
+
+        assert_eq!(
+            find_linux_vm_driver(Some(&exe_dir), std::slice::from_ref(&path_dir)),
+            None
+        );
+
+        make_exec(&path_dir.join("firecracker"));
+        assert_eq!(
+            find_linux_vm_driver(Some(&exe_dir), std::slice::from_ref(&path_dir)).as_deref(),
+            Some("firecracker")
+        );
+
+        // Non-executable sibling is ignored.
+        std::fs::write(exe_dir.join("cloud-hypervisor"), "not-exec").unwrap();
+        assert_eq!(
+            find_linux_vm_driver(Some(&exe_dir), std::slice::from_ref(&path_dir)).as_deref(),
+            Some("firecracker")
+        );
+
+        make_exec(&exe_dir.join("cloud-hypervisor"));
+        assert_eq!(
+            find_linux_vm_driver(Some(&exe_dir), std::slice::from_ref(&path_dir)).as_deref(),
+            Some("cloud-hypervisor")
         );
     }
 }

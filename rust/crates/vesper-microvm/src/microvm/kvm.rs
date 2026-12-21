@@ -423,9 +423,20 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path_env = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_env) {
+fn path_dirs_from_env() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default()
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+fn find_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
         let cand = dir.join(name);
         if is_executable(&cand) {
             return Some(cand);
@@ -434,32 +445,80 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn resolve_vmm_bin_from_env() -> Option<(KvmVmmKind, PathBuf)> {
-    if let Ok(raw) = std::env::var("VESPER_KVM_BIN") {
+fn infer_vmm_kind(path: &Path) -> KvmVmmKind {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.to_ascii_lowercase().contains("firecracker"))
+        .map_or(KvmVmmKind::CloudHypervisor, |_| KvmVmmKind::Firecracker)
+}
+
+/// Resolves the KVM VMM binary (`cloud-hypervisor` or `firecracker`) checking
+/// an explicit path override, then `exe_dir` (for bundled Linux archives and
+/// AppImages), then `path_dirs`.
+pub fn resolve_vmm_bin(
+    explicit: Option<&str>,
+    exe_dir: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<(KvmVmmKind, PathBuf)> {
+    if let Some(raw) = explicit {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             if is_executable(&p) {
-                let kind = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|n| n.to_ascii_lowercase().contains("firecracker"))
-                    .map_or(KvmVmmKind::CloudHypervisor, |_| KvmVmmKind::Firecracker);
-                return Some((kind, p));
+                return Some((infer_vmm_kind(&p), p));
             }
         }
     }
-    if let Some(p) = find_in_path("cloud-hypervisor") {
-        return Some((KvmVmmKind::CloudHypervisor, p));
-    }
-    if let Some(p) = find_in_path("firecracker") {
-        return Some((KvmVmmKind::Firecracker, p));
+    for kind in [KvmVmmKind::CloudHypervisor, KvmVmmKind::Firecracker] {
+        if let Some(p) = resolve_preferred_vmm_bin(kind, exe_dir, path_dirs) {
+            return Some((kind, p));
+        }
     }
     None
 }
 
-fn resolve_virtiofsd_bin_from_env() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("VESPER_VIRTIOFSD_BIN") {
+/// Resolves a specific KVM VMM binary checking `exe_dir` before `path_dirs`.
+pub fn resolve_preferred_vmm_bin(
+    kind: KvmVmmKind,
+    exe_dir: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let name = kind.default_bin_name();
+    if let Some(dir) = exe_dir {
+        let cand = dir.join(name);
+        if is_executable(&cand) {
+            return Some(cand);
+        }
+    }
+    find_in_dirs(name, path_dirs)
+}
+
+/// Resolves `virtiofsd` checking an explicit override, then `exe_dir`, then
+/// `path_dirs`, then standard system libexec paths.
+pub fn resolve_virtiofsd_bin(
+    explicit: Option<&str>,
+    exe_dir: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    resolve_virtiofsd_bin_with_fallbacks(
+        explicit,
+        exe_dir,
+        path_dirs,
+        &[
+            "/usr/libexec/virtiofsd",
+            "/usr/lib/virtiofsd",
+            "/usr/lib/qemu/virtiofsd",
+        ],
+    )
+}
+
+fn resolve_virtiofsd_bin_with_fallbacks(
+    explicit: Option<&str>,
+    exe_dir: Option<&Path>,
+    path_dirs: &[PathBuf],
+    fallbacks: &[&str],
+) -> Option<PathBuf> {
+    if let Some(raw) = explicit {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
@@ -468,20 +527,36 @@ fn resolve_virtiofsd_bin_from_env() -> Option<PathBuf> {
             }
         }
     }
-    if let Some(p) = find_in_path("virtiofsd") {
+    if let Some(dir) = exe_dir {
+        let cand = dir.join("virtiofsd");
+        if is_executable(&cand) {
+            return Some(cand);
+        }
+    }
+    if let Some(p) = find_in_dirs("virtiofsd", path_dirs) {
         return Some(p);
     }
-    for fallback in [
-        "/usr/libexec/virtiofsd",
-        "/usr/lib/virtiofsd",
-        "/usr/lib/qemu/virtiofsd",
-    ] {
+    for fallback in fallbacks {
         let p = PathBuf::from(fallback);
         if is_executable(&p) {
             return Some(p);
         }
     }
     None
+}
+
+fn resolve_vmm_bin_from_env(exe_dir: Option<&Path>) -> Option<(KvmVmmKind, PathBuf)> {
+    let explicit = std::env::var("VESPER_KVM_BIN").ok();
+    let path_dirs = path_dirs_from_env();
+    resolve_vmm_bin(explicit.as_deref(), exe_dir, &path_dirs)
+}
+
+/// Resolves `virtiofsd` from `VESPER_VIRTIOFSD_BIN`, `exe_dir`, `PATH`, or
+/// standard system paths.
+pub fn resolve_virtiofsd_bin_from_env(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let explicit = std::env::var("VESPER_VIRTIOFSD_BIN").ok();
+    let path_dirs = path_dirs_from_env();
+    resolve_virtiofsd_bin(explicit.as_deref(), exe_dir, &path_dirs)
 }
 
 /// Linux KVM [`Driver`] backed by Cloud Hypervisor or Firecracker.
@@ -512,15 +587,25 @@ impl KvmDriver {
 
     /// Same as [`Self::detect`], with an explicit per-VM runtime state directory.
     pub fn detect_with_state_dir(state_dir: PathBuf) -> io::Result<Self> {
+        let exe_dir = current_exe_dir();
+        Self::detect_with_state_dir_and_exe_dir(state_dir, exe_dir.as_deref())
+    }
+
+    /// Same as [`Self::detect_with_state_dir`], checking `exe_dir` first for
+    /// bundled `cloud-hypervisor`, `firecracker`, and `virtiofsd` binaries.
+    pub fn detect_with_state_dir_and_exe_dir(
+        state_dir: PathBuf,
+        exe_dir: Option<&Path>,
+    ) -> io::Result<Self> {
         check_kvm_device(Path::new("/dev/kvm"))?;
-        let (vmm_kind, vmm_bin) = resolve_vmm_bin_from_env().ok_or_else(|| {
+        let (vmm_kind, vmm_bin) = resolve_vmm_bin_from_env(exe_dir).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "microvm(kvm): neither cloud-hypervisor nor firecracker found (set VESPER_KVM_BIN or install on PATH)",
+                "microvm(kvm): neither cloud-hypervisor nor firecracker found (set VESPER_KVM_BIN, bundle beside vesper, or install on PATH)",
             )
         })?;
         let mut cfg = KvmDriverConfig::new(vmm_kind, vmm_bin, state_dir);
-        cfg.virtiofsd_bin = resolve_virtiofsd_bin_from_env();
+        cfg.virtiofsd_bin = resolve_virtiofsd_bin_from_env(exe_dir);
         Ok(Self::new(cfg))
     }
 
@@ -1128,5 +1213,128 @@ mod tests {
         let err2 = driver2.start(vm_cfg).await.err().expect("missing vmm bin");
         assert_eq!(err2.kind(), io::ErrorKind::NotFound);
         assert!(err2.to_string().contains("no-such-vmm"), "{err2}");
+    }
+
+    #[cfg(unix)]
+    fn write_exec(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, b"#!/bin/sh\n").expect("write stub");
+        let mut perms = std::fs::metadata(path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_vmm_bin_prefers_explicit_then_exe_dir_then_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe_dir = dir.path().join("bin");
+        let path_dir = dir.path().join("path");
+        let explicit_fc = dir.path().join("custom-firecracker");
+        std::fs::create_dir_all(&exe_dir).expect("mkdir exe_dir");
+        std::fs::create_dir_all(&path_dir).expect("mkdir path_dir");
+
+        let path_ch = path_dir.join("cloud-hypervisor");
+        write_exec(&path_ch);
+        assert_eq!(
+            resolve_vmm_bin(None, Some(&exe_dir), std::slice::from_ref(&path_dir)),
+            Some((KvmVmmKind::CloudHypervisor, path_ch.clone()))
+        );
+
+        let sibling_ch = exe_dir.join("cloud-hypervisor");
+        std::fs::write(&sibling_ch, b"not-exec").expect("write non-exec");
+        // Non-executable sibling is skipped in favor of PATH.
+        assert_eq!(
+            resolve_vmm_bin(None, Some(&exe_dir), std::slice::from_ref(&path_dir)),
+            Some((KvmVmmKind::CloudHypervisor, path_ch))
+        );
+
+        write_exec(&sibling_ch);
+        assert_eq!(
+            resolve_vmm_bin(None, Some(&exe_dir), std::slice::from_ref(&path_dir)),
+            Some((KvmVmmKind::CloudHypervisor, sibling_ch))
+        );
+
+        let sibling_fc = exe_dir.join("firecracker");
+        write_exec(&sibling_fc);
+        assert_eq!(
+            resolve_preferred_vmm_bin(
+                KvmVmmKind::Firecracker,
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir)
+            ),
+            Some(sibling_fc)
+        );
+
+        write_exec(&explicit_fc);
+        assert_eq!(
+            resolve_vmm_bin(
+                explicit_fc.to_str(),
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir)
+            ),
+            Some((KvmVmmKind::Firecracker, explicit_fc))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_virtiofsd_bin_prefers_explicit_then_exe_dir_then_path_then_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe_dir = dir.path().join("bin");
+        let path_dir = dir.path().join("path");
+        let fb_dir = dir.path().join("libexec");
+        let explicit = dir.path().join("custom-virtiofsd");
+        std::fs::create_dir_all(&exe_dir).expect("mkdir exe_dir");
+        std::fs::create_dir_all(&path_dir).expect("mkdir path_dir");
+        std::fs::create_dir_all(&fb_dir).expect("mkdir fb_dir");
+
+        let fb_bin = fb_dir.join("virtiofsd");
+        write_exec(&fb_bin);
+        let fb_str = fb_bin.to_str().expect("utf8");
+        assert_eq!(
+            resolve_virtiofsd_bin_with_fallbacks(
+                None,
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir),
+                &[fb_str],
+            ),
+            Some(fb_bin.clone())
+        );
+
+        let path_bin = path_dir.join("virtiofsd");
+        write_exec(&path_bin);
+        assert_eq!(
+            resolve_virtiofsd_bin_with_fallbacks(
+                None,
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir),
+                &[fb_str],
+            ),
+            Some(path_bin)
+        );
+
+        let sibling = exe_dir.join("virtiofsd");
+        write_exec(&sibling);
+        assert_eq!(
+            resolve_virtiofsd_bin_with_fallbacks(
+                None,
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir),
+                &[fb_str],
+            ),
+            Some(sibling)
+        );
+
+        write_exec(&explicit);
+        assert_eq!(
+            resolve_virtiofsd_bin_with_fallbacks(
+                explicit.to_str(),
+                Some(&exe_dir),
+                std::slice::from_ref(&path_dir),
+                &[fb_str],
+            ),
+            Some(explicit)
+        );
     }
 }
