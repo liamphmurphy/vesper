@@ -334,7 +334,7 @@ impl Workspace {
                 }
             };
         }
-        let mut footer = row().flex_wrap().child(
+        let mut footer = row().flex_none().justify_end().flex_wrap().child(
             link(
                 "cancel-sheet",
                 sh.cancel.as_ref().map_or("Close", |(label, _)| *label),
@@ -343,13 +343,24 @@ impl Workspace {
             )
             .disabled(sh.busy),
         );
-        for (i, (name, _)) in sh.actions.iter().enumerate() {
+        for (i, (name, _)) in sh.actions.iter().enumerate().rev() {
+            let destructive = [
+                "Delete",
+                "Remove",
+                "Stop",
+                "Revoke",
+                "Disconnect",
+                "Discard",
+                "Clear",
+            ]
+            .contains(&name.split_whitespace().next().unwrap_or(""));
             footer = footer.child(
                 link(("submit-sheet", i), name.clone(), cx, move |s, w, cx| {
                     s.submit_sheet(i, w, cx)
                 })
                 .disabled(sh.busy)
-                .when(i == 0, |b| b.primary()),
+                .when(destructive, |b| b.danger())
+                .when(i == 0 && !destructive, |b| b.primary()),
             );
         }
         Some(
@@ -359,7 +370,7 @@ impl Workspace {
                 .inset_0()
                 .occlude()
                 .track_focus(sh.focus.as_ref()?)
-                .bg(rgba(0x08061199))
+                .bg(rgb(hig::SUNKEN).opacity(0.62))
                 .text_size(px(13.))
                 .text_color(rgb(TEXT))
                 .p_4()
@@ -377,7 +388,13 @@ impl Workspace {
                     card()
                         .shadow_xl()
                         .w_full()
-                        .max_w(px(680.))
+                        .max_w(px(if sh.image.is_some() || !sh.passages.is_empty() {
+                            680.
+                        } else if sh.controls.is_empty() && sh.detail.len() < 360 {
+                            432.
+                        } else {
+                            560.
+                        }))
                         .max_h(relative(1.))
                         .child(
                             stack()

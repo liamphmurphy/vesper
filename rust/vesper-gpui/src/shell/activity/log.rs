@@ -561,6 +561,12 @@ impl Workspace {
                 cx.notify();
             }));
 
+        if live && open {
+            head = head.child(
+                a.stage
+                    .view(i, log.active_scene(), still || !a.tool_running()),
+            );
+        }
         let has_recall = inline_recall.is_some();
         if panel {
             head = head
@@ -673,19 +679,10 @@ impl Workspace {
         };
         base = base.child(header_row);
         if live && open {
-            let kind = log.active_scene();
             base = base
                 .flex()
                 .flex_col()
-                .when(!panel, |v| v.min_h_0().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .py_1()
-                        .child(a.stage.view(i, kind, still || !a.tool_running())),
-                );
+                .when(!panel, |v| v.min_h_0().flex_1());
         }
         if !open {
             return base;

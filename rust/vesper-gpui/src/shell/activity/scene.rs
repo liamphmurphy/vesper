@@ -1,62 +1,44 @@
 //! Compile the shared catalog once. Only animated SVG attributes change between frames.
-use super::character::{escape, frame};
+use super::character::frame;
 use crate::shell::style as hig;
-use gpui::{Animation, AnimationExt, div, prelude::*, px};
+use crate::shell::{BG, BORDER, MUTED, TEXT, palette};
+use gpui::{Animation, AnimationExt, Div, div, prelude::*, px};
+use serde::Deserialize;
 use std::{
     cell::RefCell,
     fmt::Write as _,
-    sync::Arc,
     time::{Duration, Instant},
 };
-use vesper_client_scenes::{
-    catalog::*,
-    motion::*,
-    svg_path::{ScPathCommand::*, parse_svg_path},
-};
-use vesper_client_shell::nav::theme_tokens::{ShNavRgba, sh_nav_parse_hex_rgba};
+use std::{collections::HashMap, sync::LazyLock};
+use vesper_client_scenes::motion::*;
 
-use crate::shell::{BG, BORDER, MUTED, SURFACE, TEXT, palette};
-fn scene_palette() -> ScScenePalette {
-    let c = |key| sh_nav_parse_hex_rgba(format!("#{:06x}", palette::raw(key))).unwrap();
-    ScScenePalette {
-        accent: c(hig::BLUE),
-        state_done: c(hig::GREEN),
-        state_progress: c(hig::ORANGE),
-        text: c(TEXT),
-        text_tertiary: c(MUTED),
-        surface: c(SURFACE),
-        surface_raised: c(hig::RAISED),
-        surface_sunken: c(BG),
-        border_subtle: c(hig::LINE),
-        border_strong: c(BORDER),
-    }
+pub(in crate::shell) fn illustration(kind: &'static str) -> Div {
+    div()
+        .w(px(76.))
+        .h(px(42.))
+        .flex_none()
+        .child(frame(move |_| {
+            let mut out = String::from(STAGE);
+            paint(&mut out, kind, None, 1., 1.);
+            out.push_str("</svg>");
+            out
+        }))
 }
-fn hex(c: ShNavRgba) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (c.red * 255.).round() as u8,
-        (c.green * 255.).round() as u8,
-        (c.blue * 255.).round() as u8
-    )
-}
-
 #[derive(Default)]
 pub(super) struct Stage(RefCell<Option<(Instant, ScTransitionerState)>>);
 impl Stage {
     pub(super) fn view(&self, i: usize, kind: &str, reduce: bool) -> impl IntoElement + use<> {
         let stage = div()
-            .w(px(236.))
+            .w(px(116.))
             .max_w_full()
-            .h(px(100.))
+            .h(px(58.))
             .flex_shrink_0()
-            .rounded_md()
-            .overflow_hidden()
-            .bg(crate::shell::rgb(hig::SUNKEN));
+            .overflow_hidden();
         if reduce {
             let kind = kind.to_owned();
             return stage
                 .child(frame(move |_| {
-                    let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
+                    let mut out = String::from(STAGE);
                     paint(&mut out, &kind, None, 1., 1.);
                     out.push_str("</svg>");
                     out
@@ -80,7 +62,7 @@ impl Stage {
                     let state = state.clone();
                     let kind = kind.clone();
                     v.child(frame(move |paused| {
-                        let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
+                        let mut out = String::from(STAGE);
                         if paused {
                             paint(&mut out, &kind, None, 1., 1.);
                         } else {
@@ -112,417 +94,192 @@ impl Stage {
     }
 }
 
-const STAGE: &str = r#"<svg xmlns='http://www.w3.org/2000/svg' width='132' height='56' viewBox='0 0 132 56'>
-<defs>
-  <radialGradient id='halo'>
-    <stop stop-color='#9b8cff' stop-opacity='.18'/>
-    <stop offset='1' stop-color='#9b8cff' stop-opacity='0'/>
-  </radialGradient>
-  <pattern id='dots' width='7' height='7' patternUnits='userSpaceOnUse'>
-    <circle cx='2' cy='2' r='.55' fill='#ffffff' opacity='.13'/>
-  </pattern>
-</defs>
-<rect width='132' height='56' fill='url(#halo)'/>
-<rect width='132' height='56' fill='url(#dots)'/>"#;
+const STAGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="72" viewBox="0 0 144 72" stroke-linecap="round" stroke-linejoin="round">"#;
 
-struct Plan {
+// Each @ is an attribute slot on a group, in document order. Pivots are
+// local to that group, so the underlying drawing stays intact when still.
+#[derive(Deserialize)]
+struct Scene {
+    art: String,
+    tracks: Vec<Track>,
+}
+#[derive(Deserialize)]
+struct Track {
     kind: String,
-    evaluator: Arc<ScSceneMotionEvaluator>,
-    template: Template,
+    center: [f64; 2],
+    #[serde(default)]
+    delay: f64,
+    #[serde(default)]
+    dx: f64,
 }
-#[derive(Default)]
-struct Template {
-    runs: Vec<(String, Attributes)>,
-    tail: String,
-}
-struct Attributes {
-    base: ScMotionPose,
-    pivot: (f64, f64),
-    fill: Option<ScColorToken>,
-    length: f64,
-}
-impl Attributes {
-    fn write(&self, out: &mut String, p: ScMotionPose, colors: ScScenePalette) {
-        let (x, y) = self.pivot;
-        let fill = p
-            .fill_override
-            .or_else(|| self.fill.map(|c| colors.resolve(c)))
-            .map(hex)
-            .unwrap_or_else(|| "none".into());
-        let _ = write!(
-            out,
-            " fill='{fill}' opacity='{}' stroke-dashoffset='{}' transform='translate({} {}) rotate({}) scale({} {}) translate({} {})'",
-            p.opacity,
-            p.dash_offset * self.length,
-            p.tx + x,
-            p.ty + y,
-            p.rot,
-            p.sx,
-            p.sy,
-            -x,
-            -y
-        );
-    }
-}
-thread_local! {static PLANS:RefCell<(u64,Arc<Vec<Plan>>)>=RefCell::new((palette::revision(),Arc::new(compile())));}
-fn compile() -> Vec<Plan> {
-    activity_scene_definitions()
-        .into_iter()
-        .map(|d| {
-            let mut template = Template::default();
-            let mut slots = vec![];
-            for node in d.nodes {
-                template.node(node, &mut slots);
-            }
-            Plan {
-                kind: d.kind,
-                evaluator: ScSceneMotionEvaluator::new(slots),
-                template,
-            }
-        })
-        .collect()
-}
+
+static SCENES: LazyLock<HashMap<String, Scene>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("artwork.json")).expect("bundled activity artwork")
+});
 
 fn paint(out: &mut String, kind: &str, time: Option<f64>, alpha: f64, scale: f64) {
-    let base = match kind {
-        "writing-reply" => "writing-code",
-        "image-view" => "image",
-        "design-view" => "design",
-        k => k,
-    };
-    let plans = PLANS.with_borrow_mut(|p| {
-        if p.0 != palette::revision() {
-            *p = (palette::revision(), Arc::new(compile()));
-        }
-        p.1.clone()
-    });
-    let colors = scene_palette();
-    let Some(plan) = plans
-        .iter()
-        .find(|p| p.kind == base)
-        .or_else(|| plans.iter().find(|p| p.kind == "thinking"))
-    else {
-        return;
-    };
-    let poses = time
-        .map(|t| plan.evaluator.evaluate_frame(t, colors))
-        .unwrap_or_default();
+    let scene = SCENES.get(kind).unwrap_or(&SCENES["thinking"]);
     let _ = write!(
         out,
-        "<g opacity='{alpha}' transform='translate(66 28) scale({scale}) translate(-66 -28)'>"
+        "<g opacity='{alpha:.3}' transform='translate(72 36) scale({scale:.4}) translate(-72 -36)'>"
     );
-    for (i, (s, a)) in plan.template.runs.iter().enumerate() {
-        out.push_str(s);
-        a.write(out, poses.get(i).copied().unwrap_or(a.base), colors);
+    let mut tracks = scene.tracks.iter();
+    for (i, fragment) in scene.art.split('@').enumerate() {
+        if i > 0
+            && let Some(track) = tracks.next()
+            && let Some(t) = time
+        {
+            track.write(out, t)
+        }
+        let mut pieces = fragment.split("var(--");
+        out.push_str(pieces.next().unwrap());
+        for piece in pieces {
+            let (name, rest) = piece.split_once(')').unwrap();
+            let color = match name {
+                "a" => hig::BLUE,
+                "b" => hig::SELECTED,
+                "mint" => hig::GREEN,
+                "rose" => hig::PINK,
+                "gold" => hig::ORANGE,
+                "sky" => hig::VIOLET,
+                "line" => MUTED,
+                "well" => BG,
+                "ink" => TEXT,
+                "face" => hig::RAISED,
+                "faint" => BORDER,
+                _ => unreachable!(),
+            };
+            let _ = write!(out, "#{:06x}{rest}", palette::raw(color));
+        }
     }
-    out.push_str(&plan.template.tail);
     out.push_str("</g>");
 }
 
-#[derive(Clone, Copy)]
-struct Box2(f64, f64, f64, f64);
-impl Box2 {
-    fn span(x: f64, y: f64, w: f64, h: f64) -> Self {
-        Self(x, y, x + w, y + h)
-    }
-    fn union(self, b: Self) -> Self {
-        Self(
-            self.0.min(b.0),
-            self.1.min(b.1),
-            self.2.max(b.2),
-            self.3.max(b.3),
-        )
-    }
-    fn pivot(self, origin: ScTransformOrigin) -> (f64, f64) {
-        use ScTransformOrigin::*;
-        let mid = ((self.0 + self.2) / 2., (self.1 + self.3) / 2.);
-        match origin {
-            Zero => (0., 0.),
-            Point { x, y } => (x, y),
-            Center => mid,
-            LeftCenter => (self.0, mid.1),
-            CenterBottom => (mid.0, self.3),
-            LeftBottom => (self.0, self.3),
+// Interpolate only the properties keyed by the artist. Consecutive equal
+// values hold the pose without tying animation speed to the display rate.
+fn sample(phase: f64, keys: &[(f64, f64)]) -> f64 {
+    for pair in keys.windows(2) {
+        let [(t0, v0), (t1, v1)] = [pair[0], pair[1]];
+        if phase <= t1 {
+            let x = ((phase - t0) / (t1 - t0)).clamp(0., 1.);
+            return v0 + (v1 - v0) * x * x * (3. - 2. * x);
         }
     }
-}
-fn bounds(n: &ScNode) -> Box2 {
-    use ScNode::*;
-    let dot = |x, y| Box2(x, y, x, y);
-    let zero = dot(0., 0.);
-    match *n {
-        Rect {
-            x,
-            y,
-            width,
-            height,
-            ..
-        }
-        | Viewport {
-            x,
-            y,
-            width,
-            height,
-            ..
-        } => Box2::span(x, y, width, height),
-        Circle { cx, cy, r, .. } => Box2(cx - r, cy - r, cx + r, cy + r),
-        Ellipse { cx, cy, rx, ry, .. } => Box2(cx - rx, cy - ry, cx + rx, cy + ry),
-        Line { x1, y1, x2, y2, .. } => dot(x1, y1).union(dot(x2, y2)),
-        Polyline { ref points, .. } | Polygon { ref points, .. } => points
-            .iter()
-            .map(|p| dot(p.x, p.y))
-            .reduce(Box2::union)
-            .unwrap_or(zero),
-        Path { ref d, .. } => parse_svg_path(d.clone())
-            .into_iter()
-            .filter_map(|p| match p {
-                MoveTo { x, y } | LineTo { x, y } | QuadTo { x, y, .. } | CubicTo { x, y, .. } => {
-                    Some(dot(x, y))
-                }
-                Close => None,
-            })
-            .reduce(Box2::union)
-            .unwrap_or(zero),
-        Text {
-            x, y, font_size, ..
-        } => Box2::span(
-            x - font_size * 0.5,
-            y - font_size * 0.8,
-            font_size,
-            font_size,
-        ),
-        Group { ref children, .. } => children
-            .iter()
-            .map(bounds)
-            .reduce(Box2::union)
-            .unwrap_or(zero),
-    }
+    keys.last().unwrap().1
 }
 
-// usvg uses absolute dash lengths. Estimate the arc length once for normalized paths.
-fn path_length(d: &str) -> f64 {
-    let mut last = (0., 0.);
-    let mut len: f64 = 0.;
-    for c in parse_svg_path(d.into()) {
-        let (x, y) = match c {
-            MoveTo { x, y } => {
-                last = (x, y);
-                continue;
-            }
-            LineTo { x, y } | QuadTo { x, y, .. } | CubicTo { x, y, .. } => (x, y),
-            Close => continue,
+impl Track {
+    fn write(&self, out: &mut String, seconds: f64) {
+        let kind = self.kind.as_str();
+        let duration = match kind {
+            "orbit" => 9.,
+            "slide" => 3.,
+            "select" => 4.5,
+            "search" | "float" => 4.,
+            "level" => 2.1,
+            "drop" => 3.1,
+            "glow" => 2.6,
+            _ => 3.5,
         };
-        let (a, b) = last;
-        for k in 1..=12 {
-            let t = k as f64 / 12.;
-            let u = 1. - t;
-            let next = match c {
-                CubicTo {
-                    c1x, c1y, c2x, c2y, ..
-                } => {
-                    let f = |a: f64, b: f64, c: f64, d: f64| {
-                        u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d
-                    };
-                    (f(a, c1x, c2x, x), f(b, c1y, c2y, y))
-                }
-                QuadTo { cx, cy, .. } => (
-                    u * u * a + 2. * u * t * cx + t * t * x,
-                    u * u * b + 2. * u * t * cy + t * t * y,
-                ),
-                _ => (x, y),
-            };
-            len += (next.0 - last.0).hypot(next.1 - last.1);
-            last = next;
+        let t = ((seconds - self.delay) / duration).rem_euclid(1.) * 100.;
+        let key = |keys: &[(f64, f64)]| sample(t, keys);
+        let pulse = |start, end| key(&[(0., 0.), (start, 1.), (end, 1.), (100., 0.)]);
+        let (mut x, mut y, mut angle, mut sx, mut sy, mut opacity) = (0., 0., 0., 1., 1., 1.);
+        match kind {
+            "orbit" => angle = t * 3.6,
+            "slide" => {
+                x = self.dx * key(&[(13., 0.), (83., 1.)]);
+                opacity = key(&[(13., 0.), (23., 1.), (69., 1.), (83., 0.)]);
+            }
+            "up" => y = key(&[(0., 0.), (42., -7.), (55., -7.), (78., 0.)]),
+            "select" => {
+                y = key(&[
+                    (20., 0.),
+                    (33., 16.),
+                    (46., 16.),
+                    (60., 32.),
+                    (70., 32.),
+                    (82., 16.),
+                    (100., 0.),
+                ])
+            }
+            "read" => {
+                y = key(&[
+                    (22., 0.),
+                    (42., 6.),
+                    (58., 6.),
+                    (69., 12.),
+                    (80., 12.),
+                    (100., 0.),
+                ])
+            }
+            "search" => {
+                x = key(&[(12., -5.), (40., 5.), (70., 1.), (100., -5.)]);
+                y = key(&[(12., -2.), (40., 0.), (70., 4.), (100., -2.)])
+            }
+            "float" => y = -3. * pulse(50., 50.),
+            "drift" => {
+                x = -7. * pulse(45., 68.);
+                y = key(&[(0., 0.), (45., -4.), (68., -3.), (100., 0.)]);
+                sx = key(&[(45., 1.), (68., 0.94), (100., 1.)]);
+                sy = sx
+            }
+            "write" => {
+                x = key(&[
+                    (0., -4.),
+                    (20., 0.),
+                    (34., 2.),
+                    (49., 5.),
+                    (61., 9.),
+                    (80., 2.),
+                    (100., -4.),
+                ]);
+                y = key(&[
+                    (0., 1.),
+                    (20., -3.),
+                    (34., 0.),
+                    (49., -2.),
+                    (61., 0.),
+                    (80., -4.),
+                    (100., 1.),
+                ])
+            }
+            "level" => sy = key(&[(0., 0.5), (45., 1.), (90., 0.5)]),
+            "drop" => y = -5. + 6. * pulse(45., 70.),
+            "tilt" => angle = 9. * pulse(45., 60.),
+            "bar" => sy = 1. - 0.35 * pulse(50., 50.),
+            "nudge" => x = 4. * pulse(40., 62.),
+            "glow" => opacity = 0.5 + 0.5 * pulse(42., 68.),
+            "wide" => x = 42. * pulse(50., 65.),
+            "cell" => {
+                x = 18. * pulse(40., 65.);
+                y = key(&[(40., 0.), (65., 11.), (100., 0.)])
+            }
+            "twinkle" => {
+                let a = pulse(48., 48.);
+                sx = 0.68 + 0.44 * a;
+                sy = sx;
+                angle = 15. * a;
+                opacity = 0.58 + 0.42 * a;
+            }
+            "ink" => sx = 1. - 0.4 * pulse(50., 50.),
+            _ => unreachable!(),
         }
-    }
-    len.max(1.)
-}
-
-impl Template {
-    fn node(&mut self, n: ScNode, slots: &mut Vec<ScSceneAnimSlot>) {
-        use ScNode::*;
-        let bbox = bounds(&n);
-        let mut len = 1.;
-        let mut content = String::new();
-        let mut nested = vec![];
-        let polygon = matches!(n, Polygon { .. });
-        let (open, style, end) = match n {
-            Viewport {
-                x,
-                y,
-                width,
-                height,
-                children,
-            } => {
-                let _ = write!(
-                    self.tail,
-                    "<svg x='{x}' y='{y}' width='{width}' height='{height}' overflow='hidden'>"
-                );
-                for c in children {
-                    self.node(c, slots);
-                }
-                self.tail.push_str("</svg>");
-                return;
-            }
-            Group { style, children } => {
-                nested = children;
-                ("<g".into(), style, "</g>")
-            }
-            Rect {
-                x,
-                y,
-                width,
-                height,
-                rx,
-                ry,
-                style,
-            } => (
-                format!(
-                    "<rect x='{x}' y='{y}' width='{width}' height='{height}' rx='{rx}' ry='{}'",
-                    ry.unwrap_or(rx)
-                ),
-                style,
-                "</rect>",
-            ),
-            Circle { cx, cy, r, style } => (
-                format!("<circle cx='{cx}' cy='{cy}' r='{r}'"),
-                style,
-                "</circle>",
-            ),
-            Ellipse {
-                cx,
-                cy,
-                rx,
-                ry,
-                style,
-            } => (
-                format!("<ellipse cx='{cx}' cy='{cy}' rx='{rx}' ry='{ry}'"),
-                style,
-                "</ellipse>",
-            ),
-            Line {
-                x1,
-                y1,
-                x2,
-                y2,
-                style,
-            } => {
-                if style.path_length_one {
-                    len = (x2 - x1).hypot(y2 - y1);
-                }
-                (
-                    format!("<line x1='{x1}' y1='{y1}' x2='{x2}' y2='{y2}'"),
-                    style,
-                    "</line>",
-                )
-            }
-            Polyline { points, style } | Polygon { points, style } => {
-                let coords = points
-                    .iter()
-                    .map(|p| format!("{},{}", p.x, p.y))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if polygon {
-                    (format!("<polygon points='{coords}'"), style, "</polygon>")
-                } else {
-                    (format!("<polyline points='{coords}'"), style, "</polyline>")
-                }
-            }
-            Path { d, style } => {
-                if style.path_length_one {
-                    len = path_length(&d);
-                }
-                (format!("<path d='{}'", d), style, "</path>")
-            }
-            Text {
-                x,
-                y,
-                string,
-                font_size,
-                font_weight,
-                anchor,
-                fill,
-                mut style,
-            } => {
-                let anchor = match anchor {
-                    ScTextAnchor::Start => "start",
-                    ScTextAnchor::Middle => "middle",
-                    ScTextAnchor::End => "end",
-                };
-                style.fill = Some(fill);
-                content = escape(&string);
-                (
-                    format!(
-                        "<text x='{x}' y='{y}' text-anchor='{anchor}' font-size='{font_size}' font-weight='{font_weight}'"
-                    ),
-                    style,
-                    "</text>",
-                )
-            }
-        };
-        self.tail.push_str(&open);
-        let _ = write!(self.tail, " fill-opacity='{}'", style.fill_opacity);
-        if let Some(c) = style.stroke {
-            let _ = write!(
-                self.tail,
-                " stroke='{}' stroke-opacity='{}' stroke-width='{}' stroke-linecap='{}' stroke-linejoin='{}'",
-                hex(scene_palette().resolve(c)),
-                style.stroke_opacity,
-                style.stroke_width,
-                format!("{:?}", style.line_cap).to_lowercase(),
-                format!("{:?}", style.line_join).to_lowercase()
-            );
-            if let Some(ds) = style.dash_array {
-                let _ = write!(
-                    self.tail,
-                    " stroke-dasharray='{}'",
-                    ds.iter()
-                        .map(|d| (d * len).to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-            }
-        }
-        let t = style.base_transform;
-        let base = ScMotionPose {
-            tx: t.tx,
-            ty: t.ty,
-            rot: t.rot,
-            sx: t.sx,
-            sy: t.sy,
-            opacity: style.opacity,
-            dash_offset: style.base_dash_offset,
-            blur: 0.,
-            fill_override: None,
-        };
-        let a = Attributes {
-            base,
-            pivot: bbox.pivot(style.transform_origin),
-            fill: style.fill,
-            length: len,
-        };
-        if let Some(animation) = style.animation {
-            slots.push(ScSceneAnimSlot {
-                animation,
-                base,
-                base_fill_token: style.fill,
-            });
-            self.runs.push((std::mem::take(&mut self.tail), a));
-        } else {
-            a.write(&mut self.tail, base, scene_palette());
-        }
-        self.tail.push('>');
-        self.tail.push_str(&content);
-        for c in nested {
-            self.node(c, slots);
-        }
-        self.tail.push_str(end);
+        let [cx, cy] = self.center;
+        let _ = write!(
+            out,
+            "opacity='{opacity:.3}' transform='translate({:.2} {:.2}) rotate({angle:.2}) scale({sx:.3} {sy:.3}) translate({} {})'",
+            cx + x,
+            cy + y,
+            -cx,
+            -cy
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{STAGE, compile, paint};
+    use super::{SCENES, STAGE, paint};
     #[test]
     fn catalog_frames_parse_and_motion_changes_the_drawing() {
         let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
@@ -539,20 +296,16 @@ mod tests {
             "../../../../../protocol/activity-scenes/fixtures.json"
         ))
         .unwrap();
-        let plans = compile();
+        let mut seen = std::collections::HashSet::new();
         let kinds = catalog["kinds"].as_array().unwrap();
         assert_eq!(kinds.len(), 71);
         for kind in kinds {
             let kind = kind.as_str().unwrap();
-            let base = catalog["splitAliases"][kind].as_str().unwrap_or(kind);
-            assert!(plans.iter().any(|p| p.kind == base), "{kind}");
-            assert_eq!(draw(kind, None), draw(base, None), "{kind}");
+            let scene = &SCENES[kind];
+            assert_eq!(scene.art.matches('@').count(), scene.tracks.len());
+            assert!(seen.insert(draw(kind, None)), "duplicate drawing {kind}");
+            assert_ne!(draw(kind, Some(0.)), draw(kind, Some(1.55)), "{kind}");
         }
-        for plan in plans {
-            draw(&plan.kind, None);
-            draw(&plan.kind, Some(0.5));
-        }
-        assert_eq!(draw("writing-reply", None), draw("writing-code", None));
-        assert_ne!(draw("thinking", Some(0.)), draw("thinking", Some(0.37)));
+        assert_eq!(seen.len(), SCENES.len());
     }
 }

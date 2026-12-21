@@ -489,6 +489,7 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                     worker_speed: input.worker_speed,
                     source: Some("mcp".to_owned()),
                     wake_sources: input.wake_sources,
+                    ..Default::default()
                 },
                 side_effects: input.side_effects,
                 needs_setup: input.needs_setup,

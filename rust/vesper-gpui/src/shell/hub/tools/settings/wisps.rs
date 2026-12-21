@@ -1,5 +1,6 @@
 use super::*;
 mod draft;
+mod editor;
 
 const SETTINGS: &str = "/api/v1/wisps/settings";
 pub(super) const ERRANDS: &str = "Standing errands";
@@ -22,6 +23,8 @@ enum Status {
 
 #[derive(Default)]
 pub(super) struct State {
+    editor: Option<editor::Editor>,
+    drafts: HashMap<String, editor::Editor>,
     epoch: Option<u64>,
     saved: Option<Saved>,
     status: Status,
@@ -256,6 +259,33 @@ impl Workspace {
                     .disabled(!valid(field(item, "chat_id"))),
                 );
             if valid(&id) {
+                if can_resume
+                    && matches!(
+                        field(item, "status"),
+                        "waiting_wake" | "paused_user" | "paused_needs_you"
+                    )
+                {
+                    let source = item.clone();
+                    line = line.child(
+                        link(("edit-wisp", i), "Edit", cx, move |s, w, cx| {
+                            s.edit_errand(&source, w, cx);
+                            s.fetch_hub("Placement", "runner-nodes".into(), w, cx);
+                            cx.notify()
+                        })
+                        .accessibility_label(format!("Edit {title}"))
+                        .disabled(self.hub.busy),
+                    );
+                    if field(item, "status") == "waiting_wake" {
+                        let id = id.clone();
+                        line = line.child(
+                            link(("pause-wisp", i), "Pause", cx, move |s, w, cx| {
+                                s.hub_write(Method::POST, format!("goals/{id}/sleep"), None, w, cx);
+                            })
+                            .accessibility_label(format!("Pause {title}"))
+                            .disabled(self.hub.busy),
+                        );
+                    }
+                }
                 if can_resume && field(item, "status") == "paused_user" {
                     let id = id.clone();
                     line = line.child(
@@ -295,10 +325,93 @@ impl Workspace {
         group
     }
 
-    pub(super) fn wisps_pane(&self, cx: &Cx) -> Div {
+    #[cfg(feature = "snapshots")]
+    pub(in crate::shell::hub) fn wisp_editor_sample(&mut self, w: &mut Window, cx: &mut Cx) {
+        let source = json!({"id":"watch","chat_id":"review","status":"waiting_wake","title":"Trail shoe watch","read_only":true,
+            "original_prompt":"Check the price of the blue Ridge 2 shoes in size 10 on the store page I shared. Don’t buy anything.",
+            "notify_policy":{"text":"The price drops below $90. Send one alert per price drop."},
+            "worker_persona_id":"a","worker_harness":"codex","worker_model":"GPT-5.4","worker_effort":"medium",
+            "interval_sec":21600,"budget_period":"week","plan_eligible":true,"unlimited":true,
+            "placement":{"mode":"require","targets":["node:studio"]}});
+        self.update_personas(
+            &json!({"personas":[{"id":"a","name":"Judy","is_default":true}]}),
+            w,
+            cx,
+        );
+        self.hub.data.insert("Placement",json!({"nodes":[{"id":"studio","name":"Mac mini","os":"macOS","labels":["always-on"],"isolation":"microvm"}]}));
+        self.hub.data.insert(ERRANDS,json!({"wisps":[source,{"id":"build","title":"Build monitor","status":"waiting_wake"},{"id":"digest","title":"Friday digest","status":"paused_user"}]}));
+        self.hub.tools.prefs.wisps.editor = Some(editor::Editor::new(source, w, cx));
+        if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
+            self.ask(
+                "Stop Trail shoe watch? Future checks will stop and its history will stay saved."
+                    .into(),
+                Method::POST,
+                "goals/watch/stop".into(),
+                None,
+                cx,
+            )
+        }
+    }
+    pub(super) fn wisps_pane(&self, width: f32, cx: &Cx) -> Div {
         let state = &self.hub.tools.prefs.wisps;
         let current = self.client.is_some() && state.epoch == Some(self.account.epoch);
         let saved = state.saved.filter(|_| current);
+        if (current || cfg!(feature = "snapshots") && self.client.is_none())
+            && let Some(editor) = &state.editor
+        {
+            let view = editor.view(self, cx);
+            let errands = array(self.hub.data(ERRANDS), "wisps");
+            if width < 860. * self.interface_scale || errands.len() < 2 {
+                return view;
+            }
+            let mut list = stack()
+                .w(rems(12.))
+                .flex_none()
+                .gap_2()
+                .child(pref_header("My Wisps"));
+            for (index, item) in errands.iter().enumerate() {
+                let id = field(item, "id");
+                if !valid(id) {
+                    continue;
+                }
+                let selected = editor.id() == id;
+                let item = item.clone();
+                let (status, editable) = match field(&item, "status") {
+                    "paused_user" => ("Paused", true),
+                    "waiting_wake" => ("Watching", true),
+                    "paused_needs_you" => ("Needs you", true),
+                    _ => ("Checking", false),
+                };
+                let caption = if state.drafts.contains_key(id) {
+                    "Editing"
+                } else {
+                    status
+                };
+                list = list
+                    .child(
+                        side_item_led(
+                            ("wisp-list", index),
+                            string(&item, "title"),
+                            selected,
+                            crate::shell::character::wisp(
+                                index + 1,
+                                item["character_svg"].as_str(),
+                                field(&item, "status"),
+                                24.,
+                            ),
+                        )
+                        .disabled(editor.saving || !editable)
+                        .on_click(cx.listener(move |s, _, w, cx| s.edit_errand(&item, w, cx))),
+                    )
+                    .child(meta(caption).ml_3());
+            }
+            return div()
+                .flex()
+                .w_full()
+                .gap_5()
+                .child(list)
+                .child(view.flex_1().min_w_0());
+        }
         let enabled = saved.is_some_and(|saved| saved.enabled);
         let can_toggle = saved.is_some() && state.status == Status::Idle;
         let status = match (current, &state.status, saved) {
@@ -362,7 +475,7 @@ impl Workspace {
         pref_body()
             .child(master)
             .child(
-                stack().gap_2().child(pref_header("Standing errands")).child(self.wisp_errands(enabled && can_toggle, cx)),
+                stack().gap_2().child(pref_header("My Wisps")).child(self.wisp_errands(enabled && can_toggle, cx)),
             )
             .child(stack().gap_2().child(pref_header("Release")).child(
                 pref_group().child(
@@ -377,7 +490,7 @@ impl Workspace {
             ))
             .child(stack().gap_2().child(pref_header("Defaults for new Wisps")).child(
                 pref_group()
-                    .child(pref_row().child(setting("Spending limit", "$1 once or $2 per week. Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit.")))
+                    .child(pref_row().child(setting("Spending limit", "$1 once or $2 per week. Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit. With eligible plan sign-ins you can choose Unlimited during review or in Edit.")))
             ))
     }
 }

@@ -457,22 +457,30 @@ impl Workspace {
                 .gap_3()
                 .when(self.roomy(cx), |d| d.child(self.request_header(f, cx)))
         } else {
-            stack().gap_3().p_4().child(
-                row()
-                    .flex_wrap()
-                    .child(heading(f.title.clone()))
-                    .child(
-                        link("close-form", "Cancel", cx, |s, _, _| {
-                            s.hub.tools.form = None
-                        })
-                        .disabled(self.hub.busy),
-                    )
-                    .child(
-                        link("save-form", f.action, cx, Self::submit_form)
-                            .primary()
+            stack()
+                .gap_3()
+                .p_4()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .child(
+                    row()
+                        .w_full()
+                        .max_w(px(760.))
+                        .flex_wrap()
+                        .child(heading(f.title.clone()))
+                        .child(
+                            link("close-form", "Cancel", cx, |s, _, _| {
+                                s.hub.tools.form = None
+                            })
                             .disabled(self.hub.busy),
-                    ),
-            )
+                        )
+                        .child(
+                            link("save-form", f.action, cx, Self::submit_form)
+                                .primary()
+                                .disabled(self.hub.busy),
+                        ),
+                )
         };
         if let Some(err) = &f.error {
             d = d.child(muted(err.clone()).text_color(rgb(RED)))
@@ -480,6 +488,8 @@ impl Workspace {
         d.child(
             stack()
                 .id("edit-fields")
+                .w_full()
+                .min_h_0()
                 .overflow_y_scroll()
                 .flex_1()
                 .items_center()

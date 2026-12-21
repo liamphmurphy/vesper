@@ -1,7 +1,6 @@
 use super::*;
 use Decision::*;
 use Kind::*;
-use gpui_kit_assets::IconName as Glyph;
 use vesper_client_workbenches::personal::agents::skills::*;
 
 #[derive(IntoElement)]
@@ -551,26 +550,34 @@ impl Workspace {
             return self.connector_proposal_card(i, v, anchor, cx);
         }
         if kind == Push {
-            let mut panel = div()
-                .w_full()
+            let mut panel = style::review_panel(style::BLUE)
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
-                .rounded_lg()
-                .bg(rgb(SURFACE))
-                .border_1()
-                .border_color(rgb(style::LINE))
+                .p_4()
                 .child(
                     div()
                         .flex()
                         .gap_2()
                         .items_center()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(style::review_icon(Glyph::GitBranch, style::BLUE))
-                        .child(format!("{} wants to push", push::actor(v, &d.meta))),
+                        .child(activity::illustration("push"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(field(v, "title").to_owned())
+                                .child(
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .child(format!(
+                                            "{} wants to push",
+                                            push::actor(v, &d.meta)
+                                        )),
+                                ),
+                        ),
                 )
-                .child(field(v, "title").to_owned())
                 .child(div().text_color(rgb(MUTED)).child(format!(
                     "{} · {}",
                     field(v, "repository"),
@@ -660,10 +667,36 @@ impl Workspace {
         let needs_review = has_preview && !expanded && matches!(kind, Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
-        let glyph = match kind {
-            Skill | Mining | Character | Persona => Glyph::Sparkles,
-            Push | Gate | Workflow => Glyph::GitBranch,
-            _ => Glyph::CircleAlert,
+        let art = match kind {
+            Skill | Mining => "skills",
+            Vm => "install",
+            Gate => "pull-request",
+            Workflow => "workflow",
+            Audio => "audio-render",
+            Video => "video-render",
+            Calendar => "calendar",
+            Goal => "next-step",
+            Persona | Character => "persona",
+            Secret => "secret",
+            Push => "push",
+            Connector => "connector",
+        };
+        let headline = match kind {
+            Skill if skill(v).is_curator_cleanup => "Remove this skill?",
+            Skill => "Add this skill?",
+            Calendar if v["kind"] == "delete_event" => "Delete this event?",
+            Calendar => "Review calendar changes",
+            Character => "Update this character?",
+            Persona => "Review persona",
+            Gate => "Review pull request checks",
+            Goal if v["draft_contract"].is_object() => "Start this goal?",
+            Secret => "Save a credential?",
+            _ => kind.title(),
+        };
+        let color = if is_wisp && !locked {
+            style::BLUE
+        } else {
+            color
         };
         let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         let mut head = style::review_header(div().flex().items_center().flex_wrap(), color)
@@ -672,33 +705,46 @@ impl Workspace {
                     Some(editor) => editor.artwork.as_deref(),
                     None => v["draft_contract"]["character_svg"].as_str(),
                 };
-                character::wisp(ix, art, "", 56.)
+                character::wisp(ix, art, "", 46.)
             } else {
-                style::review_icon(glyph, color).into_any_element()
+                activity::illustration(art).into_any_element()
             })
             .child(
                 div()
                     .flex_1()
                     .min_w(px(100.))
+                    .when(is_wisp, |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(style::BLUE))
+                                .child("Wisp draft"),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if v["draft_contract"]["updates_goal_id"].is_string() {
-                                "Wisp changes"
-                            } else if is_wisp {
-                                "Wisp draft"
-                            } else {
-                                kind.title()
-                            }),
+                            .child(
+                                if v["draft_contract"]["updates_goal_id"].is_string() {
+                                    "Wisp changes"
+                                } else if is_wisp {
+                                    field(&v["draft_contract"], "title")
+                                } else {
+                                    headline
+                                }
+                                .to_owned(),
+                            ),
                     )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(summary(&t)),
-                    ),
+                    .when(!is_wisp, |h| {
+                        h.child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(summary(&t)),
+                        )
+                    }),
             );
         if kind == Character {
             let mut persona = v["target_persona"].clone();
@@ -714,7 +760,9 @@ impl Workspace {
                 72.,
             ));
         }
-        head = head.child(style::review_status(status, color));
+        if !is_wisp || locked {
+            head = head.child(style::review_status(status, color));
+        }
         if kind == Goal {
             let goal = id.clone();
             let chat = p.chat.clone();
@@ -767,7 +815,7 @@ impl Workspace {
             "progress",
             "custom_instructions",
         ] {
-            if !field(v, k).is_empty() {
+            if (!is_wisp || expanded || k == "error") && !field(v, k).is_empty() {
                 panel = panel.child(field(v, k).to_owned())
             }
         }
@@ -818,7 +866,7 @@ impl Workspace {
                 self.interface_scale > 1.2,
             ));
         }
-        if kind == Goal {
+        if kind == Goal && (!is_wisp || expanded) {
             let contract = if v["draft_contract"].is_object() {
                 &v["draft_contract"]
             } else {
@@ -939,7 +987,15 @@ impl Workspace {
         if let Some((_, input)) = editing {
             panel = panel.child(Input::new(input))
         }
-        let mut bar = div().flex().flex_wrap().items_center().gap_2();
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(style::LINE));
         if needs_review && !is_wisp {
             panel = panel.child(
                 div()
@@ -967,7 +1023,7 @@ impl Workspace {
                     .label(if editing {
                         "Discard edits"
                     } else if is_wisp {
-                        "Edit Wisp"
+                        "Edit"
                     } else if v["mode"] == "contract" {
                         "Edit goal"
                     } else {
@@ -1015,11 +1071,12 @@ impl Workspace {
             bar = bar.child(
                 preview
                     .small()
-                    .ghost()
+                    .when(is_wisp && !expanded, |b| b.primary())
+                    .when(!is_wisp || expanded, |b| b.ghost())
                     .label(match (kind, expanded) {
                         (Skill, false) => "Preview SKILL.md",
                         (Skill, true) => "Hide SKILL.md",
-                        (Goal, false) if is_wisp => "Review contract",
+                        (Goal, false) if is_wisp => "Review Wisp",
                         (_, true) => "Less",
                         _ => "Details",
                     })
@@ -1120,7 +1177,12 @@ impl Workspace {
                 Batch,
             ))
         }
+        choices
+            .sort_by_key(|(_, a)| matches!(a, Approve | WorkflowChoice("approve") | Scope("once")));
         for (ticket, action) in choices {
+            if is_wisp && !expanded && matches!(action, Approve | Reject) {
+                continue;
+            }
             if kind == Goal && action == Approve && v["mode"] != "contract" && goal_editor.is_none()
             {
                 continue;

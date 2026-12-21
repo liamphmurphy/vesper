@@ -1071,7 +1071,7 @@ fn wisp_review_requires_confirmation_before_the_first_wake(cx: &mut TestAppConte
         ui.simulate_click(point, Default::default());
         ui.run_until_parked();
     };
-    click(&mut ui, "Goal-Approve");
+    assert!(ui.debug_bounds("Goal-Approve").is_none());
     assert!(!ui.has_pending_prompt());
     click(&mut ui, "Goal-details");
     click(&mut ui, "Goal-Approve");

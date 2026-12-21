@@ -256,6 +256,19 @@ impl Workspace {
         } else {
             avatar.child(ring(tint, phase, 0.)).into_any_element()
         };
+        let inline_scene = !open && !queued && phase != Phase::Attention && self.pane_width >= 420.;
+        let avatar = if inline_scene {
+            let kind = match phase {
+                Phase::Stream => "writing-reply",
+                Phase::Tools => a
+                    .running_step()
+                    .map_or("subagent", |step| step.scene.kind.as_str()),
+                _ => "thinking",
+            };
+            a.stage.view(i, kind, still).into_any_element()
+        } else {
+            avatar
+        };
         let personal = self.personal_chat_view(i);
         let mut meta = Vec::new();
         if let Some((_, seq, r)) = a.active()

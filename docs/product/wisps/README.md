@@ -16,23 +16,33 @@ Drafting costs one model call. The server queues a tool-free turn with a 30-seco
 
 With automatic release enabled, an eligible desktop draft shows **Undo** for ten seconds. Undo or switching away keeps it for manual review. Closing the app leaves no server timer to start a check. Only a read-only draft in a dedicated microVM session with explicit empty action, setup and ambiguity lists qualifies. A standing draft needs a single daily, weekly, monthly or hourly-or-slower interval source. Event filters, cron, combined schedules and higher budgets go to review. One-shots must have no wake sources. The server rechecks the grant, proposal and runner before release.
 
-Choose **Edit Wisp → Describe character** to redraw only the artwork or **Use default flame** to reset it. Redrawing uses another model call. The choice stays in the editor until release. The Settings list shows the saved companion with a written status.
+Choose **Edit → Describe character** to redraw only the artwork or **Use default flame** to reset it. Redrawing uses another model call. The choice stays in the editor until release. The Settings list shows the saved companion with a written status.
 
 [Previous composer](wisp-composer.png) · [New Wisp](wisp-duration.png) · [Review with an owl](wisp-owl.png) · Linux GPUI captures with sample data
 
 ### Review an errand in Chat
 
-With Wisps enabled, ask a Persona to watch for a recurring event. The Persona stages a contract through `propose_goal`. Review the wake rules, assumptions, setup, notification policy and proposed external actions. Choose **Edit Wisp** to adjust the instructions, title, notification rule, budget, worker speed or verifier. To revise a released standing errand, ask the Persona to change its instructions, notification rule or wake sources. The `update_wisp_contract` tool stages a replacement. The current rules stay in effect until the owner accepts.
+With Wisps enabled, ask a Persona to watch for a recurring event. The Persona stages a contract through `propose_goal`. Review the wake rules, assumptions, setup, notification policy and proposed external actions. Choose **Edit** to adjust the instructions, title, notification rule, budget, worker speed or verifier. To revise a released standing errand, ask the Persona to change its instructions, notification rule or wake sources. The `update_wisp_contract` tool stages a replacement. The current rules stay in effect until the owner accepts.
 
-Choose **Review contract** and then **Release Wisp**. Confirming starts the first check immediately. The accepted proposal keeps its original review notes. External changes require their own approval. Turning Wisps off retires pending Wisp proposals, so ask for a fresh draft after enabling again.
+Choose **Review Wisp** and then **Release Wisp**. Confirming starts the first check immediately. The accepted proposal keeps its original review notes. External changes require their own approval. Turning Wisps off retires pending Wisp proposals, so ask for a fresh draft after enabling again.
 
 [Previous goal card](wisp-before.png) · [Wisp contract review](wisp-after.png) · Linux GPUI captures with sample data
+
+### Adjust an existing Wisp
+
+In **Settings → Personal → Wisps**, choose **Edit** between checks. Change the name, instructions, notification rule, persona, worker model, effort, budget, placement or access. Open **Advanced settings** to adjust verification and ordered runner targets. A single interval can be edited in hours, minutes or seconds. Ask in the original chat to change calendar schedules, event filters or a combination of wake rules.
+
+Save applies your choices at the next check. A failed save keeps your edits. If a check or another window changed the Wisp, reopen the latest version before saving. The original chat retains its own model and effort.
+
+**Unlimited** removes the Wisp spending cap while both worker and verifier use supported plan sign-ins. Plan limits still apply. A missing sign-in, an API key or a Local model requires a positive spending limit. If either plan sign-in changes, checks pause until you reconnect and resume or save a limit. Automatic releases always start with a limit.
+
+The [desktop review](desktop-review.md) shows the Wisp editor, chat cards and confirmation layout with sample data.
 
 ### Keep a Wisp running while your laptop sleeps
 
 1. Open **Settings → Runners → Placement**. Give the cloud runner the label `always-on`. A recent heartbeat only tells you that a runner is online right now.
 2. Edit **Wisps** and choose **Require** with `label:always-on`. **Automatic** uses the workspace default. **Prefer** tries the listed targets first and then allows another eligible runner. **Require** waits for one of the listed targets. Separate alternatives with commas, in preference order. Use `node:gke-0` to target one machine.
-3. Check **Execution** before release. Wisps start in a microVM. For a host-only GKE runner choose **Edit Wisp → Require**, enter the target, and explicitly select **Direct host access**. This permits access to files and tools outside the sandbox on every check. Host approval prompts, Space locks and machine pins still apply. Automatic release never grants host access.
+3. Check **Execution** before release. Wisps start in a microVM. For a host-only GKE runner choose **Edit → Require**, enter the target, and explicitly select **Direct host access**. This permits access to files and tools outside the sandbox on every check. Host approval prompts, Space locks and machine pins still apply. Automatic release never grants host access.
 4. Check Wisp details for the last worker, next check and pending work. When no eligible match has capacity, the turn stays pending and retries automatically. Edit placement between checks. A reviewed Persona change to placement uses microVM execution unless you separately grant host access from Wisp details.
 
 Personas can call `list_runners` to inspect runner IDs, OS, architecture, isolation and labels. For example, ask for a contract requiring `label:always-on`. Discovered labels such as `os=linux`, `arch=aarch64` and `sandbox=vm` describe runner reports. They never grant capabilities. Keep the control plane online and check whether an integration still depends on a particular device.

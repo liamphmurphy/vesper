@@ -1198,3 +1198,213 @@ async fn wisp_placement_owner_edits_are_conditional_and_do_not_grant_host_by_def
     assert!(!changed.allow_host);
     assert!(edit(e.user).await.is_err());
 }
+
+struct TestSignIn(Option<&'static str>);
+impl crate::chatmodels::SecretReader for TestSignIn {
+    fn reveal<'a>(
+        &'a self,
+        _: Uuid,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, AppError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            use crate::chatmodels::{SECRET_CLAUDE_AUTH, SECRET_CODEX_AUTH};
+            if self.0 == Some(name) {
+                return Ok("metered-key".into());
+            }
+            Ok(match name {
+                SECRET_CLAUDE_AUTH => {
+                    json!({"claudeAiOauth":{"accessToken":"test","refreshToken":"test"}})
+                }
+                SECRET_CODEX_AUTH => {
+                    json!({"auth_mode":"chatgpt","tokens":{"refresh_token":"test"}})
+                }
+                "harness:google" => {
+                    json!({"v":1,"files_b64":{".local/share/antigravity/token.bin":"AQID"}})
+                }
+                _ => return Err(AppError::NotFound),
+            }
+            .to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn wisp_editor_fences_owner_revision_and_metered_wakes() {
+    use std::sync::Arc;
+    use vesper_harness::agentdef::{
+        HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
+    };
+    let Some(mut e) = env().await else { return };
+    let mut draft = ci_wisp();
+    draft.goal.standing.wake_sources.truncate(1);
+    let goal = e
+        .svc
+        .create_wisp(e.ws, e.user, draft)
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    let id = goal.id;
+    e.park(id).await;
+    let original = e.goal(id).await;
+    let mut body = json!({"updated_at":original.updated_at,"title":"Build alerts","original_prompt":"Check the release branch",
+        "notify_policy":{"text":"Only on a new failure"},"worker_persona_id":original.worker_persona_id,
+        "worker_model":original.worker_model,"worker_effort":"","verifier_model":original.verifier_model,"verifier_effort":original.verifier_effort,
+        "interval_sec":7200,"max_spend_usd":0.,"unlimited":true,"allow_host":false,"read_only":true,"placement":{"mode":"automatic","targets":[]}});
+    let parse = |v: &serde_json::Value| serde_json::from_value(v.clone()).unwrap();
+    assert!(
+        e.svc
+            .edit_wisp(e.ws, e.user, id, parse(&body))
+            .await
+            .is_err()
+    );
+    e.svc.secrets = Some(Arc::new(TestSignIn(None)));
+    for h in [
+        HARNESS_CLAUDE_CODE,
+        HARNESS_CODEX,
+        HARNESS_ANTIGRAVITY,
+        HARNESS_LOCAL,
+    ] {
+        assert_eq!(
+            e.svc
+                .wisp_plan(e.ws, h, HARNESS_CODEX, &mut Default::default())
+                .await,
+            h != HARNESS_LOCAL
+        );
+    }
+    assert!(
+        !e.svc
+            .wisp_plan(e.ws, HARNESS_CODEX, "unknown", &mut Default::default())
+            .await
+    );
+    assert!(
+        e.svc
+            .edit_wisp(e.ws, Uuid::new_v4(), id, parse(&body))
+            .await
+            .is_err()
+    );
+    e.svc.model_discovery = Some(Arc::new(|_, _| {
+        Box::pin(async {
+            Ok(vec![crate::chatmodels::Model {
+                id: "review-model".into(),
+                label: "Review model".into(),
+                efforts: vec!["medium".into()],
+                default: true,
+                ..Default::default()
+            }])
+        })
+    }));
+    body["worker_model"] = json!("review-model");
+    body["worker_effort"] = json!("invalid");
+    assert!(
+        e.svc
+            .edit_wisp(e.ws, e.user, id, parse(&body))
+            .await
+            .is_err()
+    );
+    body["worker_effort"] = json!("medium");
+    let saved = e
+        .svc
+        .edit_wisp(e.ws, e.user, id, parse(&body))
+        .await
+        .unwrap();
+    assert!(saved.unlimited && saved.plan_eligible && saved.read_only);
+    assert_eq!(saved.interval_sec, Some(7200));
+    assert_eq!(saved.title, "Build alerts");
+    assert_eq!(saved.worker_model, "review-model");
+    assert_eq!(saved.worker_effort, "medium");
+    assert!(
+        e.svc
+            .edit_wisp(e.ws, e.user, id, parse(&body))
+            .await
+            .is_err()
+    );
+    e.svc.secrets = Some(Arc::new(TestSignIn(Some(crate::chatmodels::key_secret(
+        &saved.worker_harness,
+    )))));
+    assert!(
+        !e.svc
+            .wisp_plan(
+                e.ws,
+                HARNESS_ANTIGRAVITY,
+                &saved.worker_harness,
+                &mut Default::default()
+            )
+            .await
+    );
+    e.svc
+        .wake_goal(e.ws, id, e.manual("check now"))
+        .await
+        .unwrap();
+    let paused = e.goal(id).await;
+    assert_eq!(paused.pause_reason, "plan_required");
+    body["updated_at"] = json!(paused.updated_at);
+    body["unlimited"] = json!(false);
+    assert!(
+        e.svc
+            .edit_wisp(e.ws, e.user, id, parse(&body))
+            .await
+            .is_err()
+    );
+    body["max_spend_usd"] = json!(3.);
+    let resumed = e
+        .svc
+        .edit_wisp(e.ws, e.user, id, parse(&body))
+        .await
+        .unwrap();
+    assert_eq!(resumed.status, GOAL_STATUS_WAITING_WAKE);
+    assert!(!resumed.unlimited && !resumed.plan_eligible);
+    assert_eq!(resumed.max_spend_usd, 3.);
+    e.svc.wake_goal(e.ws, id, e.manual("retry")).await.unwrap();
+    let turn = e.latest_iteration(id).await.worker_turn_id.unwrap();
+    let pool = &e.svc.pool;
+    let runtime = qw::wisp_turn(pool, resumed.chat_id, turn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(runtime.effort.as_deref(), Some("medium"));
+    assert!(!runtime.plan_only);
+    assert!(qw::restricted_wisp_turn(pool, turn, None).await.unwrap());
+    let model: String = sqlx::query_scalar(
+        "SELECT r.model FROM runs r JOIN run_turns t ON t.run_id=r.id WHERE t.id=$1",
+    )
+    .bind(turn)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(model, "review-model");
+    let parent = qc::get_chat_session(pool, resumed.chat_id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(parent.model, model);
+}
+
+#[tokio::test]
+async fn wisp_release_requires_an_explicit_unlimited_choice_and_plan() {
+    let Some(mut e) = env().await else { return };
+    let mut zero = ci_wisp();
+    zero.goal.max_spend_usd = Some(0.);
+    assert!(e.svc.create_wisp(e.ws, e.user, zero).await.is_err());
+    let request = || {
+        let mut input = ci_wisp();
+        input.goal.standing.unlimited = true;
+        input
+    };
+    assert!(e.svc.create_wisp(e.ws, e.user, request()).await.is_err());
+    e.svc.secrets = Some(std::sync::Arc::new(TestSignIn(None)));
+    let bundle = e.svc.create_wisp(e.ws, e.user, request()).await.unwrap();
+    let goal = bundle.goal.unwrap();
+    assert!(goal.unlimited);
+    let runtime = qw::wisp_turn(
+        &e.svc.pool,
+        goal.chat_id,
+        bundle.iterations[0].worker_turn_id.unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(runtime.plan_only);
+    assert_eq!(goal.max_spend_usd, 0.);
+}

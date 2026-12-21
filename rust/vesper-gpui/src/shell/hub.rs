@@ -284,6 +284,46 @@ fn sidebar_group(text: impl Into<SharedString>) -> Div {
         .mt_4()
         .mb_1()
 }
+pub(super) fn decision(body: Div, cancel: Button, confirm: Button) -> Div {
+    stack()
+        .absolute()
+        .inset_0()
+        .size_full()
+        .occlude()
+        .bg(rgb(hig::SUNKEN).opacity(0.62))
+        .text_color(rgb(TEXT))
+        .text_size(rems(0.875))
+        .p_4()
+        .items_center()
+        .justify_center()
+        .child(
+            card()
+                .tab_group()
+                .debug_selector(|| "confirmation-card".into())
+                .w_full()
+                .max_w(px(432.))
+                .max_h(relative(1.))
+                .shadow_xl()
+                .p_5()
+                .gap_4()
+                .child(
+                    stack()
+                        .id("decision-copy")
+                        .overflow_y_scroll()
+                        .min_h_0()
+                        .child(body.flex_none()),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .flex_wrap()
+                        .justify_end()
+                        .child(cancel)
+                        .child(confirm),
+                ),
+        )
+}
+
 fn card() -> Div {
     stack()
         .gap_2()
@@ -1143,61 +1183,80 @@ impl Workspace {
             }
         }
     }
+    pub(super) fn hub_confirmation(&self, cx: &Cx) -> Option<Div> {
+        let c = self.hub.confirmation.as_ref()?;
+        let delete_workflow =
+            c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
+        let confirm = if c.path.starts_with("push-requests/") {
+            match c.body.as_ref().and_then(|v| v["decision"].as_str()) {
+                Some("always") => {
+                    button("confirm-hub", "Always allow for this repository").primary()
+                }
+                Some("push") => button("confirm-hub", "Push once").primary(),
+                _ => button("confirm-hub", "Decline push").danger(),
+            }
+        } else if c.path.starts_with("goals/") && c.path.ends_with("/stop") {
+            button("confirm-hub", "Stop Wisp").danger()
+        } else if delete_workflow {
+            button("confirm-hub", "Delete workflow").danger()
+        } else if c.path == "library/bulk-delete" {
+            button("confirm-hub", "Remove selected").danger()
+        } else if c.path == "moments/selection" {
+            button("confirm-hub", "Delete moments").danger()
+        } else if c.method == Method::DELETE {
+            button(
+                "confirm-hub",
+                if c.path.starts_with("retention/cards/") {
+                    "Delete card"
+                } else {
+                    "Delete"
+                },
+            )
+            .danger()
+        } else if c.path.starts_with("calendar/proposals/") && c.path.ends_with("/reschedule") {
+            button("confirm-hub", "Move meeting").primary()
+        } else if c.path.starts_with("calendar/events/")
+            && c.body
+                .as_ref()
+                .is_some_and(|v| v["expected_updated_at"].is_string())
+        {
+            button("confirm-hub", "Restore time").primary()
+        } else {
+            button("confirm-hub", "Confirm").primary()
+        };
+
+        let (title, detail) = c
+            .title
+            .split_once("? ")
+            .map_or((c.title.clone(), String::new()), |(q, body)| {
+                (format!("{q}?"), body.to_owned())
+            });
+        let body = stack()
+            .gap_2()
+            .child(label(title).font_weight(FontWeight::SEMIBOLD).text_base())
+            .when(!detail.is_empty(), |v| v.child(muted(detail)));
+        let cancel = button("cancel-hub", "Cancel")
+            .track_focus(&self.cancel_focus)
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.hub.confirmation = None;
+                cx.notify()
+            }));
+        Some(decision(
+            body,
+            cancel,
+            confirm.on_click(cx.listener(|s, _, w, cx| s.confirm_hub(w, cx))),
+        ))
+    }
+
+    pub(super) fn dismiss_confirmation(&mut self, i: usize, cx: &mut Cx) {
+        if self.hub.confirmation.take().is_none() {
+            self.pages[i].prompt = None;
+        }
+        cx.notify()
+    }
     pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {
         let width = self.pane_width;
         let mut root = stack().flex_1().overflow_hidden();
-        if let Some(c) = &self.hub.confirmation {
-            let delete_workflow =
-                c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
-            let confirm = if c.path.starts_with("push-requests/") {
-                match c.body.as_ref().and_then(|v| v["decision"].as_str()) {
-                    Some("always") => {
-                        button("confirm-hub", "Always allow for this repository").primary()
-                    }
-                    Some("push") => button("confirm-hub", "Push once").primary(),
-                    _ => button("confirm-hub", "Decline push").danger(),
-                }
-            } else if delete_workflow {
-                button("confirm-hub", "Delete workflow").danger()
-            } else if c.path == "library/bulk-delete" {
-                button("confirm-hub", "Remove selected").danger()
-            } else if c.path == "moments/selection" {
-                button("confirm-hub", "Delete moments").danger()
-            } else if c.method == Method::DELETE {
-                button(
-                    "confirm-hub",
-                    if c.path.starts_with("retention/cards/") {
-                        "Delete card"
-                    } else {
-                        "Delete"
-                    },
-                )
-                .danger()
-            } else if c.path.starts_with("calendar/proposals/") && c.path.ends_with("/reschedule") {
-                button("confirm-hub", "Move meeting").primary()
-            } else if c.path.starts_with("calendar/events/")
-                && c.body
-                    .as_ref()
-                    .is_some_and(|v| v["expected_updated_at"].is_string())
-            {
-                button("confirm-hub", "Restore time").primary()
-            } else {
-                button("confirm-hub", "Confirm").primary()
-            };
-            root = root.child(
-                card().child(label(c.title.clone())).child(
-                    row()
-                        .flex_wrap()
-                        .child(button("cancel-hub", "Cancel").on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.hub.confirmation = None;
-                                cx.notify()
-                            },
-                        )))
-                        .child(confirm.on_click(cx.listener(|s, _, w, cx| s.confirm_hub(w, cx)))),
-                ),
-            );
-        }
         let mut notice = self.hub.notice.clone();
         let failed = self
             .hub

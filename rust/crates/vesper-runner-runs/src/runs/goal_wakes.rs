@@ -349,12 +349,16 @@ pub fn build_standing_worker_prompt(
     }
 
     let remaining = (goal.max_spend_usd - goal.period_spend_usd).max(0.0);
+    let limit = if goal.max_spend_usd == 0. {
+        "No dollar cap. Plan limits apply".to_owned()
+    } else {
+        format!("about ${remaining:.2} left {}", period_noun(goal))
+    };
     out.push_str(&format!(
         "\n### Guardrails\n\
-         - Budget: about ${remaining:.2} left {}. Keep this wake small.\n\
+         - Budget: {limit}. Keep this wake small.\n\
          - Stay inside the errand. Anything with an outside effect (sending, posting, \
          buying, deleting) goes only through Vesper's approval-gated tools.\n",
-        period_noun(goal)
     ));
     if goal.lifetime == "bounded" {
         out.push_str(
@@ -524,6 +528,18 @@ impl Service {
         self.wake_locked_at(conn, goal, req, None).await
     }
 
+    async fn plan_lost(&self, goal: &GoalRun) -> bool {
+        goal.max_spend_usd == 0.
+            && !self
+                .wisp_plan(
+                    goal.workspace_id,
+                    &goal.worker_harness,
+                    &goal.verifier_harness,
+                    &mut Default::default(),
+                )
+                .await
+    }
+
     async fn wake_locked_at(
         &self,
         conn: &mut sqlx::PgConnection,
@@ -549,7 +565,10 @@ impl Service {
         {
             return Ok(WakeOutcome::Duplicate);
         }
-        let goal = self.roll_budget_period(conn, goal).await?;
+        let mut goal = self.roll_budget_period(conn, goal).await?;
+        if goal.status == GOAL_STATUS_WAITING_WAKE && self.plan_lost(&goal).await {
+            goal = pause_for_plan(conn, goal.id).await?;
+        }
         let (outcome, detail) = match goal.status.as_str() {
             // A wake the person asked for runs even over budget.
             GOAL_STATUS_WAITING_WAKE => match check_budget_exceeded(&goal, 0, 0.0, 0) {
@@ -649,10 +668,30 @@ impl Service {
             wake_source
         }
         .to_owned();
-        let chat = qc::lock_chat_session(&mut *conn, goal.chat_id, goal.workspace_id)
+        let mut chat = qc::lock_chat_session(&mut *conn, goal.chat_id, goal.workspace_id)
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        // Project the worker choices onto this wake only. The owner's chat
+        // selection is independent, including automatic model routing.
+        if !goal.worker_harness.is_empty() {
+            chat.harness.clone_from(&goal.worker_harness)
+        }
+        if !goal.worker_model.is_empty() {
+            chat.model.clone_from(&goal.worker_model);
+            chat.auto_model = false;
+        }
+        chat.speaker_persona_id = goal.worker_persona_id.or(chat.speaker_persona_id);
+        let effort: Option<String> = sqlx::query_scalar(
+            "SELECT effort FROM wisp_runtime_settings WHERE goal_id=$1 AND effort<>''",
+        )
+        .bind(goal.id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db)?;
+        if let Some(effort) = &effort {
+            chat.effort.clone_from(effort)
+        }
         let has_repo = chat
             .repo_url
             .as_deref()
@@ -686,7 +725,7 @@ impl Service {
                 conn,
                 chat,
                 &prompt,
-                worker_effort(&started),
+                effort.as_deref().unwrap_or_else(|| worker_effort(&started)),
                 false,
                 0,
                 0,
@@ -855,6 +894,11 @@ impl Service {
                 tx.commit().await.map_err(db)?;
                 continue;
             }
+            if self.plan_lost(&goal).await {
+                pause_for_plan(&mut tx, goal.id).await?;
+                tx.commit().await.map_err(db)?;
+                continue;
+            }
             match self
                 .start_standing_wake(&mut tx, goal, Vec::new(), "")
                 .await
@@ -995,7 +1039,12 @@ impl Service {
             return Err(AppError::conflict("only a standing goal can be woken"));
         }
         super::wisp_settings::require_permission(&mut tx, goal.chat_id).await?;
-        if goal.status == GOAL_STATUS_PAUSED_USER {
+        if self.plan_lost(&goal).await {
+            return Err(super::wisp_edits::plan_error());
+        }
+        if goal.status == GOAL_STATUS_PAUSED_USER
+            || (goal.status == GOAL_STATUS_PAUSED_NEEDS_YOU && goal.pause_reason == "plan_required")
+        {
             let now = Utc::now();
             for source in qw::list_goal_wake_sources(&mut *tx, goal.id)
                 .await
@@ -1132,8 +1181,32 @@ impl Service {
                 .map(GoalRunView::from)
                 .collect();
         super::goals::attach_characters(&mut conn, &mut views).await?;
+        let mut plans = std::collections::HashMap::new();
+        for v in &mut views {
+            v.plan_eligible = self
+                .wisp_plan(
+                    workspace_id,
+                    &v.worker_harness,
+                    &v.verifier_harness,
+                    &mut plans,
+                )
+                .await;
+        }
         Ok(views)
     }
+}
+
+async fn pause_for_plan(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<GoalRun, AppError> {
+    qg::transition_goal_run_status(
+        conn,
+        id,
+        GOAL_STATUS_PAUSED_NEEDS_YOU,
+        "plan_required",
+        "Checks paused. Reconnect the plan or save a spending limit.",
+        &json!([]),
+    )
+    .await
+    .map_err(db)
 }
 
 #[cfg(test)]

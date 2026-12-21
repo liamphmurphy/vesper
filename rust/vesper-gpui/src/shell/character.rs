@@ -67,8 +67,13 @@ fn nova_tinted(
             v.child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let pose = RIG.evaluate_frame(state, f64::from(phase) * 11.);
+                    move |bounds, _, window, cx| {
+                        let clock = if cx.reduce_motion() || state == State::Idle {
+                            0.
+                        } else {
+                            f64::from(phase) * 11.
+                        };
+                        let pose = RIG.evaluate_frame(state, clock);
                         let body = pose[0].affine;
                         let eyes = pose[1].affine.d as f32;
                         let unit = bounds.size.width / 64.;

@@ -9,6 +9,8 @@ use requests::{Card, Choice, KINDS, Kind};
 
 #[derive(Default)]
 pub(super) struct Permissions {
+    #[cfg(feature = "snapshots")]
+    example: bool,
     chat: String,
     epoch: Rc<()>,
     rows: [Vec<Value>; KINDS.len()],
@@ -22,6 +24,17 @@ pub(super) struct Permissions {
 }
 
 impl Permissions {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn command_sample(&mut self) {
+        self.example = true;
+        self.chat = "review".into();
+        self.rows[Kind::Tool as usize] = vec![serde_json::json!({
+            "id":"tests","chat_id":"review","state":"pending","agent":{"name":"Judy"},"scope":"Vesper repository",
+            "action_summary":"Run the desktop tests","risk_summary":"The tests can write build files on your Mac.",
+            "action_detail":{"command":"cargo test --manifest-path rust/vesper-gpui/Cargo.toml --lib"},
+            "created_at":"2026-12-16T18:30:00Z"
+        })];
+    }
     pub(super) fn needs_attention(&self) -> bool {
         self.failures.iter().any(Option::is_some)
             || self.error.is_some()

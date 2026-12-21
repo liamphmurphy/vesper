@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::style as hig;
 use Choice::*;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().filter(|s| !s.is_empty()).unwrap_or("—")
@@ -245,7 +246,10 @@ impl Workspace {
             .px_3()
             .text_size(px(13.))
             .text_color(rgb(TEXT));
-        if d.deleted || self.client.is_none() || d.existing.as_ref() != Some(&p.chat) {
+        let offline = self.client.is_none();
+        #[cfg(feature = "snapshots")]
+        let offline = offline && !p.example;
+        if d.deleted || offline || d.existing.as_ref() != Some(&p.chat) {
             return stack;
         }
         if let Some(error) = &p.error {
@@ -291,15 +295,61 @@ impl Workspace {
                 let disclose = matches!(kind, Kind::Connector | Kind::Secret) || command.is_some();
                 let open = !disclose || p.disclosed.contains(&key);
                 let disclosure_key = key.clone();
-                for choice in [
-                    Deny,
-                    Once,
-                    InChat,
-                    AllInChat,
-                    WithPrompts,
-                    Unrestricted,
-                    Always,
-                ] {
+                buttons = buttons
+                    .when(disclose, |v| {
+                        v.child(
+                            Button::new(format!("{key}-details"))
+                                .small()
+                                .ghost()
+                                .label(if open { "Hide details" } else { "Details" })
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    let keys = &mut ws.pages[i].permissions.disclosed;
+                                    if !keys.remove(&disclosure_key) {
+                                        keys.insert(disclosure_key.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(div().flex_1());
+                let more = [InChat, AllInChat, Unrestricted, Always]
+                    .into_iter()
+                    .filter(|c| card.post(&p.chat, *c).is_some())
+                    .collect::<Vec<_>>();
+                if !more.is_empty() {
+                    let weak = cx.weak_entity();
+                    let ticket = card.clone();
+                    buttons = buttons.child(
+                        Button::new(format!("{key}-scope"))
+                            .small()
+                            .ghost()
+                            .label("More options")
+                            .dropdown_caret(true)
+                            .disabled(p.deciding || p.dirty || d.archived)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                                for &choice in &more {
+                                    let weak = weak.clone();
+                                    let card = ticket.clone();
+                                    menu =
+                                        menu.item(PopupMenuItem::new(card.label(choice)).on_click(
+                                            move |_, w, cx| {
+                                                let _ = weak.update(cx, |s, cx| {
+                                                    s.choose_permission(
+                                                        i,
+                                                        card.clone(),
+                                                        choice,
+                                                        w,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ));
+                                }
+                                menu
+                            }),
+                    );
+                }
+                for choice in [Deny, WithPrompts, Once] {
                     if card.post(&p.chat, choice).is_none() {
                         continue;
                     }
@@ -310,36 +360,44 @@ impl Workspace {
                     buttons = buttons.child(
                         button
                             .small()
-                            .label(card.label(choice))
-                            .when(choice == Once, |b| {
-                                b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
-                            })
-                            .when(matches!(choice, AllInChat | Always | Unrestricted), |b| {
-                                b.text_color(rgb(hig::ORANGE))
-                            })
+                            .label(
+                                if command.is_some()
+                                    && choice == Once
+                                    && data["command_kind"] != "sudo"
+                                {
+                                    "Review command"
+                                } else {
+                                    card.label(choice)
+                                },
+                            )
+                            .when(choice == Deny, |b| b.ghost())
+                            .when(matches!(choice, Once | WithPrompts), |b| b.primary())
                             .disabled(p.deciding || p.dirty || d.archived)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.choose_permission(i, card.clone(), choice, w, cx)
                             })),
                     );
                 }
-                let (title, glyph) = match kind {
+                let (title, art) = match kind {
                     Kind::Tool
                         if command.is_some()
                             || data["command_kind"].as_str().is_some_and(|k| !k.is_empty()) =>
                     {
                         (
-                            "Command permission",
-                            gpui_kit_assets::IconName::SquareTerminal,
+                            if data["command_kind"] == "sudo" {
+                                "Run this in Terminal?"
+                            } else if data["command_kind"] == "install" {
+                                "Install software?"
+                            } else {
+                                "Run this command?"
+                            },
+                            "terminal",
                         )
                     }
-                    Kind::Tool => ("Tool permission", gpui_kit_assets::IconName::Shield),
-                    Kind::Connector => ("Connector access", gpui_kit_assets::IconName::Shield),
-                    Kind::Secret => ("Credential access", gpui_kit_assets::IconName::Shield),
-                    Kind::Execution => (
-                        "Change environment",
-                        gpui_kit_assets::IconName::SquareTerminal,
-                    ),
+                    Kind::Tool => ("Allow this tool?", "machine"),
+                    Kind::Connector => ("Allow connector access?", "connector"),
+                    Kind::Secret => ("Use this credential?", "secret"),
+                    Kind::Execution => ("Change environment?", "machine"),
                 };
                 let (status, color) = if d.archived {
                     ("Review only", MUTED)
@@ -349,7 +407,7 @@ impl Workspace {
                     ("Checking…", hig::BLUE)
                 } else {
                     (
-                        "Needs you",
+                        "Needs access",
                         if data["command_kind"] == "sudo" {
                             hig::RED
                         } else {
@@ -358,7 +416,7 @@ impl Workspace {
                     )
                 };
                 let header = hig::review_header(div().flex().flex_wrap().items_center(), color)
-                    .child(hig::review_icon(glyph, color))
+                    .child(activity::illustration(art))
                     .child(
                         div()
                             .flex_1()
@@ -387,12 +445,6 @@ impl Workspace {
                     .p(px(15.))
                     .border_t_1()
                     .border_color(rgb(hig::LINE))
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .text_size(px(12.))
-                            .child(format!("{} · {}", stamp, field(data, "id"))),
-                    )
                     .when_some(command.as_ref(), |v, cmd| {
                         v.child(
                             div()
@@ -419,23 +471,14 @@ impl Workspace {
                                 .child(card.context()),
                         )
                     })
-                    .when(disclose, |v| {
-                        v.child(
-                            Button::new(format!("{key}-details"))
-                                .small()
-                                .ghost()
-                                .label(if open { "Hide request" } else { "Show request" })
-                                .on_click(cx.listener(move |ws, _, _, cx| {
-                                    let keys = &mut ws.pages[i].permissions.disclosed;
-                                    if !keys.remove(&disclosure_key) {
-                                        keys.insert(disclosure_key.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .when(open, |v| {
                         v.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{stamp} · Request {}", field(data, "id"))),
+                        )
+                        .child(
                             div()
                                 .id(key)
                                 .my_2()

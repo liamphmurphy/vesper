@@ -1053,6 +1053,40 @@ impl Runner {
     }
 }
 
+/// Test the actual broker output so a credential change between wake and
+/// dispatch cannot silently move an unlimited Wisp onto API billing.
+pub(super) fn uses_plan(bundle: &vesper_node_proto::PreparedCredentialBundle) -> bool {
+    [
+        CLAUDE_OAUTH_ENV,
+        CLAUDE_AUTH_ENV,
+        CODEX_AUTH_ENV,
+        ANTIGRAVITY_AUTH_ENV,
+    ]
+    .iter()
+    .any(|k| bundle.env.contains_key(*k))
+}
+
+#[test]
+fn wisp_dispatch_requires_a_brokered_login() {
+    let mut credentials = vesper_node_proto::PreparedCredentialBundle::default();
+    assert!(!uses_plan(&credentials));
+    for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"] {
+        credentials.env.insert(key.into(), "test".into());
+        assert!(!uses_plan(&credentials));
+        credentials.env.clear();
+    }
+    for key in [
+        CLAUDE_OAUTH_ENV,
+        CLAUDE_AUTH_ENV,
+        CODEX_AUTH_ENV,
+        ANTIGRAVITY_AUTH_ENV,
+    ] {
+        credentials.env.insert(key.into(), "test".into());
+        assert!(uses_plan(&credentials));
+        credentials.env.clear();
+    }
+}
+
 /// Populates harness-specific API key or OAuth credentials for `canonical_harness`
 /// into a Plane 1 [`vesper_node_proto::PreparedCredentialBundle`].
 pub(super) async fn populate_harness_credentials_into(

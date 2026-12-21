@@ -263,6 +263,8 @@ pub struct Workspace {
     note_progress: f32,
     compact: bool,
     focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    before_confirmation: Option<FocusHandle>,
     inspector: bool,
     inspector_close: FocusHandle,
     inspector_origin: Option<FocusHandle>,
@@ -377,6 +379,8 @@ impl Workspace {
             overlay_sidebar: false,
             compact: true,
             focus,
+            cancel_focus: cx.focus_handle(),
+            before_confirmation: None,
             search,
             excerpt: None,
             matches: Default::default(),
@@ -533,7 +537,6 @@ impl Workspace {
             .when_some(session, |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
-            .when_some(tab.prompt, |v, p| v.child(self.confirmation(index, p, cx)))
             .child(self.permission_cards(index, cx))
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
@@ -980,7 +983,34 @@ impl Render for Workspace {
         } else if let Some(sheet) = self.sheet_view(cx) {
             div().relative().size_full().child(shell).child(sheet)
         } else {
-            shell
+            let i = self.visible_chat();
+            let modal = self
+                .hub_confirmation(cx)
+                .or_else(|| self.pages[i].prompt.map(|p| self.confirmation(i, p, cx)));
+            if let Some(modal) = modal {
+                if self.before_confirmation.is_none() {
+                    self.before_confirmation =
+                        Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
+                    window.focus(&self.cancel_focus, cx);
+                }
+                div()
+                    .relative()
+                    .size_full()
+                    .child(shell)
+                    .child(modal.capture_key_down(cx.listener(
+                        move |s, e: &KeyDownEvent, _, cx| {
+                            if e.keystroke.key == "escape" {
+                                s.dismiss_confirmation(i, cx);
+                                cx.stop_propagation()
+                            }
+                        },
+                    )))
+            } else {
+                if let Some(focus) = self.before_confirmation.take() {
+                    window.focus(&focus, cx);
+                }
+                shell
+            }
         }
     }
 }

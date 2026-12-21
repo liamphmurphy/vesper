@@ -272,7 +272,7 @@ impl Workspace {
         let inspector = self.inspector_menu(i, cx);
         tool("Conversation actions", Glyph::Ellipsis).dropdown_menu_with_anchor(
             Anchor::TopRight,
-            move |menu, _, _| {
+            move |menu, w, cx| {
                 let mut menu = inspector(menu);
                 let view = weak.clone();
                 menu = menu.item(
@@ -338,32 +338,29 @@ impl Workspace {
                     ));
                 }
                 if ready {
-                    for (name, id) in
-                        std::iter::once(("Move outside spaces".to_string(), String::new())).chain(
-                            spaces
-                                .iter()
-                                .map(|s| (format!("Move to {}", s.name), s.id.clone())),
-                        )
-                    {
-                        let view = weak.clone();
-                        menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.change_chat(i, json!({"space_id":id}), w, cx)
-                            });
-                        }));
-                    }
+                    let weak = weak.clone();
+                    let spaces = spaces.clone();
+                    menu = menu.submenu("Move to space", w, cx, move |mut menu, _, _| {
+                        for (name, id) in
+                            std::iter::once(("Outside spaces".to_string(), String::new()))
+                                .chain(spaces.iter().map(|s| (s.name.clone(), s.id.clone())))
+                        {
+                            let view = weak.clone();
+                            menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.change_chat(i, json!({"space_id":id}), w, cx)
+                                });
+                            }));
+                        }
+                        menu
+                    });
                 }
                 menu
             },
         )
     }
 
-    pub(super) fn confirmation(
-        &self,
-        i: usize,
-        prompt: Prompt,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn confirmation(&self, i: usize, prompt: Prompt, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
         let question = match prompt {
             Prompt::Execution("host") => {
@@ -379,35 +376,42 @@ impl Workspace {
             Prompt::Remove => "Permanently delete this chat and its messages?",
             Prompt::Compact => "Compact this conversation’s context?",
         };
-        div()
+        let action = match prompt {
+            Prompt::Execution("host") => "Use host",
+            Prompt::Execution(_) => "Change environment",
+            Prompt::Rename => "Rename",
+            Prompt::Retry => "Retry",
+            Prompt::Archive if d.archived => "Restore",
+            Prompt::Archive => "Archive",
+            Prompt::Remove => "Delete chat",
+            Prompt::Compact => "Compact",
+        };
+        let danger = matches!(prompt, Prompt::Remove | Prompt::Execution("host"))
+            || (prompt == Prompt::Archive && !d.archived);
+        let body = div()
             .flex()
-            .items_center()
+            .flex_col()
             .gap_2()
-            .p_2()
-            .mx_4()
-            .mb_2()
-            .bg(rgb(SURFACE))
-            .rounded_md()
-            .child(div().flex_1().child(question))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
+            .when(prompt != Prompt::Rename, |v| {
+                v.child(div().text_color(rgb(MUTED)).child(d.page.title.clone()))
+            })
             .when(prompt == Prompt::Rename, |v| {
                 v.child(Input::new(&d.name).aria_label("New title"))
-            })
-            .child(
-                Button::new("abort")
-                    .ghost()
-                    .label("Cancel")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages[i].prompt = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("confirm")
-                    .primary()
-                    .label("Confirm")
-                    .disabled(d.mutating)
-                    .on_click(cx.listener(move |this, _, w, cx| this.confirm(i, w, cx))),
-            )
+            });
+        hub::decision(
+            body,
+            Button::new("abort")
+                .track_focus(&self.cancel_focus)
+                .label("Cancel")
+                .on_click(cx.listener(move |s, _, _, cx| s.dismiss_confirmation(i, cx))),
+            Button::new("confirm")
+                .when(danger, |v| v.danger())
+                .when(!danger, |v| v.primary())
+                .label(action)
+                .disabled(d.mutating)
+                .on_click(cx.listener(move |s, _, w, cx| s.confirm(i, w, cx))),
+        )
     }
 }
 fn array(value: &Value, key: &str) -> Vec<Value> {

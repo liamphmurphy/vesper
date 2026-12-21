@@ -993,7 +993,7 @@ impl TurnCompiler {
             }
         };
 
-        let chat_session = match input.chat_id {
+        let mut chat_session = match input.chat_id {
             Some(cid) => qc::get_chat_session(&self.pool, cid, input.workspace_id)
                 .await
                 .map_err(db)?,
@@ -1001,6 +1001,22 @@ impl TurnCompiler {
                 .await
                 .map_err(db)?,
         };
+        let mut plan_only = false;
+        if matches!(trigger, Some(TRIGGER_GOAL_WORKER | TRIGGER_GOAL_VERIFIER))
+            && let Some(chat) = chat_session.as_mut()
+            && let Some(wisp) =
+                crate::store::goal_wakes::wisp_turn(&self.pool, chat.id, input.turn_id)
+                    .await
+                    .map_err(db)?
+        {
+            plan_only = wisp.plan_only;
+            if trigger == Some(TRIGGER_GOAL_WORKER) {
+                chat.speaker_persona_id = wisp.worker_persona_id.or(chat.speaker_persona_id);
+                if wisp.effort.is_some() {
+                    input.effort = wisp.effort;
+                }
+            }
+        }
         if let Some(chat) = &chat_session {
             input.chat_id = Some(chat.id);
             if input.effort.is_none() && !chat.effort.trim().is_empty() {
@@ -1249,6 +1265,12 @@ impl TurnCompiler {
                 git_author,
             )
             .await?;
+
+        if plan_only && !super::prepare::uses_plan(&credentials) {
+            return Err(AppError::conflict(
+                "Wisp checks paused. Sign in with a plan or set a spending limit.",
+            ));
+        }
 
         // 5b. Tell a chat turn where it runs (appended to the instructions,
         // which become the rules file and, for chat turns, the system

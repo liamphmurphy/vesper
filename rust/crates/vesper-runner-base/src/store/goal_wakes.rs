@@ -666,6 +666,33 @@ pub async fn turn_permitted(conn: &mut sqlx::PgConnection, turn: Uuid) -> Result
 #[path = "goal_wakes_tests.rs"]
 mod tests;
 
+/// Resolve the immutable turn association, including replacement verifier turns.
+/// Never apply the Wisp's selection to an ordinary message in its parent chat.
+#[derive(sqlx::FromRow)]
+pub struct WispTurn {
+    pub worker_persona_id: Option<Uuid>,
+    pub effort: Option<String>,
+    pub plan_only: bool,
+}
+
+pub async fn wisp_turn<'e>(
+    db: impl PgExecutor<'e>,
+    chat: Uuid,
+    turn: Uuid,
+) -> Result<Option<WispTurn>> {
+    sqlx::query_as(
+        "SELECT g.worker_persona_id, nullif(r.effort,'') AS effort, g.max_spend_usd=0 AS plan_only
+         FROM goal_runs g JOIN goal_iterations i ON i.goal_run_id=g.id
+         LEFT JOIN wisp_runtime_settings r ON r.goal_id=g.id
+         WHERE g.chat_id=$1 AND (g.surface='wisp' OR g.lifetime='standing')
+           AND $2 IN (i.worker_turn_id,i.verifier_turn_id)",
+    )
+    .bind(chat)
+    .bind(turn)
+    .fetch_optional(db)
+    .await
+}
+
 /// The compiler has a turn ID. MCP grants are scoped to a run, so protect
 /// the entire run while a restricted turn is open, including script calls.
 pub async fn restricted_wisp_turn<'e>(
@@ -675,7 +702,8 @@ pub async fn restricted_wisp_turn<'e>(
 ) -> Result<bool> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_turns t JOIN goal_iterations i ON t.id IN(i.worker_turn_id,i.verifier_turn_id)
         JOIN goal_runs g ON g.id=i.goal_run_id
-        WHERE (t.id=$1 OR (t.run_id=$2 AND t.status<>'done')) AND g.surface='wisp'
-        AND (g.source='automatic' OR i.wake_source='release' AND g.lifetime='standing' OR i.verifier_turn_id=t.id))")
+        WHERE (t.id=$1 OR (t.run_id=$2 AND t.status<>'done'))
+        AND (EXISTS (SELECT 1 FROM wisp_runtime_settings r WHERE r.goal_id=g.id AND r.read_only)
+          OR g.surface='wisp' AND (g.source='automatic' OR i.wake_source='release' AND g.lifetime='standing' OR i.verifier_turn_id=t.id)))")
         .bind(turn).bind(run).fetch_one(db).await
 }

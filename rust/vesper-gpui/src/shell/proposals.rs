@@ -763,6 +763,19 @@ impl Cards {
         }]})));
         self.rows[&Kind::Push].clone()
     }
+    pub(super) fn wisp_sample(&mut self) {
+        self.chat = "review".into();
+        self.receive(Kind::Goal,Some(serde_json::json!({"proposals":[{
+            "id":"watch","chat_id":"review","status":"pending","mode":"contract","draft_contract":{
+                "title":"Trail shoe watch","lifetime":"standing","criteria":[],"read_only":true,
+                "original_prompt":"Check the price of the blue Ridge 2 shoes in size 10.",
+                "notify_policy":{"text":"the price drops below $90."},"max_spend_usd":2,"budget_period":"week","plan_eligible":true,
+                "wake_sources":[{"kind":"interval","interval_sec":21600}],
+                "placement":{"mode":"require","targets":["label:always-on"]},
+                "runner_choices":[{"id":"studio","name":"Mac mini","os":"macOS","isolation":"microvm","labels":["always-on"]}]
+            }
+        }]})));
+    }
     pub(super) fn skill_sample(&mut self, locked: bool) {
         use serde_json::json;
         self.chat = "review".into();

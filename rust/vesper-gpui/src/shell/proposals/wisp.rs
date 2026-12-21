@@ -71,6 +71,9 @@ fn wake(v: &Value) -> String {
 }
 
 pub(super) fn budget(d: &Value) -> String {
+    if d["unlimited"] == true {
+        return "Unlimited · Plan".into();
+    }
     let limit = d["max_spend_usd"].as_f64().unwrap_or(2.);
     if limit == 0. {
         return "No spend limit".into();
@@ -85,7 +88,50 @@ pub(super) fn budget(d: &Value) -> String {
 }
 
 pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -> Div {
+    let update = d["updates_goal_id"].is_string();
+    let compact = !expanded && !editing && !update;
+    let sources = array(d, "wake_sources");
     let mut rows = Vec::new();
+    if compact {
+        let when = if d["lifetime"] == "bounded" {
+            "Once on release".into()
+        } else if sources.is_empty() {
+            "On release, then manually".into()
+        } else {
+            sources.iter().map(wake).collect::<Vec<_>>().join(" · ")
+        };
+        let access = if d["allow_host"] == true {
+            "Direct host access on every check"
+        } else if d["read_only"] == true {
+            "Read only"
+        } else {
+            "Isolated microVM"
+        };
+        let prompt = field(d, "original_prompt").trim();
+        let summary = if prompt.is_empty() || prompt == field(d, "title") {
+            when
+        } else {
+            format!("{when} · {prompt}")
+        };
+        rows.push(
+            div()
+                .child(div().line_clamp(2).child(summary))
+                .child(if policy(d).is_empty() {
+                    "Add a notification rule in Edit.".into()
+                } else {
+                    format!("Notify me · {}", policy(d))
+                }),
+        );
+        let placement = match placement::mode(&d["placement"]) {
+            "require" => "Required runner",
+            "prefer" => "Preferred runner",
+            _ => "Automatic",
+        };
+        rows.push(div().text_sm().text_color(rgb(MUTED)).child(format!(
+            "{access}    ·    {}    ·    {placement}",
+            budget(d)
+        )));
+    }
     let mut row = |name: &'static str, text: String| {
         if text.is_empty() {
             return;
@@ -106,13 +152,26 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
                 .child(div().when(!stacked, |d| d.flex_1()).min_w_0().child(text)),
         );
     };
-    if !editing && d["original_prompt"] != d["title"] {
+    if !compact && !editing && d["original_prompt"] != d["title"] {
         row("Instructions", field(d, "original_prompt").into());
     }
-    let sources = array(d, "wake_sources");
-    let update = d["updates_goal_id"].is_string();
+
     if !update || d["placement"].is_object() {
-        row("Execution", placement::execution(d));
+        if !compact {
+            row("Execution", placement::execution(d));
+            row(
+                "Access",
+                if d["read_only"] == true {
+                    "Read only"
+                } else {
+                    "Review changes"
+                }
+                .into(),
+            );
+            if !update {
+                row("Budget", budget(d));
+            }
+        }
         let p = if placement::mode(&d["placement"]) == "automatic" {
             &d["placement_default"]
         } else {
@@ -141,7 +200,19 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             if expanded || editing || matches {
                 row(
                     if matches { "Target" } else { "Runner" },
-                    placement::runner(runner),
+                    if compact {
+                        [
+                            field(runner, "name").to_owned(),
+                            field(runner, "os").to_owned(),
+                            placement::list(&runner["labels"]),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                    } else {
+                        placement::runner(runner)
+                    },
                 );
             }
         }
@@ -149,23 +220,25 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             row("Will wait",if update {"No matching microVM. Change placement in Wisp details to authorize a host."}else{"No matching runner in this execution mode. Choose Edit Wisp to change execution or targets."}.into());
         }
     }
-    if d["lifetime"] == "bounded" {
-        row("Checks", "Once on release".into());
-    } else if sources.is_empty() && (!update || d["wake_sources"].is_array()) {
-        row("Wakes", "Manually after the first check".into());
-    }
-    for source in sources {
-        row("Wakes", wake(source));
-    }
-    if !editing && (!update || !policy(d).is_empty()) {
-        row(
-            "Notify me",
-            if policy(d).is_empty() {
-                "Edit the Wisp to add a notification rule.".into()
-            } else {
-                policy(d).into()
-            },
-        );
+    if !compact {
+        if d["lifetime"] == "bounded" {
+            row("Checks", "Once on release".into());
+        } else if sources.is_empty() && (!update || d["wake_sources"].is_array()) {
+            row("Wakes", "Manually after the first check".into());
+        }
+        for source in sources {
+            row("Wakes", wake(source));
+        }
+        if !editing && (!update || !policy(d).is_empty()) {
+            row(
+                "Notify me",
+                if policy(d).is_empty() {
+                    "Edit the Wisp to add a notification rule.".into()
+                } else {
+                    policy(d).into()
+                },
+            );
+        }
     }
     for (name, key) in [
         ("Needs setup", "needs_setup"),
@@ -176,7 +249,7 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             row(name, text.into());
         }
     }
-    if d["max_spend_usd"].as_f64().is_some_and(|v| v <= 0.) && !editing {
+    if d["unlimited"] != true && d["max_spend_usd"].as_f64().is_some_and(|v| v <= 0.) && !editing {
         row("Budget", "Edit the Wisp to set a positive limit.".into());
     }
     if expanded && !editing {
@@ -199,7 +272,7 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
                 .join(", "),
         );
     }
-    if expanded && d["budget_period"] != "total" {
+    if expanded && d["unlimited"] != true && d["budget_period"] != "total" {
         row(
             "Budget reset",
             "At the start of each period in UTC. The last check can exceed the limit.".into(),
@@ -212,16 +285,18 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
         .w_full()
         .min_w_0()
         .children(rows)
-        .child(
-            div()
-                .text_color(rgb(MUTED))
-                .text_size(px(12.))
-                .child(if update {
-                    "Changes apply to future checks."
-                } else {
-                    "Release queues the first check now. External changes still need approval."
-                }),
-        )
+        .when(!compact, |v| {
+            v.child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .child(if update {
+                        "Changes apply to future checks."
+                    } else {
+                        "Release queues the first check now. External changes still need approval."
+                    }),
+            )
+        })
 }
 
 pub(super) fn art_controls(
