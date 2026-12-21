@@ -275,6 +275,17 @@ impl Service {
                 "Placement changed. Refresh the Wisp and try again.",
             ));
         }
+        if input.allow_host
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM wisp_runtime_settings WHERE goal_id=$1 AND read_only)",
+            )
+            .bind(goal.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+        {
+            return Err(AppError::conflict("Read-only Wisps require isolation."));
+        }
         if input.allow_host {
             let chat = crate::store::chat::get_chat_session(&mut *tx, goal.chat_id, workspace_id)
                 .await
@@ -289,7 +300,15 @@ impl Service {
             }
         }
         super::goals::save_placement(&mut tx, goal.id, &input.placement, input.allow_host).await?;
+        let stamp = sqlx::query_scalar(
+            "UPDATE goal_runs SET updated_at=now() WHERE id=$1 RETURNING updated_at",
+        )
+        .bind(goal.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
         let mut view = GoalRunView::from(goal);
+        view.updated_at = stamp;
         attach_characters(&mut tx, std::slice::from_mut(&mut view)).await?;
         tx.commit().await.map_err(AppError::internal)?;
         Ok(view)
@@ -439,6 +458,285 @@ impl Service {
         let mut view = GoalRunView::from(updated);
         attach_characters(&mut tx, std::slice::from_mut(&mut view)).await?;
         tx.commit().await.map_err(AppError::internal)?;
+        Ok(view)
+    }
+}
+
+/// The authenticated owner's complete editor. Compare against the exact row
+/// they opened so a wake, contract approval, or second window cannot be lost.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WispEdit {
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub title: String,
+    pub original_prompt: String,
+    pub worker_persona_id: Option<Uuid>,
+    pub worker_model: String,
+    pub worker_effort: String,
+    pub verifier_model: String,
+    pub verifier_effort: String,
+    pub max_spend_usd: f64,
+    pub unlimited: bool,
+    pub notify_policy: Value,
+    pub interval_sec: Option<i32>,
+    pub placement: crate::store::placement::Placement,
+    pub read_only: bool,
+    pub allow_host: bool,
+}
+
+pub(super) fn plan_error() -> AppError {
+    AppError::invalid(
+        "unlimited",
+        "Unlimited needs plan sign-ins for both the worker and verifier. Reconnect or set a spending limit.",
+    )
+}
+
+pub(super) async fn save_runtime(
+    conn: &mut PgConnection,
+    id: Uuid,
+    effort: &str,
+    read_only: bool,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO wisp_runtime_settings(goal_id,effort,read_only) VALUES ($1,$2,$3)
+        ON CONFLICT(goal_id) DO UPDATE SET effort=EXCLUDED.effort, read_only=EXCLUDED.read_only",
+    )
+    .bind(id)
+    .bind(effort)
+    .bind(read_only)
+    .execute(conn)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(())
+}
+
+impl Service {
+    /// Only classify credentials through the same adapter as model discovery.
+    /// Cache booleans for one request, never credential values.
+    pub(super) async fn wisp_plan(
+        &self,
+        ws: Uuid,
+        worker: &str,
+        verifier: &str,
+        cache: &mut std::collections::HashMap<String, bool>,
+    ) -> bool {
+        use crate::chatmodels::{Catalog, key_secret};
+        let Some(reader) = self.secrets.as_ref() else {
+            return false;
+        };
+        for h in [
+            worker,
+            if verifier.is_empty() {
+                worker
+            } else {
+                verifier
+            },
+        ] {
+            let key = key_secret(h);
+            if key.is_empty() {
+                return false;
+            }
+            if !cache.contains_key(h) {
+                let ok = reader
+                    .reveal(ws, key)
+                    .await
+                    .is_ok_and(|s| Catalog::plan_login(h, &s));
+                cache.insert(h.to_owned(), ok);
+            }
+            if !cache[h] {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) async fn wisp_selection(
+        &self,
+        conn: &mut PgConnection,
+        chat: &crate::store::models::ChatSession,
+        model: &str,
+        effort: &str,
+    ) -> Result<crate::chatmodels::Selection, AppError> {
+        use crate::chatmodels::Selection;
+        let base = Selection {
+            harness: chat.harness.clone(),
+            model: chat.model.clone(),
+            ..Default::default()
+        };
+        if model.is_empty() && effort.is_empty() {
+            return Ok(base);
+        }
+        self.chat_catalog()
+            .resolve(
+                Some(conn),
+                chat.workspace_id,
+                &base,
+                &Selection {
+                    model: model.into(),
+                    effort: effort.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+    }
+
+    pub async fn edit_wisp(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        input: WispEdit,
+    ) -> Result<GoalRunView, AppError> {
+        let db = AppError::internal;
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let g = lock_owned_wisp(&mut tx, ws, user, id).await?;
+        validate_status(&g, true)?;
+        if input.updated_at != g.updated_at {
+            return Err(AppError::conflict(
+                "This Wisp changed. Reload its settings before saving.",
+            ));
+        }
+        if input.title.trim().is_empty() || input.title.len() > 512 {
+            return Err(AppError::invalid("title", "Give this Wisp a short title."));
+        }
+        let changes = ContractChanges {
+            placement: Some(input.placement.clone()),
+            original_prompt: Some(input.original_prompt),
+            notify_policy: (input.notify_policy != g.notify_policy_json)
+                .then_some(input.notify_policy),
+            wake_sources: None,
+        }
+        .validate()?;
+        let mut chat = crate::store::chat::get_chat_session(&mut *tx, g.chat_id, ws)
+            .await
+            .map_err(db)?
+            .ok_or(AppError::NotFound)?;
+        if input.worker_persona_id != g.worker_persona_id
+            && !super::chat_personas::owner_personas(&mut tx, &chat)
+                .await?
+                .iter()
+                .any(|p| Some(p.id) == input.worker_persona_id)
+        {
+            return Err(AppError::invalid(
+                "worker_persona_id",
+                "Choose one of your personas.",
+            ));
+        }
+        if input.allow_host {
+            let e = super::execution::resolve_chat_execution(&mut tx, &chat).await?;
+            if e.locked
+                || e.backend == crate::execution::BACKEND_CONTAINED
+                || g.source == "automatic"
+                || input.read_only
+            {
+                return Err(AppError::conflict("This Wisp requires an isolated runner."));
+            }
+        }
+        if g.source == "automatic" && !input.read_only {
+            return Err(AppError::conflict(
+                "Automatically released Wisps must remain read only.",
+            ));
+        }
+        if !g.worker_harness.is_empty() {
+            chat.harness.clone_from(&g.worker_harness)
+        }
+        // Resolve an empty worker selection against the current chat model.
+        if !input.worker_model.is_empty() && !g.worker_model.is_empty() {
+            chat.model.clone_from(&g.worker_model)
+        }
+        let worker = chat.harness.clone();
+        let effort: String = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT effort FROM wisp_runtime_settings WHERE goal_id=$1),'')",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let model = if input.worker_model == g.worker_model && effort == input.worker_effort {
+            g.worker_model.clone()
+        } else {
+            self.wisp_selection(&mut tx, &chat, &input.worker_model, &input.worker_effort)
+                .await?
+                .model
+        };
+        if input.verifier_model != g.verifier_model || input.verifier_effort != g.verifier_effort {
+            if !g.verifier_harness.is_empty() {
+                chat.harness.clone_from(&g.verifier_harness)
+            }
+            chat.model.clone_from(&g.verifier_model);
+            self.wisp_selection(
+                &mut tx,
+                &chat,
+                &input.verifier_model,
+                &input.verifier_effort,
+            )
+            .await?;
+        }
+        let eligible = self
+            .wisp_plan(ws, &worker, &g.verifier_harness, &mut Default::default())
+            .await;
+        let spend = if input.unlimited {
+            if !eligible {
+                return Err(plan_error());
+            }
+            0.
+        } else {
+            if !input.max_spend_usd.is_finite() || input.max_spend_usd <= 0. {
+                return Err(AppError::invalid(
+                    "max_spend_usd",
+                    "Use a positive spending limit.",
+                ));
+            }
+            input.max_spend_usd
+        };
+        // A simple interval edit must not silently replace a compound schedule.
+        if let Some(sec) = input.interval_sec {
+            let sources = qw::list_goal_wake_sources(&mut *tx, id).await.map_err(db)?;
+            let [src] = sources.as_slice() else {
+                return Err(AppError::conflict("Edit the full schedule in chat."));
+            };
+            if src.kind != "interval" || !src.enabled {
+                return Err(AppError::conflict("Edit the full schedule in chat."));
+            }
+            if sec != src.interval_sec {
+                validate_wake_sources(&[WakeSourceInput {
+                    kind: "interval".into(),
+                    interval_sec: Some(sec),
+                    ..Default::default()
+                }])?;
+                sqlx::query("UPDATE goal_wake_sources SET interval_sec=$2, label='', next_wake_at=now()+make_interval(secs=>$2::int),updated_at=now() WHERE id=$1")
+                  .bind(src.id).bind(sec).execute(&mut *tx).await.map_err(db)?;
+            }
+        }
+        super::goals::save_placement(&mut tx, id, &input.placement, input.allow_host).await?;
+        save_runtime(&mut tx, id, &input.worker_effort, input.read_only).await?;
+        sqlx::query("UPDATE goal_runs SET title=$2,original_prompt=$3,notify_policy_json=$4,worker_persona_id=$5,
+            worker_harness=$6,worker_model=$7,verifier_model=$8,verifier_effort=$9,max_spend_usd=$10,updated_at=now()
+            WHERE id=$1")
+            .bind(id).bind(input.title.trim()).bind(changes.original_prompt).bind(changes.notify_policy.unwrap_or(g.notify_policy_json))
+            .bind(input.worker_persona_id).bind(worker).bind(model).bind(input.verifier_model).bind(input.verifier_effort).bind(spend)
+            .execute(&mut *tx).await.map_err(db)?;
+        let goal = if g.pause_reason == "plan_required" {
+            qg::transition_goal_run_status(
+                &mut *tx,
+                id,
+                GOAL_STATUS_WAITING_WAKE,
+                "",
+                "",
+                &json!([]),
+            )
+            .await
+            .map_err(db)?
+        } else {
+            qg::get_goal_run(&mut *tx, id, ws)
+                .await
+                .map_err(db)?
+                .ok_or(AppError::NotFound)?
+        };
+        let mut view = GoalRunView::from(goal);
+        attach_characters(&mut tx, std::slice::from_mut(&mut view)).await?;
+        view.plan_eligible = eligible;
+        tx.commit().await.map_err(db)?;
         Ok(view)
     }
 }

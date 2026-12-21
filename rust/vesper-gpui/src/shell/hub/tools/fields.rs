@@ -161,6 +161,17 @@ impl Workspace {
         };
         let auth = f.line("Authentication", cx);
         let mut choices = match name {
+            "Event kind" => [
+                ("pr_event", "Pull request"),
+                ("calendar_upcoming", "Meeting approaching"),
+                ("calendar_ended", "Meeting ended"),
+                ("recording_finished", "Recording finished"),
+                ("knowledge_updated", "Knowledge changed"),
+                ("mail_matched", "Mail received"),
+            ]
+            .into_iter()
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .collect(),
             "Open as" if f.title == "New Linux desktop" => vec![
                 ("desktop".into(), "Desktop".into()),
                 ("terminal".into(), "Terminal".into()),

@@ -1585,9 +1585,7 @@ impl Workspace {
             {
                 body = body.child(self.approval(s, p, cx));
             }
-            if let Some(prompt) = self.pages[i].prompt {
-                body = body.child(self.confirmation(i, prompt, cx));
-            }
+
             if !self.pages[i].followups.is_empty() {
                 body = body.child(self.queue_shelf(i, cx));
             }

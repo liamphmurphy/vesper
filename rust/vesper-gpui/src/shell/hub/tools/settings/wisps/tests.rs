@@ -17,7 +17,10 @@ fn settings(
                 move |method, path, body| match path {
                     "/api/v1/me" | "/api/v1/personas" | "/api/v1/chat-spaces" | "/api/v1/api-secrets" => Ok(json!({})),
                     "/api/v1/wisps" | "/api/v1/wisps?include_finished=true" => Ok(json!({"wisps":[{
-                        "id":"wisp-1","chat_id":"chat-1","title":"Build watch","status":"paused_user"
+                        "id":"wisp-1","chat_id":"chat-1","title":"Build watch","status":"paused_user",
+                        "original_prompt":"Check the build","updated_at":"2026-12-16T07:30:00Z",
+                        "notify_policy":{"text":"Only on failure"},"interval_sec":21600,"max_spend_usd":2,
+                        "budget_period":"week","plan_eligible":true,"unlimited":true,"read_only":true
                     }]})),
                     _ => respond(method, path, body),
                 },
@@ -213,7 +216,62 @@ fn wisps_resume_one_errand_without_an_immediate_paid_check(cx: &mut TestAppConte
         let pending = ws.read(cx).hub.confirmation.as_ref().unwrap();
         assert_eq!(pending.path, "goals/wisp-1/stop");
     });
+    let bounds = ui.debug_bounds("confirmation-card").unwrap();
+    assert!(bounds.size.width <= px(432.));
+    assert_eq!(bounds.center(), point(px(380.), px(430.)));
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("confirmation-card").is_none());
     assert_eq!(writes.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn wisp_editor_keeps_the_draft_and_retries_the_same_revision(cx: &mut TestAppContext) {
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = writes.clone();
+    let (ws, mut ui) = settings(cx, 1280., "wisps", move |method, path, body| match path {
+        SETTINGS => Ok(response(true, 1)),
+        "/api/v1/runner-nodes" => Ok(json!({"nodes":[]})),
+        "/api/v1/wisps/wisp-1" => {
+            assert_eq!(method, Method::PUT);
+            let mut requests = recorded.borrow_mut();
+            requests.push(body);
+            if requests.len() == 1 {
+                Err("Try again")
+            } else {
+                Ok(json!({"id":"wisp-1"}))
+            }
+        }
+        _ => panic!("unexpected {method} {path}"),
+    });
+    click(&mut ui, "hub-Edit");
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            w.set_rem_size(px(28.));
+            s.interface_scale = 1.75;
+            s.hub.appearance.contrast = true;
+            s.hub.appearance.still = true;
+            let original = s.hub.data(ERRANDS)["wisps"][0].clone();
+            s.edit_errand(&json!({"id":"second","title":"Another check"}), w, cx);
+            assert!(s.hub.tools.prefs.wisps.drafts.contains_key("wisp-1"));
+            s.edit_errand(&original, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("hub-Save changes").is_some());
+    for _ in 0..2 {
+        ui.update(|w, cx| ws.update(cx, |s, cx| s.save_errand(w, cx)));
+        ui.run_until_parked();
+    }
+    let saved = writes.borrow();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0], saved[1]);
+    assert_eq!(saved[1]["interval_sec"], 21600);
+    assert_eq!(saved[1]["updated_at"], "2026-12-16T07:30:00Z");
+    assert_eq!(saved[1]["unlimited"], true);
+    assert_eq!(saved[1]["read_only"], true);
+    assert_eq!(saved[1]["max_spend_usd"], 0.);
+    assert!(ui.debug_bounds("hub-Edit").is_some());
 }
 
 #[gpui::test]

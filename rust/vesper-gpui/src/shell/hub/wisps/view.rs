@@ -683,7 +683,11 @@ impl Workspace {
                                     stack()
                                         .gap_1()
                                         .child(heading(budget_label))
-                                        .child(meta(format!("${spend:.2} of ${limit:.2}")))
+                                        .child(meta(if item["unlimited"] == true {
+                                            "Unlimited · Plan limits apply".to_string()
+                                        } else {
+                                            format!("${spend:.2} of ${limit:.2}")
+                                        }))
                                         .when(limit > 0., |v| {
                                             v.child(
                                                 div()

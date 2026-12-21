@@ -363,7 +363,12 @@ impl Terminal {
         use TerminalAction::*;
         let root = div()
             .id("terminal-options")
-            .size_full()
+            .w_full()
+            .max_w(px(432.))
+            .max_h(relative(1.))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(BORDER))
             .overflow_y_scroll()
             .bg(rgb(SURFACE))
             .p_2()
@@ -401,6 +406,7 @@ impl Terminal {
                         .flex()
                         .flex_wrap()
                         .gap_2()
+                        .justify_end()
                         .child(button(cx, "Cancel", Cancel))
                         .child(
                             button(
@@ -480,11 +486,18 @@ impl Terminal {
             Panel::Lazy(remove) => {
                 let remove = *remove;
                 root.child(if remove{"Remove the isolated LazyVim profile? Its configuration moves to a backup. Plugin data is retained."}else{"Download LazyVim/starter from GitHub into vesper-lazyvim? Neovim installs plugins on first launch. Your existing configuration stays separate."})
-                    .child(div().flex().gap_2().child(button(cx,"Cancel",Cancel)).child(Button::new("confirm-lazy").small().primary()
+                    .child(div().flex().gap_2().child(button(cx,"Cancel",Cancel)).child(Button::new("confirm-lazy").small().when(remove,|b|b.danger()).when(!remove,|b|b.primary())
                         .label(if remove{"Remove profile"}else{"Download starter"}).on_click(cx.listener(move|t,_,_,cx|t.lazy_confirm(remove,cx)))))
             }
         };
-        options.into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_2()
+            .child(options)
+            .into_any_element()
     }
 }
 

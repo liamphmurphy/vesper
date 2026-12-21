@@ -390,7 +390,8 @@ impl Ticket {
                     || (!standing && array(draft, "criteria").is_empty())
                     || (standing
                         && (wisp::policy(draft).is_empty()
-                            || !draft["max_spend_usd"].as_f64().is_some_and(|v| v > 0.)))
+                            || !(draft["unlimited"] == true && draft["plan_eligible"] == true
+                                || draft["max_spend_usd"].as_f64().is_some_and(|v| v > 0.))))
                 {
                     return None;
                 }
@@ -421,6 +422,10 @@ impl Ticket {
                     "allow_host",
                     "notify_policy",
                     "worker_speed",
+                    "unlimited",
+                    "read_only",
+                    "worker_model",
+                    "worker_effort",
                     "wake_sources",
                     "character_svg",
                     "side_effects",

@@ -621,12 +621,20 @@ impl Workspace {
                 d.session.as_mut().unwrap().busy = true;
             }
         }
-        if matches!(mode, "skill" | "skill-locked" | "push-review") {
+        if matches!(
+            mode,
+            "skill" | "skill-locked" | "push-review" | "wisp-draft" | "command-review"
+        ) {
             self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
             let d = &mut self.pages[0];
             d.existing = Some("review".into());
             d.page.title = "Release checklist and desktop rollout review".into();
-            if mode == "push-review" {
+            if mode == "wisp-draft" {
+                d.proposals.wisp_sample();
+            } else if mode == "command-review" {
+                d.permissions.command_sample();
+                d.execution = json!({"current_backend":"host","host_node":{"name":"Mac mini","hostname":"Studio","online":true,"os":"macOS"}});
+            } else if mode == "push-review" {
                 d.pushes = d.proposals.push_sample();
                 d.proposals.place(&d.meta, d.more);
             } else {

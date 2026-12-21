@@ -455,11 +455,12 @@ impl RenderOnce for Overlay {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .pt(px(64.))
+                    .justify_center()
+                    .p_4()
                     .w(size.width)
                     .h(size.height)
                     .child(shade)
-                    .child(self.content.max_h(size.height - px(76.)).occlude()),
+                    .child(self.content.max_w_full().max_h(relative(1.)).occlude()),
             ),
         )
         .with_priority(2)

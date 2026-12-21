@@ -7217,6 +7217,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WispDraft" }
         default: { $ref: "#/components/responses/Error" }
+  /wisps/{id}:
+    put:
+      operationId: editWisp
+      tags: [chats]
+      summary: Update an idle standing Wisp as its owner
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [updated_at, title, original_prompt, worker_model, worker_effort, verifier_model, verifier_effort, max_spend_usd, unlimited, notify_policy, placement, read_only, allow_host]
+              properties:
+                updated_at: { type: string, format: date-time, description: Exact timestamp from the last read }
+                title: { type: string }
+                original_prompt: { type: string }
+                worker_persona_id: { type: string, format: uuid, nullable: true }
+                worker_model: { type: string }
+                worker_effort: { type: string }
+                verifier_model: { type: string }
+                verifier_effort: { type: string }
+                max_spend_usd: { type: number }
+                unlimited: { type: boolean, description: Requires plan authentication for both worker and verifier }
+                notify_policy: { type: object, additionalProperties: true }
+                interval_sec: { type: integer, nullable: true, description: Only supported for a single interval }
+                placement: { $ref: "#/components/schemas/RunnerPlacement" }
+                read_only: { type: boolean }
+                allow_host: { type: boolean }
+      responses:
+        "200":
+          description: Updated Wisp
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        default: { $ref: "#/components/responses/Error" }
   /wisps/{id}/placement:
     put:
       operationId: editWispPlacement
@@ -13388,6 +13426,11 @@ components:
         lifetime: { type: string, enum: [bounded, standing] }
         budget_period: { type: string, enum: [total, day, week, month], description: For standing goals max_spend_usd applies per period }
         period_spend_usd: { type: number }
+        worker_effort: { type: string }
+        unlimited: { type: boolean }
+        read_only: { type: boolean }
+        plan_eligible: { type: boolean }
+        interval_sec: { type: integer, nullable: true }
         period_started_at: { type: string, format: date-time }
         placement: { $ref: "#/components/schemas/RunnerPlacement" }
         effective_placement: { $ref: "#/components/schemas/RunnerPlacement" }
@@ -13640,6 +13683,10 @@ components:
             - { type: object, additionalProperties: true }
           nullable: true
         worker_speed: { type: string, enum: [fast, standard], nullable: true }
+        worker_model: { type: string }
+        worker_effort: { type: string }
+        unlimited: { type: boolean, description: A manual Wisp release requires plan authentication for both worker and verifier to remove the spending cap }
+        read_only: { type: boolean }
         source: { type: string, nullable: true, description: Where the goal was created (chat, flyout, hotkey...) }
         wake_sources: { type: array, items: { $ref: "#/components/schemas/WakeSourceInput" }, description: How the standing goal wakes; ignored unless lifetime is standing }
     GoalSettingsUpdate:

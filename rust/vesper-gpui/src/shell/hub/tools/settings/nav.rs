@@ -342,7 +342,7 @@ impl Workspace {
         let name = PANES.iter().find(|v| v.0 == page).unwrap().1;
         let palette = p.destination.as_deref() == Some("Palette");
         let content = match page {
-            "wisps" => self.wisps_pane(cx),
+            "wisps" => self.wisps_pane(width, cx),
             "sign-in" => self.personal_pane(page, cx),
             "workspace" => self.workspace_settings(cx),
             "runners" => self.runner_settings(page, cx),

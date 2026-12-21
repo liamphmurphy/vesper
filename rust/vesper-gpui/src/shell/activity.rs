@@ -15,6 +15,7 @@ mod orbit;
 mod progress;
 mod rows;
 mod scene;
+pub(super) use scene::illustration;
 mod steps;
 #[cfg(test)]
 mod tests;

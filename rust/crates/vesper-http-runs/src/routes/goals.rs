@@ -34,6 +34,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/rewind"),
     ("GET", "/wisps"),
     ("POST", "/wisps"),
+    ("PUT", "/wisps/{id}"),
     ("PUT", "/wisps/{id}/placement"),
     ("POST", "/wisps/{id}/contract"),
     ("POST", "/wisps/drafts/{id}/release"),
@@ -73,6 +74,7 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
+        .route("/api/v1/wisps/{id}", put(edit_wisp))
         .route(
             "/api/v1/wisps/{id}/placement",
             axum::routing::put(edit_placement),
@@ -451,6 +453,25 @@ async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body)
 #[serde(deny_unknown_fields)]
 struct ContractDecision {
     proposal_id: Uuid,
+}
+
+async fn edit_wisp(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let updated = state
+        .runs
+        .edit_wisp(
+            u.workspace_id,
+            u.id,
+            parse_uuid(&id, "id")?,
+            read_json(body).await?,
+        )
+        .await?;
+    Ok(json_response(StatusCode::OK, &updated))
 }
 
 async fn edit_placement(

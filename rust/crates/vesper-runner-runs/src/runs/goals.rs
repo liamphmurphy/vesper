@@ -185,6 +185,14 @@ pub struct GoalRunCreateInput {
 pub struct StandingGoalInput {
     #[serde(default)]
     pub placement: Placement,
+    #[serde(default)]
+    pub unlimited: bool,
+    #[serde(default)]
+    pub worker_model: String,
+    #[serde(default)]
+    pub worker_effort: String,
+    #[serde(default)]
+    pub read_only: bool,
     /// Only accepted on a manual, owner-authenticated release.
     #[serde(default)]
     pub allow_host: bool,
@@ -370,6 +378,16 @@ impl From<GoalWakeEvent> for GoalWakeEventView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalRunView {
     #[serde(default)]
+    pub worker_effort: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub unlimited: bool,
+    #[serde(default)]
+    pub plan_eligible: bool,
+    #[serde(default)]
+    pub interval_sec: Option<i32>,
+    #[serde(default)]
     pub placement: Placement,
     #[serde(default)]
     pub effective_placement: Placement,
@@ -524,6 +542,11 @@ impl From<GoalRun> for GoalRunView {
             id: r.id,
             character_svg: None,
             next_wake_at: None,
+            worker_effort: String::new(),
+            read_only: r.source == "automatic",
+            unlimited: (r.surface == "wisp" || r.lifetime == "standing") && r.max_spend_usd == 0.,
+            plan_eligible: false,
+            interval_sec: None,
             placement: Placement::default(),
             effective_placement: Placement::default(),
             allow_host: false,
@@ -1299,7 +1322,9 @@ impl Service {
                 && (p.draft_contract["lifetime"] == "standing"
                     || p.draft_contract["surface"] == "wisp")
         };
+        let default_verifier = self.default_verifier_for_chat(&mut conn, &chat).await?;
         if proposals.iter().any(pending_wisp) {
+            let mut plans = std::collections::HashMap::new();
             let (nodes, now) =
                 crate::store::node_scheduler::list_workspace_runner_nodes(&mut conn, workspace_id)
                     .await
@@ -1324,6 +1349,15 @@ impl Service {
             .map_err(db)?;
             for p in &mut proposals {
                 if pending_wisp(p) {
+                    let verifier = p.draft_contract["verifier"]["harness"]
+                        .as_str()
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or(&default_verifier.harness);
+                    let eligible = self
+                        .wisp_plan(workspace_id, &chat.harness, verifier, &mut plans)
+                        .await;
+                    p.draft_contract["plan_eligible"] = json!(eligible);
+                    p.draft_contract["worker_harness"] = json!(chat.harness);
                     p.draft_contract["runner_choices"] = json!(choices);
                     p.draft_contract["placement_default"] = json!(default);
                 }
@@ -1332,7 +1366,6 @@ impl Service {
         let suppress = qg::get_goal_chat_suppress_suggestions(&mut *conn, chat_id)
             .await
             .map_err(db)?;
-        let default_verifier = self.default_verifier_for_chat(&mut conn, &chat).await?;
         let (wake_sources, wake_events) = match &goal {
             Some(g) => wake_views(&mut conn, g.id).await?,
             None => (Vec::new(), Vec::new()),
@@ -1609,6 +1642,48 @@ impl Service {
             .unwrap_or_else(|| default_verifier.effort.clone());
         let verifier_persona_id = input.verifier_persona_id.or(default_verifier.persona_id);
 
+        let selected;
+        if standing {
+            if standing_in.unlimited {
+                if automatic
+                    || !self
+                        .wisp_plan(
+                            workspace_id,
+                            &chat.harness,
+                            &verifier_harness,
+                            &mut Default::default(),
+                        )
+                        .await
+                {
+                    return Err(super::wisp_edits::plan_error());
+                }
+                input.max_spend_usd = Some(0.);
+            } else if input
+                .max_spend_usd
+                .is_some_and(|v| !v.is_finite() || v <= 0.)
+            {
+                return Err(AppError::invalid(
+                    "max_spend_usd",
+                    "Enter a positive limit or select Unlimited with a plan sign-in.",
+                ));
+            }
+            if standing_in.read_only && standing_in.allow_host {
+                return Err(AppError::invalid(
+                    "read_only",
+                    "Read-only checks require an isolated VM.",
+                ));
+            }
+            selected = self
+                .wisp_selection(
+                    &mut tx,
+                    &chat,
+                    &standing_in.worker_model,
+                    &standing_in.worker_effort,
+                )
+                .await?;
+            shape.worker_harness = &chat.harness;
+            shape.worker_model = &selected.model;
+        }
         let title = if input.title.trim().is_empty() {
             draft_criteria_from_message(&input.original_prompt).0
         } else {
@@ -1760,6 +1835,13 @@ impl Service {
                     .await
                     .map_err(db)?;
             }
+            super::wisp_edits::save_runtime(
+                &mut tx,
+                goal.id,
+                &standing_in.worker_effort,
+                automatic || standing_in.read_only,
+            )
+            .await?;
             // The first wake runs on release; the wake sources take it from there.
             self.insert_wake_sources(&mut tx, &goal, &standing_in.wake_sources)
                 .await?;
@@ -2645,6 +2727,10 @@ pub(super) async fn attach_characters(
     }
     #[derive(sqlx::FromRow)]
     struct Activity {
+        worker_effort: String,
+        read_only: bool,
+        harness: String,
+        interval_sec: Option<i32>,
         placement: Option<sqlx::types::Json<Placement>>,
         effective: Option<sqlx::types::Json<Placement>>,
         host: bool,
@@ -2657,7 +2743,10 @@ pub(super) async fn attach_characters(
         last_verdict: Option<String>,
     }
     let rows: Vec<Activity> = sqlx::query_as(
-        "SELECT g.id,c.character_svg,p.placement,coalesce(p.placement,d.placement) AS effective,
+        "SELECT coalesce(r.effort,'') AS worker_effort, (g.source='automatic' OR coalesce(r.read_only,false)) AS read_only,
+            coalesce(nullif(g.worker_harness,''),chat.harness) AS harness,
+            (SELECT CASE WHEN count(*)=1 AND min(kind)='interval' THEN min(interval_sec) END FROM goal_wake_sources WHERE goal_run_id=g.id AND enabled) AS interval_sec,
+            g.id,c.character_svg,p.placement,coalesce(p.placement,d.placement) AS effective,
             h.goal_id IS NOT NULL AS host,
             EXISTS (SELECT 1 FROM goal_iterations j JOIN run_turns t ON t.id IN(j.worker_turn_id,j.verifier_turn_id)
                     WHERE j.goal_run_id=g.id AND t.status='pending') AS waiting,
@@ -2669,7 +2758,9 @@ pub(super) async fn attach_characters(
                 (SELECT min(next_wake_at) FROM goal_wake_sources WHERE goal_run_id=g.id AND enabled)
             END AS next_wake_at,
             i.verdict_json->>'summary' AS last_summary,i.verdict AS last_verdict
-         FROM goal_runs g LEFT JOIN wisp_characters c ON c.goal_id=g.id
+         FROM goal_runs g JOIN chat_sessions chat ON chat.id=g.chat_id
+         LEFT JOIN wisp_runtime_settings r ON r.goal_id=g.id
+         LEFT JOIN wisp_characters c ON c.goal_id=g.id
          LEFT JOIN wisp_placements p ON p.goal_id=g.id
          LEFT JOIN wisp_host_grants h ON h.goal_id=g.id
          LEFT JOIN runner_placement_defaults d ON d.workspace_id=g.workspace_id AND d.workload='wisp'
@@ -2685,6 +2776,10 @@ pub(super) async fn attach_characters(
         rows.into_iter().map(|row| (row.id, row)).collect();
     for goal in goals {
         if let Some(row) = art.remove(&goal.id) {
+            goal.worker_effort = row.worker_effort;
+            goal.worker_harness = row.harness;
+            goal.interval_sec = row.interval_sec;
+            goal.read_only = row.read_only;
             goal.placement = row.placement.map(|v| v.0).unwrap_or_default();
             goal.effective_placement = row.effective.map(|v| v.0).unwrap_or_default();
             goal.allow_host = row.host;
@@ -2701,7 +2796,7 @@ pub(super) async fn attach_characters(
 
 /// Checks the standing fields of a create request and turns them into the
 /// goal's shape. Bounded goals take the default shape.
-pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, AppError> {
+pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'_>, AppError> {
     input
         .placement
         .validate()

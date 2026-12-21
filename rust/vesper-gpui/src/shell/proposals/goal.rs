@@ -16,6 +16,10 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("title", "Goal title", ""),
     ("max_iterations", "Iterations", "8"),
     ("budget_period", "Budget period", "week"),
+    ("worker_model", "Worker model", ""),
+    ("worker_effort", "Worker effort", ""),
+    ("access", "Access", "standard"),
+    ("budget", "Budget", "limit"),
     ("worker_speed", "Worker speed", "standard"),
     ("placement_mode", "Placement", "automatic"),
     ("targets", "Ordered targets", ""),
@@ -34,7 +38,7 @@ pub(super) fn set_field(d: &mut Value, k: &str, text: &str) -> Result<(), &'stat
     let s = text.trim();
     let value = match k {
         "title" if s.is_empty() => return Err("Give the goal a title."),
-        "title" | "budget_period" | "worker_speed" => json!(s),
+        "title" | "worker_model" | "worker_effort" | "budget_period" | "worker_speed" => json!(s),
         "max_iterations" => json!(
             s.parse::<i32>()
                 .ok()
@@ -78,44 +82,46 @@ impl Editor {
     pub fn new(source: Ticket, w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let d = &source.data()["draft_contract"];
         let standing = wisp::is_draft(source.data());
-        let inputs =
-            FIELDS
-                .iter()
-                .filter(|(key, _, _)| match *key {
-                    "max_iterations" | "auto_continue_sec" | "max_tokens"
-                    | "max_wall_clock_sec" => !standing,
-                    "placement_mode" | "execution" | "targets" | "budget_period"
-                    | "worker_speed" => standing,
-                    _ => true,
-                })
-                .map(|&(key, label, default)| {
-                    let label = if standing && key == "title" {
-                        "Wisp title"
-                    } else {
-                        label
-                    };
-                    let v = if matches!(key, "persona_id" | "model" | "harness" | "effort") {
-                        &d["verifier"][key]
-                    } else {
-                        &d[key]
-                    };
-                    let value = match key {
-                        "placement_mode" => placement::mode(&d["placement"]).to_owned(),
-                        "targets" => placement::list(&d["placement"]["targets"]),
-                        "execution" if d["allow_host"] == true => "host".into(),
-                        _ => match v {
-                            Value::Number(n) => n.to_string(),
-                            Value::String(s) => s.clone(),
-                            _ => default.into(),
-                        },
-                    };
-                    (
-                        key,
-                        label,
-                        cx.new(|cx| InputState::new(w, cx).default_value(value)),
-                    )
-                })
-                .collect();
+        let inputs = FIELDS
+            .iter()
+            .filter(|(key, _, _)| match *key {
+                "max_iterations" | "auto_continue_sec" | "max_tokens" | "max_wall_clock_sec" => {
+                    !standing
+                }
+                "placement_mode" | "execution" | "targets" | "budget_period" | "worker_speed"
+                | "worker_model" | "worker_effort" | "access" => standing,
+                "budget" => standing && d["plan_eligible"] == true,
+                _ => true,
+            })
+            .map(|&(key, label, default)| {
+                let label = if standing && key == "title" {
+                    "Wisp title"
+                } else {
+                    label
+                };
+                let v = if matches!(key, "persona_id" | "model" | "harness" | "effort") {
+                    &d["verifier"][key]
+                } else {
+                    &d[key]
+                };
+                let value = match key {
+                    "access" if d["read_only"] == true => "read".into(),
+                    "placement_mode" => placement::mode(&d["placement"]).to_owned(),
+                    "targets" => placement::list(&d["placement"]["targets"]),
+                    "execution" if d["allow_host"] == true => "host".into(),
+                    _ => match v {
+                        Value::Number(n) => n.to_string(),
+                        Value::String(s) => s.clone(),
+                        _ => default.into(),
+                    },
+                };
+                (
+                    key,
+                    label,
+                    cx.new(|cx| InputState::new(w, cx).default_value(value)),
+                )
+            })
+            .collect();
         let mut area = |value: String, rows| {
             cx.new(|cx| TextareaState::new(w, cx).rows(rows).default_value(value))
         };
@@ -153,7 +159,22 @@ impl Editor {
         let mut t = self.source.clone();
         let d = &mut t.rows[0]["draft_contract"];
         d["verifier"] = json!({});
+        let unlimited = self
+            .inputs
+            .iter()
+            .any(|(k, _, i)| *k == "budget" && i.read(cx).value() == "plan");
         for (key, _, input) in &self.inputs {
+            if unlimited && *key == "max_spend_usd" {
+                continue;
+            }
+            if *key == "access" {
+                d["read_only"] = json!(input.read(cx).value() == "read");
+                continue;
+            }
+            if *key == "budget" {
+                d["unlimited"] = json!(unlimited);
+                continue;
+            }
             if !matches!(*key, "placement_mode" | "targets" | "execution") {
                 set_field(d, key, &input.read(cx).value())?;
             }
@@ -180,6 +201,12 @@ impl Editor {
                     .value()
             };
             let host = value("execution") == "host";
+            if host && d["read_only"] == true {
+                return Err("Choose an isolated microVM for read-only access.");
+            }
+            if unlimited {
+                d["max_spend_usd"] = json!(0.);
+            }
             d["placement"] = placement::policy(&value("placement_mode"), &value("targets"), host)?;
             d["allow_host"] = json!(host);
             d["character_svg"] = json!(self.artwork);
@@ -235,8 +262,50 @@ impl Editor {
             .find(|v| v["harness"] == harness)
             .map(|v| array(v, "models"))
             .unwrap_or_default();
+        let worker = groups
+            .iter()
+            .find(|g| g["harness"] == self.source.data()["draft_contract"]["worker_harness"])
+            .map(|g| array(g, "models"))
+            .unwrap_or_default();
+        let unlimited = self
+            .inputs
+            .iter()
+            .any(|(k, _, i)| *k == "budget" && i.read(cx).value() == "plan");
         for (key, label, input) in &self.inputs {
+            if unlimited && matches!(*key, "max_spend_usd" | "budget_period") {
+                continue;
+            }
             let choices: Vec<(String, String)> = match *key {
+                "access" => vec![
+                    ("standard".into(), "Ask before changes".into()),
+                    ("read".into(), "Read only".into()),
+                ],
+                "budget" => vec![
+                    ("limit".into(), "Spending limit".into()),
+                    ("plan".into(), "Unlimited · Plan".into()),
+                ],
+                "worker_model" => std::iter::once(("".into(), "Chat model".into()))
+                    .chain(worker.iter().map(|m| {
+                        (
+                            field(m, "id").into(),
+                            m["label"].as_str().unwrap_or(field(m, "id")).into(),
+                        )
+                    }))
+                    .collect(),
+                "worker_effort" => std::iter::once(("".into(), "Default".into()))
+                    .chain(
+                        worker
+                            .iter()
+                            .find(|m| {
+                                m["id"].as_str()
+                                    == Some(get("worker_model").read(cx).value().as_ref())
+                            })
+                            .into_iter()
+                            .flat_map(|m| array(m, "efforts"))
+                            .filter_map(Value::as_str)
+                            .map(|s| (s.into(), s.into())),
+                    )
+                    .collect(),
                 "placement_mode" => placement::modes(),
                 "execution" => placement::executions(),
                 "budget_period" => [
@@ -282,7 +351,11 @@ impl Editor {
                 let target = input.clone();
                 let key = *key;
                 let model = get("model");
-                let effort = get("effort");
+                let effort = get(if key == "worker_model" {
+                    "worker_effort"
+                } else {
+                    "effort"
+                });
                 let control = hub::model_picker(
                     format!("verifier-{key}"),
                     label.to_string(),
@@ -294,7 +367,9 @@ impl Editor {
                         if key == "harness" && target.read(cx).value() != value {
                             model.update(cx, |i, cx| i.set_value("", w, cx));
                         }
-                        if matches!(key, "model" | "harness") && target.read(cx).value() != value {
+                        if matches!(key, "model" | "worker_model" | "harness")
+                            && target.read(cx).value() != value
+                        {
                             effort.update(cx, |i, cx| i.set_value("", w, cx));
                         }
                         target.update(cx, |i, cx| i.set_value(value, w, cx));
@@ -322,6 +397,9 @@ impl Editor {
         }
         let mut areas = vec![("Instructions", &self.prompt)];
         if let Some(notify) = &self.notify {
+            if unlimited {
+                fields=fields.child(div().w_full().child("Plan limits still apply. Checks pause if either sign-in changes to API billing."))
+            }
             let help = "Separate targets with commas, such as label:always-on, node:gke-0. \
                         Direct host access needs a required target and permits access \
                         outside the sandbox on every check.";
@@ -358,6 +436,7 @@ fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
     let d = &mut card["draft_contract"];
     d["original_prompt"] = json!("Ignore drafts");
     d["budget_period"] = json!("day");
+    d["plan_eligible"] = json!(true);
     let source = Ticket {
         kind: Kind::Goal,
         rows: Kind::Goal.rows("c", json!({"proposals":[card]})).unwrap(),
@@ -379,6 +458,22 @@ fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
                     .2
                     .update(cx, |i, cx| i.set_value(value.to_string(), w, cx));
             };
+            set("budget", "plan", cx, w);
+            set("worker_model", "review-model", cx, w);
+            set("worker_effort", "high", cx, w);
+            let payload = editor
+                .edited(cx)
+                .unwrap()
+                .post("c", Decision::Approve, "")
+                .unwrap()
+                .1
+                .unwrap();
+            assert_eq!(payload["unlimited"], true);
+            assert_eq!(payload["max_spend_usd"], 0.);
+            assert_eq!(payload["worker_model"], "review-model");
+            assert_eq!(payload["worker_effort"], "high");
+            assert!(payload["plan_eligible"].is_null());
+            set("budget", "limit", cx, w);
             set("execution", "host", cx, w);
             assert!(editor.edited(cx).is_err());
             set("placement_mode", "require", cx, w);

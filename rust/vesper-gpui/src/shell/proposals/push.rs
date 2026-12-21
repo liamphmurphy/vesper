@@ -359,17 +359,13 @@ impl Document {
                     })),
             );
         }
-        let order = if rail {
-            [Reject, Approve, OverridePush]
-        } else {
-            [Approve, OverridePush, Reject]
-        };
-        bar.children(
-            order
-                .into_iter()
-                .filter_map(|a| self.push_button(q, a, rail, cx)),
-        )
-        .when(!rail, |v| v.children(self.repo_grant_button(q, false, cx)))
+        bar.justify_end()
+            .when(!rail, |v| v.children(self.repo_grant_button(q, false, cx)))
+            .children(
+                [Reject, Approve, OverridePush]
+                    .into_iter()
+                    .filter_map(|a| self.push_button(q, a, rail, cx)),
+            )
     }
 }
 
