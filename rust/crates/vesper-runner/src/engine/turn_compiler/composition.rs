@@ -10,6 +10,10 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     }
     let q = prompt.to_lowercase().replace('-', " ");
     let has = |words: &[&str]| words.iter().any(|w| q.contains(w));
+    let word = |words: &[&str]| {
+        q.split(|c: char| !c.is_alphanumeric())
+            .any(|w| words.contains(&w))
+    };
     if has(&[
         "text only",
         "plain text",
@@ -26,30 +30,19 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     ]) {
         return None;
     }
-    let section = if has(&["invest", "compound interest", "savings", "monthly deposit"]) {
+    let section = if word(&["invest", "investing", "investment", "savings"])
+        || has(&["compound interest", "monthly deposit"])
+    {
         "For an interactive estimate"
     } else if public
-        && has(&[
-            "weather",
-            "forecast",
-            "rain chance",
-            "rain in",
-            "time for a walk",
-            "temperature in",
-        ])
+        && (word(&["weather", "forecast", "rain", "raining"])
+            || has(&["time for a walk", "temperature in"]))
     {
         "For local weather"
     } else if public
-        && has(&[
-            "album",
-            "discograph",
-            "track list",
-            "record by",
-            "movie poster",
-            "book cover",
-            "compare ",
-            " vs ",
-        ])
+        && (word(&["album", "albums", "discography", "tracklist"])
+            || has(&["track list", "record by", "movie poster", "book cover"])
+            || (has(&["compare ", " vs "]) && has(&["’s ", "'s "]) && has(&[" and ", " vs "])))
     {
         "For album comparisons"
     } else {
@@ -84,6 +77,21 @@ mod tests {
         }
         assert!(example("Weather in Portland", false).is_none());
         assert!(example("Just text. Compare her albums", true).is_none());
-        assert!(example("Fix this function", true).is_none());
+        assert!(
+            example(
+                "Compare Dua Lipa’s Future Nostalgia and Radical Optimism.",
+                true
+            )
+            .unwrap()
+            .contains("<Image")
+        );
+        for prompt in [
+            "Investigate this change",
+            "Compare the two pull requests",
+            "Take a train in Italy",
+            "Fix this function",
+        ] {
+            assert!(example(prompt, true).is_none(), "{prompt}");
+        }
     }
 }
