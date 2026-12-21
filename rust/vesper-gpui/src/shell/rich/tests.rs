@@ -1382,6 +1382,8 @@ fn composed_charts_keep_separate_inspection_state_and_recover_locally(cx: &mut T
   <Tab label="Second"><Chart type="line" categories="C,D"><Series values="1,2"/></Chart></Tab>
 </Tabs>
 <Reset/>
+<State name="stale" value={1}/>
+<Stepper label="Stale" bind="stale" min={0} max={2}/>
 ```"#,
                 false,
             )
@@ -1396,6 +1398,8 @@ fn composed_charts_keep_separate_inspection_state_and_recover_locally(cx: &mut T
     let mut ui = VisualTestContext::from_window(win.into(), cx);
     ui.run_until_parked();
     assert!(ui.debug_bounds("chart-inspector").is_some());
+    assert!(ui.debug_bounds("ui-unlinked-14").is_some());
+    assert!(ui.debug_bounds("ui-step-14-Increase").is_none());
     for (button, show_plot, zero) in [
         ("result-mode", false, false),
         ("ui-tab-1", true, false),

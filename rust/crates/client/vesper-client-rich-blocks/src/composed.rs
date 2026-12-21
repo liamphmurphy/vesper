@@ -43,6 +43,42 @@ impl Range {
     }
 }
 
+/// A small model can substitute the starting number into every formula.
+/// Never suggest that a control will update a result when nothing reads it.
+pub fn unlinked_controls(doc: &Document) -> std::collections::BTreeSet<usize> {
+    use std::collections::BTreeSet;
+    let mut reads = BTreeSet::new();
+    let mut controls = Vec::new();
+    doc.root.walk(&mut |n| {
+        let fields: &[&str] = match n.tag.as_str() {
+            "Choice" | "Stepper" | "Toggle" | "Slider" => {
+                controls.push((n.id, n.get("bind").to_owned()));
+                return;
+            }
+            "When" => &["bind"],
+            "Metric" => &["value"],
+            "Rating" => &["value", "max"],
+            "Chart" => &["data"],
+            "Series" => &["values", "points"],
+            _ => return,
+        };
+        for key in fields {
+            for name in n
+                .get(key)
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            {
+                if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    reads.insert(name.to_owned());
+                }
+            }
+        }
+    });
+    controls
+        .into_iter()
+        .filter_map(|(id, key)| (!reads.contains(&key)).then_some(id))
+        .collect()
+}
+
 pub fn option_value(n: &Node) -> Option<f64> {
     finite(n.get("value").parse().ok()?)
 }
@@ -235,6 +271,17 @@ pub fn projection(input: &str, vars: &Values) -> Option<Vec<Point>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_literal_or_similar_name_cannot_drive_a_stepper() {
+        for (series, unlinked) in [("9*4", true), ("rides_extra*4", true), ("rides*4", false)] {
+            let body = format!(
+                r#"<State name="rides" value={{9}}/><Stepper bind="rides" min={{1}} max={{10}}/><Chart type="bar" categories="Tickets,Pass"><Series values="{series},48"/></Chart>"#
+            );
+            let doc = parse(&body, false).unwrap();
+            assert_eq!(unlinked_controls(&doc).contains(&2), unlinked);
+        }
+    }
+
     #[test]
     fn controls_require_finite_distinct_values_and_an_unambiguous_binding() {
         let state = r#"<State name="n" value={1}/>"#;

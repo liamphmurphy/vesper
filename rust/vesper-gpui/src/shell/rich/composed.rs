@@ -10,6 +10,7 @@ mod plots;
 pub(super) struct Layout {
     doc: Document,
     defaults: Values,
+    unlinked: std::collections::BTreeSet<usize>,
     streaming: bool,
 }
 
@@ -33,6 +34,7 @@ impl Layout {
             Err(error) => return Err(error),
         };
         Ok(Self {
+            unlinked: ui::unlinked_controls(&doc),
             doc,
             defaults,
             streaming,
@@ -150,6 +152,21 @@ impl View<'_> {
         let id = n.id;
         let data = self.layout.doc.resources.get(&id);
         let label = n.get("label").to_owned();
+        if self.layout.unlinked.contains(&id) {
+            let title = if label.is_empty() {
+                n.get("bind")
+            } else {
+                &label
+            };
+            let status = if self.layout.streaming {
+                "Loading…"
+            } else {
+                "No linked result"
+            };
+            return row()
+                .child(muted(format!("{title} · {status}")))
+                .debug_selector(move || format!("ui-unlinked-{id}"));
+        }
         match n.tag.as_str() {
             "#" => div().child(markdown_view(
                 ("prose", id),
