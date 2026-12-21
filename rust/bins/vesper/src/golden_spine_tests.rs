@@ -2289,6 +2289,25 @@ fn reply_with(spine: &Spine, text: &str) {
     .unwrap();
 }
 
+async fn stored_previews(spine: &Spine, turn: Uuid) -> serde_json::Value {
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chat_messages WHERE run_turn_id=$1 AND role='assistant'",
+    )
+    .bind(turn)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    let url = format!("{}/api/v1/chat-messages/{id}/link-previews", spine.base_url);
+    reqwest::get(url)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn golden_spine_image_previews_follow_the_originating_turn() {
     let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {
@@ -2311,22 +2330,7 @@ async fn golden_spine_image_previews_follow_the_originating_turn() {
         let turn = spine
             .settled_turn(spine.run_id(chat).await, i as i32 + 1)
             .await;
-        let id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM chat_messages WHERE run_turn_id=$1 AND role='assistant'",
-        )
-        .bind(turn.id)
-        .fetch_one(&spine.pool)
-        .await
-        .unwrap();
-        let url = format!("{}/api/v1/chat-messages/{id}/link-previews", spine.base_url);
-        let data: serde_json::Value = reqwest::get(&url)
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let data = stored_previews(&spine, turn.id).await;
         assert_eq!(
             data["previews"].as_array().unwrap().len(),
             usize::from(i == 0),
@@ -2375,4 +2379,45 @@ async fn golden_spine_album_follow_up_uses_the_named_artist() {
         "{body}"
     );
     assert!(body.contains("Physical"));
+}
+
+#[tokio::test]
+#[ignore = "live manufacturer page in a disposable loopback app"]
+async fn golden_spine_publisher_page_serves_cached_image_bytes() {
+    let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {
+        return;
+    };
+    let chat = spine.new_chat("Phone").await;
+    reply_with(
+        &spine,
+        r#"```ui
+<Image url="https://www.apple.com/iphone/" query="iPhone" aspect="16:9" />
+```"#,
+    );
+    spine
+        .post(
+            chat,
+            "Show me a phone photo from https://www.apple.com/iphone/",
+        )
+        .await;
+    let turn = spine.settled_turn(spine.run_id(chat).await, 1).await;
+    let cards = stored_previews(&spine, turn.id).await;
+    let path = cards["previews"][0]["image_url"]
+        .as_str()
+        .expect("a publisher photo");
+    assert!(path.starts_with("/api/v1/link-previews/"));
+    let bytes = reqwest::get(format!("{}{path}", spine.base_url))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let (w, h) = vesper_knowledge::linkpreview::image_dimensions(&bytes).unwrap();
+    spine.stop().await;
+    assert!(
+        w >= 320 && h >= 180,
+        "expected a product photo, got {w}x{h}"
+    );
 }
