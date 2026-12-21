@@ -102,6 +102,7 @@ struct Document {
     current_repo: Option<String>,
     options: crate::live::Choices,
     ctx_picker: composer::ContextPicker,
+    starters: composer::start::Starters,
     outgoing: Option<outgoing::Outgoing>,
     pending_command: Option<(String, String)>,
     editing: bool,
@@ -174,6 +175,7 @@ impl Document {
             options: Default::default(),
             ctx_picker: Default::default(),
             outgoing: None,
+            starters: Default::default(),
             pending_command: None,
             editing: false,
             items: vec![],
@@ -497,6 +499,9 @@ impl Workspace {
             return;
         }
         self.pages[index].dock_only = false;
+        if index != NOTE {
+            self.refresh_starters(index, window, cx);
+        }
         self.inspector = self.pages[index].inspector_open;
         if self.personal_destination(index) {
             self.personal_chat = Some(index);
@@ -517,13 +522,7 @@ impl Workspace {
 
     fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
-        let session = tab.session.as_ref();
-        if tab.existing.is_none()
-            && !tab.deleted
-            && tab.outgoing.is_none()
-            && tab.page.messages.is_empty()
-            && session.is_none_or(|s| !s.busy && s.partial.is_none() && s.proposal.is_none())
-        {
+        if tab.start_screen() {
             return self.chat_start(index, small, cx);
         }
         let transcript = self.history(index, cx);
@@ -534,7 +533,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(transcript)
-            .when_some(session, |v, s| {
+            .when_some(tab.session.as_ref(), |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
             .child(self.permission_cards(index, cx))

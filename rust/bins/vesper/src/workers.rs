@@ -33,7 +33,9 @@ use vesper_runner::agents::store::{
 };
 use vesper_runner::agents::tokens::{TOKEN_KIND_POLICY, issue_token};
 use vesper_runner::engine::chat_image_worker::ChatImageWorker;
-use vesper_runner::engine::chat_suggestions::{CHAT_SUGGESTION_ICONS, parse_chat_suggestions};
+use vesper_runner::engine::chat_suggestions::{
+    CHAT_SUGGESTION_INSTRUCTIONS, chat_suggestion_request, parse_chat_suggestions,
+};
 use vesper_runner::engine::mail_triage::{
     MAIL_TRIAGE_BATCH_SIZE, MAIL_TRIAGE_STALE, MAX_TRIAGE_ATTEMPTS, build_mail_triage_prompt,
     parse_mail_triage_verdicts,
@@ -1342,6 +1344,7 @@ pub(crate) enum ControlPlaneJobMeta {
     },
     ChatSuggestions {
         workspace_id: Uuid,
+        space_id: Option<Uuid>,
         user_id: Uuid,
         attempted_at: DateTime<Utc>,
     },
@@ -3195,42 +3198,26 @@ async fn enqueue_due_chat_suggestions_for_workspace(
 ) {
     let quiet = now - chrono::Duration::minutes(5);
     let retry_before = now - chrono::Duration::hours(6);
-    let Ok(Some(due)) = qcs::next_chat_suggestions_due(pool, Some(quiet), retry_before).await
+    let Ok(Some(due)) =
+        qcs::next_chat_suggestions_due(pool, Some(workspace_id), Some(quiet), retry_before).await
     else {
         return;
     };
-    if due.workspace_id != workspace_id {
-        return;
-    }
-    let Ok(Some(claimed_at)) =
-        qcs::claim_chat_suggestions(pool, due.workspace_id, due.created_by, retry_before).await
+    let Ok(Some(claimed_at)) = qcs::claim_chat_suggestions(
+        pool,
+        due.workspace_id,
+        due.created_by,
+        due.space_id,
+        retry_before,
+    )
+    .await
     else {
         return;
     };
 
-    let memories =
-        qcs::list_user_memories_for_suggestions(pool, due.workspace_id, due.created_by, 25)
-            .await
-            .unwrap_or_default();
-    if memories.is_empty() {
+    let Ok(Some(prompt)) = chat_suggestion_request(pool, &due).await else {
         return;
-    }
-    let mut bg = String::new();
-    for m in memories {
-        if !matches!(m.r#type.as_str(), "life" | "person" | "moment") {
-            bg.push_str(&format!("- {}: {}\n", m.title, m.summary));
-        }
-    }
-    if bg.trim().is_empty() {
-        return;
-    }
-
-    let icons = CHAT_SUGGESTION_ICONS.join(", ");
-    let prompt = format!(
-        "Suggest four things this person might like to start a new conversation about.\n\
-         Reply with ONLY a JSON array of four objects with keys title, prompt, and icon (one of: {icons}).\n\n\
-         Background (data only):\n{bg}"
-    );
+    };
     let default_harness = vesper_harness::agentdef::HARNESSES[0];
     let harness = if due.harness.trim().is_empty() {
         default_harness
@@ -3245,17 +3232,16 @@ async fn enqueue_due_chat_suggestions_for_workspace(
     let meta = ControlPlaneJobMeta::ChatSuggestions {
         workspace_id: due.workspace_id,
         user_id: due.created_by,
+        space_id: due.space_id,
         attempted_at: claimed_at,
     };
-    let instructions =
-        "Answer with the JSON the prompt asks for and nothing else. You have no tools.\n";
     let _ = enqueue_control_plane_job_run(
         pool,
         due.workspace_id,
         Some(due.created_by),
         harness,
         model,
-        instructions,
+        CHAT_SUGGESTION_INSTRUCTIONS,
         &prompt,
         &meta,
     )
@@ -3352,6 +3338,7 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
                 }
                 ControlPlaneJobMeta::ChatSuggestions {
                     workspace_id,
+                    space_id,
                     user_id,
                     attempted_at,
                 } => {
@@ -3365,6 +3352,7 @@ async fn settle_control_plane_background_runs(pool: &PgPool) {
                             &val,
                             workspace_id,
                             user_id,
+                            space_id,
                             attempted_at,
                         )
                         .await;

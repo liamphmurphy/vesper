@@ -7,7 +7,7 @@ mod modes;
 pub(super) use modes::Mode;
 pub(super) mod paste;
 mod people;
-mod start;
+pub(super) mod start;
 pub(super) use context::ContextPicker;
 use gpui_component::Icon;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
@@ -120,6 +120,9 @@ impl Workspace {
             d.refresh_preparation();
         }
         d.editor.update(cx, |s, cx| s.focus(w, cx));
+        if matches!(choice, Choice::Temporary) && !d.options.temporary {
+            self.refresh_starters(i, w, cx);
+        }
         cx.notify();
     }
 
@@ -239,6 +242,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let doc = &self.pages[i];
         let personal = self.personal_chat_view(i);
+        let start = doc.start_screen() && !self.is_inline_draft(i);
         let compact = small || self.pane_width < 640. * self.interface_scale;
         let opts = &doc.options;
         let home = doc.route == Some(Route::Home);
@@ -371,7 +375,9 @@ impl Workspace {
                 .text_color(rgb(MUTED))
         };
         let persona = button("Persona")
-            .when(!personal, |b| b.child(character::badge(&speaker, portrait)))
+            .when(!personal || start, |b| {
+                b.child(character::badge(&speaker, portrait))
+            })
             .child(text(abbreviated(&speaker)).when(personal, |v| {
                 v.text_color(rgb(TEXT)).font_weight(FontWeight::SEMIBOLD)
             }))
@@ -423,14 +429,33 @@ impl Workspace {
             .w_full()
             .justify_end()
             .child(leading)
-            .when(!compact && (!personal || busy), |v| v.child(div().flex_1()))
-            .when(!compact && personal && !busy, |v| {
+            .when(!compact && ((!personal && !start) || busy), |v| {
+                v.child(div().flex_1())
+            })
+            .when(!compact && personal && !start && !busy, |v| {
                 v.child(div().h(px(18.)).w(px(1.)).bg(rgb(hig::LINE)))
             })
             .when(!busy, |v| {
                 v.child(self.model_button(i, compact, cx))
-                    .when(compact || personal, |v| v.child(div().flex_1()))
+                    .when(compact || personal || start, |v| v.child(div().flex_1()))
                     .when(!compact && show_repo, |v| v.child(repo.take().unwrap()))
+                    .when(start && !draft.is_empty(), |v| {
+                        v.child(
+                            Button::new("clear-starter-draft")
+                                .ghost()
+                                .small()
+                                .label("Clear")
+                                .debug_selector(|| "clear-starter-draft".into())
+                                .accessibility_label("Clear message text")
+                                .tooltip("Clear message text")
+                                .on_click(cx.listener(move |ws, _, w, cx| {
+                                    ws.pages[i].editor.update(cx, |editor, cx| {
+                                        editor.set_value("", w, cx);
+                                        editor.focus(w, cx);
+                                    });
+                                })),
+                        )
+                    })
                     .when(!home && !self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
                     })
@@ -501,14 +526,33 @@ impl Workspace {
         let editor = doc.editor.clone();
         let inline = self.is_inline_draft(i);
         let personal = self.personal_chat_view(i);
+        let start = doc.start_screen() && !inline;
+        let column = if start {
+            start::COLUMN
+        } else {
+            self.chat_column(i)
+        };
+        let editor_height = if start {
+            65.
+        } else if personal {
+            46.
+        } else {
+            38.
+        };
         let panel =
             div()
                 .debug_selector(|| "composer".into())
                 .w_full()
-                .when(!inline, |v| v.max_w(px(self.chat_column(i))).mb(px(16.)))
+                .when(!inline, |v| v.max_w(px(column)).mb(px(16.)))
                 .px_3()
                 .py(px(if personal { 11. } else { 8. }))
-                .rounded(px(if personal { 18. } else { 16. }))
+                .rounded(px(if start {
+                    19.
+                } else if personal {
+                    18.
+                } else {
+                    16.
+                }))
                 .shadow_sm()
                 .bg(rgb(crate::shell::SURFACE))
                 .border_1()
@@ -615,11 +659,9 @@ impl Workspace {
                                 .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .min_h(px(if personal { 46. } else { 38. }))
-                                .max_h(px((self.pane_height * 0.17).clamp(
-                                    if personal { 46. } else { 38. },
-                                    if small { 140. } else { 180. },
-                                ))),
+                                .min_h(px(editor_height))
+                                .max_h(px((self.pane_height * 0.17)
+                                    .clamp(editor_height, if small { 140. } else { 180. }))),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

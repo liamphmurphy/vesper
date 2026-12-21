@@ -65,7 +65,7 @@ use crate::store::chat::{
 };
 use crate::store::models::{ChatMessage, ChatSession, ChatSpace, Run, RunTurn};
 use crate::store::runs::{self as q, CreateRunParams};
-use crate::store::{chat_spaces, runner};
+use crate::store::{chat_spaces, chat_suggestions, runner};
 
 use super::attachments::MAX_CHAT_ATTACHMENTS;
 
@@ -2149,8 +2149,17 @@ impl Service {
         if chat.state == "running" {
             return Err(AppError::conflict("a turn is still running"));
         }
+        let original_space = chat.space_id;
         if let Some(space) = &input.space {
             chat = move_chat_to_space(&mut tx, ws, user, chat, space).await?;
+        }
+        if !chat.hidden
+            && !chat.temporary
+            && (original_space != chat.space_id || (archived && !chat.archived))
+        {
+            chat_suggestions::clear_scope(&mut *tx, ws, user, original_space)
+                .await
+                .map_err(db)?;
         }
         if archived
             && !chat.archived
@@ -2321,12 +2330,12 @@ impl Service {
             // deleting or sweeping them shouldn't blank out the person's
             // starters. ClearChatSuggestions (chat_suggestions.sql).
             if !chat.temporary && !chat.hidden {
-                sqlx::query(
-                    "DELETE FROM chat_suggestions WHERE workspace_id = $1 AND user_id = $2",
+                chat_suggestions::clear_scope(
+                    &mut *conn,
+                    chat.workspace_id,
+                    chat.created_by,
+                    chat.space_id,
                 )
-                .bind(chat.workspace_id)
-                .bind(chat.created_by)
-                .execute(&mut *conn)
                 .await
                 .map_err(db)?;
             }

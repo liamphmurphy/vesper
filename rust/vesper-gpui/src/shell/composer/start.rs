@@ -1,119 +1,132 @@
 use super::*;
 use crate::shell::style as hig;
+use vesper_client_api::generated::schemas::{ChatSuggestion, ChatSuggestionIcon as IconKind};
 use vesper_client_scenes::character::ScCharacterState;
 
-struct Starter {
-    icon: Glyph,
-    color: u32,
-    title: &'static str,
-    detail: String,
-    prompt: String,
+pub(super) const COLUMN: f32 = 768.;
+
+#[derive(Default)]
+pub(in crate::shell) struct Starters {
+    epoch: u64,
+    space: Option<String>,
+    request: u64,
+    items: Vec<ChatSuggestion>,
+}
+
+fn glyph(icon: &IconKind) -> (Glyph, u32) {
+    match icon {
+        IconKind::Layout => (Glyph::LayoutDashboard, hig::BLUE),
+        IconKind::Branch => (Glyph::GitBranch, hig::GREEN),
+        IconKind::Code => (Glyph::CodeXml, hig::ORANGE),
+        IconKind::Terminal => (Glyph::Terminal, hig::ORANGE),
+        IconKind::Edit => (Glyph::Pencil, hig::PINK),
+        IconKind::Wiki => (Glyph::BookOpen, hig::VIOLET),
+        IconKind::Agents => (Glyph::Users, hig::BLUE),
+        IconKind::Search => (Glyph::Search, hig::GREEN),
+        IconKind::Graph => (Glyph::Network, hig::VIOLET),
+        IconKind::Bulb => (Glyph::Lightbulb, hig::ORANGE),
+        IconKind::Dice => (Glyph::Dices, hig::GREEN),
+        IconKind::Gamepad => (Glyph::Gamepad2, hig::ORANGE),
+        IconKind::Compass => (Glyph::Compass, hig::BLUE),
+        IconKind::Dumbbell => (Glyph::Dumbbell, hig::GREEN),
+        IconKind::Film => (Glyph::Film, hig::PINK),
+        IconKind::Gear => (Glyph::Settings, hig::GREEN),
+        IconKind::Msg | IconKind::Unknown(_) => (Glyph::MessageSquare, hig::BLUE),
+    }
+}
+
+impl Document {
+    fn starters(&self, epoch: u64) -> &[ChatSuggestion] {
+        if self.options.temporary
+            || self.extra["temporary"] == true
+            || self.starters.epoch != epoch
+            || self.starters.space != self.space_id
+        {
+            return &[];
+        }
+        &self.starters.items
+    }
+
+    pub(in crate::shell) fn start_screen(&self) -> bool {
+        self.route.is_none()
+            && self.existing.is_none()
+            && !self.deleted
+            && !self.archived
+            && self.outgoing.is_none()
+            && self.page.messages.is_empty()
+            && self
+                .session
+                .as_ref()
+                .is_none_or(|s| !s.busy && s.partial.is_none() && s.proposal.is_none())
+    }
 }
 
 impl Workspace {
-    // Use only titles already visible in this conversation's scope. Never
-    // include message text, private drafts or a different Space's history.
-    fn starters(&self, index: usize) -> [Starter; 3] {
-        let draft = &self.pages[index];
-        let recent = self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(i, d)| {
-                *i != index
-                    && d.route.is_none()
-                    && d.space_id == draft.space_id
-                    && d.existing.is_some()
-                    && !d.archived
-                    && !d.deleted
-                    && !d.options.temporary
-                    && d.extra["temporary"] != true
-                    && !d.page.title.trim().is_empty()
-                    && !matches!(d.page.title.as_str(), "New chat" | "Untitled Chat")
-            })
-            .max_by_key(|(i, d)| (d.last_activity, *i))
-            .map(|(_, d)| d);
-        let topic = recent
-            .map(|d| {
-                d.page
-                    .title
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|t| t.chars().count() <= 120);
-        let repo = draft
-            .options
-            .repo
-            .as_deref()
-            .or_else(|| recent?.current_repo.as_deref())
-            .and_then(|url| self.repos.iter().find(|r| r.url == url || r.name == url))
-            .map(|repo| repo.name.trim())
-            .filter(|s| !s.is_empty());
-        let space = draft
-            .space_id
-            .as_ref()
-            .and_then(|id| self.spaces.iter().find(|s| &s.id == id));
-        let first = if let Some(title) = topic {
-            Starter {
-                icon: Glyph::Clock,
-                color: style::BLUE,
-                title: "Pick up where I left off",
-                prompt: format!(
-                    "Find my recent chat titled “{title}”. What did we decide, and what’s the next step?"
-                ),
-                detail: title,
-            }
-        } else {
-            Starter {
-                icon: Glyph::Lightbulb,
-                color: style::BLUE,
-                title: "Think it through",
-                detail: "Explore a decision".into(),
-                prompt: "Help me weigh a decision. Ask me what matters most before recommending an option."
-                    .into(),
-            }
-        };
-        let second = if let Some(space) = space {
-            Starter {
-                icon: Glyph::Layers,
-                color: style::VIOLET,
-                title: "Catch me up",
-                detail: space.name.clone(),
-                prompt: format!(
-                    "Summarize recent activity in the “{}” Space and flag anything waiting on me.",
-                    space.name
-                ),
-            }
-        } else if let Some(repo) = repo {
-            Starter {
-                icon: Glyph::GitBranch,
-                color: style::VIOLET,
-                title: "Review recent changes",
-                detail: repo.into(),
-                prompt: format!(
-                    "Review the latest changes in {repo}. Which parts should I test first, and why?"
-                ),
-            }
-        } else {
-            Starter {
-                icon: Glyph::BookOpen,
-                color: style::VIOLET,
-                title: "Connect my notes",
-                detail: "Recent Knowledge pages".into(),
-                prompt: "Look through my recent Knowledge notes. Which ideas connect and what questions are still open?"
-                    .into(),
-            }
-        };
-        let plan = Starter {
-            icon: Glyph::Calendar,
-            color: style::ORANGE,
-            title: "Plan my day",
-            detail: "Calendar and reminders".into(),
-            prompt: "Look at today’s calendar and reminders. Suggest three priorities and a realistic time for each."
-                .into(),
-        };
-        [first, second, plan]
+    // Read the precomputed batch on entry. Opening the editor never waits on
+    // the network. Re-entering the draft retries an unavailable endpoint.
+    pub(in crate::shell) fn refresh_starters(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = &mut self.pages[index];
+        if self.client.is_none()
+            || !d.start_screen()
+            || d.options.temporary
+            || d.extra["temporary"] == true
+        {
+            return;
+        }
+        let mut path = "/api/v1/chat-suggestions".to_owned();
+        if let Some(space) = &d.space_id {
+            let Ok(id) = uuid::Uuid::parse_str(space) else {
+                return;
+            };
+            path.push_str(&format!("?space_id={id}"));
+        }
+        d.starters.request += 1;
+        let request = d.starters.request;
+        let editor = d.editor.entity_id();
+        let space = d.space_id.clone();
+        self.request(
+            vesper_transport::Method::GET,
+            path,
+            None,
+            w,
+            cx,
+            move |ws, result, _, _| {
+                let Some(d) = ws.pages.get_mut(index) else {
+                    return;
+                };
+                if d.editor.entity_id() != editor
+                    || d.starters.request != request
+                    || d.space_id != space
+                    || !d.start_screen()
+                {
+                    return;
+                }
+                let items = result
+                    .ok()
+                    .and_then(|mut data| data["suggestions"].as_array_mut().map(std::mem::take))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|item| serde_json::from_value::<ChatSuggestion>(item).ok())
+                    .filter(|s| {
+                        !s.title.trim().is_empty()
+                            && !s.prompt.trim().is_empty()
+                            && !s.detail.trim().is_empty()
+                    })
+                    .take(3)
+                    .collect();
+                d.starters = Starters {
+                    epoch: ws.account.epoch,
+                    space,
+                    request,
+                    items,
+                };
+            },
+        );
     }
 
     pub(in crate::shell) fn chat_start(
@@ -133,7 +146,9 @@ impl Workspace {
             .filter(|s| s.chars().count() <= 18 && !s.contains('@'))
             .map(|first| format!("What’s on your mind, {first}?"))
             .unwrap_or_else(|| "What’s on your mind?".into());
-        let narrow = small || self.pane_width < 680.;
+        let scale = self.interface_scale;
+        let narrow = small || self.pane_width <= 620. * scale || scale > 1.25;
+        let starters = d.starters(self.account.epoch);
         let intro = div()
             .flex()
             .flex_col()
@@ -145,27 +160,29 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap_2()
-                    .child(style::icon(Glyph::Sparkles, style::VIOLET, 15.))
+                    .relative()
+                    .size(px(48.))
+                    .rounded_full()
+                    .bg(rgb(hig::SELECTED))
+                    .border_1()
+                    .border_color(rgb(hig::VIOLET))
+                    .child(character::sized_portrait(
+                        index,
+                        &name,
+                        persona,
+                        ScCharacterState::Idle,
+                        46.,
+                    ))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(62.))
+                            .absolute()
+                            .right(px(-8.))
+                            .top(px(-5.))
+                            .p(px(3.))
+                            .bg(rgb(BG))
                             .rounded_full()
-                            .bg(rgb(hig::SELECTED))
-                            .border_1()
-                            .border_color(rgb(crate::shell::BORDER))
-                            .child(character::sized_portrait(
-                                index,
-                                &name,
-                                persona,
-                                ScCharacterState::Idle,
-                                46.,
-                            )),
-                    )
-                    .child(style::icon(Glyph::Sparkles, style::BLUE, 15.)),
+                            .child(style::icon(Glyph::Sparkles, hig::BLUE, 17.)),
+                    ),
             )
             .child(
                 div()
@@ -195,11 +212,11 @@ impl Workspace {
         let prompts = div()
             .flex()
             .w_full()
-            .max_w(px(768.))
+            .max_w(px(COLUMN))
             .gap(px(10.))
             .when(narrow, |v| v.flex_col())
-            .children(self.starters(index).into_iter().enumerate().map(|(n, s)| {
-                let title = s.title;
+            .children(starters.iter().enumerate().map(|(n, s)| {
+                let title = s.title.clone();
                 let body = div()
                     .flex()
                     .flex_col()
@@ -207,33 +224,56 @@ impl Workspace {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(rems(13. / 16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
+                            .whitespace_normal()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .truncate()
-                            .child(s.detail),
+                            .text_size(rems(12. / 16.))
+                            .text_color(rgb(if self.hub.appearance.contrast {
+                                TEXT
+                            } else {
+                                hig::SOFT
+                            }))
+                            .whitespace_normal()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(s.detail.clone()),
                     );
-                let arrow = style::icon(Glyph::ArrowUpRight, style::SOFT, 14.);
-                let glyph = style::tile(s.icon, s.color, 29.);
-                let prompt = s.prompt;
+                let arrow = style::icon(Glyph::ArrowUpRight, style::SOFT, 15.);
+                let (icon, color) = glyph(&s.icon);
+                let glyph = style::tile(icon, color, 29.);
+                let prompt = s.prompt.clone();
                 Button::new(("starter", n))
                     .ghost()
                     .min_w_0()
                     .debug_selector(move || format!("starter-{n}"))
-                    .accessibility_label(format!("{title}. {prompt}"))
-                    .tooltip(prompt.clone())
+                    .accessibility_label(format!("{title}. {}", s.detail))
+                    .tab_stop(true)
+                    .tooltip(format!("{title} · {}\n{prompt}", s.detail))
                     .rounded(px(13.))
                     .border_1()
-                    .border_color(rgb(hig::LINE))
-                    .bg(rgb(crate::shell::SURFACE))
-                    .when(narrow, |v| v.w_full().h(px(58.)))
-                    .when(!narrow, |v| v.flex_1().h(px(108.)))
+                    .border_color(rgb(if self.hub.appearance.contrast {
+                        MUTED
+                    } else {
+                        BORDER
+                    }))
+                    .p(px(13.))
+                    .h_auto()
+                    .when(narrow, |v| v.w_full().min_h(px(68. * scale.max(1.))))
+                    .when(!narrow, |v| {
+                        v.flex_1().min_h(px(119. * scale.max(1.))).max_w(px(
+                            if starters.len() == 1 {
+                                320.
+                            } else {
+                                (COLUMN - 20.) / 3.
+                            },
+                        ))
+                    })
                     .child(if narrow {
                         div()
                             .flex()
@@ -285,7 +325,9 @@ impl Workspace {
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
             .child(self.composer(index, small, cx))
-            .child(div().w_full().px_6().flex().justify_center().child(prompts));
+            .when(!starters.is_empty(), |v| {
+                v.child(div().w_full().px_6().flex().justify_center().child(prompts))
+            });
         div().flex().flex_col().flex_1().min_h_0().child(
             div()
                 .id(("start-chat", index))
@@ -297,46 +339,127 @@ impl Workspace {
 }
 
 #[cfg(all(test, feature = "snapshots"))]
-#[gpui::test]
-fn a_starter_uses_only_personal_context_and_edits_without_sending(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
-    let mut view = None;
-    let handle = cx.open_window(size(px(1280.), px(760.)), |w, cx| {
-        let ws = cx.new(|cx| Workspace::new(w, cx));
-        ws.update(cx, |s, cx| {
-            s.pages[0].existing = Some("recent".into());
-            s.pages[0].page.title = "Feature review".into();
-            s.open_chat(w, cx);
-            let i = s.nav.current();
-            s.pages[i].session = Some(Session::fixture());
-            assert!(s.starters(i)[0].prompt.contains("Feature review"));
-            s.pages[0].space_id = Some("other".into());
-            assert!(!s.starters(i)[0].prompt.contains("Feature review"));
-            s.pages[0].space_id = None;
-            s.pages[0].options.temporary = true;
-            assert!(!s.starters(i)[0].prompt.contains("Feature review"));
-            s.pages[0].options.temporary = false;
-            s.pages[i]
-                .editor
-                .update(cx, |state, cx| state.set_value("Draft", w, cx));
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[gpui::test]
+    fn starters_recover_and_append_without_sending_for_every_harness(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+            let harness = group["harness"].as_str().unwrap();
+            let mut view = None;
+            let handle = cx.open_window(size(px(1280.), px(825.)), |w, cx| {
+                let ws = cx.new(|cx| Workspace::new(w, cx));
+                let mut failed = false;
+                let client = crate::live::documents_fixture_result(cx,move |method,path,_| {
+                    assert_eq!(method, vesper_transport::Method::GET);
+                    assert_eq!(path, "/api/v1/chat-suggestions");
+                    if !failed {
+                        failed = true;
+                        return Err("Unavailable");
+                    }
+                    Ok(json!({"suggestions":[null,
+                        {"title":"Edit chapter two","detail":"Manuscript · Draft","prompt":"Try a new opening.","icon":"edit"},
+                        {"title":"Revise the ending","detail":"Manuscript · Draft","prompt":"Edit the ending.","icon":"wiki"},
+                        {"title":"Check pacing","detail":"Manuscript · Draft","prompt":"Check the pacing.","icon":"bulb"},
+                        {"title":"Extra","detail":"Draft","prompt":"Fourth","icon":"msg"}]}))
+                }, |_| vec![]);
+                ws.update(cx,|s,cx|{
+                    s.client=Some(client);
+                    s.models=crate::live::chat_catalog_fixture();
+                    s.open_chat(w,cx);
+                    let d=&mut s.pages[s.nav.current()];
+                    d.options.harness=Some(harness.into());
+                    d.options.model=Some("shared-model".into());
+                    d.editor.update(cx,|state,cx|state.set_value("Draft",w,cx));
+                });
+                view=Some(ws.clone());
+                gpui_component::Root::new(ws,w,cx)
+            });
+            let view = view.unwrap();
+            let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("starter-0").is_none());
+            assert!(ui.debug_bounds("composer").is_some());
+            ui.update(|w, cx| view.update(cx, |s, cx| s.focus_document(w, cx)));
+            ui.run_until_parked();
+            let first = ui.debug_bounds("starter-0").unwrap();
+            assert_eq!(
+                first.origin.y,
+                ui.debug_bounds("starter-2").unwrap().origin.y
+            );
+            assert!(ui.debug_bounds("starter-3").is_none());
+            ui.simulate_click(first.center(), Default::default());
+            ui.run_until_parked();
+            ui.update(|w, cx| {
+                let ws = view.read(cx);
+                let d = &ws.pages[ws.nav.current()];
+                assert_eq!(d.editor.read(cx).value(), "Draft\n\nTry a new opening.");
+                assert!(d.editor.focus_handle(cx).is_focused(w));
+                assert_eq!(d.options.harness.as_deref(), Some(harness));
+                assert!(d.page.messages.is_empty() && d.outgoing.is_none());
+            });
+            let clear = ui.debug_bounds("clear-starter-draft").unwrap();
+            ui.simulate_click(clear.center(), Default::default());
+            ui.run_until_parked();
+            ui.read(|cx| {
+                let ws = view.read(cx);
+                assert!(
+                    ws.pages[ws.nav.current()]
+                        .editor
+                        .read(cx)
+                        .value()
+                        .is_empty()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn starters_stack_and_never_cross_scope(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let space = uuid::Uuid::new_v4().to_string();
+        let handle=cx.open_window(size(px(760.),px(900.)),|w,cx|{
+            let ws=cx.new(|cx|Workspace::new(w,cx));
+            let path=format!("/api/v1/chat-suggestions?space_id={space}");
+            let (client,_)=crate::live::space_fixture_with(cx,move |p|{
+                assert_eq!(p,path);
+                json!({"suggestions":[
+                    {"title":"Check pacing","detail":"Chapter two","prompt":"Check the pacing.","icon":"edit"},
+                    {"title":"Choose a title","detail":"Chapter two","prompt":"Suggest titles.","icon":"wiki"}]})
+            });
+            ws.update(cx,|s,cx|{
+                s.hub.appearance.contrast=true;
+                s.hub.appearance.still=true;
+                s.change_appearance(json!({"appearance":{"mode":"light","textSize":"xxxlarge"}}),w,cx);
+                s.client=Some(client);
+                s.new_in_space(Some(space),w,cx);
+            });
+            view=Some(ws.clone());
+            gpui_component::Root::new(ws,w,cx)
         });
-        view = Some(ws.clone());
-        gpui_component::Root::new(ws, w, cx)
-    });
-    let view = view.unwrap();
-    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-    visual.run_until_parked();
-    let composer = visual.debug_bounds("composer").unwrap();
-    assert!((f32::from(composer.center().y) - 425.).abs() < 50.);
-    let card = visual.debug_bounds("starter-0").unwrap();
-    visual.simulate_click(card.center(), Default::default());
-    visual.run_until_parked();
-    visual.read(|cx| {
-        let ws = view.read(cx);
-        let d = &ws.pages[ws.nav.current()];
-        let value = d.editor.read(cx).value();
-        assert!(value.starts_with("Draft"));
-        assert!(value.contains("Feature review"));
-        assert!(d.page.messages.is_empty());
-    });
+        let view = view.unwrap();
+        let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let first = ui.debug_bounds("starter-0").unwrap();
+        let second = ui.debug_bounds("starter-1").unwrap();
+        assert!(first.bottom() <= second.top());
+        assert!(ui.debug_bounds("starter-2").is_none());
+        ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let d = &mut ws.pages[ws.nav.current()];
+                assert_eq!(ws.interface_scale, 1.75);
+                assert!(d.starters(ws.account.epoch + 1).is_empty());
+                d.options.temporary = true;
+                assert!(d.starters(ws.account.epoch).is_empty());
+                d.options.temporary = false;
+                d.space_id = None;
+                cx.notify();
+            })
+        });
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("starter-0").is_none());
+    }
 }
