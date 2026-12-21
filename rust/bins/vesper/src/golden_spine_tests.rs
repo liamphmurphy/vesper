@@ -2318,9 +2318,15 @@ async fn golden_spine_image_previews_follow_the_originating_turn() {
         &spine,
         r#"```ui
 <Image url="https://example.org/car" query="Sports car" aspect="16:9" />
-```"#,
+<Image url="https://example.org/restricted?signature=example" query="Restricted" />
+```
+Sources:
+1. https://example.org/restricted?signature=example"#,
     );
     sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title,blob_key,image_width,image_height) VALUES ($1,'https://example.org/car','site','Car','fixture',800,450)")
+        .bind(spine.workspace_id).execute(&spine.pool).await.unwrap();
+    // Even a regression cannot cause a network call in this fixture.
+    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind) VALUES ($1,'https://example.org/restricted?signature=example','site')")
         .bind(spine.workspace_id).execute(&spine.pool).await.unwrap();
     for (i, question) in ["Compare these cars", "No web, compare these cars"]
         .iter()

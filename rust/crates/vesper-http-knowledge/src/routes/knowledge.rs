@@ -2622,7 +2622,8 @@ async fn reply_previews(
     use vesper_knowledge::linkpreview::{MAX_PREVIEW_URLS_PER_MESSAGE, Recommendation, valid};
     // Apply the same decision before planning, indexing or fetching. A
     // publisher URL can also occur in the Sources list of the same reply.
-    if vesper_knowledge::composition::has_images(text) {
+    let composed_images = vesper_knowledge::composition::has_images(text);
+    if composed_images {
         let origin = match turn {
             Some(id) => vesper_knowledge::composition::VisualTurn::load(
                 &state.pool,
@@ -2674,6 +2675,11 @@ async fn reply_previews(
                 });
             }
         }
+    }
+    if composed_images {
+        // A rejected image must not re-enter via a citation, recommendation
+        // or Markdown image. Filter before count and index are computed.
+        recs.retain(|r| vesper_knowledge::linkpreview::public_image_url(&r.url));
     }
     if query.plan.unwrap_or(false) {
         return Ok(json_response(

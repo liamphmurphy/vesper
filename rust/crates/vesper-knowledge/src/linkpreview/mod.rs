@@ -307,7 +307,7 @@ fn closes(line: &str, fence: &str) -> bool {
 
 /// Reject invalid image targets before putting them in a preview plan.
 /// The fetcher also checks DNS answers and each redirect at connection time.
-pub(crate) fn public_image_url(raw: &str) -> bool {
+pub fn public_image_url(raw: &str) -> bool {
     raw.starts_with("https://")
         && !raw.contains(['`', '<', '>', '"'])
         && !raw.contains(char::is_control)
