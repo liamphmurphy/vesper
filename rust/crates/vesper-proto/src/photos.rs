@@ -589,6 +589,7 @@ pub fn visual_fence(markdown: &str) -> Option<&'static str> {
             .next()
             .unwrap_or_default();
         match info.to_ascii_lowercase().as_str() {
+            "ui" => return Some("ui"),
             "gallery" => return Some("gallery"),
             "briefing" => return Some("briefing"),
             "hero" => return Some("hero"),

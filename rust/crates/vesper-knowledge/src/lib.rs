@@ -2,6 +2,7 @@
 
 pub mod artifacts;
 pub mod canvas;
+pub mod composition;
 pub mod deck;
 pub mod design;
 pub mod designs;

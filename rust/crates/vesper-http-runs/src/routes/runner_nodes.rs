@@ -3040,6 +3040,35 @@ async fn persist_turn_completion(
         let photo_pass = photos
             .clone()
             .map(|service| crate::photo_pass::PhotoPass::new(pool.clone(), service));
+        // Complete public visuals before storage so replay, previews and
+        // every client see the same result. No network under a DB lock.
+        let mut final_text = vesper_knowledge::composition::without_snapshots(&settled.final_text);
+        if !failed
+            && let Some(chat) = chat.as_ref()
+            && !chat.local_only
+            && !chat.temporary
+            && !chat.hidden
+            && run.as_ref().is_some_and(|r| {
+                r.state == "running" && r.resolved_spec["harness_options"]["web_search"] == "true"
+            })
+        {
+            let question = sqlx::query_scalar::<_, String>(
+                "SELECT CASE WHEN context_refs='[]'::jsonb
+                 AND NOT EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id)
+                 THEN m.body_md ELSE '' END FROM chat_messages m WHERE m.session_id=$1
+                 AND m.run_turn_id=$2 AND m.role='user' ORDER BY m.seq DESC LIMIT 1",
+            )
+            .bind(chat.id)
+            .bind(tid)
+            .fetch_optional(pool)
+            .await;
+            if let Ok(Some(question)) = question
+                && let Some(rich) =
+                    vesper_knowledge::composition::enrich(&question, &final_text).await
+            {
+                final_text = rich;
+            }
+        }
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
             pool,
             runs.clone(),
@@ -3047,7 +3076,7 @@ async fn persist_turn_completion(
                 run_id: rid,
                 workspace_id: settled.workspace_id,
                 turn_id: tid,
-                final_text: settled.final_text.clone(),
+                final_text,
                 error: if reply_survived { None } else { error.clone() },
                 exit_code: if reply_survived {
                     0

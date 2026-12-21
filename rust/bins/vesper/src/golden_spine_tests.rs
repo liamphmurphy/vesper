@@ -1518,6 +1518,58 @@ async fn golden_spine_honors_session_rollover_once() {
 }
 
 #[tokio::test]
+async fn golden_spine_turn_examples_refresh_without_leaking_into_followups() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Interactive example").await;
+    let check = "sh: grep -c '## Native reply example' .vesper-run/agents-section.md || true";
+    spine.post(chat, &format!("{check} # invest")).await;
+    let run = spine.run_id(chat).await;
+    let first = spine.settled_turn(run, 1).await;
+    assert_eq!(
+        spine.reply(first.id).await.trim(),
+        "Shell reply (err=<nil>): 1"
+    );
+    spine.post(chat, check).await;
+    let second = spine.settled_turn(run, 2).await;
+    assert_eq!(
+        spine.reply(second.id).await.trim(),
+        "Shell reply (err=<nil>): 0"
+    );
+    spine.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "live public sources in a disposable loopback app"]
+async fn golden_spine_plain_replies_gain_current_turn_resources() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Visuals").await;
+    spine.post(chat, "Weather in Portland oregon").await;
+    let run = spine.run_id(chat).await;
+    let first = spine.settled_turn(run, 1).await;
+    let body = spine.reply(first.id).await;
+    assert!(body.contains("```ui") && body.contains("Oregon") && body.contains("celsius"));
+    spine
+        .post(
+            chat,
+            "Compare Dua Lipa’s albums Future Nostalgia and Radical Optimism.",
+        )
+        .await;
+    let second = spine.settled_turn(run, 2).await;
+    let body = spine.reply(second.id).await;
+    assert!(body.contains("mzstatic.com") && !body.contains("celsius"));
+    spine
+        .post(chat, "Just text. Compare Dua Lipa’s albums.")
+        .await;
+    let third = spine.settled_turn(run, 3).await;
+    assert!(!spine.reply(third.id).await.contains("@data"));
+    spine.stop().await;
+}
+
+#[tokio::test]
 async fn golden_spine_photo_pass_marks_a_settled_reply() {
     let Some(spine) = Spine::start().await else {
         return;

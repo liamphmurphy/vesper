@@ -151,7 +151,7 @@ impl PhotoPass {
             plan.limit = plan.gallery_limit();
         }
         // A briefing, hero or recommend fence is the reply's own visual.
-        if plan.limit == 0 || matches!(fence, Some("briefing" | "hero" | "recommend")) {
+        if plan.limit == 0 || matches!(fence, Some("ui" | "briefing" | "hero" | "recommend")) {
             return Ok(Resolved::new(vec![]));
         }
         let mut candidates: Vec<Candidate> = Vec::new();
