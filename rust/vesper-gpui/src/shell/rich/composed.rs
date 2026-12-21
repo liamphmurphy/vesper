@@ -4,6 +4,7 @@ use super::*;
 use controls::{State, chip};
 use special::{row, stack, strong};
 use vesper_client_rich_blocks::composed::{self as ui, Document, Node as Part, Resource, Values};
+mod inputs;
 mod plots;
 
 pub(super) struct Layout {
@@ -15,7 +16,22 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn parse(source: &str, streaming: bool) -> Result<Self, String> {
         let doc = ui::parse(source, streaming)?;
-        let defaults = ui::initial(&doc)?;
+        let defaults = match ui::initial(&doc) {
+            Ok(values) => values,
+            // While the next choice is arriving, keep completed siblings visible.
+            Err(_) if streaming => {
+                let mut values = Values::new();
+                doc.root.walk(&mut |n| {
+                    if n.tag == "State"
+                        && let Some(value) = ui::option_value(n)
+                    {
+                        values.insert(n.get("name").into(), value);
+                    }
+                });
+                values
+            }
+            Err(error) => return Err(error),
+        };
         Ok(Self {
             doc,
             defaults,
@@ -82,12 +98,39 @@ fn formatted(n: &Part, v: f64) -> String {
 
 impl View<'_> {
     fn children(&self, mut base: Div, n: &Part, width: f32, w: &mut Window, cx: &mut App) -> Div {
-        for child in &n.children {
-            if child.tag != "State" {
-                base = base.child(self.node(child, width, w, cx));
+        let mut first = n.id == 0;
+        for child in n.children.iter().filter(|child| self.visible(child)) {
+            // Keep the parent source menu clear of buttons at the trailing edge.
+            let inset = if first
+                && matches!(
+                    child.tag.as_str(),
+                    "Stepper" | "Choice" | "Toggle" | "Slider"
+                ) {
+                40.
+            } else {
+                0.
+            };
+            let mut part = self
+                .node(child, (width - inset).max(1.), w, cx)
+                .pr(px(inset));
+            if first && matches!(child.tag.as_str(), "Chart" | "Diagram" | "Map" | "Timeline") {
+                part = part.pt(px(20.));
             }
+            base = base.child(part);
+            first = false;
         }
         base
+    }
+
+    fn visible(&self, n: &Part) -> bool {
+        match n.tag.as_str() {
+            "State" => false,
+            "When" => self
+                .values
+                .get(n.get("bind"))
+                .is_some_and(|value| n.get("equals").parse::<f64>().ok() == Some(*value)),
+            _ => true,
+        }
     }
 
     fn node(&self, n: &Part, width: f32, w: &mut Window, cx: &mut App) -> Div {
@@ -125,7 +168,7 @@ impl View<'_> {
             {
                 let size = (width * 0.48).min(185.);
                 let mut intro = stack().gap_1().flex_1();
-                for child in &n.children[1..] {
+                for child in n.children[1..].iter().filter(|child| self.visible(child)) {
                     intro = intro.child(self.node(child, width - size - 14., w, cx));
                 }
                 div()
@@ -141,12 +184,31 @@ impl View<'_> {
                     .child(intro)
             }
             "Row" | "Grid" => {
+                let visible: Vec<_> = n
+                    .children
+                    .iter()
+                    .filter(|child| self.visible(child))
+                    .collect();
                 let limit = n
                     .get("columns")
                     .parse::<usize>()
                     .unwrap_or(n.children.len())
                     .clamp(1, 4);
-                let min = if n.children.iter().all(|n| n.tag == "Slider") {
+                let mut wide = false;
+                for child in &visible {
+                    child.walk(&mut |node| {
+                        wide |= matches!(
+                            node.tag.as_str(),
+                            "Chart" | "Diagram" | "Map" | "Timeline" | "Weather"
+                        )
+                    });
+                }
+                let min = if wide {
+                    350.
+                } else if visible
+                    .iter()
+                    .all(|n| matches!(n.tag.as_str(), "Slider" | "Choice" | "Stepper" | "Toggle"))
+                {
                     180.
                 } else {
                     155.
@@ -155,7 +217,7 @@ impl View<'_> {
                 let cols = limit.min(((width + 14.) / (min + 14.)).floor().max(1.) as usize);
                 let mut group = stack().gap_3();
                 let size = (width - 14. * (cols - 1) as f32) / cols as f32;
-                for line in n.children.chunks(cols) {
+                for line in visible.chunks(cols) {
                     let mut strip = div().flex().gap(px(14.)).items_start().min_w_0();
                     for part in line {
                         strip = strip
@@ -253,7 +315,13 @@ impl View<'_> {
                 metric
             }
             "Slider" => self.slider(n, w, cx),
-            "Chart" => plots::savings(n, &self.values, w, cx),
+            "Chart"
+                if n.props.len() == 1 && n.props.contains_key("data") && n.children.is_empty() =>
+            {
+                plots::savings(n, &self.values, w, cx)
+            }
+            "Chart" | "Timeline" | "Diagram" | "Map" => self.visual(n, w, cx),
+            "Stepper" | "Toggle" | "Choice" | "Reset" => self.input(n),
             "Weather" => plots::forecast(self, n, data, width, w, cx),
             "Image" => {
                 let (url, source, title) = match data {
@@ -324,6 +392,45 @@ impl View<'_> {
         }
     }
 
+    fn visual(&self, n: &Part, w: &mut Window, cx: &mut App) -> Div {
+        let (kind, source) = match ui::visual_source(n, &self.values) {
+            Ok(spec) => spec,
+            Err(_) if self.layout.streaming => return self.unavailable(&n.tag, ""),
+            Err(error) => return div().child(muted(error.into())),
+        };
+        // Cache only the current geometry. Dragging a slider must not accumulate
+        // a separate interaction state or a permanent image for every value.
+        let mut key = DefaultHasher::new();
+        (kind, &source, self.layout.streaming).hash(&mut key);
+        let cached = w.use_keyed_state(("ui-visual", key.finish()), cx, |_, _| {
+            card::embedded(kind, &source, self.layout.streaming)
+        });
+        let Some(card) = cached.read(cx).clone() else {
+            return self.unavailable(&n.tag, "");
+        };
+        let entity = if let Some(child) = self.s.ui_children.get(&n.id) {
+            child.clone()
+        } else {
+            let child = cx.new(|_| State::default());
+            self.state.update(cx, |s, _| {
+                s.ui_children.insert(n.id, child.clone());
+            });
+            child
+        };
+        let id = n.id;
+        let reply = if self.layout.streaming {
+            None
+        } else {
+            self.reply.cloned()
+        };
+        let target = card::Target::Embedded(entity, reply);
+        div()
+            .w_full()
+            .min_w_0()
+            .debug_selector(move || format!("ui-{kind}-{id}"))
+            .child(card::View(card, Some(target)))
+    }
+
     fn unavailable(&self, title: &str, what: &str) -> Div {
         let status = if self.layout.streaming {
             "Loading…"
@@ -341,7 +448,7 @@ impl View<'_> {
         let (Some(range), Some(&value)) = (ui::Range::read(n), self.values.get(&name)) else {
             return div().child(muted("Check slider limits".into()));
         };
-        let slider = w.use_keyed_state("input", cx, |_, cx| {
+        let slider = w.use_keyed_state(("input", self.s.ui_reset), cx, |_, cx| {
             let entity = cx.entity();
             self.state.update(cx, |_, cx| {
                 cx.subscribe(&entity, move |s, _, e: &SliderEvent, cx| {

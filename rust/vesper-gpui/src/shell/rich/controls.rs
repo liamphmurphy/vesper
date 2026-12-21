@@ -13,6 +13,8 @@ use vesper_client_chat::chat::cards::{cc_chat_choice_prompt, cc_chat_choices_cho
 pub(super) struct State {
     pub source: bool,
     pub ui_tabs: HashMap<usize, usize>,
+    pub ui_children: HashMap<usize, Entity<State>>,
+    pub ui_reset: usize,
     pub ui_values: vesper_client_rich_blocks::composed::Values,
     pub ui_units: HashMap<usize, bool>,
     pub adjusted: Option<Arc<visual::Diagram>>,
