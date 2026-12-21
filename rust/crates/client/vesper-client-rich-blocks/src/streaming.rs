@@ -707,6 +707,11 @@ pub fn rb_streaming_visual_category(kind: String) -> RbStreamingVisualCategory {
 /// avoids jarring scroll jumps when the finished visual mounts.
 #[uniffi::export]
 pub fn rb_streaming_preferred_placeholder_height(kind: String) -> f64 {
+    match canonical_kind_str(&kind).as_str() {
+        "forecast" => return 360.,
+        "scoreboard" => return 164.,
+        _ => {}
+    }
     match visual_category_str(&kind) {
         RbStreamingVisualCategory::Chart
         | RbStreamingVisualCategory::Diagram
