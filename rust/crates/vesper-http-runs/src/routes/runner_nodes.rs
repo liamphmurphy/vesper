@@ -3059,12 +3059,12 @@ async fn persist_turn_completion(
                 vesper_knowledge::composition::recover_estimate(&turn.question, &final_text)
             {
                 final_text = estimate;
-            } else if turn.permits_lookup()
-                && let Some(rich) = vesper_knowledge::composition::enrich(
+            } else if let Some(rich) = turn
+                .enrich(
+                    pool,
                     photos
                         .as_deref()
                         .map(|service| (service, settled.workspace_id)),
-                    &turn.question,
                     &final_text,
                 )
                 .await

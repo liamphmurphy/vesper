@@ -59,7 +59,7 @@ async fn public_sources() {
         ),
     ];
     for (q, reply, needle) in cases {
-        let body = enrich(None, q, reply)
+        let body = enrich(None, q, reply, None)
             .await
             .unwrap_or_else(|| panic!("no resolution for {q}"));
         assert!(
@@ -108,10 +108,37 @@ async fn respect_opt_out_and_unrelated_turns() {
         "Weather in Portland, no web",
         "Compare Sue’s projects and deadlines",
     ] {
-        assert_eq!(enrich(None, q, "Here's a text answer.").await, None);
+        assert_eq!(enrich(None, q, "Here's a text answer.", None).await, None);
     }
     for q in ["Weather in Portland", "Compare Dua Lipa’s albums"] {
         let input = "````markdown\n```ui\n<Weather location=\"Portland\" />\n```\n````";
-        assert_eq!(enrich(None, q, input).await, None);
+        assert_eq!(enrich(None, q, input, None).await, None);
+    }
+}
+
+#[test]
+fn never_look_up_a_pronoun_as_an_artist() {
+    assert!(artist_name("H.E.R."));
+    for pronoun in ["her", "his", "their"] {
+        assert!(!artist_name(pronoun));
+        assert_eq!(performer(&format!("compare {pronoun} albums")), None);
+    }
+}
+
+#[test]
+fn only_the_full_previous_name_can_be_reused() {
+    let terms = Terms {
+        question: "compare her albums",
+        previous: Some("Dua Lipa"),
+    };
+    assert!(terms.permits("Dua Lipa"));
+    for other in [
+        "Dua",
+        "Lipa",
+        "Dua Lipa project",
+        "Future Nostalgia",
+        "Secret Project",
+    ] {
+        assert!(!terms.permits(other));
     }
 }

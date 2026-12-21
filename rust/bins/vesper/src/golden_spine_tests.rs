@@ -2343,3 +2343,36 @@ async fn golden_spine_image_previews_follow_the_originating_turn() {
     }
     spine.stop().await;
 }
+
+#[tokio::test]
+#[ignore = "live Apple catalog in a disposable loopback app"]
+async fn golden_spine_album_follow_up_uses_the_named_artist() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Album covers").await;
+    reply_with(&spine, "A pop singer.");
+    spine.post(chat, "Tell me about Dua Lipa").await;
+    let run = spine.run_id(chat).await;
+    spine.settled_turn(run, 1).await;
+    reply_with(
+        &spine,
+        r#"```ui
+<Row>
+<Image artist="Dua Lipa" query="Dua Lipa" />
+<Image artist="Dua Lipa" query="Future Nostalgia" />
+<Image artist="Dua Lipa" query="Radical Optimism" />
+</Row>
+<Tracks artist="Dua Lipa" album="Future Nostalgia" />
+```"#,
+    );
+    spine.post(chat, "compare her albums").await;
+    let body = spine.reply(spine.settled_turn(run, 2).await.id).await;
+    spine.stop().await;
+    assert_eq!(
+        vesper_knowledge::linkpreview::previewable(&body).len(),
+        3,
+        "{body}"
+    );
+    assert!(body.contains("Physical"));
+}

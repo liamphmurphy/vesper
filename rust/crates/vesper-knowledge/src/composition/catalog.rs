@@ -1,6 +1,6 @@
 //! Match the requested edition in the artist's catalog. A title search
 //! alone often ranks singles, covers and tribute albums ahead of the album.
-use super::{get, key, public_term};
+use super::{Terms, get, key};
 use reqwest::Client;
 use serde_json::Value;
 use vesper_proto::composition::Resource;
@@ -36,8 +36,8 @@ fn art(item: &Value, title: &str, tracks: Vec<String>) -> Option<Resource> {
     })
 }
 
-pub(super) async fn catalog(client: &Client, question: &str, artist: &str) -> Option<Value> {
-    if !public_term(question, artist) {
+pub(super) async fn catalog(client: &Client, terms: Terms<'_>, artist: &str) -> Option<Value> {
+    if !terms.permits(artist) {
         return None;
     }
     let search = get(
@@ -81,14 +81,14 @@ pub(super) fn albums<'a>(
 
 pub(super) async fn lookup(
     client: &Client,
-    question: &str,
+    terms: Terms<'_>,
     title: &str,
     artist: &str,
     kind: &str,
     catalog: Option<&Value>,
     tracks: bool,
 ) -> Option<Resource> {
-    if matches!(kind, "movie" | "ebook") && public_term(question, title) {
+    if matches!(kind, "movie" | "ebook") && terms.permits(title) {
         let data = get(
             client,
             SEARCH,
@@ -110,7 +110,7 @@ pub(super) async fn lookup(
     let catalog = if let Some(c) = catalog {
         c
     } else {
-        if !public_term(question, title) {
+        if !terms.permits(title) {
             return None;
         }
         data = get(

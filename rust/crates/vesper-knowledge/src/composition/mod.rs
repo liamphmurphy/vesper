@@ -1,6 +1,6 @@
 //! Bind public resources once, before the assistant message is stored.
-//! Only a public subject in this turn can leave the server. Never send the
-//! prompt, answer, earlier messages, user credentials or Space context.
+//! Search for short user-named terms only. A follow-up can reuse a single
+//! subject, never the full prompt, earlier messages or Space context.
 mod catalog;
 mod estimate;
 pub use estimate::recover_estimate;
@@ -56,6 +56,21 @@ fn public_term(question: &str, term: &str) -> bool {
             .all(|c| c.is_alphanumeric() || " -'’&.,".contains(c))
         && !key(term).is_empty()
         && format!(" {} ", key(question)).contains(&format!(" {} ", key(term)))
+}
+
+#[derive(Clone, Copy)]
+struct Terms<'a> {
+    question: &'a str,
+    previous: Option<&'a str>,
+}
+
+impl Terms<'_> {
+    fn permits(self, term: &str) -> bool {
+        public_term(self.question, term)
+            || self
+                .previous
+                .is_some_and(|name| key(term) == key(name) && public_term(name, term))
+    }
 }
 
 fn allowed(q: &str) -> bool {
@@ -122,7 +137,17 @@ fn performer(q: &str) -> Option<&str> {
         Regex::new(r"(?i)^(?:(?:please )?(?:compare|describe|rank|show me|tell me about|list|what are|how do|what do you think of) (?:the )?)?(?:albums (?:by|of) )?([\pL. -]{2,46}?)(?:['’]s (?:.*)| (?:studio )?albums[.?!]*$)").unwrap()
     });
     let name = ARTIST.captures(q.trim())?.get(1)?.as_str();
-    (name.split_whitespace().count() <= 4 && public_term(q, name)).then_some(name)
+    (artist_name(name) && name.split_whitespace().count() <= 4 && public_term(q, name))
+        .then_some(name)
+}
+
+fn artist_name(name: &str) -> bool {
+    name.split_whitespace().next().is_some_and(|first| {
+        !matches!(
+            first.to_lowercase().as_str(),
+            "her" | "his" | "their" | "its" | "my" | "our" | "your" | "these" | "those"
+        )
+    })
 }
 
 fn album_request(q: &str) -> bool {
@@ -142,11 +167,11 @@ type Archive<'a> = Option<(&'a Service, Uuid)>;
 
 async fn photograph(
     archive: Archive<'_>,
-    question: &str,
+    terms: Terms<'_>,
     title: &str,
 ) -> Option<composition::Resource> {
     let (photos, workspace_id) = archive?;
-    if !public_term(question, title) {
+    if !terms.permits(title) {
         return None;
     }
     let plan = Plan::requested(title, Intent::Photos, "", 1);
@@ -178,11 +203,12 @@ async fn photograph(
 async fn bind(
     archive: Archive<'_>,
     client: &Client,
-    q: &str,
+    terms: Terms<'_>,
     doc: &Document,
     artist: &str,
     catalog: Option<&Value>,
 ) -> Resources {
+    let q = terms.question;
     let mut targets = BTreeMap::new();
     let mut tracks = false;
     doc.root.walk(&mut |n| {
@@ -196,11 +222,11 @@ async fn bind(
             _ => return,
         };
         let kind = match kind {
-            "" if artist.is_empty() && n.get("artist").is_empty() && !album_request(q) => "photo",
+            "" if artist.is_empty() && n.get("artist").is_empty() && !music(q) => "photo",
             "" => "album",
             _ => kind,
         };
-        let who = if n.get("artist").is_empty() {
+        let who = if !artist_name(n.get("artist")) {
             artist
         } else {
             n.get("artist")
@@ -220,14 +246,14 @@ async fn bind(
             let resource = if kind == "weather" {
                 weather::forecast(client, q, &title, &unit).await
             } else if kind == "photo" {
-                photograph(archive, q, &title).await
+                photograph(archive, terms, &title).await
             } else {
                 let data = if key(&who) == key(artist) {
                     catalog
                 } else {
                     None
                 };
-                catalog::lookup(client, q, &title, &who, &kind, data, tracks).await
+                catalog::lookup(client, terms, &title, &who, &kind, data, tracks).await
             };
             (ids, resource)
         });
@@ -295,7 +321,22 @@ fn attach(source: &str, data: &Resources) -> Option<String> {
     (result.len() <= 128 * 1024).then_some(result)
 }
 
-async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) -> Option<String> {
+fn music(text: &str) -> bool {
+    key(text).split_whitespace().any(|s| {
+        matches!(
+            s,
+            "album" | "albums" | "record" | "tracks" | "discography" | "music" | "songs"
+        )
+    })
+}
+
+async fn resolve(
+    archive: Archive<'_>,
+    client: &Client,
+    terms: Terms<'_>,
+    reply: &str,
+) -> Option<String> {
+    let q = terms.question;
     let lines: Vec<_> = reply.lines().collect();
     let mut blocks = vec![];
     let mut other = false;
@@ -306,15 +347,15 @@ async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) ->
             other = true;
         }
     });
-    let music = |text: &str| {
-        key(text).split_whitespace().any(|s| {
-            matches!(
-                s,
-                "album" | "albums" | "record" | "tracks" | "discography" | "music" | "songs"
-            )
-        })
-    };
     let mut artist = performer(q)
+        .or_else(|| {
+            terms.previous.filter(|_| {
+                music(q)
+                    && key(q)
+                        .split_whitespace()
+                        .any(|w| matches!(w, "her" | "his" | "their" | "its"))
+            })
+        })
         .filter(|_| album_request(q) && (music(q) || music(reply) || !blocks.is_empty()))
         .unwrap_or_default()
         .to_string();
@@ -330,19 +371,25 @@ async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) ->
             };
             let mut needs_catalog = false;
             doc.root.walk(&mut |n| {
-                if matches!(n.tag.as_str(), "Image" | "Tracks") && n.get("url").is_empty() {
+                if (n.tag == "Tracks"
+                    || (n.tag == "Image" && matches!(n.get("kind"), "" | "album")))
+                    && n.get("url").is_empty()
+                {
                     needs_catalog = true;
-                    if artist.is_empty() && public_term(q, n.get("artist")) {
+                    if artist.is_empty()
+                        && artist_name(n.get("artist"))
+                        && terms.permits(n.get("artist"))
+                    {
                         artist = n.get("artist").into();
                     }
                 }
             });
             let data = if needs_catalog {
-                catalog::catalog(client, q, &artist).await
+                catalog::catalog(client, terms, &artist).await
             } else {
                 None
             };
-            let resources = bind(archive, client, q, &doc, &artist, data.as_ref()).await;
+            let resources = bind(archive, client, terms, &doc, &artist, data.as_ref()).await;
             let body = attach(source, &resources).unwrap_or_else(|| source.to_owned());
             result.splice(start + 1..end, [body]);
         }
@@ -360,13 +407,13 @@ async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) ->
     let source = if let Some(place) = location(q) {
         format!("<Weather location=\"{}\" />", escaped(place))
     } else if !artist.is_empty() {
-        catalog = catalog::catalog(client, q, &artist).await;
+        catalog = catalog::catalog(client, terms, &artist).await;
         default_albums(catalog.as_ref()?, &artist, q, reply)?
     } else {
         return None;
     };
     let doc = composition::parse(&source, false).ok()?;
-    let resources = bind(archive, client, q, &doc, &artist, catalog.as_ref()).await;
+    let resources = bind(archive, client, terms, &doc, &artist, catalog.as_ref()).await;
     let body = attach(&source, &resources)?;
     let block = format!("```ui\n{body}\n```");
     Some(if bare {
@@ -417,10 +464,11 @@ pub fn without_snapshots(reply: &str) -> String {
 
 /// Resolve outside the settlement transaction. Network errors and timeouts
 /// always preserve the original answer. No arbitrary URL fetching here.
-pub async fn enrich(
+async fn enrich(
     archive: Option<(&Service, Uuid)>,
     question: &str,
     reply: &str,
+    previous: Option<&str>,
 ) -> Option<String> {
     if !turn::eligible(question) || reply.len() > 128 * 1024 || reply.trim().is_empty() {
         return None;
@@ -440,7 +488,7 @@ pub async fn enrich(
         .ok()?;
     tokio::time::timeout(
         Duration::from_secs(6),
-        resolve(archive, &client, question, reply),
+        resolve(archive, &client, Terms { question, previous }, reply),
     )
     .await
     .ok()
