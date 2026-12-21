@@ -363,8 +363,10 @@ impl Workspace {
     // Use the same compact decision for rendering and every toggle entry point.
     pub(super) fn sidebar_overlays(&self, width: f32) -> bool {
         let index = self.nav.current();
-        (self.route() == Some(Route::Settings)
-            && (width < 820. || width < 1024. && self.interface_scale > 1.25))
+        (self.route() == Some(Route::Page(hub::Destination::Clusters))
+            && width / self.interface_scale.max(1.) < 1104.)
+            || (self.route() == Some(Route::Settings)
+                && (width < 820. || width < 1024. && self.interface_scale > 1.25))
             || (width <= 1060.
                 && self.inspector
                 && self.route().is_none()

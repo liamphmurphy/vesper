@@ -185,7 +185,6 @@ pub(super) struct Slide {
     start: Option<Instant>,
 }
 impl Slide {
-    #[cfg(all(test, feature = "snapshots"))]
     pub(super) fn target(&self) -> bool {
         self.to
     }

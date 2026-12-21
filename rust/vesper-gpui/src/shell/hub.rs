@@ -454,6 +454,7 @@ impl Workspace {
             sidebar::Area::Home
         };
         self.hub.pending.remove("Document version");
+        self.close_cluster_dialog();
         self.hub.tools.enter(r);
         self.resume_tool_draft(r);
         self.hub.confirmation = None;
@@ -1092,6 +1093,9 @@ impl Workspace {
                     ))),
             )
         })
+        .when(r == Route::Page(Destination::Clusters), |v| {
+            v.child(self.cluster_connection(cx))
+        })
         .when(r.workspace_tool() && r != Route::Settings, |v| {
             v.child(
                 div()
@@ -1184,6 +1188,9 @@ impl Workspace {
         }
     }
     pub(super) fn hub_confirmation(&self, cx: &Cx) -> Option<Div> {
+        if let Some(dialog) = self.cluster_dialog(cx) {
+            return Some(dialog);
+        }
         let c = self.hub.confirmation.as_ref()?;
         let delete_workflow =
             c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
@@ -1249,7 +1256,7 @@ impl Workspace {
     }
 
     pub(super) fn dismiss_confirmation(&mut self, i: usize, cx: &mut Cx) {
-        if self.hub.confirmation.take().is_none() {
+        if !self.close_cluster_dialog() && self.hub.confirmation.take().is_none() {
             self.pages[i].prompt = None;
         }
         cx.notify()

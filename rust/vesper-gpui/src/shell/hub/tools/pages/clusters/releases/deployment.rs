@@ -1,35 +1,31 @@
-//! A review is tied to the current snapshot target. Navigating away cannot
-//! redirect an approval, and only status reads are polled or retried.
+//! Keep the two host journals independent. After approval only poll history,
+//! including across expected loss of the API during a control plane upgrade.
 use super::*;
 
-const PATH: &str = "/api/v1/k8s/runner-deployments";
+const MAX_POLLS: u16 = 240;
 
-#[derive(Clone, Debug, Default)]
-pub(in crate::shell::hub::tools::pages::clusters) struct State {
-    pub image: Option<Entity<InputState>>,
-    token: u64,
+#[derive(Debug, Clone, Default)]
+pub(super) struct Channel {
+    pub(super) latest: Option<String>,
+    pub(super) checked_at: i64,
+    pub(super) check_token: Option<u64>,
     pub(super) data: Value,
-    pending: Option<&'static str>,
+    pub(super) error: Option<String>,
+    pub(super) tracking: Option<String>,
+    pub(super) pending: bool,
+    token: u64,
+    polls: u16,
 }
 
-impl State {
-    pub fn reset(&mut self) {
-        self.token = 0;
-        self.data = Value::Null;
-        self.pending = None;
-    }
-}
-
-enum Action {
+pub(super) enum Action {
     History,
-    Prepare(String),
+    Prepare,
     Approve(String),
 }
-
-fn active(status: &str) -> bool {
+pub(super) fn active(status: &str) -> bool {
     matches!(
         status,
-        "checking" | "applying_policy" | "upgrading" | "verifying"
+        "checking" | "applying_policy" | "upgrading" | "verifying" | "reconnecting"
     )
 }
 
@@ -52,6 +48,9 @@ pub(super) fn stage(status: &str) -> (&'static str, u32) {
 }
 
 pub(super) fn local_time(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "—".into();
+    }
     jiff::Timestamp::from_second(seconds)
         .map(|t| {
             t.to_zoned(jiff::tz::TimeZone::system())
@@ -61,122 +60,230 @@ pub(super) fn local_time(seconds: i64) -> String {
         .unwrap_or_else(|_| "—".into())
 }
 
-impl Workspace {
-    fn deployment_target(&self) -> Option<(&str, &str)> {
-        self.release_target("runner_deployment_available")
+impl Channel {
+    pub(super) fn operations(&self) -> &[Value] {
+        array(&self.data["report"], "operations")
     }
-    pub(super) fn release_target(&self, capability: &str) -> Option<(&str, &str)> {
-        let review = self.hub.data(KEY);
-        let (node, context) = target(self.hub.data("Clusters"))?;
-        (self.route() == Some(Route::Page(Clusters))
-            && self.section(Clusters) == RELEASES
-            && !self.hub.pending.contains_key("Clusters")
-            && !self.hub.pending.contains_key(KEY)
-            && review[capability] == true
-            && review["node_id"] == node
-            && review["context"] == context
-            && review["namespace"] == "vesper")
-            .then_some((node, context))
+    pub(super) fn receipt(&self, id: &str) -> Option<&Value> {
+        self.operations().iter().find(|op| op["plan_id"] == id)
+    }
+    // Never use an unrelated journal entry to settle a lost approval.
+    fn receive(&mut self, data: Value) -> bool {
+        self.data = data;
+        self.error = None;
+        if let Some(id) = &self.tracking {
+            if let Some(op) = self.receipt(id)
+                && !active(field(op, "stage"))
+            {
+                let done = op["stage"] == "succeeded";
+                self.tracking = None;
+                return done;
+            }
+        } else if let Some(op) = self.operations().iter().find(|o| active(field(o, "stage"))) {
+            self.tracking = Some(string(op, "plan_id"));
+            self.polls = 0;
+        }
+        false
+    }
+}
+
+impl Workspace {
+    pub(super) fn can_change(&self, r: Release) -> bool {
+        let channel = self.releases().channel(r);
+        self.hub.data(KEY)[r.capability()] == true
+            && channel.error.is_none()
+            && channel.data["report"].is_object()
+            && channel.data["release"] == r.name()
+            && self
+                .reviewed_target()
+                .is_some_and(|target| target.matches(&channel.data))
     }
 
-    pub(in crate::shell::hub::tools) fn refresh_runner_deployments(
+    pub(super) fn write_allowed(&self, r: Release) -> bool {
+        let state = self.releases();
+        let preview = &state.review.preview;
+        let v = &preview["review"]["preview"];
+        self.can_change(r)
+            && !state.channel(r).pending
+            && state.review.blocked_reason(r).is_none()
+            && !state.busy()
+            && state.review.pending.is_none()
+            && !self.hub.pending.contains_key(KEY)
+            && !self.hub.pending.contains_key("Clusters")
+            && self.reviewed_target().is_some_and(|t| t.matches(preview))
+            && preview[r.capability()] == true
+            && v["release"] == r.name()
+            && version_parts(field(v, "version")).is_some()
+    }
+
+    pub(super) fn release_request(
         &mut self,
+        r: Release,
+        action: Action,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        self.request_deployment(Action::History, w, cx);
-    }
-
-    fn request_deployment(&mut self, action: Action, w: &mut Window, cx: &mut Cx) {
-        let Some((node, context)) = self.deployment_target() else {
+        let Some(target) = self.reviewed_target() else {
             return;
         };
-        let st = &self.hub.tools.pages.clusters.deploy;
-        if st.pending.is_some() {
+        let ch = self.releases().channel(r);
+        if self.route() != Some(Route::Page(Clusters))
+            || self.hub.data(KEY)[r.capability()] != true
+            || ch.pending
+        {
             return;
         }
-        let mut body = json!({"context":context,"node_id":node});
-        let (method, path, payload, message) = match action {
-            Action::History => {
-                let qs = url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("node_id", node)
-                    .append_pair("context", context)
-                    .finish();
-                (
-                    Method::GET,
-                    format!("{PATH}?{qs}"),
-                    None,
-                    "Checking deployment history…",
-                )
-            }
-            Action::Prepare(version) => {
-                body["version"] = json!(version);
-                if let Some(input) = &st.image {
-                    let tag = input.read(cx).value();
-                    if !tag.trim().is_empty() {
-                        body["image_tag"] = json!(tag.trim());
-                    }
+        let root = r.path();
+        let mut body = json!({"node_id":target.node,"context":target.context});
+        let dialog = &self.hub.tools.pages.clusters.dialog;
+        let review = &self.releases().review;
+        let version = &review.preview["review"]["preview"]["version"];
+        let (method, path, payload) = match &action {
+            Action::History => (Method::GET, format!("{root}?{}", target.params()), None),
+            Action::Prepare => {
+                if *dialog != Some(Dialog::Changes(r)) || !self.write_allowed(r) {
+                    return;
                 }
-                (
-                    Method::POST,
-                    format!("{PATH}/prepare"),
-                    Some(body),
-                    "Checking the chart, values and policy…",
-                )
+                body["version"] = version.clone();
+                if r == Runner && !review.tag.is_empty() {
+                    body["image_tag"] = json!(review.tag);
+                }
+                (Method::POST, format!("{root}/prepare"), Some(body))
             }
             Action::Approve(id) => {
-                if st.data["report"]["plan"]["plan_id"] != id
-                    || st.data["context"] != context
-                    || st.data["node_id"] != node
+                let plan = &review.plan;
+                if *dialog != Some(Dialog::Approval(r))
+                    || !self.write_allowed(r)
+                    || id.is_empty()
+                    || plan["plan_id"] != *id
+                    || plan["preview"]["release"] != r.name()
+                    || plan["preview"]["version"] != *version
+                    || (r == Control && !review.acknowledged)
                 {
                     return;
                 }
+                if n(plan, "expires_at") <= now() {
+                    cx.notify();
+                    return;
+                }
                 body["plan_id"] = json!(id);
-                body["confirm_release"] = json!("vesper-runner");
-                (
-                    Method::POST,
-                    format!("{PATH}/approve"),
-                    Some(body),
-                    "Waiting for the host to record approval…",
-                )
+                body["confirm_release"] = json!(r.name());
+                if r == Control {
+                    body["acknowledge_downtime"] = json!(true);
+                }
+                (Method::POST, format!("{root}/approve"), Some(body))
             }
         };
         self.hub.serial += 1;
         let token = self.hub.serial;
-        let st = &mut self.hub.tools.pages.clusters.deploy;
-        st.token = token;
-        st.pending = Some(message);
-        if method == Method::POST || st.data["report"]["plan"].is_object() {
-            st.data = Value::Null;
+        let ch = self.releases_mut().channel_mut(r);
+        ch.token = token;
+        ch.pending = true;
+        match &action {
+            Action::Approve(id) => {
+                ch.tracking = Some(id.clone());
+                ch.polls = 0;
+                self.open_cluster_dialog(Dialog::Progress(r, id.clone()), cx);
+            }
+            Action::Prepare => {
+                let review = &mut self.releases_mut().review;
+                review.pending = Some(token);
+                review.error = None;
+            }
+            Action::History => {}
         }
+        cx.notify();
         self.request(method, path, payload, w, cx, move |s, result, w, cx| {
-            let st = &mut s.hub.tools.pages.clusters.deploy;
-            if st.token != token {
+            if s.releases().channel(r).token != token {
                 return;
             }
-            let was_running = active(field(&st.data["report"]["operations"][0], "stage"));
-            st.pending = None;
-            st.data = result.unwrap_or_else(|_| json!({"failed":true}));
-            let running = active(field(&st.data["report"]["operations"][0], "stage"));
-            if was_running
-                && st.data["report"]["operations"][0]["stage"] == "succeeded"
-                && s.deployment_target().is_some()
-            {
-                // The old preview and installed revision are now stale.
-                s.review_release(None, w, cx);
+            s.releases_mut().channel_mut(r).pending = false;
+            if s.reviewed_target().as_ref() != Some(&target) || s.hub.data(KEY)[r.capability()] != true {
+                if s.releases().review.pending == Some(token) {
+                    let review = &mut s.releases_mut().review;
+                    review.pending = None;
+                    review.error = Some("Host access changed. Refresh and review the target again.".into());
+                }
                 return;
             }
-            if running {
+            let auth_failed = result == Err("Mac authentication was not confirmed.");
+            let data = result.unwrap_or_default();
+            let valid = target.matches(&data) && data["release"] == r.name();
+            let report = valid && data["report"]["operations"].is_array();
+            let reason = if auth_failed {
+                "Mac authentication was not confirmed.".into()
+            } else if valid && !field(&data, "reason").is_empty() {
+                string(&data, "reason")
+            } else {
+                "The host did not confirm this operation. Check deployment history before retrying."
+                    .into()
+            };
+
+            if matches!(action, Action::Prepare) {
+                let review = &mut s.releases_mut().review;
+                if review.pending != Some(token) {
+                    return;
+                }
+                review.pending = None;
+                let plan = &data["report"]["plan"];
+                if !report
+                    || field(plan, "plan_id").is_empty()
+                    || plan["preview"]["release"] != r.name()
+                    || plan["preview"]["version"] != review.preview["review"]["preview"]["version"]
+                    || (r == Runner && field(plan, "image_tag") != review.tag)
+                {
+                    review.error = Some(reason);
+                    return;
+                }
+                review.plan = plan.clone();
+                review.acknowledged = false;
+                review.expanded = review.preview["review"]["preview"] != plan["preview"];
+                s.hub.tools.pages.clusters.dialog = Some(Dialog::Approval(r));
+                let seconds = (n(plan, "expires_at") - now()).clamp(0, 601);
+                cx.spawn_in(w, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(seconds as u64))
+                        .await;
+                    let _ = this.update(cx, |s, cx| {
+                        if s.releases().review.plan.is_object() {
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+
+            let ch = s.releases_mut().channel_mut(r);
+            if report {
+                if ch.receive(data) {
+                    s.reload_cluster_releases(w, cx);
+                    return;
+                }
+            } else {
+                ch.error = Some(reason);
+                if matches!(action, Action::Approve(_))
+                    && (auth_failed || valid && data["reason"].is_string())
+                {
+                    ch.tracking = None;
+                }
+            }
+            if ch.tracking.is_some() && ch.polls >= MAX_POLLS {
+                ch.error = Some("Automatic checks stopped. Check history or verify the release on the host before retrying.".into());
+            } else if ch.tracking.is_some() {
+                ch.polls += 1;
                 let epoch = s.account.epoch;
                 cx.spawn_in(w, async move |this, cx| {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_secs(3))
+                        .timer(std::time::Duration::from_secs(if r == Runner {
+                            3
+                        } else {
+                            5
+                        }))
                         .await;
                     let _ = this.update_in(cx, |s, w, cx| {
-                        if s.account.epoch == epoch
-                            && s.hub.tools.pages.clusters.deploy.token == token
-                        {
-                            s.refresh_runner_deployments(w, cx);
+                        if s.account.epoch == epoch && s.releases().channel(r).token == token {
+                            s.release_request(r, Action::History, w, cx);
                         }
                     });
                 })
@@ -184,180 +291,40 @@ impl Workspace {
             }
         });
     }
+}
 
-    pub(super) fn deployment_panel(&self, view: Div, preview: &Value, cx: &Cx) -> Div {
-        let Some((node, context)) = self.deployment_target() else {
-            let hint = "Deployment requires a signed-in session and a host opted in with RUNNER_VESPER_DEPLOY_CONTEXT.";
-            return view.when(preview["release"] == "vesper-runner", |v| {
-                v.child(meta(hint).whitespace_normal())
-            });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn journal(id: &str, stage: &str) -> Value {
+        json!({"report":{"operations":[{"plan_id":id,"stage":stage}]}})
+    }
+
+    #[test]
+    fn lost_response_waits_for_the_same_plan() {
+        let mut channel = Channel {
+            tracking: Some("approved".into()),
+            ..Default::default()
         };
-        let st = &self.hub.tools.pages.clusters.deploy;
-        let data = &st.data;
-        let report = &data["report"];
-        let matches = data["context"] == context
-            && data["node_id"] == node
-            && data["namespace"] == "vesper"
-            && data["release"] == "vesper-runner";
-        let mut panel = stack()
-            .gap_2()
-            .p_3()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE));
-        if let Some(msg) = st.pending
-            && (!matches || !report.is_object())
-        {
-            return view.child(panel.child(meta(msg)));
-        }
-        if !matches || !report.is_object() {
-            let reason = if matches {
-                string(data, "reason")
-            } else {
-                "No host receipt. Check history before starting another deployment.".into()
-            };
-            return view.child(
-                panel
-                    .child(meta(reason).text_color(rgb(GOLD)).whitespace_normal())
-                    .child(
-                        row().child(link("check-deploy", "Check history", cx, |s, w, cx| {
-                            s.refresh_runner_deployments(w, cx)
-                        })),
-                    ),
-            );
-        }
-        let plan = &report["plan"];
-        if plan.is_object() {
-            let proposed = &plan["preview"];
-            let id = string(plan, "plan_id");
-            let revision = n(plan, "previous_revision");
-            let action = if revision == 0 {
-                "Install".to_owned()
-            } else {
-                format!("Upgrade from revision {revision} to")
-            };
-            let image = field(plan, "image_tag");
-            panel = panel
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(label("Review runner deployment"))
-                        .child(badge_pill("One-time approval", GOLD, 0.14)),
-                )
-                .child(
-                    label(format!(
-                        "{action} vesper-runner {} · namespace vesper",
-                        field(proposed, "version")
-                    ))
-                    .whitespace_normal(),
-                )
-                .child(meta(format!("Host {node} · Context {context}")).whitespace_normal())
-                .child(
-                    meta(format!(
-                        "Image tag · {}    Approval expires {}",
-                        if image.is_empty() {
-                            "Chart values"
-                        } else {
-                            image
-                        },
-                        local_time(n(plan, "expires_at"))
-                    ))
-                    .whitespace_normal(),
-                )
-                .child(meta(format!(
-                    "Policy SHA-256 · {}…",
-                    field(plan, "policy_sha256")
-                        .chars()
-                        .take(12)
-                        .collect::<String>()
-                )));
-            panel = changes(panel, proposed);
-            let warning = "Applies the runner NetworkPolicy first, then runs Helm. Active turns may be interrupted. A failed upgrade can leave the policy applied.";
-            let cancel = link("cancel-runner", "Cancel", cx, |s, w, cx| {
-                s.refresh_runner_deployments(w, cx)
-            });
-            let approve = link(
-                "approve-runner",
-                "Deploy vesper-runner once",
-                cx,
-                move |s, w, cx| s.request_deployment(Action::Approve(id.clone()), w, cx),
-            )
-            .bg(rgb(hig::SELECTED))
-            .text_color(rgb(BLUE));
-            panel = panel
-                .child(meta(warning).whitespace_normal().text_color(rgb(GOLD)))
-                .child(row().flex_wrap().child(cancel).child(approve));
-            return view.child(panel);
-        }
-        let operations = array(report, "operations");
-        let running = operations
-            .first()
-            .is_some_and(|o| active(field(o, "stage")));
-        if preview["release"] == "vesper-runner" && !running {
-            let version = string(preview, "version");
-            panel = panel
-                .child(label(format!("Deploy vesper-runner {version}")))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(meta("Image tag override"))
-                        .when_some(st.image.as_ref(), |r, i| {
-                            r.child(
-                                div().w(rems(12.)).max_w_full().child(
-                                    Input::new(i)
-                                        .aria_label("Optional runner image tag")
-                                        .small(),
-                                ),
-                            )
-                        })
-                        .child(link(
-                            "prepare-runner",
-                            "Review deployment",
-                            cx,
-                            move |s, w, cx| {
-                                s.request_deployment(Action::Prepare(version.clone()), w, cx)
-                            },
-                        )),
-                );
-        }
-        if operations.is_empty() && preview["release"] != "vesper-runner" {
-            return view;
-        }
-        if !operations.is_empty() {
-            panel = panel.child(
-                row()
-                    .flex_wrap()
-                    .child(label("Runner deployment history"))
-                    .child(link("check-deploy", "Check history", cx, |s, w, cx| {
-                        s.refresh_runner_deployments(w, cx)
-                    })),
-            );
-            for op in operations {
-                let (description, color) = stage(field(op, "stage"));
-                let end = if active(field(op, "stage")) {
-                    jiff::Timestamp::now().as_second()
-                } else {
-                    n(op, "updated_at")
-                };
-                let elapsed = end.saturating_sub(n(op, "started_at")).max(0);
-                let tag = field(op, "image_tag");
-                panel = panel.child(
-                    row()
-                        .flex_wrap()
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .pt_1()
-                        .child(meta(local_time(n(op, "started_at"))))
-                        .child(label(string(op, "version")))
-                        .when(!tag.is_empty(), |r| {
-                            r.child(meta(format!("Image {tag}")).whitespace_normal())
-                        })
-                        .child(meta(description).text_color(rgb(color)).whitespace_normal())
-                        .child(meta(format!("{elapsed}s"))),
-                );
-            }
-        }
-        view.child(panel)
+        assert!(!channel.receive(journal("earlier", "succeeded")));
+        assert_eq!(channel.tracking.as_deref(), Some("approved"));
+        assert!(!channel.receive(journal("approved", "reconnecting")));
+        assert!(channel.receive(journal("approved", "succeeded")));
+        assert_eq!(channel.tracking, None);
+        assert!(!channel.receive(journal("approved", "succeeded")));
+    }
+
+    #[test]
+    fn reopening_a_running_rollout_tracks_it_until_failure() {
+        let mut channel = Channel::default();
+        assert!(!channel.receive(journal("active", "verifying")));
+        assert_eq!(channel.tracking.as_deref(), Some("active"));
+        assert!(!channel.receive(journal("active", "verification_failed")));
+        assert_eq!(channel.tracking, None);
+        assert_eq!(
+            channel.receipt("active").unwrap()["stage"],
+            "verification_failed"
+        );
     }
 }
