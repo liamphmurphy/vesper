@@ -449,10 +449,6 @@ impl Harness for Antigravity {
         HARNESS_ANTIGRAVITY
     }
 
-    fn inline_turn_examples(&self) -> bool {
-        true
-    }
-
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             sessions: true,

@@ -176,7 +176,12 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 md.contains("fenced `ui`")
                     && md.contains("<Weather")
                     && md.contains("<Image")
-                    && md.contains("Respect text-only"),
+                    && md.contains("Respect text-only")
+                    && [
+                        "Chart", "Timeline", "Diagram", "Map", "Stepper", "Choice", "Toggle"
+                    ]
+                    .iter()
+                    .all(|tag| md.contains(tag)),
                 "{harness}"
             );
             assert!(md.contains("Avoid repeating earlier photos"), "{harness}");

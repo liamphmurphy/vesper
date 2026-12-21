@@ -1523,20 +1523,31 @@ async fn golden_spine_turn_examples_refresh_without_leaking_into_followups() {
         return;
     };
     let chat = spine.new_chat("Interactive example").await;
-    let check = "sh: grep -c '## Native reply example' .vesper-run/agents-section.md || true";
-    spine.post(chat, &format!("{check} # invest")).await;
+    // The fake chat harness echoes its actual turn input. Check delivery on
+    // the wire, a change of subject on resume, and the unmodified stored text.
+    let question = "Show a timeline of Apollo 11";
+    spine.post(chat, question).await;
     let run = spine.run_id(chat).await;
     let first = spine.settled_turn(run, 1).await;
-    assert_eq!(
-        spine.reply(first.id).await.trim(),
-        "Shell reply (err=<nil>): 1"
-    );
-    spine.post(chat, check).await;
+    let answer = spine.reply(first.id).await;
+    assert_eq!(answer.matches("## Vesper display reference").count(), 1);
+    assert!(answer.contains("<Timeline") && answer.contains(question));
+    let saved: String = sqlx::query_scalar(
+        "SELECT body_md FROM chat_messages WHERE run_turn_id=$1 AND role='user'",
+    )
+    .bind(first.id)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, question);
+    spine.post(chat, "Draw a diagram of the crew roles").await;
     let second = spine.settled_turn(run, 2).await;
-    assert_eq!(
-        spine.reply(second.id).await.trim(),
-        "Shell reply (err=<nil>): 0"
-    );
+    let answer = spine.reply(second.id).await;
+    assert!(answer.contains("<Diagram") && !answer.contains("<Timeline"));
+    spine.post(chat, "Just text. What was the timeline?").await;
+    let third = spine.settled_turn(run, 3).await;
+    let answer = spine.reply(third.id).await;
+    assert!(answer.contains("Just text") && !answer.contains("## Vesper display reference"));
     spine.stop().await;
 }
 
@@ -1546,12 +1557,20 @@ async fn golden_spine_plain_replies_gain_current_turn_resources() {
     let Some(spine) = Spine::start().await else {
         return;
     };
+    // The normal echo would return the example itself. Force plain prose so
+    // this exercises recovery from a missing block, including on the second turn.
+    std::fs::write(spine._dir.path().join("harness-env"), r#"
+echo '{"type":"assistant","session_id":"plain-session","message":{"content":[{"type":"text","text":"A plain answer."}]}}'
+echo '{"type":"result","subtype":"success","session_id":"plain-session","result":"A plain answer."}'
+exit 0
+"#).unwrap();
     let chat = spine.new_chat("Visuals").await;
     spine.post(chat, "Weather in Portland oregon").await;
     let run = spine.run_id(chat).await;
     let first = spine.settled_turn(run, 1).await;
     let body = spine.reply(first.id).await;
-    assert!(body.contains("```ui") && body.contains("Oregon") && body.contains("celsius"));
+    assert!(body.starts_with("```ui") && body.contains("Oregon") && body.contains("celsius"));
+    assert!(body.ends_with("A plain answer."));
     spine
         .post(
             chat,
@@ -1565,7 +1584,7 @@ async fn golden_spine_plain_replies_gain_current_turn_resources() {
         .post(chat, "Just text. Compare Dua Lipa’s albums.")
         .await;
     let third = spine.settled_turn(run, 3).await;
-    assert!(!spine.reply(third.id).await.contains("@data"));
+    assert_eq!(spine.reply(third.id).await.trim(), "A plain answer.");
     spine.stop().await;
 }
 

@@ -430,11 +430,6 @@ pub trait Harness: Send + Sync {
     /// Declarative adapter capabilities (sessions, persistence, steering,
     /// image inputs, and context-token reporting).
     fn capabilities(&self) -> HarnessCapabilities;
-    /// Some native rule readers only refresh their index at session start.
-    /// Deliver short situational examples through the turn append instead.
-    fn inline_turn_examples(&self) -> bool {
-        false
-    }
     /// A process node writes the section file, but does not run the guest
     /// wrapper that prepends it to the repository's AGENTS.md. Adapters that
     /// depend on that wrapper need a second delivery path here.

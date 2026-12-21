@@ -1,7 +1,15 @@
-//! Select one example before retrieval adds unrelated context. The same
-//! instructions reach file-based and system-prompt harnesses, including
-//! models without a skill reader. Never interpolate the person's text.
+//! Select one example before retrieval adds unrelated context. Session
+//! instructions can be cached on resume, so keep this fixed display reference
+//! with the individual turn. The stored question stays unchanged.
 const GUIDE: &str = include_str!("../../../../../../protocol/composable_replies.md");
+
+pub fn guide_turn(prompt: &mut String, public: bool) {
+    if let Some(mut reference) = example(prompt, public) {
+        reference.push_str("\n## Current request\n");
+        reference.push_str(prompt);
+        *prompt = reference;
+    }
+}
 
 /// The live evaluation uses exactly the same fixed playbook as chat turns.
 pub fn example(prompt: &str, public: bool) -> Option<String> {
@@ -22,6 +30,20 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
         "no graphic",
         "no visual",
         "no chart",
+        "no diagram",
+        "no map",
+        "no timeline",
+        "no ui",
+        "without a chart",
+        "without graphics",
+        "mermaid",
+        "source code",
+        "pull request",
+        "unit test",
+        "fix the",
+        "implement ",
+        "refactor ",
+        "debug ",
         "without image",
         "no web",
         "don't search",
@@ -30,7 +52,29 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     ]) {
         return None;
     }
-    let section = if word(&["invest", "investing", "investment", "savings"])
+    let section = if word(&["timeline", "milestones", "chronology"]) {
+        "For timelines"
+    } else if word(&["diagram", "flowchart", "flowcharts", "diagrams"]) {
+        "For diagrams"
+    } else if has(&[
+        "on a map",
+        "on the map",
+        "a map of ",
+        "the map of ",
+        "map showing",
+        "map with ",
+    ]) || q.starts_with("map ") && !q.contains(" to ")
+    {
+        "For maps"
+    } else if word(&["chart", "charts", "scatterplot", "histogram"])
+        || has(&["draw a graph", "graph the ", "plot a graph"])
+    {
+        "For general charts"
+    } else if word(&["stepper", "toggle", "toggles", "calculator", "sliders"])
+        && !word(&["invest", "investing", "investment", "savings"])
+    {
+        "For adjustable scenarios"
+    } else if word(&["invest", "investing", "investment", "savings"])
         || has(&["compound interest", "monthly deposit"])
     {
         "For an interactive estimate"
@@ -52,7 +96,7 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     let (before, after) = rest.split_once("```ui")?;
     let (body, _) = after.split_once("```")?;
     Some(format!(
-        "\n\n## Native reply example\nWhen relevant to this specific request, include one fenced `ui` block using only supported components. Adapt this example to the question. Keep prose concise, avoid duplicate tables, obey opt-outs and never invent facts. Skip it for code, unrelated topics or simple facts.\n{section}{before}```ui{body}```\n"
+        "## Vesper display reference for this turn only\nFor the requested visual use a single fenced `ui` block and the exact component and attribute names below. Adapt the sample to the current request. Keep prose concise, avoid duplicate tables, respect opt-outs and never invent facts. Skip visuals for code, unrelated topics and simple facts.\n{section}{before}```ui{body}```\n"
     ))
 }
 
@@ -66,8 +110,16 @@ mod tests {
                 ("Weather in Portland oregon", "<Weather"),
                 ("Compare two albums", "<Row>"),
                 ("Invest $500 a month", "<Slider"),
+                ("Build a ticket calculator", "<Toggle"),
+                ("Show a timeline of my milestones", "<Timeline"),
+                ("Draw a request diagram", "<Diagram"),
+                ("Show Portland on a map", "<Map"),
+                ("Draw a bar chart", "<Series"),
             ] {
-                let rules = example(q, true).unwrap();
+                let mut rules = q.to_owned();
+                guide_turn(&mut rules, true);
+                assert!(rules.ends_with(q));
+                assert_eq!(rules.matches("```ui").count(), 1);
                 let files = super::super::build_rules_files(name, &rules);
                 assert!(
                     files.iter().any(|file| file.content.contains(tag)),
@@ -76,6 +128,12 @@ mod tests {
             }
         }
         assert!(example("Weather in Portland", false).is_none());
+        assert!(
+            example("Show a timeline", false)
+                .unwrap()
+                .contains("<Event")
+        );
+        assert!(example("Just text, no chart", true).is_none());
         assert!(example("Just text. Compare her albums", true).is_none());
         assert!(
             example(
@@ -87,6 +145,12 @@ mod tests {
         );
         for prompt in [
             "Investigate this change",
+            "Fix the graph renderer",
+            "Map each field to a column",
+            "Draw a Mermaid diagram",
+            "Implement a chart widget",
+            "Show a roadmap of changes",
+            "No diagram please",
             "Compare the two pull requests",
             "Take a train in Italy",
             "Fix this function",
