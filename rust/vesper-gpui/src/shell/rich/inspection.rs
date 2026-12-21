@@ -86,6 +86,40 @@ pub(super) fn copy_plot(graph: &visual::Diagram, state: &Entity<State>, s: &Stat
         })
 }
 
+pub(super) fn reference(
+    view: Div,
+    v: &charts::RbChartSpec,
+    title: &str,
+    s: &State,
+    reply: Option<&Reply>,
+) -> Div {
+    let Some(r) = reply.filter(|_| s.pinned && s.expanded != Some(true)) else {
+        return view;
+    };
+    // The initial keyboard selection is the last category, even before a mouse move.
+    let index = s.cursor.unwrap_or(v.categories.len().saturating_sub(1));
+    let Some(name) = v.categories.get(index) else {
+        return view;
+    };
+    let mut point = vec![title.to_owned(), name.clone()];
+    for series in &v.series {
+        if let Some(Some(value)) = series.values.get(index) {
+            point.push(format!("{} {}", series.name, v.formatted_value(*value)));
+        }
+    }
+    view.child(
+        r.reference(
+            Button::new("reference-point")
+                .small()
+                .ghost()
+                .debug_selector(|| "reference-point".into())
+                .label("Ask about this point"),
+            name.clone(),
+            point.join(" · "),
+        ),
+    )
+}
+
 pub(super) fn render(
     base: Div,
     v: &charts::RbChartSpec,
@@ -138,6 +172,7 @@ pub(super) fn render(
     let image = graph.image(s.isolate);
     let plot = div()
         .id("chart-inspector")
+        .debug_selector(|| "chart-inspector".into())
         .relative()
         .w_full()
         .h(px(h))

@@ -81,9 +81,10 @@ pub(super) enum Presentation {
 pub(super) fn presentation(kind: &str) -> Option<Presentation> {
     use Presentation::*;
     Some(match kind {
-        "gallery" | "stats" | "timeline" | "recommend" | "briefing" | "svg-image" | "math"
-        | "gauge" | "palette" | "kv" | "estimate" | "positions" | "decision" | "cron"
-        | "recipe" | "itinerary" | "week" | "workout" | "handout" | "scene" => Integrated,
+        "gallery" | "forecast" | "scoreboard" | "stats" | "timeline" | "recommend" | "briefing"
+        | "svg-image" | "math" | "gauge" | "palette" | "kv" | "estimate" | "positions"
+        | "decision" | "cron" | "recipe" | "itinerary" | "week" | "workout" | "handout"
+        | "scene" => Integrated,
         "chart" | "plot" | "graph" | "map" | "sheet-chart" | "mermaid" | "svg-steps"
         | "compare" | "compare-images" | "product" | "datatable" | "sheet-range" | "base"
         | "tree" | "json-tree" | "http" | "code-group" | "tabs" | "details" | "diff"
@@ -165,7 +166,10 @@ mod tests {
             assert!(presentation(&kind).is_some(), "{kind}");
             kinds.insert(kind);
         }
-        assert_eq!(kinds.len(), 58);
+        assert_eq!(kinds.len(), 60);
+        for kind in ["forecast", "scoreboard"] {
+            assert_eq!(presentation(kind), Some(Presentation::Integrated));
+        }
         assert_eq!(presentation("gallery"), Some(Presentation::Integrated));
         assert_eq!(presentation("chart"), Some(Presentation::Lightweight));
         assert_eq!(presentation("workflow-run"), Some(Presentation::Contained));

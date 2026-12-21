@@ -3,6 +3,7 @@
 //! (KPI stat tiles), and `map` (inline MapKit cards and live MapCanvas overlay specs).
 
 mod chart;
+pub mod everyday;
 mod json;
 mod map;
 mod stats;

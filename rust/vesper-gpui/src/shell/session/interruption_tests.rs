@@ -13,6 +13,13 @@ fn empty_lists() -> Value {
 }
 
 fn click(ui: &mut VisualTestContext, id: &'static str) {
+    if matches!(
+        id,
+        "queue-followup" | "steer-turn" | "interrupt-turn" | "ask-aside"
+    ) && ui.debug_bounds("choose-mode").is_some()
+    {
+        click(ui, "choose-mode");
+    }
     let b = ui
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"));
@@ -76,8 +83,10 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
                         ws.hub.appearance.still = true;
                     }
                     ws.models = json!([{"harness":harness,"capabilities":{"steer":true}}]);
+                    ws.area = sidebar::Area::Chats;
                     ws.client = Some(client);
                     let d = &mut ws.pages[0];
+                    d.space_id = (n >= 2).then(|| "space".to_string());
                     d.page.messages.clear();
                     d.existing = Some("original".into());
                     d.session = Some(Session {
@@ -100,6 +109,26 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
         let mut ui = VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
         let editor = ui.read(|cx| view.read(cx).pages[0].editor.clone());
+        assert_eq!(ui.debug_bounds("choose-mode").is_some(), n < 2);
+        assert_eq!(ui.debug_bounds("steer-turn").is_some(), n >= 2);
+        ui.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_value("First\nSecond\nThird\nFourth", w, cx)
+            })
+        });
+        ui.run_until_parked();
+        let short = ui.debug_bounds("composer").unwrap();
+        click(&mut ui, "expand-draft");
+        assert!(ui.debug_bounds("composer").unwrap().size.height > short.size.height);
+        click(&mut ui, "expand-draft");
+        ui.read(|cx| {
+            assert_eq!(
+                editor.read(cx).value().as_ref(),
+                "First\nSecond\nThird\nFourth"
+            )
+        });
+        ui.update(|w, cx| editor.update(cx, |e, cx| e.set_value("Review 🪐", w, cx)));
+        ui.run_until_parked();
         let initial = ui.debug_bounds("composer").unwrap();
         ui.simulate_keystrokes("shift-enter");
         ui.run_until_parked();
@@ -237,6 +266,13 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
         assert!(requests.is_empty());
         ui.read(|cx| assert!(view.read(cx).mode_issue(0).unwrap().contains("unavailable")));
         click(&mut ui, "interrupt-turn");
+        ui.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[0].mode,
+                composer::Mode::Interrupt,
+                "{harness}"
+            )
+        });
         assert!(requests.is_empty());
         click(&mut ui, "composer-send");
         let Intent::Send {

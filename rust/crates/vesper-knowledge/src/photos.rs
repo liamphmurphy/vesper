@@ -300,6 +300,14 @@ fn series_name(file: &str) -> String {
     }
 }
 
+// Near-identical compositions are still legitimate photos. Defer them to
+// fill empty slots only when no more distinct angles are available.
+fn similar_composition(a: &Seen, b: &Seen) -> bool {
+    a.hashes
+        .iter()
+        .any(|x| b.hashes.iter().any(|y| (x ^ y).count_ones() <= 10))
+}
+
 /// A scored candidate before history is applied.
 struct Pick {
     score: (usize, bool, u64),
@@ -816,6 +824,7 @@ impl Service {
                 ));
             }
         }
+        let mut spare = Vec::new();
         for pick in picks {
             if chosen.len() >= req.plan.limit {
                 break;
@@ -823,8 +832,25 @@ impl Service {
             if shown.iter().any(|s| s.matches(&pick.photo.seen)) {
                 continue;
             }
+            if !req.keep_order
+                && chosen
+                    .iter()
+                    .any(|(_, p)| similar_composition(&p.seen, &pick.photo.seen))
+            {
+                spare.push(pick);
+                continue;
+            }
             shown.push(pick.photo.seen.clone());
             chosen.push((pick.order, pick.photo));
+        }
+        for pick in spare {
+            if chosen.len() >= req.plan.limit {
+                break;
+            }
+            if !shown.iter().any(|s| s.matches(&pick.photo.seen)) {
+                shown.push(pick.photo.seen.clone());
+                chosen.push((pick.order, pick.photo));
+            }
         }
         if req.keep_order {
             chosen.sort_by_key(|(order, _)| *order);

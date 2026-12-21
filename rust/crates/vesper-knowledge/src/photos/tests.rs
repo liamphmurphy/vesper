@@ -323,3 +323,26 @@ async fn slow_sources_are_left_out_within_the_budget() {
     assert!(started.elapsed() < Duration::from_secs(5));
     e.db.close().await;
 }
+
+#[test]
+fn similar_framing_is_deferred_but_not_discarded_as_an_exact_copy() {
+    let a = Seen {
+        source: "a".into(),
+        pixels: 1,
+        hashes: vec![0xaaaaffff],
+    };
+    let b = Seen {
+        source: "b".into(),
+        pixels: 2,
+        hashes: vec![0xaaaaff00],
+    };
+    assert!(!a.matches(&b));
+    assert!(similar_composition(&a, &b));
+    assert!(!similar_composition(
+        &a,
+        &Seen {
+            hashes: vec![0x55550000],
+            ..b
+        }
+    ));
+}

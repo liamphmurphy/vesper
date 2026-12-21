@@ -169,6 +169,9 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "{harness}"
             );
             assert!(md.contains("find_photos"), "{harness}");
+            for term in ["forecast", "scoreboard", "gallery layouts"] {
+                assert!(md.contains(term), "{harness} {term}");
+            }
             assert!(
                 md.contains("Keep factual follow-ups text-only"),
                 "{harness}"

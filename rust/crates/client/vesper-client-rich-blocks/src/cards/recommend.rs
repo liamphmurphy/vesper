@@ -16,6 +16,8 @@ pub struct RbRecommendCard {
     pub note: String,
     pub youtube_video_id: Option<String>,
     pub youtube_moment_seconds: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub moments: Vec<RbVideoMoment>,
 }
 
 #[uniffi::export]
@@ -26,12 +28,32 @@ pub fn parse_rb_recommend(source: String) -> Option<RbRecommendCard> {
     let url_str = trim_ws_nl(first);
     let parsed = parse_http_url(url_str)?;
 
-    let note = lines
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ");
-
     let youtube_video_id = youtube_video_id(&parsed);
+    let mut moments = Vec::new();
+    let mut duration_seconds = None;
+    let mut notes = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if youtube_video_id.is_some() {
+            if let Some(seconds) = line
+                .strip_prefix("Duration ")
+                .and_then(clock_seconds)
+                .filter(|s| *s > 0)
+            {
+                duration_seconds = Some(seconds);
+                continue;
+            }
+            if moments.len() < 24
+                && let Some(moment) = video_moment(line)
+            {
+                moments.push(moment);
+                continue;
+            }
+        }
+        notes.extend(line.split_whitespace());
+    }
+    moments.retain(|m| duration_seconds.is_none_or(|n| m.seconds < n));
+    let note = notes.join(" ");
     let youtube_moment_seconds = youtube_video_id
         .as_deref()
         .and_then(|_| youtube_moment_seconds(&parsed));
@@ -41,7 +63,41 @@ pub fn parse_rb_recommend(source: String) -> Option<RbRecommendCard> {
         note,
         youtube_video_id,
         youtube_moment_seconds,
+        duration_seconds,
+        moments,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbVideoMoment {
+    pub seconds: i64,
+    pub label: String,
+}
+fn clock_seconds(input: &str) -> Option<i64> {
+    let fields = input
+        .split(':')
+        .map(|x| x.parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let t = match fields.as_slice() {
+        [m, s] if *s < 60 => i64::from(*m) * 60 + i64::from(*s),
+        [h, m, s] if *s < 60 && *m < 60 => {
+            i64::from(*h) * 3600 + i64::from(*m) * 60 + i64::from(*s)
+        }
+        _ => return None,
+    };
+    (t <= 604800).then_some(t)
+}
+
+pub fn video_moment(line: &str) -> Option<RbVideoMoment> {
+    let (stamp, title) = line.trim().split_once(char::is_whitespace)?;
+    let seconds = clock_seconds(stamp)?;
+    let label: String = title
+        .trim_start_matches([' ', '-', '–', '—'])
+        .chars()
+        .take(48)
+        .collect();
+    (!label.is_empty()).then_some(RbVideoMoment { seconds, label })
 }
 
 fn is_youtube_id(id: &str) -> bool {
@@ -159,6 +215,22 @@ mod tests {
         assert!(parse_rb_recommend("ftp://example.com/file".into()).is_none());
         assert!(parse_rb_recommend("not a url".into()).is_none());
         assert!(parse_rb_recommend("   ".into()).is_none());
+    }
+
+    #[test]
+    fn moments_are_bounded_and_only_apply_to_videos() {
+        let text = "\nA walkthrough\nDuration 1:10\n0:15 Intro\n1:11 Past the end\n1:77 Bad";
+        let card = parse_rb_recommend(format!("https://youtu.be/abcdefghijk{text}")).unwrap();
+        assert_eq!(card.duration_seconds, Some(70));
+        assert_eq!(card.moments.len(), 1);
+        assert_eq!(card.moments[0].seconds, 15);
+        assert_eq!(card.note, "A walkthrough 1:77 Bad");
+        assert!(
+            parse_rb_recommend(format!("https://example.com/{text}"))
+                .unwrap()
+                .moments
+                .is_empty()
+        );
     }
 
     #[test]

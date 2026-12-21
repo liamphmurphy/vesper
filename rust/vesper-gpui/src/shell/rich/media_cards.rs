@@ -1,5 +1,6 @@
 //! Artwork and saved IDs come only from the preview of this assistant turn.
-mod gallery;
+pub(super) mod gallery;
+mod video;
 use super::*;
 use briefing::PreviewImageLoad as PictureState;
 use controls::{State, chip};
@@ -601,8 +602,7 @@ pub(super) fn gallery(
         if let Some(served) = reply.served(cx) {
             let images = served::selected(&served, w, cx);
             if !images.is_empty() {
-                let previews = Value::Null;
-                return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
+                return base.child(served_gallery(reply, images, Some(v), w, cx));
             }
             return base.child(gallery_links(v, state));
         }
@@ -625,6 +625,7 @@ pub(super) fn gallery(
         .map(|(index, item)| {
             let picture = media.picture_state(item.image.as_deref(), item.url.as_deref(), w, cx);
             gallery::Photo {
+                reserved: None,
                 key: index.to_string(),
                 item: item.clone(),
                 picture,
@@ -632,6 +633,7 @@ pub(super) fn gallery(
         })
         .collect();
     let album = gallery::Album {
+        layout: v.layout,
         photos,
         title: v.title.clone(),
         subtitle: v.subtitle.clone(),
@@ -683,17 +685,20 @@ fn gallery_links(v: &cards::RbGallerySpec, state: &Entity<State>) -> Div {
 }
 
 pub(super) fn subject_photo(
+    reply: Option<&Reply>,
     item: cards::RbGalleryItem,
     picture: PictureState,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
     let media = Media {
-        reply: None,
+        reply,
         previews: Value::Null,
     };
     gallery::Album {
+        layout: None,
         photos: vec![gallery::Photo {
+            reserved: None,
             key: "subject".into(),
             item,
             picture,
@@ -703,6 +708,27 @@ pub(super) fn subject_photo(
         automatic: true,
     }
     .render_inner(&media, true, w, cx)
+}
+
+pub(super) fn served_gallery(
+    reply: &Reply,
+    photos: Vec<gallery::Photo>,
+    album: Option<&cards::RbGallerySpec>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media {
+        reply: Some(reply),
+        previews: Value::Null,
+    };
+    gallery::Album {
+        photos,
+        layout: album.and_then(|a| a.layout),
+        title: album.and_then(|a| a.title.clone()),
+        subtitle: album.and_then(|a| a.subtitle.clone()),
+        automatic: album.is_none(),
+    }
+    .render(&media, w, cx)
 }
 
 pub(super) fn topic_gallery(
@@ -727,6 +753,7 @@ pub(super) fn topic_gallery(
              }| {
                 let source = candidate.domain();
                 gallery::Photo {
+                    reserved: None,
                     key: candidate.image_path,
                     picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
                     item: item.unwrap_or_else(|| cards::RbGalleryItem {
@@ -740,6 +767,7 @@ pub(super) fn topic_gallery(
         )
         .collect();
     gallery::Album {
+        layout: album.and_then(|v| v.layout),
         photos,
         title: album.and_then(|v| v.title.clone()),
         subtitle: album.and_then(|v| v.subtitle.clone()),
@@ -772,33 +800,15 @@ fn chapters(v: &cards::RbRecommendCard, previews: &Value, description: &str) -> 
             times.insert(at, String::new());
         }
     }
-    for line in description.lines().take(100) {
-        let Some((stamp, title)) = line.trim().split_once(char::is_whitespace) else {
-            continue;
-        };
-        let Ok(parts) = stamp
-            .split(':')
-            .map(str::parse::<u32>)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            continue;
-        };
-        let seconds = match parts.as_slice() {
-            [m, s] if *s < 60 => i64::from(*m) * 60 + i64::from(*s),
-            [h, m, s] if *m < 60 && *s < 60 => {
-                i64::from(*h) * 3600 + i64::from(*m) * 60 + i64::from(*s)
-            }
-            _ => continue,
-        };
-        times.insert(
-            seconds,
-            title
-                .trim_start_matches([' ', '-', '–', '—'])
-                .chars()
-                .take(48)
-                .collect(),
-        );
+    for moment in description
+        .lines()
+        .take(100)
+        .filter_map(cards::video_moment)
+        .chain(v.moments.iter().cloned())
+    {
+        times.insert(moment.seconds, moment.label);
     }
+    times.retain(|at, _| *at <= 604800 && v.duration_seconds.is_none_or(|end| *at < end));
     times.into_iter().collect()
 }
 
@@ -826,15 +836,19 @@ pub(super) fn recommend(
         .as_str()
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
+    let site = if let Some(duration) = v.duration_seconds {
+        format!("{site} · {}", timestamp(duration))
+    } else {
+        site
+    };
     let video = v.youtube_video_id.is_some();
     let image = media.picture(None, Some(&v.url), w, cx);
-    let open = state.read(cx).expanded == Some(true);
     let chapters = chapters(
         v,
         &media.previews,
         meta["description"].as_str().unwrap_or_default(),
     );
-    let has_chapters = chapters.len() > 1;
+
     let selected = state
         .read(cx)
         .cursor
@@ -845,18 +859,26 @@ pub(super) fn recommend(
                 .map(|(t, _)| *t)
         })
         .or(v.youtube_moment_seconds)
+        .filter(|t| *t <= 604800 && v.duration_seconds.is_none_or(|n| *t < n))
         .unwrap_or(0);
-    let watch = match &v.youtube_video_id {
-        Some(id) if Some(selected) != v.youtube_moment_seconds && chapters.len() > 1 => {
-            format!("https://www.youtube.com/watch?v={id}&t={selected}s")
-        }
-        _ => v.url.clone(),
-    };
+    let watch = v
+        .youtube_video_id
+        .as_deref()
+        .map(|id| video::moment_url(id, selected))
+        .unwrap_or_else(|| v.url.clone());
     let mut base = base;
-    if image.is_some() || video {
+    if let Some(id) = v.youtube_video_id.as_deref() {
+        base = video::Video {
+            id,
+            selected,
+            image,
+            chapters,
+            title: title.clone(),
+            publisher: site.clone(),
+        }
+        .render(base, reply, state, w, cx);
+    } else if image.is_some() {
         let url = watch.clone();
-        let toggle = has_chapters;
-        let state = state.clone();
         base = base.child(
             photo(image, 0, ObjectFit::Cover)
                 .id("preview")
@@ -865,38 +887,8 @@ pub(super) fn recommend(
                 .rounded(px(11.))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    if toggle {
-                        state.update(cx, |s, cx| {
-                            s.expanded = Some(!open);
-                            cx.notify();
-                        });
-                    } else {
-                        cx.open_url(&url)
-                    }
-                })
-                .when(video, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .child(div().rounded_full().p_3().bg(gpui::rgba(0x15151ba6)).child(
-                                hig::icon(if open { Glyph::X } else { Glyph::Play }, 0xffffff, 24.),
-                            )),
-                    )
-                })
-                .children(video.then(|| {
-                    strong(format!("Preview from {}", timestamp(selected)))
-                        .absolute()
-                        .left_3()
-                        .bottom_3()
-                        .bg(gpui::rgba(0x101219bb))
-                        .rounded_md()
-                        .p_1()
-                        .text_color(gpui::rgb(0xffffff))
-                })),
+                    cx.open_url(&url)
+                }),
         );
     }
     let prompt = cc_chat_recommend_summarize_prompt(watch.clone(), title.clone(), video);
@@ -920,39 +912,9 @@ pub(super) fn recommend(
             )),
     )
     .child(v.note.clone())
-    .when(open, |d| {
-        d.child(
-            row().children(chapters.into_iter().enumerate().map(|(i, (t, title))| {
-                chip(
-                    ("moment", i),
-                    format!("{} {title}", timestamp(t)).trim().to_owned(),
-                    t == selected,
-                    state,
-                    move |s| s.cursor = Some(t as usize),
-                )
-                .debug_selector(move || format!("chapter-{t}"))
-            })),
-        )
-    })
     .child(
         footer()
             .justify_start()
-            .when(has_chapters, |d| {
-                d.child(
-                    chip(
-                        "moments",
-                        if open {
-                            "Hide chapters"
-                        } else {
-                            "Preview chapters"
-                        },
-                        true,
-                        state,
-                        move |s| s.expanded = Some(!open),
-                    )
-                    .debug_selector(|| "chapter-toggle".into()),
-                )
-            })
             .children(reply.map(|r| {
                 r.bind(
                     Button::new("summary")
@@ -964,7 +926,11 @@ pub(super) fn recommend(
             .child(div().flex_1())
             .child(plans::external(
                 "open",
-                if video { "Watch" } else { "Open link" },
+                if video {
+                    "Open on YouTube"
+                } else {
+                    "Open link"
+                },
                 &watch,
             )),
     )

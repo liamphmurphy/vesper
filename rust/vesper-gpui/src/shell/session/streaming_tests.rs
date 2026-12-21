@@ -413,3 +413,60 @@ fn subject_photo_warms_on_acceptance_and_survives_settlement_for_every_harness(
         assert_eq!(gets.get(), 1);
     }
 }
+
+#[gpui::test]
+fn returning_to_a_finished_reply_offers_its_start_and_preserves_the_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(760.), px(740.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            ws.area = sidebar::Area::Chats;
+            let d = &mut ws.pages[0];
+            d.existing = Some("chat".into());
+            d.session = Some(Session {
+                busy: true,
+                partial_run: Some("run".into()),
+                ..Session::fixture()
+            });
+            d.mode = composer::Mode::Steer;
+            d.editor.update(cx, |e, cx| e.set_value("Keep this", w, cx));
+            ws.nav.select(1);
+            ws.receive(
+                0,
+                Update::Settled(
+                    Transcript {
+                        active_run: Some("run".into()),
+                        ..Default::default()
+                    },
+                    None,
+                ),
+                w,
+                cx,
+            );
+            assert_eq!(ws.pages[0].mode, composer::Mode::Steer);
+            let transcript = Transcript::parse(&json!({"messages":[
+                {"id":"q","role":"user","body_md":"Question"},
+                {"id":"a","role":"assistant","body_md":"A new paragraph.\n\n".repeat(55)}
+            ]}))
+            .unwrap();
+            ws.receive(0, Update::Settled(transcript, None), w, cx);
+            assert_eq!(ws.pages[0].resume_reply.as_deref(), Some("a"));
+            ws.nav.select(0);
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let button = ui.debug_bounds("chat-resume").unwrap();
+    ui.simulate_click(button.center(), Modifiers::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("chat-resume").is_none());
+    ui.read(|cx| {
+        let d = &workspace.as_ref().unwrap().read(cx).pages[0];
+        assert_eq!(d.scroll.state.logical_scroll_top().item_ix, 1);
+        assert_eq!(d.editor.read(cx).value().as_str(), "Keep this");
+        assert!(d.resume_reply.is_none());
+    });
+}

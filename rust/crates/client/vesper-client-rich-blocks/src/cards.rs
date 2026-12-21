@@ -6,6 +6,8 @@
 
 mod callout_checklist;
 mod choices;
+mod editorial;
+pub use editorial::RbGalleryLayout;
 mod fence;
 mod media;
 mod recommend;
@@ -20,7 +22,7 @@ pub use choices::{RbChoicesCard, RbChoicesOption, parse_rb_choices};
 pub use media::{
     RbGalleryItem, RbGallerySpec, RbProductItem, RbProductSpec, parse_rb_gallery, parse_rb_product,
 };
-pub use recommend::{RbRecommendCard, parse_rb_recommend};
+pub use recommend::{RbRecommendCard, RbVideoMoment, parse_rb_recommend, video_moment};
 pub use research_plan::{
     RbResearchPlanCard, RbResearchPlanLength, RbResearchPlanQuestion, RbResearchPlanTone,
     parse_rb_research_plan,

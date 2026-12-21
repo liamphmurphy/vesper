@@ -14,6 +14,8 @@ const RICH_FENCE_LANGUAGES: &[&str] = &[
     // Core visualization & interactive fences
     "chart",
     "stats",
+    "forecast",
+    "scoreboard",
     "diff",
     "compare",
     "timeline",
@@ -705,6 +707,11 @@ pub fn rb_streaming_visual_category(kind: String) -> RbStreamingVisualCategory {
 /// avoids jarring scroll jumps when the finished visual mounts.
 #[uniffi::export]
 pub fn rb_streaming_preferred_placeholder_height(kind: String) -> f64 {
+    match canonical_kind_str(&kind).as_str() {
+        "forecast" => return 360.,
+        "scoreboard" => return 164.,
+        _ => {}
+    }
     match visual_category_str(&kind) {
         RbStreamingVisualCategory::Chart
         | RbStreamingVisualCategory::Diagram
@@ -752,6 +759,8 @@ pub fn rb_streaming_placeholder_label(kind: String) -> String {
         "app" => "Building interactive app…".to_string(),
         "svg-image" | "svg-steps" => "Drawing illustration…".to_string(),
         "choices" => "Preparing options…".to_string(),
+        "forecast" => "Preparing hourly forecast…".to_string(),
+        "scoreboard" => "Preparing scores…".to_string(),
         "gallery" | "product" => "Preparing cards…".to_string(),
         "briefing" => "Composing briefing…".to_string(),
         "mockup" => "Rendering mockup…".to_string(),
@@ -1541,7 +1550,9 @@ mod tests {
     #[test]
     fn rich_fence_languages_includes_all_24_rich_block_kinds_and_aliases() {
         let langs = rb_streaming_rich_fence_languages();
-        assert_eq!(langs.len(), 62);
+        assert_eq!(langs.len(), 64);
+        assert!(langs.iter().any(|s| s == "forecast"));
+        assert!(langs.iter().any(|s| s == "scoreboard"));
         for kind in [
             "run",
             "stacktrace",

@@ -429,7 +429,7 @@ impl Map {
     pub(super) fn render(
         &self,
         base: Div,
-        (title, subtitle): (Option<&str>, Option<&str>),
+        (title, subtitle, reply): (Option<&str>, Option<&str>, Option<&Reply>),
         state: &Entity<State>,
         s: &State,
         window: &mut Window,
@@ -491,6 +491,35 @@ impl Map {
                         .accessibility_label("Next stop"),
                     )
                 });
+        }
+        if let (Some(pin), Some(reply)) = (pin, reply) {
+            let coordinates = format!("{:.6}, {:.6}", pin.coord.lat, pin.coord.lon);
+            let place = pin.label.clone();
+            details = details.child(
+                Button::new("save-place")
+                    .small()
+                    .ghost()
+                    .label("Draft save to Places")
+                    .tooltip("Review a request to save this location before sending")
+                    .on_click({
+                        let reply = reply.clone();
+                        move |_, w, cx| {
+                            cx.stop_propagation();
+                            reply.update_draft(w, cx, |d, _, w, cx| {
+                                if d.add_excerpt(&place, &format!("{place} · {coordinates}")) {
+                                    d.editor.update(cx, |e, cx| {
+                                        let mut text = e.value().to_string();
+                                        if !text.is_empty() {
+                                            text.push_str("\n\n")
+                                        }
+                                        text.push_str("Save this location to my Places.");
+                                        e.set_value(text, w, cx)
+                                    })
+                                }
+                            });
+                        }
+                    }),
+            );
         }
         let (snapshot, map_controls) = inline_map(Some(self), None, window, cx);
         let plot = viewport(

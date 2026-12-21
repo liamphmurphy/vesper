@@ -999,6 +999,7 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
                 let mut ws = Workspace::new(w, cx);
                 ws.reference(false, w, cx);
                 ws.area = sidebar::Area::Chats;
+                ws.models = json!([{"harness":harness,"capabilities":{"vision":true}}]);
                 let doc = &mut ws.pages[0];
                 doc.options.harness = Some(harness.into());
                 doc.space_id = None;
@@ -1054,13 +1055,152 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
             ui.simulate_resize(size(px(width), px(900.)));
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-count-2").is_some(), "{harness}");
+            assert!(ui.debug_bounds("gallery-labeled").is_some());
             let tile = ui.debug_bounds("topic-image-tile-1").unwrap();
             ui.simulate_click(tile.center(), Default::default());
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_some());
+            assert!(ui.debug_bounds("film-0").is_some());
+            assert!(ui.debug_bounds("ask-current").is_some());
+            if width == 760. {
+                for key in ["pick-photo-1", "film-0", "pick-photo-0"] {
+                    let bounds = ui.debug_bounds(key).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                }
+            }
             ui.simulate_keystrokes("escape");
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_none());
+        }
+        assert!(ui.debug_bounds("compare-selected").is_some());
+        let ask = ui.debug_bounds("ask-photo-0").unwrap();
+        ui.simulate_mouse_move(ask.center(), None, Modifiers::default());
+        ui.simulate_click(ask.center(), Modifiers::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            assert_eq!(
+                workspace.read(cx).pages[0].options.files.len(),
+                1,
+                "{harness}"
+            )
+        });
+        ui.update(|w, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.models[0]["capabilities"]["vision"] = json!(false);
+                ws.pages[0]
+                    .editor
+                    .update(cx, |e, cx| e.set_value("Draft", w, cx));
+                cx.notify()
+            })
+        });
+        ui.run_until_parked();
+        let ask = ui.debug_bounds("ask-photo-1").unwrap();
+        ui.simulate_mouse_move(ask.center(), None, Modifiers::default());
+        ui.simulate_click(ask.center(), Modifiers::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let doc = &workspace.read(cx).pages[0];
+            assert_eq!(doc.options.files.len(), 1);
+            assert_eq!(doc.options.context_refs.len(), 1);
+            assert_eq!(doc.editor.read(cx).value().as_ref(), "Draft");
+        });
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn chapter_selection_prepares_a_timed_reference_without_playing_or_sending(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle=cx.open_window(size(px(1150.),px(1000.)),|w,cx|{
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.reference(false,w,cx);
+            let doc=&mut ws.pages[0];
+            doc.pushes.clear();
+            let body="~~~recommend\nhttps://youtu.be/abcdefghijk\nA guide\nDuration 2:01\n0:31 Introduction\n1:10 Example\n~~~";
+            doc.page.messages[1].body=body.into();
+            doc.items[1].body_md=body.into();
+            doc.meta[1]["body_md"]=body.into();
+            doc.editor.update(cx,|e,cx|e.set_value("Why?",w,cx));
+            ws
+        });
+        workspace=Some(view.clone());
+        gpui_component::Root::new(view,w,cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for key in ["chapter-toggle", "chapter-70", "ask-moment"] {
+        let rect = ui.debug_bounds(key).unwrap_or_else(|| panic!("{key}"));
+        ui.simulate_click(rect.center(), Modifiers::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("play-video").is_some());
+    }
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert_eq!(d.editor.read(cx).value().as_ref(), "Why?");
+        assert!(
+            d.options.context_refs[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("&t=70s")
+        );
+        assert!(d.outgoing.is_none());
+    });
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for kind in ["forecast", "scoreboard"] {
+        let mut workspace = None;
+        let h = cx.open_window(size(px(760.), px(875.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let d = &mut ws.pages[0];
+                d.pushes.clear();
+                let text = samples::fixture(kind);
+                d.page.messages[1].body = text.clone();
+                d.items[1].body_md = text.clone();
+                d.meta[1]["body_md"] = text.into();
+                ws
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(h.into(), cx);
+        ui.run_until_parked();
+        if kind == "forecast" {
+            assert!(ui.debug_bounds("forecast-0").is_some());
+            let switch = ui.debug_bounds("precipitation").unwrap();
+            ui.simulate_click(switch.center(), Modifiers::default());
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("forecast-1").is_some());
+            let plot = ui.debug_bounds("chart-inspector").unwrap();
+            ui.simulate_click(plot.center(), Modifiers::default());
+            ui.run_until_parked();
+            let ask = ui.debug_bounds("reference-point").unwrap();
+            ui.simulate_click(ask.center(), Modifiers::default());
+            ui.run_until_parked();
+            ui.read(|cx| {
+                let doc = &workspace.as_ref().unwrap().read(cx).pages[0];
+                let excerpt = doc.options.context_refs.last().unwrap()["text"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    excerpt.contains("Noon") && excerpt.contains("15%"),
+                    "{excerpt}"
+                );
+            });
+        } else {
+            assert!(ui.debug_bounds("game-0").is_some());
+            assert!(ui.debug_bounds("game-1").is_some());
         }
     }
 }
