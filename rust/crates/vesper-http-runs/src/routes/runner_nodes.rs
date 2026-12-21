@@ -3066,8 +3066,14 @@ async fn persist_turn_completion(
                 } else if !chat.local_only
                     && !chat.temporary
                     && run.resolved_spec["harness_options"]["web_search"] == "true"
-                    && let Some(rich) =
-                        vesper_knowledge::composition::enrich(&question, &final_text).await
+                    && let Some(rich) = vesper_knowledge::composition::enrich(
+                        photos
+                            .as_deref()
+                            .map(|service| (service, settled.workspace_id)),
+                        &question,
+                        &final_text,
+                    )
+                    .await
                 {
                     final_text = rich;
                 }

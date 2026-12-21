@@ -118,7 +118,7 @@ impl View<'_> {
                 BASIC.clone(),
             )),
             "Column"
-                if width >= 285.
+                if width >= 285. * (f32::from(w.rem_size()) / 16.).max(1.)
                     && n.children.len() >= 2
                     && n.children[0].tag == "Image"
                     && n.children[1].text.starts_with('#') =>
@@ -151,6 +151,7 @@ impl View<'_> {
                 } else {
                     155.
                 };
+                let min = min * (f32::from(w.rem_size()) / 16.).max(1.);
                 let cols = limit.min(((width + 14.) / (min + 14.)).floor().max(1.) as usize);
                 let mut group = stack().gap_3();
                 let size = (width - 14. * (cols - 1) as f32) / cols as f32;
@@ -264,7 +265,23 @@ impl View<'_> {
                 if !url.starts_with("https://") || !safe_link(url) {
                     return self.unavailable(title, "Artwork");
                 }
-                media_cards::inline_image(url, source, title, n.get("aspect"), self.reply, w, cx)
+                let image = media_cards::inline_image(
+                    url,
+                    source,
+                    title,
+                    n.get("aspect"),
+                    self.reply,
+                    w,
+                    cx,
+                );
+                if let Some(Resource::Artwork { artist, .. }) = data
+                    && source == url
+                    && !artist.is_empty()
+                {
+                    stack().child(image).child(muted(artist.clone()))
+                } else {
+                    image
+                }
             }
             "Tracks" => {
                 let Some(Resource::Artwork {
@@ -354,7 +371,11 @@ impl View<'_> {
             .child(
                 div()
                     .w_full()
-                    .child(Slider::new(&slider).accessibility_label(n.get("label").to_owned()).bg(rgb(hig::VIOLET)))
+                    .child(
+                        Slider::new(&slider)
+                            .accessibility_label(n.get("label").to_owned())
+                            .bg(rgb(hig::VIOLET)),
+                    )
                     .debug_selector(move || format!("ui-slider-{id}")),
             )
     }

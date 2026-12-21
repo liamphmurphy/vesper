@@ -57,7 +57,7 @@ async fn public_sources() {
         ),
     ];
     for (q, reply, needle) in cases {
-        let body = enrich(q, reply)
+        let body = enrich(None, q, reply)
             .await
             .unwrap_or_else(|| panic!("no resolution for {q}"));
         assert!(
@@ -95,10 +95,10 @@ async fn respect_opt_out_and_unrelated_turns() {
         "Weather in Portland, no web",
         "Compare Sue’s projects and deadlines",
     ] {
-        assert_eq!(enrich(q, "Here's a text answer.").await, None);
+        assert_eq!(enrich(None, q, "Here's a text answer.").await, None);
     }
     for q in ["Weather in Portland", "Compare Dua Lipa’s albums"] {
         let input = "````markdown\n```ui\n<Weather location=\"Portland\" />\n```\n````";
-        assert_eq!(enrich(q, input).await, None);
+        assert_eq!(enrich(None, q, input).await, None);
     }
 }

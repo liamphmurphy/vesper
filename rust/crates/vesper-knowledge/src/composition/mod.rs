@@ -9,12 +9,15 @@ mod tests;
 mod weather;
 
 use crate::linkpreview::{each_fence, valid};
+use crate::photos::{Request, Service};
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+use uuid::Uuid;
 use vesper_proto::composition::{self, DATA, Document, Resources};
+use vesper_proto::photos::{Intent, Plan};
 
 async fn get(client: &Client, url: &'static str, args: &[(&str, &str)]) -> Option<Value> {
     let mut response = client
@@ -126,7 +129,45 @@ fn escaped(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;")
 }
 
+type Archive<'a> = Option<(&'a Service, Uuid)>;
+
+async fn photograph(
+    archive: Archive<'_>,
+    question: &str,
+    title: &str,
+) -> Option<composition::Resource> {
+    let (photos, workspace_id) = archive?;
+    if !public_term(question, title) {
+        return None;
+    }
+    let plan = Plan::requested(title, Intent::Photos, "", 1);
+    let resolved = photos
+        .resolve(Request {
+            workspace_id,
+            search: plan.search_query(),
+            plan,
+            subject: None,
+            candidates: vec![],
+            history: vec![],
+            keep_order: false,
+            budget: Duration::from_secs(3),
+        })
+        .await
+        .ok()?;
+    let item = resolved.items.into_iter().next()?;
+    // The existing photo service has already checked and cached this
+    // Commons file, including the author and license in the credit.
+    Some(composition::Resource::Artwork {
+        title: title.into(),
+        artist: item.source,
+        url: item.page_url.clone(),
+        source: item.page_url,
+        tracks: vec![],
+    })
+}
+
 async fn bind(
+    archive: Archive<'_>,
     client: &Client,
     q: &str,
     doc: &Document,
@@ -145,7 +186,11 @@ async fn bind(
             }
             _ => return,
         };
-        let kind = if kind.is_empty() { "album" } else { kind };
+        let kind = match kind {
+            "" if artist.is_empty() && n.get("artist").is_empty() && !album_request(q) => "photo",
+            "" => "album",
+            _ => kind,
+        };
         let who = if n.get("artist").is_empty() {
             artist
         } else {
@@ -165,6 +210,8 @@ async fn bind(
         .map(|((title, kind, who, unit), ids)| async move {
             let resource = if kind == "weather" {
                 weather::forecast(client, q, &title, &unit).await
+            } else if kind == "photo" {
+                photograph(archive, q, &title).await
             } else {
                 let data = if key(&who) == key(artist) {
                     catalog
@@ -239,7 +286,7 @@ fn attach(source: &str, data: &Resources) -> Option<String> {
     (result.len() <= 128 * 1024).then_some(result)
 }
 
-async fn resolve(client: &Client, q: &str, reply: &str) -> Option<String> {
+async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) -> Option<String> {
     let lines: Vec<_> = reply.lines().collect();
     let mut blocks = vec![];
     let mut other = false;
@@ -286,7 +333,7 @@ async fn resolve(client: &Client, q: &str, reply: &str) -> Option<String> {
             } else {
                 None
             };
-            let resources = bind(client, q, &doc, &artist, data.as_ref()).await;
+            let resources = bind(archive, client, q, &doc, &artist, data.as_ref()).await;
             let body = attach(source, &resources).unwrap_or_else(|| source.to_owned());
             result.splice(start + 1..end, [body]);
         }
@@ -310,7 +357,7 @@ async fn resolve(client: &Client, q: &str, reply: &str) -> Option<String> {
         return None;
     };
     let doc = composition::parse(&source, false).ok()?;
-    let resources = bind(client, q, &doc, &artist, catalog.as_ref()).await;
+    let resources = bind(archive, client, q, &doc, &artist, catalog.as_ref()).await;
     let body = attach(&source, &resources)?;
     let block = format!("```ui\n{body}\n```");
     Some(if bare {
@@ -345,7 +392,11 @@ pub fn without_snapshots(reply: &str) -> String {
 
 /// Resolve outside the settlement transaction. Network errors and timeouts
 /// always preserve the original answer. No arbitrary URL fetching here.
-pub async fn enrich(question: &str, reply: &str) -> Option<String> {
+pub async fn enrich(
+    archive: Option<(&Service, Uuid)>,
+    question: &str,
+    reply: &str,
+) -> Option<String> {
     if question.is_empty()
         || question.len() > 1200
         || question.contains(['`', '/', '@'])
@@ -368,8 +419,11 @@ pub async fn enrich(question: &str, reply: &str) -> Option<String> {
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
-    tokio::time::timeout(Duration::from_secs(6), resolve(&client, question, reply))
-        .await
-        .ok()
-        .flatten()
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        resolve(archive, &client, question, reply),
+    )
+    .await
+    .ok()
+    .flatten()
 }
