@@ -8066,6 +8066,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vesper-client-rich-blocks",
  "vesper-comms",
  "vesper-core",
  "vesper-customapps",

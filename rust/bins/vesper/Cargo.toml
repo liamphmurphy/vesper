@@ -50,6 +50,7 @@ uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+vesper-client-rich-blocks.workspace = true
 vesper-proto.workspace = true
 vesper-db = { workspace = true, features = ["testdb"] }
 tower.workspace = true
