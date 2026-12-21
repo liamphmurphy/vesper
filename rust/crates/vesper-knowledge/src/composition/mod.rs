@@ -6,6 +6,8 @@ mod estimate;
 pub use estimate::recover_estimate;
 #[cfg(test)]
 mod tests;
+mod turn;
+pub use turn::VisualTurn;
 mod weather;
 
 use crate::linkpreview::{each_fence, valid};
@@ -79,6 +81,13 @@ fn allowed(q: &str) -> bool {
         "don t show",
         "do not show",
         "no web",
+        "no internet",
+        "no search",
+        "no online",
+        "don t browse",
+        "do not browse",
+        "don t use the web",
+        "do not use the web",
         "without web",
         "don t search",
         "do not search",
@@ -367,6 +376,22 @@ async fn resolve(archive: Archive<'_>, client: &Client, q: &str, reply: &str) ->
     })
 }
 
+/// Recognize actual composition fences, leaving quoted code examples alone.
+pub fn has_images(text: &str) -> bool {
+    if !text.contains("<Image") {
+        return false;
+    }
+    let lines: Vec<_> = text.lines().collect();
+    let mut found = false;
+    each_fence(&lines, |info, start, end| {
+        found |= info[0].eq_ignore_ascii_case("ui")
+            && lines[start + 1..end]
+                .iter()
+                .any(|line| line.contains("<Image"));
+    });
+    found
+}
+
 /// Provider output cannot supply resource snapshots. Only strip reserved
 /// metadata in top-level ui blocks, leaving literal Markdown examples intact.
 pub fn without_snapshots(reply: &str) -> String {
@@ -397,13 +422,7 @@ pub async fn enrich(
     question: &str,
     reply: &str,
 ) -> Option<String> {
-    if question.is_empty()
-        || question.len() > 1200
-        || question.contains(['`', '/', '@'])
-        || reply.len() > 128 * 1024
-        || reply.trim().is_empty()
-        || !allowed(question)
-    {
+    if !turn::eligible(question) || reply.len() > 128 * 1024 || reply.trim().is_empty() {
         return None;
     }
     if !reply.contains("<Weather")

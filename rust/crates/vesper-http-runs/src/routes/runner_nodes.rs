@@ -3046,37 +3046,30 @@ async fn persist_turn_completion(
         if !failed
             && let Some(chat) = chat.as_ref()
             && !chat.hidden
-            && let Some(run) = run.as_ref().filter(|r| r.state == "running")
-        {
-            let question = sqlx::query_scalar::<_, String>(
-                "SELECT CASE WHEN context_refs='[]'::jsonb
-                 AND NOT EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id)
-                 THEN m.body_md ELSE '' END FROM chat_messages m WHERE m.session_id=$1
-                 AND m.run_turn_id=$2 AND m.role='user' ORDER BY m.seq DESC LIMIT 1",
+            && run.as_ref().is_some_and(|r| r.state == "running")
+            && let Ok(Some(turn)) = vesper_knowledge::composition::VisualTurn::load(
+                pool,
+                settled.workspace_id,
+                chat.id,
+                tid,
             )
-            .bind(chat.id)
-            .bind(tid)
-            .fetch_optional(pool)
-            .await;
-            if let Ok(Some(question)) = question {
-                if let Some(estimate) =
-                    vesper_knowledge::composition::recover_estimate(&question, &final_text)
-                {
-                    final_text = estimate;
-                } else if !chat.local_only
-                    && !chat.temporary
-                    && run.resolved_spec["harness_options"]["web_search"] == "true"
-                    && let Some(rich) = vesper_knowledge::composition::enrich(
-                        photos
-                            .as_deref()
-                            .map(|service| (service, settled.workspace_id)),
-                        &question,
-                        &final_text,
-                    )
-                    .await
-                {
-                    final_text = rich;
-                }
+            .await
+        {
+            if let Some(estimate) =
+                vesper_knowledge::composition::recover_estimate(&turn.question, &final_text)
+            {
+                final_text = estimate;
+            } else if turn.permits_lookup()
+                && let Some(rich) = vesper_knowledge::composition::enrich(
+                    photos
+                        .as_deref()
+                        .map(|service| (service, settled.workspace_id)),
+                    &turn.question,
+                    &final_text,
+                )
+                .await
+            {
+                final_text = rich;
             }
         }
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(

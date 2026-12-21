@@ -30,6 +30,8 @@ fn only_public_subjects_and_current_turn_visual_requests() {
 #[test]
 fn previews_respect_fences_and_urls() {
     let md = "```ui\n<Image query=\"cover\" url=\"https://example.org/a.jpg\" />\n```";
+    assert!(has_images(md));
+    assert!(!has_images(&format!("````md\n{md}\n````")));
     assert_eq!(crate::linkpreview::previewable(md).len(), 1);
     for bad in [
         format!("````md\n{md}\n````"),

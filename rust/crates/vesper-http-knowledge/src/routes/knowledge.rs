@@ -2547,8 +2547,8 @@ async fn list_message_link_previews(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let mid = parse_uuid(&message_id, "messageId")?;
-    let msg = sqlx::query_as::<_, (Uuid, String, String)>(
-        "SELECT session_id, role, body_md FROM chat_messages WHERE id = $1",
+    let msg = sqlx::query_as::<_, (Uuid, String, String, Option<Uuid>)>(
+        "SELECT session_id, role, body_md, run_turn_id FROM chat_messages WHERE id = $1",
     )
     .bind(mid)
     .fetch_optional(&state.pool)
@@ -2565,7 +2565,7 @@ async fn list_message_link_previews(
     if msg.1 != "assistant" {
         return Ok(json_response(StatusCode::OK, &json!({ "previews": [] })));
     }
-    reply_previews(&state, user, &msg.2, query, Some(mid), None).await
+    reply_previews(&state, user, msg.0, &msg.2, query, Some(mid), msg.3).await
 }
 
 /// A caller cannot nominate a URL or supply the text for an in-flight preview.
@@ -2587,7 +2587,8 @@ async fn list_live_link_previews(
     reply_previews(
         &state,
         user,
-        complete_preview_lines(&text),
+        chat,
+        complete_preview_lines(&vesper_knowledge::composition::without_snapshots(&text)),
         query,
         None,
         Uuid::parse_str(&turn).ok(),
@@ -2612,12 +2613,34 @@ fn complete_preview_lines(text: &str) -> &str {
 async fn reply_previews(
     state: &AppState,
     user: &vesper_db::identity::User,
+    chat: Uuid,
     text: &str,
     query: PreviewQuery,
     message: Option<Uuid>,
     turn: Option<Uuid>,
 ) -> Handled {
     use vesper_knowledge::linkpreview::{MAX_PREVIEW_URLS_PER_MESSAGE, Recommendation, valid};
+    // Apply the same decision before planning, indexing or fetching. A
+    // publisher URL can also occur in the Sources list of the same reply.
+    if vesper_knowledge::composition::has_images(text) {
+        let origin = match turn {
+            Some(id) => vesper_knowledge::composition::VisualTurn::load(
+                &state.pool,
+                user.workspace_id,
+                chat,
+                id,
+            )
+            .await
+            .map_err(|e| ApiError::internal("check image previews", e))?,
+            None => None,
+        };
+        if !origin.is_some_and(|t| t.permits_lookup()) {
+            return Ok(json_response(
+                StatusCode::OK,
+                &json!({"count":0,"previews":[]}),
+            ));
+        }
+    }
     let mut recs = vesper_knowledge::linkpreview::previewable(text);
     // Only consider new Markdown image targets for web-enabled personal
     // replies. Caller ownership and the live lease were checked above.

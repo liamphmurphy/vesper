@@ -151,7 +151,10 @@ impl PhotoPass {
             plan.limit = plan.gallery_limit();
         }
         // A briefing, hero or recommend fence is the reply's own visual.
-        if plan.limit == 0 || matches!(fence, Some("ui" | "briefing" | "hero" | "recommend")) {
+        if plan.limit == 0
+            || matches!(fence, Some("ui" | "briefing" | "hero" | "recommend"))
+            || vesper_knowledge::composition::has_images(&reply.body_md)
+        {
             return Ok(Resolved::new(vec![]));
         }
         let mut candidates: Vec<Candidate> = Vec::new();
