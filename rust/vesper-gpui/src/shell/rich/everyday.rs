@@ -593,14 +593,28 @@ impl Forecast {
         ];
         Self { data, graphs }
     }
-    pub fn render(&self, base: Div, state: &Entity<State>, s: &State) -> Div {
+    pub fn render(
+        &self,
+        base: Div,
+        state: &Entity<State>,
+        s: &State,
+        reply: Option<&Reply>,
+    ) -> Div {
         let metric = s.index.min(1);
         let chart = if metric == 0 {
             &self.data.temperature
         } else {
             &self.data.precipitation
         };
-        let idx = s.cursor.unwrap_or(chart.categories.len().saturating_sub(1));
+        let last = chart.categories.len().saturating_sub(1);
+        let idx = s.cursor.unwrap_or(last).min(last);
+        let detail = chart.categories.get(idx).map(|time| {
+            let condition = self.data.conditions.get(idx).and_then(Option::as_deref);
+            muted(match condition {
+                Some(label) => format!("{time} · {label}"),
+                None => time.clone(),
+            })
+        });
         let tabs = row()
             .child(chip("degrees", "Temperature", metric == 0, state, |s| {
                 s.index = 0
@@ -630,8 +644,10 @@ impl Forecast {
             .debug_selector(move || format!("forecast-{metric}"))
             .child(header)
             .child(tabs)
-            .children(self.data.conditions.get(idx).cloned().flatten().map(muted));
-        displays::chart(base, chart, self.graphs[metric].as_ref(), state, s)
+            .children(detail);
+        let view = displays::chart(base, chart, self.graphs[metric].as_ref(), state, s);
+        let title = format!("{} · {}", self.data.title, self.data.date);
+        inspection::reference(view, chart, &title, s, reply)
     }
 }
 pub(super) fn scoreboard(base: Div, board: &charts::everyday::Scoreboard) -> Div {
@@ -652,7 +668,12 @@ pub(super) fn scoreboard(base: Div, board: &charts::everyday::Scoreboard) -> Div
                 .py_2()
                 .when(n > 0, |v| v.border_t_1().border_color(rgb(style::LINE)))
                 .child(teams)
-                .child(muted(game.status.clone()))
+                .child(
+                    div()
+                        .min_w(rems(4.))
+                        .text_right()
+                        .child(muted(game.status.clone())),
+                )
                 .debug_selector(move || format!("game-{n}"))
         }))
 }

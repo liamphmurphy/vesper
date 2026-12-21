@@ -565,7 +565,9 @@ impl Workspace {
         d.meta[1] = json!({"id":"reply","created_at":now.timestamp().to_string(),"role":"assistant","persona":{"name":"Judy"},"body_md":d.page.messages[1].body});
         d.meta[1]["run_id"] = json!("test");
         d.meta[1]["turn_seq"] = json!(1);
-        d.activity.sample_turn();
+        if !matches!(mode, "forecast" | "scoreboard") {
+            d.activity.sample_turn();
+        }
         d.items = d
             .meta
             .iter()

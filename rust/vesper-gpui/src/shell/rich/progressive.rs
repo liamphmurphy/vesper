@@ -138,7 +138,7 @@ pub(super) fn preview(
             .unwrap_or_default()
     };
     let content = match cache.read(cx).parsed.as_ref() {
-        Some(Preview::Forecast(data)) => data.render(base, &controls, controls.read(cx)),
+        Some(Preview::Forecast(data)) => data.render(base, &controls, controls.read(cx), None),
         Some(Preview::Scoreboard(data)) => everyday::scoreboard(base, data),
         Some(Preview::Gallery(album)) => {
             let count = album.items.len().min(3);

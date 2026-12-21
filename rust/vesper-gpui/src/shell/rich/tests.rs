@@ -1158,6 +1158,7 @@ fn chapter_selection_prepares_a_timed_reference_without_playing_or_sending(
 fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     for kind in ["forecast", "scoreboard"] {
+        let mut workspace = None;
         let h = cx.open_window(size(px(760.), px(875.)), |w, cx| {
             let view = cx.new(|cx| {
                 let mut ws = Workspace::new(w, cx);
@@ -1170,6 +1171,7 @@ fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut Tes
                 d.meta[1]["body_md"] = text.into();
                 ws
             });
+            workspace = Some(view.clone());
             gpui_component::Root::new(view, w, cx)
         });
         let mut ui = VisualTestContext::from_window(h.into(), cx);
@@ -1180,6 +1182,22 @@ fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut Tes
             ui.simulate_click(switch.center(), Modifiers::default());
             ui.run_until_parked();
             assert!(ui.debug_bounds("forecast-1").is_some());
+            let plot = ui.debug_bounds("chart-inspector").unwrap();
+            ui.simulate_click(plot.center(), Modifiers::default());
+            ui.run_until_parked();
+            let ask = ui.debug_bounds("reference-point").unwrap();
+            ui.simulate_click(ask.center(), Modifiers::default());
+            ui.run_until_parked();
+            ui.read(|cx| {
+                let doc = &workspace.as_ref().unwrap().read(cx).pages[0];
+                let excerpt = doc.options.context_refs.last().unwrap()["text"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    excerpt.contains("Noon") && excerpt.contains("15%"),
+                    "{excerpt}"
+                );
+            });
         } else {
             assert!(ui.debug_bounds("game-0").is_some());
             assert!(ui.debug_bounds("game-1").is_some());

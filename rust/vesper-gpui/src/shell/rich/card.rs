@@ -470,35 +470,13 @@ impl RenderOnce for View {
             Tree(v) => displays::file_tree(base, v, &state, &s),
             Chart(v, diagram) => {
                 let view = displays::chart(base, v, diagram.as_ref(), &state, &s);
-                if s.pinned
-                    && let Some(index) = s.cursor
-                    && let Some(name) = v.categories.get(index)
-                    && let Some(r) = reply
-                {
-                    let mut point = vec![
-                        v.title.clone().unwrap_or_else(|| "Chart".into()),
-                        name.clone(),
-                    ];
-                    for series in &v.series {
-                        if let Some(Some(value)) = series.values.get(index) {
-                            point.push(format!("{} {}", series.name, v.formatted_value(*value)));
-                        }
-                    }
-                    view.child(
-                        r.reference(
-                            Button::new("reference-point")
-                                .small()
-                                .ghost()
-                                .label("Ask about this point"),
-                            name.clone(),
-                            point.join(" · "),
-                        ),
-                    )
+                if diagram.as_ref().is_some_and(|g| g.axis.is_some()) {
+                    inspection::reference(view, v, v.title.as_deref().unwrap_or("Chart"), &s, reply)
                 } else {
                     view
                 }
             }
-            Forecast(f) => f.render(base, &state, &s),
+            Forecast(f) => f.render(base, &state, &s, reply),
             Scoreboard(board) => everyday::scoreboard(base, board),
             Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16., &[]),
             Gauge(v) => planning_cards::gauge(base, v, &state, &s),
