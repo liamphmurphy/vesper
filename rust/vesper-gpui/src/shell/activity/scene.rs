@@ -27,8 +27,11 @@ pub(in crate::shell) fn illustration(kind: &'static str) -> Div {
 #[derive(Default)]
 pub(super) struct Stage(RefCell<Option<(Instant, ScTransitionerState)>>);
 impl Stage {
-    pub(super) fn view(&self, i: usize, kind: &str, reduce: bool) -> impl IntoElement + use<> {
+    pub(super) fn view(&self, i: usize, kind: &str, reduce: bool) -> Option<gpui::AnyElement> {
+        // Generic work and unrecognized tools have a text status but no illustration.
+        SCENES.get(kind)?;
         let stage = div()
+            .debug_selector(|| "activity-scene".into())
             .w(px(116.))
             .max_w_full()
             .h(px(58.))
@@ -36,14 +39,13 @@ impl Stage {
             .overflow_hidden();
         if reduce {
             let kind = kind.to_owned();
-            return stage
-                .child(frame(move |_| {
-                    let mut out = String::from(STAGE);
-                    paint(&mut out, &kind, None, 1., 1.);
-                    out.push_str("</svg>");
-                    out
-                }))
-                .into_any_element();
+            let still = stage.child(frame(move |_| {
+                let mut out = String::from(STAGE);
+                paint(&mut out, &kind, None, 1., 1.);
+                out.push_str("</svg>");
+                out
+            }));
+            return Some(still.into_any_element());
         }
         let mut clock = self.0.borrow_mut();
         let (start, state) =
@@ -52,7 +54,7 @@ impl Stage {
         let start = *start;
         let state = state.clone();
         let kind = kind.to_owned();
-        stage
+        let animated = stage
             .with_animation(
                 ("tool-scene", i),
                 Animation::new(Duration::from_secs(60))
@@ -90,7 +92,8 @@ impl Stage {
                     }))
                 },
             )
-            .into_any_element()
+            .into_any_element();
+        Some(animated)
     }
 }
 
@@ -118,7 +121,9 @@ static SCENES: LazyLock<HashMap<String, Scene>> = LazyLock::new(|| {
 });
 
 fn paint(out: &mut String, kind: &str, time: Option<f64>, alpha: f64, scale: f64) {
-    let scene = SCENES.get(kind).unwrap_or(&SCENES["thinking"]);
+    let Some(scene) = SCENES.get(kind) else {
+        return;
+    };
     let _ = write!(
         out,
         "<g opacity='{alpha:.3}' transform='translate(72 36) scale({scale:.4}) translate(-72 -36)'>"
@@ -280,6 +285,17 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::{SCENES, STAGE, paint};
+
+    #[test]
+    fn generic_work_never_takes_the_portrait_slot() {
+        let stage = super::Stage::default();
+        for still in [false, true] {
+            assert!(stage.view(0, "thinking", still).is_none());
+            assert!(stage.view(0, "unknown-tool", still).is_none());
+            assert!(stage.view(0, "writing-reply", still).is_some());
+        }
+    }
+
     #[test]
     fn catalog_frames_parse_and_motion_changes_the_drawing() {
         let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
@@ -301,6 +317,10 @@ mod tests {
         assert_eq!(kinds.len(), 71);
         for kind in kinds {
             let kind = kind.as_str().unwrap();
+            if kind == "thinking" {
+                assert!(!SCENES.contains_key(kind));
+                continue;
+            }
             let scene = &SCENES[kind];
             assert_eq!(scene.art.matches('@').count(), scene.tracks.len());
             assert!(seen.insert(draw(kind, None)), "duplicate drawing {kind}");
