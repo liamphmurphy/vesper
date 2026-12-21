@@ -93,6 +93,9 @@ impl PhotoPass {
             }
             None => Resolved::new(vec![]),
         };
+        if resolved.unavailable {
+            tracing::warn!(%message_id, "photo pass: Commons search unavailable");
+        }
         // Two replies can finish their network work out of order. Serialize
         // only the final check and write, never the fetches. The first set
         // already visible in the chat wins, even if its turn started later.

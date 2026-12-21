@@ -29,6 +29,12 @@ a 12-second tool budget and a 10-second background budget. Slow sources drop
 out individually. The assistant waits for a tool it calls. The background
 work runs independently of text delivery and turn completion.
 
+Commons answers API errors in a 200 reply. Its `cirrussearch-too-busy-error`
+rejection is retried once after a short pause. A search that still fails,
+times out or returns an unreadable body marks the result `unavailable`
+rather than empty: the tool tells the assistant the photo search is down so
+it can say so and offer to retry, and the pass logs the outage.
+
 The messages API returns the chosen photos in `photos.items`. An empty list
 records a decision to show none. An absent field allows the desktop's existing
 streaming and legacy behavior. The desktop refreshes when a late result arrives.

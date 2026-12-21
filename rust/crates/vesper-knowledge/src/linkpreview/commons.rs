@@ -13,6 +13,20 @@ pub const COMMONS_API: &str = "https://commons.wikimedia.org/w/api.php";
 /// Results a search may return; the caller keeps the few that match.
 pub const MAX_SEARCH_RESULTS: usize = 12;
 
+/// A search Commons could not answer: no response, an unreadable body, or
+/// an API error in a 200 reply such as `cirrussearch-too-busy-error`. An
+/// empty result list is a verdict that nothing matched; this is not.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Commons search unavailable: {0}")]
+pub struct SearchUnavailable(pub String);
+
+/// The API error CirrusSearch returns when it sheds load for a client.
+const SEARCH_BUSY: &str = "cirrussearch-too-busy-error";
+
+/// One short pause usually clears a busy rejection; a second one is an
+/// outage to report rather than wait out.
+const SEARCH_BUSY_RETRY: std::time::Duration = std::time::Duration::from_millis(750);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Credit {
     pub entity: String,
@@ -249,14 +263,20 @@ impl Fetcher {
 
     /// Full-text search of Commons for licensed JPEG photographs matching
     /// `query`, in the order Commons ranks them. Each result still has to pass
-    /// the caller's identity and context checks before it is shown.
-    pub async fn commons_search(&self, query: &str, limit: usize) -> Vec<CommonsPhoto> {
+    /// the caller's identity and context checks before it is shown. A busy
+    /// rejection is retried once; any other failure is reported as such so
+    /// the caller doesn't mistake an outage for "nothing matched".
+    pub async fn commons_search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<CommonsPhoto>, SearchUnavailable> {
         let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
         if query.is_empty() {
-            return vec![];
+            return Ok(vec![]);
         }
         let Ok(mut url) = Url::parse(&self.commons_api) else {
-            return vec![];
+            return Err(SearchUnavailable("invalid API URL".into()));
         };
         url.query_pairs_mut()
             .append_pair("action", "query")
@@ -273,19 +293,19 @@ impl Fetcher {
                 "iiextmetadatafilter",
                 "Artist|Attribution|LicenseShortName|LicenseUrl|ImageDescription|Categories",
             );
-        let Some(bytes) = self.commons_bytes(url, 1024 * 1024).await else {
-            return vec![];
-        };
-        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-            return vec![];
-        };
+        let mut doc = self.search_document(url.clone()).await;
+        if matches!(&doc, Err(SearchUnavailable(code)) if code == SEARCH_BUSY) {
+            tokio::time::sleep(SEARCH_BUSY_RETRY).await;
+            doc = self.search_document(url).await;
+        }
+        let doc = doc?;
         let mut pages: Vec<&Value> = doc["query"]["pages"]
             .as_array()
             .map(|a| a.iter().collect())
             .unwrap_or_default();
         // formatversion=2 returns pages in id order; `index` is the search rank.
         pages.sort_by_key(|p| p["index"].as_u64().unwrap_or(u64::MAX));
-        pages
+        Ok(pages
             .into_iter()
             .filter_map(|page| {
                 let file = page["title"].as_str()?.strip_prefix("File:")?;
@@ -317,7 +337,22 @@ impl Fetcher {
                     height,
                 })
             })
-            .collect()
+            .collect())
+    }
+
+    /// One search request. MediaWiki reports API errors in a 200 body, so a
+    /// parsed document is only a result when it carries no `error`.
+    async fn search_document(&self, url: Url) -> Result<Value, SearchUnavailable> {
+        let bytes = self
+            .commons_bytes(url, 1024 * 1024)
+            .await
+            .ok_or_else(|| SearchUnavailable("no response".into()))?;
+        let doc: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| SearchUnavailable("unreadable response".into()))?;
+        match doc["error"]["code"].as_str() {
+            Some(code) => Err(SearchUnavailable(code.to_owned())),
+            None => Ok(doc),
+        }
     }
 
     /// Accepts only Commons' own upload hosts. Tests run against a local

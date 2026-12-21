@@ -116,6 +116,11 @@ async fn setup() -> Option<Env> {
         "/img/premiere.jpg" => Resp::bare(&jpeg(1200, 800, 1.0)),
         "/img/other.jpg" => Resp::bare(&jpeg(900, 900, 2.0)),
         "/thumb/commons.jpg" => Resp::bare(&jpeg(1280, 853, 3.0)),
+        // CirrusSearch sheds load inside a 200 reply, not with a status.
+        "/w/api.php" if r.query.contains("busy") => Resp::ok(
+            "application/json",
+            br#"{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy. Please try again later."}}"#,
+        ),
         "/w/api.php" => {
             let info = |thumb: &str| {
                 json!({
@@ -308,6 +313,33 @@ async fn resolves_cited_pages_and_commons_in_parallel_and_skips_repeats() {
         .await
         .unwrap();
     assert!(none.items.is_empty());
+    e.db.close().await;
+}
+
+// Commons answered "too busy" to both searches for a singer one evening, and
+// the stored result looked identical to a search that found nothing.
+#[tokio::test]
+async fn a_busy_commons_search_is_an_outage_not_an_empty_match() {
+    let Some(e) = setup().await else { return };
+    let plan = Plan::requested("Alex Busy", Intent::Photos, "", 6);
+    assert_eq!(plan.search_query().as_deref(), Some("alex busy"));
+    let out = e.svc.resolve(request(&e, plan, &[], vec![])).await.unwrap();
+    assert!(out.items.is_empty() && out.unavailable, "{out:?}");
+    assert_eq!(
+        serde_json::to_value(&out).unwrap()["unavailable"],
+        json!(true),
+        "the outage is stored with the decision"
+    );
+    let fine = Plan::requested("Alex Rivera", Intent::Outfits, "gala", 6);
+    let out = e.svc.resolve(request(&e, fine, &[], vec![])).await.unwrap();
+    assert!(!out.items.is_empty() && !out.unavailable, "{out:?}");
+    assert!(
+        serde_json::to_value(&out)
+            .unwrap()
+            .get("unavailable")
+            .is_none(),
+        "a search that answered keeps the payload unchanged"
+    );
     e.db.close().await;
 }
 

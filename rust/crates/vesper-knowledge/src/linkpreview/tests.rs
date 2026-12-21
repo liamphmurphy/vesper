@@ -568,7 +568,7 @@ async fn commons_search_keeps_licensed_jpegs_in_rank_order_and_fetches_thumbnail
         Resp::ok("application/json", doc.to_string().as_bytes())
     })
     .await;
-    let found = f.commons_search("Alex Rivera gala", 8).await;
+    let found = f.commons_search("Alex Rivera gala", 8).await.unwrap();
     assert_eq!(
         found.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
         ["First.jpg", "Second.jpg"]
@@ -576,7 +576,7 @@ async fn commons_search_keeps_licensed_jpegs_in_rank_order_and_fetches_thumbnail
     assert_eq!(found[0].description, "Alex Rivera at the 2024 gala");
     assert_eq!(found[0].credit.author, "Ana Photo");
     assert_eq!((found[0].width, found[0].height), (1280, 853));
-    assert!(f.commons_search("   ", 8).await.is_empty());
+    assert!(f.commons_search("   ", 8).await.unwrap().is_empty());
     let (bytes, dims) = f
         .commons_thumbnail(&format!("{base}/thumb/a.jpg"))
         .await
@@ -588,6 +588,50 @@ async fn commons_search_keeps_licensed_jpegs_in_rank_order_and_fetches_thumbnail
             .await
             .is_none(),
         "a thumbnail under the minimum size is refused"
+    );
+}
+
+// CirrusSearch sheds load with an error inside a 200 reply. Reading that as
+// an empty result made the assistant tell people nothing matched.
+#[tokio::test]
+async fn commons_search_retries_a_busy_rejection_once_and_reports_an_outage() {
+    use super::commons::SearchUnavailable;
+    let calls = Arc::new(Mutex::new(0usize));
+    let seen = calls.clone();
+    let (f, _base, _t) = fetcher(move |r| {
+        if r.path != "/w/api.php" {
+            return Resp::status(404);
+        }
+        let mut n = seen.lock().unwrap();
+        *n += 1;
+        // The first search for "once" is shed; every search for "down" is.
+        if r.query.contains("down") || (*n == 1 && r.query.contains("once")) {
+            return Resp::ok(
+                "application/json",
+                br#"{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy. Please try again later."}}"#,
+            );
+        }
+        Resp::ok(
+            "application/json",
+            br#"{"batchcomplete":true,"query":{"pages":[]}}"#,
+        )
+    })
+    .await;
+    assert!(f.commons_search("once", 8).await.unwrap().is_empty());
+    assert_eq!(*calls.lock().unwrap(), 2, "a busy search is retried once");
+    assert_eq!(
+        f.commons_search("down", 8).await.unwrap_err(),
+        SearchUnavailable("cirrussearch-too-busy-error".into())
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        4,
+        "a second rejection is reported, not retried again"
+    );
+    let (f, _base, _t) = fetcher(|_| Resp::status(503)).await;
+    assert_eq!(
+        f.commons_search("any", 8).await.unwrap_err(),
+        SearchUnavailable("no response".into())
     );
 }
 

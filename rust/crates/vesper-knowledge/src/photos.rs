@@ -22,7 +22,7 @@ use vesper_db::models::LinkPreview;
 use vesper_proto::photos::{Plan, Seen, TopicImageCandidate, display_domain};
 use vesper_proto::subject::Subject;
 
-use crate::linkpreview::commons::{CommonsPhoto, Credit, MAX_SEARCH_RESULTS};
+use crate::linkpreview::commons::{CommonsPhoto, Credit, MAX_SEARCH_RESULTS, SearchUnavailable};
 use crate::linkpreview::{Fetcher, KIND_IMAGE, Preview};
 
 /// How long a fetch that found nothing waits before another try.
@@ -147,6 +147,10 @@ pub struct Photo {
 pub struct Resolved {
     pub v: u8,
     pub items: Vec<Photo>,
+    /// The Commons search was asked and could not answer, so `items` may
+    /// be missing photos that exist. Only ever stored when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
 }
 
 impl Resolved {
@@ -156,6 +160,7 @@ impl Resolved {
         Self {
             v: Self::VERSION,
             items,
+            unavailable: false,
         }
     }
 
@@ -499,24 +504,27 @@ impl Service {
     }
 
     /// Commons files matching `search` that the plan accepts, downloaded
-    /// (or served from the cache) in parallel.
+    /// (or served from the cache) in parallel. A search that got no answer
+    /// in time is an outage, not an empty match.
     async fn commons_candidates(
         &self,
         ws: Uuid,
         search: &str,
         plan: &Plan,
         deadline: tokio::time::Instant,
-    ) -> Vec<(CommonsPhoto, LinkPreview)> {
+    ) -> Result<Vec<(CommonsPhoto, LinkPreview)>, SearchUnavailable> {
         let found = {
             let Ok(Ok(_permit)) = tokio::time::timeout_at(deadline, SLOTS.acquire()).await else {
-                return vec![];
+                return Err(SearchUnavailable(
+                    "no fetch slot before the deadline".into(),
+                ));
             };
             tokio::time::timeout_at(
                 deadline,
                 self.fetcher.commons_search(search, MAX_SEARCH_RESULTS),
             )
             .await
-            .unwrap_or_default()
+            .map_err(|_| SearchUnavailable("no answer before the deadline".into()))??
         };
         let mut series = std::collections::HashSet::new();
         let keep: Vec<CommonsPhoto> = found
@@ -536,7 +544,7 @@ impl Service {
             })
             .take(plan.limit + COMMONS_SPARE)
             .collect();
-        join_all(keep.into_iter().map(|photo| async move {
+        Ok(join_all(keep.into_iter().map(|photo| async move {
             let row = tokio::time::timeout_at(deadline, self.commons_preview(ws, &photo))
                 .await
                 .ok()?
@@ -546,7 +554,7 @@ impl Service {
         .await
         .into_iter()
         .flatten()
-        .collect()
+        .collect())
     }
 
     async fn commons_preview(&self, ws: Uuid, photo: &CommonsPhoto) -> Result<LinkPreview, Error> {
@@ -690,10 +698,19 @@ impl Service {
                     self.commons_candidates(ws, query, &req.plan, deadline)
                         .await
                 }
-                _ => vec![],
+                _ => Ok(vec![]),
             }
         };
         let (pages, portrait, commons) = tokio::join!(pages, portrait, commons);
+        // The other sources still count; the caller just learns the set
+        // may be incomplete instead of reading it as "nothing matched".
+        let (commons, unavailable) = match commons {
+            Ok(commons) => (commons, false),
+            Err(err) => {
+                tracing::warn!(%err, "photos: Commons search");
+                (vec![], true)
+            }
+        };
 
         let mut picks: Vec<Pick> = vec![];
         for (order, (candidate, row)) in candidates.iter().zip(pages).enumerate() {
@@ -855,9 +872,9 @@ impl Service {
         if req.keep_order {
             chosen.sort_by_key(|(order, _)| *order);
         }
-        Ok(Resolved::new(
-            chosen.into_iter().map(|(_, photo)| photo).collect(),
-        ))
+        let mut resolved = Resolved::new(chosen.into_iter().map(|(_, photo)| photo).collect());
+        resolved.unavailable = unavailable;
+        Ok(resolved)
     }
 }
 
