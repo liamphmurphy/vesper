@@ -65,7 +65,18 @@ async fn public_sources() {
             "missing {needle}"
         );
         if q.starts_with("Compare") {
-            assert_eq!(crate::linkpreview::previewable(&body).len(), 2);
+            let previews = crate::linkpreview::previewable(&body);
+            assert_eq!(previews.len(), 2);
+            if reply.starts_with("```ui") {
+                let fetcher = crate::linkpreview::Fetcher::new().unwrap();
+                for preview in previews {
+                    let fetched = fetcher.fetch(&preview.url).await;
+                    let bytes = fetched
+                        .image
+                        .expect("public artwork passed the image guard");
+                    assert!(crate::linkpreview::image_dimensions(&bytes).is_some());
+                }
+            }
         }
     }
 }
