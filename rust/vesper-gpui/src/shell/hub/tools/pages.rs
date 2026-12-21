@@ -239,7 +239,11 @@ impl Workspace {
             .section
             .get(&p)
             .copied()
-            .unwrap_or(if p == Calendar { 4 } else { 0 })
+            .unwrap_or(match p {
+                Calendar => 4,
+                Clusters => clusters::RELEASES,
+                _ => 0,
+            })
     }
     fn feedback(&self, p: Destination) -> &Value {
         self.hub
@@ -995,7 +999,7 @@ impl Workspace {
             Evals => self.evals_page(cx),
             Recorder => self.record_page(cx),
             Http => self.http_page(cx),
-            Clusters => self.clusters_page(width, cx),
+            Clusters => return self.cluster_screen(width, cx),
             Desktops => self.desktops_page(width, cx),
             Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),
@@ -1119,7 +1123,10 @@ impl Workspace {
                     {"id":"two","name":"Build machine","os":"linux","state":"stopped","default_mode":"terminal","cpus":4,"memory_mb":8192}
                 ]})
             }
-            Clusters => clusters::sample_snapshot(),
+            Clusters => {
+                self.sample_releases();
+                clusters::sample_snapshot()
+            }
             Recorder => {
                 json!({"recordings":[{"id":"one","title":"Weekly team sync","status":"ready","summary":"Review the latest milestones and choose the next release date."}]})
             }
