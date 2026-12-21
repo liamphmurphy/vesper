@@ -683,13 +683,14 @@ fn gallery_links(v: &cards::RbGallerySpec, state: &Entity<State>) -> Div {
 }
 
 pub(super) fn subject_photo(
+    reply: Option<&Reply>,
     item: cards::RbGalleryItem,
     picture: PictureState,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
     let media = Media {
-        reply: None,
+        reply,
         previews: Value::Null,
     };
     gallery::Album {

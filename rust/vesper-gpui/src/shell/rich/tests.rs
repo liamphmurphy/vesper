@@ -999,6 +999,7 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
                 let mut ws = Workspace::new(w, cx);
                 ws.reference(false, w, cx);
                 ws.area = sidebar::Area::Chats;
+                ws.models = json!([{"harness":harness,"capabilities":{"vision":true}}]);
                 let doc = &mut ws.pages[0];
                 doc.options.harness = Some(harness.into());
                 doc.space_id = None;
@@ -1058,9 +1059,42 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
             ui.simulate_click(tile.center(), Default::default());
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_some());
+            assert!(ui.debug_bounds("film-0").is_some());
+            assert!(ui.debug_bounds("ask-current").is_some());
             ui.simulate_keystrokes("escape");
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_none());
         }
+        let ask = ui.debug_bounds("ask-photo-0").unwrap();
+        ui.simulate_mouse_move(ask.center(), None, Modifiers::default());
+        ui.simulate_click(ask.center(), Modifiers::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            assert_eq!(
+                workspace.read(cx).pages[0].options.files.len(),
+                1,
+                "{harness}"
+            )
+        });
+        ui.update(|w, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.models[0]["capabilities"]["vision"] = json!(false);
+                ws.pages[0]
+                    .editor
+                    .update(cx, |e, cx| e.set_value("Draft", w, cx));
+                cx.notify()
+            })
+        });
+        ui.run_until_parked();
+        let ask = ui.debug_bounds("ask-photo-1").unwrap();
+        ui.simulate_mouse_move(ask.center(), None, Modifiers::default());
+        ui.simulate_click(ask.center(), Modifiers::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let doc = &workspace.read(cx).pages[0];
+            assert_eq!(doc.options.files.len(), 1);
+            assert_eq!(doc.options.context_refs.len(), 1);
+            assert_eq!(doc.editor.read(cx).value().as_ref(), "Draft");
+        });
     }
 }
