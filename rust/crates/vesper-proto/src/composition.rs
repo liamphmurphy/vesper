@@ -188,10 +188,22 @@ impl Parser<'_> {
                         .trim_start()
                         .split_once('=')
                         .ok_or("Expected property value")?;
-                    let key = key.trim_end();
+                    // Models often use the same milestone field names as calendars.
+                    // Normalize before duplicate checks so aliases never overwrite a value.
+                    let key = match (name, key.trim_end()) {
+                        ("Event", "date") => "at",
+                        ("Event", "title") => "label",
+                        ("Event", "description" | "detail" | "note") => "annotation",
+                        (_, key) => key,
+                    };
                     if !allowed.split_whitespace().any(|k| k == key) || node.props.contains_key(key)
                     {
-                        return Err(format!("Invalid or repeated property on <{name}>"));
+                        let prop: String = key
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric())
+                            .take(32)
+                            .collect();
+                        return Err(format!("Invalid or repeated property '{prop}' on <{name}>"));
                     }
                     let value = value.trim_start();
                     let end = match value.as_bytes().first() {
@@ -266,11 +278,18 @@ mod tests {
         }
         let doc = parse(s, false).unwrap();
         assert_eq!(doc.root.children[0].children[1].get("query"), "B > C");
+        let d = parse(r#"<Timeline><Event date="1969-07-16" title="Launch" description="Florida" /></Timeline>"#,false).unwrap();
+        let event = &d.root.children[0].children[0];
+        assert_eq!(
+            (event.get("at"), event.get("label"), event.get("annotation")),
+            ("1969-07-16", "Launch", "Florida")
+        );
         for invalid in [
             "<Row>",
             "<Row></Tabs>",
             "<Tab/>",
             "<Pin/>",
+            r#"<Timeline><Event at={1} date={2}/></Timeline>"#,
             "<Option/>",
             "<Map><Image/></Map>",
             "<Chart><State/></Chart>",
