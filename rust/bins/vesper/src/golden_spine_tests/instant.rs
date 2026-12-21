@@ -23,6 +23,40 @@ use probe::{Probe, counters};
 
 const PRIME: &str = "Reply with only the word OK.";
 type Cases = [(&'static str, &'static str); 4];
+// Temporary, tool-free chats exercise the model output before the
+// fulfillment pass. The regular loopback tests cover resource binding.
+const COMPOSITIONS: Cases = [
+    ("Weather in Portland oregon", "<weather"),
+    (
+        "Compare Dua Lipa’s Future Nostalgia and Radical Optimism.",
+        "<image",
+    ),
+    ("Just text, no graphics. What is a studio album?", "album"),
+    (
+        "What happens if I invest $500 a month? Let me adjust the time and return.",
+        "<slider",
+    ),
+];
+
+const VISUALS: Cases = [
+    (
+        "Make an interactive bar chart comparing $4 tickets with a $48 pass. Add a stepper for rides, starting at 9.",
+        "<chart",
+    ),
+    (
+        "Show a timeline of the launch, landing and return of Apollo 11.",
+        "<timeline",
+    ),
+    (
+        "Draw a diagram showing a browser calling an API that queries a database.",
+        "<diagram",
+    ),
+    (
+        "Plot these places on a map with labeled pins. Seattle (47.6062, -122.3321) and Tacoma (47.2529, -122.4443).",
+        "<map",
+    ),
+];
+
 const CAFE: Cases = [
     (
         "My new cafe is called Juniper. In two sentences, suggest a slogan including its name and explain it.",
@@ -138,9 +172,18 @@ impl Trial {
             spec.harness_options
                 .insert("local_base_url".into(), url.clone());
         }
+        let mut system_append = String::new();
+        let mut prompt = body.to_owned();
+        if (self.cases == &COMPOSITIONS || self.cases == &VISUALS) && !body.is_empty() {
+            system_append.push_str("Answer briefly in Vesper. Use the native display even when tools are disabled. Never invent live facts.\n");
+            system_append
+                .push_str(vesper_runner::agents::assistant::ASSISTANT_RICH_REPLIES_SECTION);
+            vesper_runner::engine::turn_compiler::composition::guide_turn(&mut prompt, true);
+        }
         Prompt {
             spec,
-            prompt: body.to_owned(),
+            system_append,
+            prompt,
             ..Default::default()
         }
     }
@@ -203,7 +246,8 @@ impl Trial {
         let (body, _) = self.cases.get(index).context("unexpected turn")?;
         ensure!(ctx.spec.prompt.contains(body), "unexpected prompt");
         // No injected titles, previous chats, persona documents, policy tokens or
-        // repository files. Only these literal questions reach the real CLI.
+        // repository files. Only fixed questions and the shared display guide
+        // for the two visual suites reach the real CLI.
         let turn = self.prompt(body);
         let result = if self.mode == Mode::OneShot {
             let adapter = for_name(&self.harness)?;
@@ -477,8 +521,50 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
             reply.trim().to_lowercase().contains(expected),
             "turn {seq} failed answer check"
         );
+        if trial.cases == &COMPOSITIONS || trial.cases == &VISUALS {
+            let mut blocks = reply.split("```ui").skip(1);
+            if index == 2 && trial.cases == &COMPOSITIONS {
+                ensure!(blocks.next().is_none(), "ignored text-only request");
+            } else {
+                let body = blocks
+                    .next()
+                    .and_then(|b| b.split_once("```"))
+                    .context("missing closed ui fence")?
+                    .0;
+                let doc = vesper_proto::composition::parse(body, false)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("Invalid markup in trial {seq}"))?;
+                if trial.cases == &VISUALS {
+                    verify_visual(&doc, index)
+                        .with_context(|| format!("Invalid visual in trial {seq}"))?;
+                }
+                let mut count = 0;
+                doc.root.walk(&mut |n| {
+                    if format!("<{}", n.tag.to_ascii_lowercase()) == expected {
+                        count += 1;
+                    }
+                });
+                ensure!(
+                    count
+                        >= if index == 1 && trial.cases == &COMPOSITIONS {
+                            2
+                        } else {
+                            1
+                        },
+                    "missing component in answer"
+                );
+            }
+        }
+        let recovered = if trial.cases == &COMPOSITIONS {
+            vesper_knowledge::composition::recover_estimate(body, &seen.text)
+        } else {
+            None
+        };
+        if recovered.is_some() {
+            println!("Vesper supplied the requested controls on turn {seq}");
+        }
         ensure!(
-            seen.text.trim() == reply.trim(),
+            recovered.as_deref().unwrap_or(&seen.text).trim() == reply.trim(),
             "turn {seq} missing, truncated or duplicated stream"
         );
         let first = seen.word_ms.context("no complete word on stream")?;
@@ -492,6 +578,63 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
             })
         );
         preopen_ms = 0;
+    }
+    Ok(())
+}
+
+fn verify_visual(doc: &vesper_proto::composition::Document, index: usize) -> Result<()> {
+    use vesper_client_rich_blocks::{charts, comparisons, composed, graphs};
+    let values = composed::initial(doc).map_err(anyhow::Error::msg)?;
+    let mut nodes = Vec::new();
+    doc.root.walk(&mut |n| nodes.push(n.clone()));
+    let find = |tag: &str| {
+        nodes
+            .iter()
+            .find(|n| n.tag == tag)
+            .with_context(|| format!("Missing {tag}"))
+    };
+    let source = |n: &composed::Node, vars: &composed::Values| {
+        composed::visual_source(n, vars)
+            .map(|(_, raw)| raw)
+            .map_err(anyhow::Error::msg)
+    };
+    match index {
+        0 => {
+            let chart = find("Chart")?;
+            let stepper = find("Stepper")?;
+            let name = stepper.get("bind");
+            let mut next = values.clone();
+            let range = composed::Range::read(stepper).context("Missing bounds")?;
+            next.insert(name.to_owned(), range.snap(values[name] + range.step));
+            let parse = |v| charts::parse_rb_chart(v).map_err(anyhow::Error::from);
+            let before = parse(source(chart, &values)?)?;
+            let after = parse(source(chart, &next)?)?;
+            ensure!(
+                before.chart_type == charts::RbChartType::Bar && before.series != after.series,
+                "Stepper did not change the bar chart"
+            );
+        }
+        1 => ensure!(
+            comparisons::parse_rb_timeline(source(find("Timeline")?, &values)?)?
+                .items
+                .len()
+                >= 3,
+            "Missing events"
+        ),
+        2 => ensure!(
+            graphs::parse_rb_graph(source(find("Diagram")?, &values)?)?
+                .edges
+                .len()
+                >= 2,
+            "Missing connections"
+        ),
+        _ => ensure!(
+            charts::parse_rb_map(source(find("Map")?, &values)?)?
+                .pins
+                .len()
+                == 2,
+            "Missing pins"
+        ),
     }
     Ok(())
 }
@@ -529,7 +672,11 @@ async fn instant_live() -> Result<()> {
         lead: Duration::from_millis(lead),
         probe: Arc::new(Mutex::new(Probe::default())),
         local_url,
-        cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {
+        cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("composition") {
+            &COMPOSITIONS
+        } else if std::env::var("SPIKE_CASES").as_deref() == Ok("visuals") {
+            &VISUALS
+        } else if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {
             &BOOKS
         } else {
             &CAFE

@@ -16,6 +16,7 @@ use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
     HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
 };
+pub mod composition;
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
 use vesper_node_proto::RunnerPolicyMode;
@@ -1170,6 +1171,19 @@ impl TurnCompiler {
                 repo_writable,
             )
             .await?;
+
+        // Select display guidance from the question itself. File names and
+        // retrieved notes must not steer presentation or become lookup terms.
+        if run_purpose == PURPOSE_CHAT && chat_session.is_some() {
+            let public = resolved_spec
+                .harness_options
+                .get("web_search")
+                .is_some_and(|v| v == "true")
+                && chat_session
+                    .as_ref()
+                    .is_some_and(|chat| !chat.local_only && !chat.temporary && !chat.hidden);
+            composition::guide_turn(&mut input.prompt, public);
+        }
 
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();

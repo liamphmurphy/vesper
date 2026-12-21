@@ -12,6 +12,7 @@ pub use preview::{preview_csv_source, preview_source};
 
 const RICH_FENCE_LANGUAGES: &[&str] = &[
     // Core visualization & interactive fences
+    "ui",
     "chart",
     "stats",
     "forecast",
@@ -1550,7 +1551,7 @@ mod tests {
     #[test]
     fn rich_fence_languages_includes_all_24_rich_block_kinds_and_aliases() {
         let langs = rb_streaming_rich_fence_languages();
-        assert_eq!(langs.len(), 64);
+        assert_eq!(langs.len(), 65);
         assert!(langs.iter().any(|s| s == "forecast"));
         assert!(langs.iter().any(|s| s == "scoreboard"));
         for kind in [

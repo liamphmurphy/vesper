@@ -118,7 +118,7 @@ pub static SKILL_PERSONA_CHARACTER: LazyLock<Skill> = LazyLock::new(|| {
 pub static SKILL_VISUAL_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
         "vesper-visual-blocks",
-        "Read before writing a chart, map, stats, diff, compare, timeline, tree, compare-images, graph, plot, datatable, code-group, kv, json-tree, http, tabs, details, gallery, or product fenced block: exact JSON fields and rules.",
+        "For weather, album covers, movie posters, interactive estimates or composable `ui` replies. Read before writing a chart, map, stats, diff, compare, timeline, tree, compare-images, graph, plot, datatable, code-group, kv, json-tree, http, tabs, details, gallery, or product fenced block: exact JSON fields and rules.",
         ASSISTANT_VISUAL_BLOCKS_SECTION,
     )
 });

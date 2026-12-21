@@ -197,6 +197,23 @@ pub fn previewable(md: &str) -> Vec<Recommendation> {
     let lines: Vec<&str> = md.split('\n').collect();
     each_fence(&lines, |info, i, end| {
         let lang = info[0].to_lowercase();
+        if lang == "ui" {
+            use vesper_proto::composition::{Resource, parse};
+            if let Ok(doc) = parse(&lines[i + 1..end].join("\n"), false) {
+                doc.root.walk(&mut |node| {
+                    if node.tag == "Image" {
+                        if let Some(Resource::Artwork { url, title, .. }) =
+                            doc.resources.get(&node.id)
+                        {
+                            add(&mut out, url, title);
+                        } else if node.get("url").starts_with("https://") {
+                            add(&mut out, node.get("url"), node.get("query"));
+                        }
+                    }
+                });
+            }
+            return;
+        }
         if !matches!(lang.as_str(), "gallery" | "product" | "briefing" | "hero") {
             return;
         }

@@ -8,6 +8,26 @@ pub(super) struct Card {
     content: Result<Content, RbError>,
 }
 
+pub(super) fn partial_ui(source: &str, target: Option<Target>) -> Option<View> {
+    let layout = composed::Layout::parse(source, true).ok()?;
+    Some(View(
+        Arc::new(Card {
+            kind: "ui".into(),
+            source: source.into(),
+            content: Ok(Content::Ui(Box::new(layout))),
+        }),
+        target,
+    ))
+}
+
+pub(super) fn embedded(kind: &str, source: &str, streaming: bool) -> Option<Arc<Card>> {
+    let card = parse(kind, None, source)?;
+    if streaming && card.content.is_err() {
+        return None;
+    }
+    Some(Arc::new(card))
+}
+
 pub(super) fn linked(title: String, source: String, table: displays::Table) -> Card {
     Card {
         kind: title,
@@ -17,6 +37,7 @@ pub(super) fn linked(title: String, source: String, table: displays::Table) -> C
 }
 
 enum Content {
+    Ui(Box<composed::Layout>),
     Illustration(illustration::Drawing),
     Diagram(visual::Diagram),
     Compare(comparisons::RbCompareSpec),
@@ -75,6 +96,9 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
     let raw = || source.to_owned();
     let invalid = || RbError::invalid(format!("Invalid {kind} block"));
     let content = match kind.as_str() {
+        "ui" => composed::Layout::parse(source, false)
+            .map(|v| Ui(Box::new(v)))
+            .map_err(RbError::invalid),
         "mermaid" | "svg-image" | "svg-steps" | "math" if source.len() <= 256 * 1024 => {
             let kind = vesper_client_scenes::embeds::em_block_classify(Some(kind.clone()))?;
             Ok(Illustration(illustration::Drawing::new(kind, source)))
@@ -164,6 +188,9 @@ pub(super) struct View(pub(super) Arc<Card>, pub(super) Option<Target>);
 
 pub(super) enum Target {
     Stored(Reply),
+    // Each child has a stable identity within its enclosing ui card, including
+    // when a chart's data changes or the child is hidden behind another tab.
+    Embedded(Entity<controls::State>, Option<Reply>),
     // A live row can be inspected but has no durable message to act on.
     Streaming(Entity<CardStates>, usize, Option<Reply>),
 }
@@ -171,6 +198,7 @@ pub(super) enum Target {
 impl Target {
     fn states<'a>(&self, cx: &'a App) -> Option<&'a CardStates> {
         match self {
+            Self::Embedded(..) => None,
             Self::Streaming(states, ..) => Some(states.read(cx)),
             Self::Stored(r) => Some(&r.current(r.owner.upgrade()?.read(cx))?.card_states),
         }
@@ -182,7 +210,7 @@ impl RenderOnce for View {
         use Content::*;
         let card = &self.0;
         let reply = match &self.1 {
-            Some(Target::Stored(r)) => Some(r),
+            Some(Target::Stored(r) | Target::Embedded(_, Some(r))) => Some(r),
             _ => None,
         };
         let media_reply = match &self.1 {
@@ -194,8 +222,14 @@ impl RenderOnce for View {
             .as_ref()
             .and_then(|target| {
                 let mut hash = DefaultHasher::new();
-                (&card.kind, &card.source).hash(&mut hash);
+                if card.kind == "ui" {
+                    // Stable while streaming and when resource snapshots arrive.
+                    card.kind.hash(&mut hash);
+                } else {
+                    (&card.kind, &card.source).hash(&mut hash);
+                }
                 let key = match target {
+                    Target::Embedded(entity, _) => return Some(entity.clone()),
                     Target::Streaming(_, offset, _) => (String::new(), *offset, hash.finish()),
                     Target::Stored(r) => (r.message.clone()?, r.offset, hash.finish()),
                 };
@@ -476,6 +510,7 @@ impl RenderOnce for View {
                     view
                 }
             }
+            Ui(layout) => layout.render(base, &state, &s, media_reply, width, window, cx),
             Forecast(f) => f.render(base, &state, &s, reply),
             Scoreboard(board) => everyday::scoreboard(base, board),
             Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16., &[]),

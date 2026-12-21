@@ -8066,6 +8066,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vesper-client-rich-blocks",
  "vesper-comms",
  "vesper-core",
  "vesper-customapps",
@@ -8078,6 +8079,7 @@ dependencies = [
  "vesper-mcp",
  "vesper-node",
  "vesper-node-proto",
+ "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
  "vesper-search",
@@ -8196,6 +8198,7 @@ dependencies = [
  "serde_json",
  "uniffi",
  "vesper-client-foundation",
+ "vesper-proto",
 ]
 
 [[package]]

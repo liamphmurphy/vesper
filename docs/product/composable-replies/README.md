@@ -1,0 +1,47 @@
+# Composable replies in Vesper
+
+The same Markdown renderer handles personal Chat and Spaces. A reply can mix ordinary paragraphs with a fenced `ui` block containing native controls, short Markdown passages, pictures and data. The [authoring guide](../../../protocol/composable_replies.md) contains the examples used by the instruction builder and desktop fixtures.
+
+## Native Mac captures
+
+These are disposable Spaces conversations at 1280 × 1080. The before column shows a plain Markdown answer in the same build. Both columns use sample data, including an illustrative forecast. The album capture uses artwork from [Future Nostalgia](https://music.apple.com/us/album/1538003494) and [Radical Optimism](https://music.apple.com/us/album/1745741774) supplied to the gallery for the capture. The app fetches artwork through authenticated message previews.
+
+| Question | Plain reply | Composed reply |
+| --- | --- | --- |
+| When should I take a walk in Portland? | ![Hourly conditions in a list](before-weather-tall.png) | ![Selectable weather graph with the suggested time shaded](weather-tall.png) |
+| How do these two albums compare? | ![Comparison table](before-albums-tall.png) | ![Album artwork and separate listening and track list tabs](albums-tall.png) |
+| When is a monthly pass cheaper? | ![Example costs for three ride counts](before-fares-tall.png) | ![Stepper bound to a bar chart of ticket and pass costs](fares-tall.png) |
+
+[Compact album comparison](albums-760.png) · [Weather in light mode](weather-light.png) · [Savings in light mode](savings-light.png)
+
+![Changing the contribution, term or return updates the balance and chart](savings-tall.png)
+
+## Composing native visuals
+
+| Timeline with dated milestones | Diagram with selectable connections |
+| --- | --- |
+| ![Apollo 11 mission timeline](timeline-tall.png) | ![Browser, API and database diagram in light mode](diagram-tall.png) |
+| **Map with labeled stops and an offline route** | **Group estimate with local controls** |
+| ![Oregon City and Portland with pin details](map-tall.png) | ![Stepper, choice, toggle and reset](controls-tall.png) |
+
+[Compact estimate in light mode](controls-760.png)
+
+- Mix charts, timelines, node diagrams and maps with prose, columns, tabs or conditional sections. Each visual keeps its own inspection state. In the fare example, clicking **Data** opens the values. Changing the ride count updates those values while the table stays open.
+- Use `Series` with categories or scatter points. Values can reference local variables. The existing chart JSON also works inside `<Chart>…</Chart>` for specialized datasets such as heatmaps and flows. A failed calculation leaves the controls available so a different input can restore the chart.
+- `Stepper`, `Slider`, `Toggle` and `Choice` update numeric state within the reply. `When` reveals an explanation or another component for a selected value. `Reset` restores initial input values. An input that no result references shows “No linked result” in place of an ineffective button. Adjustments are local and temporary.
+- Maps use numeric latitude and longitude. The offline view connects supplied points with straight segments and measures their length. These are approximate distances. On macOS the existing **Load Apple Maps** action can request a basemap using coordinates.
+
+## Behavior
+
+- The shared turn compiler selects a relevant example before retrieval adds other context. Vesper includes the reference with the request sent to the model so a resumed session gets the current syntax even if it caches the original instructions. Stored messages keep the original question. Simple questions and explicit requests for plain text should stay short.
+- The model chooses the layout. Vesper parses a bounded tree and evaluates numeric expressions locally. Controls change only their own card and send no chat message. The grammar has no HTML, script execution, event handlers or general function calls. A malformed final block retains its source for inspection.
+- A live fence renders partial components. At settlement the server removes provider-supplied resource metadata. On eligible web-enabled turns it can resolve an explicitly named public subject against Open-Meteo, the US Apple catalog or the existing Commons service. The client loads images through the existing preview pipeline. Historical answers keep the resolved forecast and catalog metadata.
+- The public lookup pass skips local-only, hidden and temporary chats and messages with attachments or context references. It checks opt-outs and limits network time to six seconds. Searches use short terms matched against the current question, such as a city or artist name. The lookup code has no access to chat history or repository files. When matching fails the prose remains available. Weather is an hourly forecast in the place’s local time. Availability, editions and track counts vary by region.
+- Narrow recovery rules handle direct weather questions and album comparisons with a named artist when a model answers in prose. An explicit request for adjustable monthly savings can get local controls if the model omits them or invents a component. The illustration uses end-of-month deposits and monthly compounding. The recovery path skips prompts with additional numbers, such as a specified rate or time horizon.
+- Other desktop surfaces using the shared rich Markdown renderer can display self-contained compositions. Web resolution happens during chat settlement. Pasting a query alone in a document does not initiate a search.
+
+## Rechecking behavior
+
+Run the normal Golden Spine tests with a disposable test database. The opt-in `golden_spine_plain_replies_gain_current_turn_resources` test uses the real API, dispatcher and loopback node with a fake text-only harness and live public lookups. The `composition::tests::public_sources` test checks the two providers directly.
+
+For a live model evaluation use the [isolated trial](../../../spikes/instant-chat/README.md) with `SPIKE_CASES=composition`, `SPIKE_MODE=one-shot`, and the harness and model under test. This sends four fixed, tool-free prompts through a temporary conversation. It checks a forecast, two covers, a plain-text control and a savings slider. The trial records when local recovery supplies controls. It uses the normal account of the selected CLI or the loopback Local provider. Switch to `SPIKE_CASES=visuals` for the fare chart, Apollo 11 timeline, request diagram and two city pins. This trial parses the returned data with the client parsers and changes the ride count to check that the series actually responds. Both trials are opt-in because they can use provider quota and require network access.

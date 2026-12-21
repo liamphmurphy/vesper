@@ -197,6 +197,7 @@ impl Graph {
                             },
                         )
                         .toggled(selected)
+                        .debug_selector(move || format!("graph-node-{i}-{selected}"))
                         .accessibility_label(description.clone())
                         .tooltip(description)
                         .w_full()

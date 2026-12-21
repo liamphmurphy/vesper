@@ -1,11 +1,15 @@
-== .claude/skills/deploy/SKILL.md ==
+== .vesper-run/skills-exclude.txt ==
+/.vesper-run/skills/deploy/
+/.vesper-run/skills/go-errors/
+/.vesper-run/skills/go-errors/
+== .vesper-run/skills/deploy/SKILL.md ==
 ---
 name: "deploy"
 description: "Deploy \u003cprod\u003e \u0026 more"
 ---
 
 d
-== .claude/skills/go-errors/SKILL.md ==
+== .vesper-run/skills/go-errors/SKILL.md ==
 ---
 name: "go-errors"
 description: "Use \u003cwhen\u003e \u0026 \"quotes\" \u2028 tab\t \b\f\u0001 é 😀 \\"
@@ -13,8 +17,4 @@ description: "Use \u003cwhen\u003e \u0026 \"quotes\" \u2028 tab\t \b\f\u0001 é 
 
 body
 
-== .vesper-run/skills-exclude.txt ==
-/.claude/skills/deploy/
-/.claude/skills/go-errors/
-/.claude/skills/go-errors/
 == exclude ==

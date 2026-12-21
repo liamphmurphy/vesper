@@ -1204,3 +1204,221 @@ fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut Tes
         }
     }
 }
+
+#[gpui::test]
+fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for (name, space, width) in [
+        ("ui-weather", true, 820.),
+        ("ui-albums", false, 760.),
+        ("ui-savings", true, 1180.),
+        ("ui-fares", true, 1160.),
+        ("ui-controls", false, 760.),
+        ("ui-controls", true, 1180.),
+        ("ui-timeline", true, 760.),
+        ("ui-diagram", false, 1060.),
+        ("ui-map", true, 1150.),
+    ] {
+        let text = samples::fixture(name);
+        let window = cx.open_window(size(px(width), px(1250.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let doc = &mut ws.pages[0];
+                doc.pushes.clear();
+                if !space {
+                    doc.space_id = None;
+                }
+                doc.page.messages[1].body = text.clone();
+                doc.items[1].body_md = text.clone();
+                doc.meta[1]["body_md"] = text.into();
+                if width == 760. && name == "ui-controls" {
+                    ws.change_appearance(
+                        serde_json::json!({"appearance":{"mode":"light","textSize":"xxxlarge"}}),
+                        w,
+                        cx,
+                    );
+                    ws.hub.appearance.contrast = true;
+                    ws.hub.appearance.still = true;
+                    cx.set_reduce_motion(true);
+                }
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(window.into(), cx);
+        ui.run_until_parked();
+        match name {
+            "ui-weather" => {
+                for (button, target) in [
+                    ("ui-weather-1-1", "ui-forecast-1-true-true"),
+                    ("ui-unit-1-false", "ui-forecast-1-true-false"),
+                ] {
+                    let bounds = ui.debug_bounds(button).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                    assert!(ui.debug_bounds(target).is_some(), "{target}");
+                }
+            }
+            "ui-albums" => {
+                for (tab, visible) in [("ui-tab-2", true), ("ui-tab-0", false)] {
+                    let bounds = ui.debug_bounds(tab).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                    assert_eq!(ui.debug_bounds("ui-tracks").is_some(), visible);
+                }
+            }
+            "ui-controls" => {
+                for (button, total) in [
+                    ("ui-step-5-Increase", "ui-metric-4-90"),
+                    ("ui-choice-6-1", "ui-metric-4-135"),
+                    ("ui-toggle-9", "ui-metric-4-165"),
+                    ("ui-step-5-Decrease", "ui-metric-4-110"),
+                    ("ui-reset-13", "ui-metric-4-60"),
+                ] {
+                    let center = ui
+                        .debug_bounds(button)
+                        .unwrap_or_else(|| panic!("{button}"))
+                        .center();
+                    ui.simulate_click(center, Modifiers::default());
+                    ui.run_until_parked();
+                    assert!(
+                        ui.debug_bounds(total).is_some(),
+                        "{button} updates total to {total}"
+                    );
+                }
+            }
+            "ui-fares" => {
+                assert!(ui.debug_bounds("chart-inspector").is_some());
+                let plus = ui.debug_bounds("ui-step-2-Increase").unwrap();
+                assert!(
+                    !ui.debug_bounds("rich-tools")
+                        .unwrap()
+                        .contains(&plus.center())
+                );
+                for (button, chart) in [
+                    ("result-mode", false),
+                    ("ui-step-2-Increase", false),
+                    ("result-mode", true),
+                ] {
+                    let center = ui.debug_bounds(button).unwrap().center();
+                    ui.simulate_click(center, Modifiers::default());
+                    ui.run_until_parked();
+                    assert_eq!(
+                        ui.debug_bounds("chart-inspector").is_some(),
+                        chart,
+                        "{button}"
+                    );
+                }
+            }
+            "ui-timeline" => assert!(ui.debug_bounds("milestone-2").is_some()),
+            "ui-diagram" | "ui-map" => {
+                let (button, selected) = if name == "ui-map" {
+                    ("map-next", "map-selection-1")
+                } else {
+                    ("graph-node-1-false", "graph-node-1-true")
+                };
+                let center = ui
+                    .debug_bounds(button)
+                    .unwrap_or_else(|| panic!("{button}"))
+                    .center();
+                ui.simulate_click(center, Modifiers::default());
+                ui.run_until_parked();
+                assert!(ui.debug_bounds(selected).is_some(), "{selected}");
+            }
+            _ => {
+                let metric = "ui-metric-4-231020";
+                assert!(ui.debug_bounds(metric).is_some());
+                let slider = ui.debug_bounds("ui-slider-7").unwrap();
+                ui.simulate_click(slider.center(), Modifiers::default());
+                ui.run_until_parked();
+                assert!(
+                    ui.debug_bounds(metric).is_none(),
+                    "slider recalculated metric"
+                );
+                assert!(ui.debug_bounds("chart-inspector").is_some());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn partial_ui_renders_closed_content_before_the_fence_finishes(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    struct Example;
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body(
+                77,
+                "A result\n\n```ui\n<Column><Metric label=\"Cost\" value={6*7}/><Choice bind=\"ticket\"><Op",
+                true,
+            )
+        }
+    }
+    let win = cx.open_window(size(px(380.), px(580.)), |w, cx| {
+        w.set_rem_size(px(28.));
+        let view = cx.new(|_| Example);
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(win.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("ui-metric-2-42").is_some());
+}
+
+#[gpui::test]
+fn composed_charts_keep_separate_inspection_state_and_recover_locally(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    struct Example;
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body(
+                82,
+                r#"```ui
+<State name="count" value={1}/>
+<Stepper label="Count" bind="count" min={0} max={3}/>
+<When bind="count" equals={0}><Metric label="Zero" value={0}/></When>
+<Tabs>
+  <Tab label="First"><Chart type="bar" categories="A,B"><Series values="4/count,2"/></Chart></Tab>
+  <Tab label="Second"><Chart type="line" categories="C,D"><Series values="1,2"/></Chart></Tab>
+</Tabs>
+<Reset/>
+<State name="stale" value={1}/>
+<Stepper label="Stale" bind="stale" min={0} max={2}/>
+```"#,
+                false,
+            )
+        }
+    }
+    let win = cx.open_window(size(px(520.), px(1050.)), |w, cx| {
+        w.set_rem_size(px(28.));
+        cx.set_reduce_motion(true);
+        let view = cx.new(|_| Example);
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(win.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("chart-inspector").is_some());
+    assert!(ui.debug_bounds("ui-unlinked-14").is_some());
+    assert!(ui.debug_bounds("ui-step-14-Increase").is_none());
+    for (button, show_plot, zero) in [
+        ("result-mode", false, false),
+        ("ui-tab-1", true, false),
+        ("ui-tab-0", false, false),
+        ("result-mode", true, false),
+        ("ui-step-2-Decrease", false, true),
+        ("ui-reset-12", true, false),
+    ] {
+        let center = ui
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("{button}"))
+            .center();
+        ui.simulate_click(center, Modifiers::default());
+        ui.run_until_parked();
+        assert_eq!(
+            ui.debug_bounds("chart-inspector").is_some(),
+            show_plot,
+            "{button}"
+        );
+        assert_eq!(ui.debug_bounds("ui-metric-4-0").is_some(), zero, "{button}");
+    }
+}

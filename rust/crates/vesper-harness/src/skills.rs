@@ -75,7 +75,12 @@ pub fn skills_index(skills: &[Skill]) -> String {
 pub fn skill_files_for(skills: &[Skill], harness: &str) -> BTreeMap<String, Vec<u8>> {
     let files = skill_files(skills);
     let dir = caps_of(harness).skills_dir;
-    if dir.is_empty() || dir == CLAUDE_SKILLS_DIR {
+    let dir = if dir.is_empty() {
+        PLAIN_SKILLS_DIR.to_owned()
+    } else {
+        dir
+    };
+    if dir == CLAUDE_SKILLS_DIR {
         return files;
     }
     files

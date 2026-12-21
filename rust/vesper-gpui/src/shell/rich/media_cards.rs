@@ -972,3 +972,41 @@ mod tests {
         );
     }
 }
+
+/// A single image uses the same authenticated cache, zoom, save and
+/// conversational actions as a gallery. Keep the cover's full aspect.
+pub(super) fn inline_image(
+    url: &str,
+    source: &str,
+    title: &str,
+    aspect: &str,
+    reply: Option<&Reply>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media::new(reply, w, cx);
+    let picture = media.picture_state(Some(url), None, w, cx);
+    let photo = gallery::Photo {
+        key: url.to_owned(),
+        reserved: Some(match aspect {
+            "portrait" | "2:3" => (2, 3),
+            "wide" | "16:9" => (16, 9),
+            _ => (1, 1),
+        }),
+        item: cards::RbGalleryItem {
+            image: Some(url.into()),
+            url: safe_link(source).then(|| source.to_owned()),
+            caption: Some(title.into()),
+            source: None,
+        },
+        picture,
+    };
+    gallery::Album {
+        layout: None,
+        photos: vec![photo],
+        title: None,
+        subtitle: None,
+        automatic: false,
+    }
+    .render_inner(&media, true, w, cx)
+}

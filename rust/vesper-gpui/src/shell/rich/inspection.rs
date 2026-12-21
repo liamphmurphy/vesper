@@ -186,6 +186,16 @@ pub(super) fn render(
         ))
         .focus(|v| v.border_1().border_color(rgb(style::BLUE)))
         .child(Artwork(image))
+        .children(s.highlight.map(|(from, to)| {
+            div()
+                .absolute()
+                .top(px(10.))
+                .bottom(px(10.))
+                .left(relative(location(from)))
+                .w(relative(location(to) - location(from)))
+                .rounded_md()
+                .bg(rgb(style::GREEN).opacity(0.16))
+        }))
         .child(
             canvas(move |b, _, _| area.set(b), |_, _, _, _| {})
                 .absolute()

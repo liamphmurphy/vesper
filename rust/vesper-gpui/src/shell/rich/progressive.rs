@@ -105,6 +105,11 @@ pub(super) fn preview(
     cx: &mut App,
 ) -> Option<Div> {
     let kind = streaming::rb_streaming_canonical_kind(block.kind.clone());
+    if kind == "ui" {
+        let target = cards.map(|cards| card::Target::Streaming(cards.clone(), offset, None));
+        return card::partial_ui(&block.raw_body, target)
+            .map(|v| div().debug_selector(|| "pending-visual".into()).child(v));
+    }
     if !matches!(
         kind.as_str(),
         "forecast" | "scoreboard" | "gallery" | "stats" | "timeline" | "datatable" | "chart"
