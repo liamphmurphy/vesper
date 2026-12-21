@@ -72,13 +72,42 @@ struct Review {
     plan: Value,
     error: Option<String>,
     acknowledged: bool,
+    show_readiness: bool,
     expanded: bool,
     tag: String,
 }
 
+impl Review {
+    fn blocked_reason(&self, r: Release) -> Option<&'static str> {
+        let installed = r.installed(&self.preview);
+        let current = installed.map_or("", |v| field(v, "version"));
+        let preview = &self.preview["review"]["preview"];
+        let version = field(preview, "version");
+        if installed.is_some_and(|v| v["status"] != "deployed") {
+            return Some(
+                "The installed release is unhealthy. Check Helm history before continuing.",
+            );
+        }
+        if r == Control {
+            let Some(current) = version_parts(current) else {
+                return Some("A deployed control plane is required for an upgrade.");
+            };
+            if version_parts(version).is_none_or(|new| new <= current) {
+                return Some("Choose a newer stable chart version to upgrade the control plane.");
+            }
+        } else if version == current && self.tag.is_empty() && array(preview, "changes").is_empty()
+        {
+            return Some("No changes to deploy. Choose another chart version or image tag.");
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct State {
+    target: Option<Target>,
     channels: [Channel; 2],
+    custom_version: [bool; 2],
     review: Review,
     filter: Option<Release>,
     oldest_first: bool,
@@ -87,9 +116,34 @@ pub(super) struct State {
 }
 
 impl State {
+    // The host has no chart catalog. Offer known installed and successful
+    // versions, and validate availability on every preview.
+    fn version_options(&self, r: Release, data: &Value) -> Vec<String> {
+        let ch = self.channel(r);
+        let mut versions = r
+            .installed(data)
+            .into_iter()
+            .chain(
+                ch.operations()
+                    .iter()
+                    .filter(|op| op["stage"] == "succeeded"),
+            )
+            .map(|v| string(v, "version"))
+            .filter(|v| version_parts(v).is_some() && ch.latest.as_ref() != Some(v))
+            .collect::<Vec<_>>();
+        versions.sort_by(|a, b| version_parts(b).cmp(&version_parts(a)));
+        versions.dedup();
+        versions
+    }
+
     #[cfg(all(test, feature = "snapshots"))]
     pub(super) fn preview_for_test(&self) -> &Value {
         &self.review.preview
+    }
+
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(super) fn expire_review(&mut self) {
+        self.review.plan["expires_at"] = json!(now() - 1);
     }
 
     pub(super) fn init_inputs(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -154,14 +208,19 @@ impl Target {
     }
 }
 
-fn version_parts(v: &str) -> Option<[u64; 3]> {
+// The host accepts canonical decimal components up to 48 bytes in total.
+// Compare length before digits to avoid overflow on a long version.
+fn version_parts(v: &str) -> Option<[(usize, &str); 3]> {
     let mut parts = v.split('.');
     let mut next = || {
         let field = parts.next()?;
-        if field.len() > 1 && field.starts_with('0') || !field.bytes().all(|c| c.is_ascii_digit()) {
+        if field.is_empty()
+            || field.len() > 1 && field.starts_with('0')
+            || !field.bytes().all(|c| c.is_ascii_digit())
+        {
             return None;
         }
-        field.parse().ok()
+        Some((field.len(), field))
     };
     let version = [next()?, next()?, next()?];
     (parts.next().is_none() && v.len() <= 48).then_some(version)
@@ -208,11 +267,17 @@ impl Workspace {
         }
         if let Some(target) = self.cluster_target() {
             let st = &mut self.hub.tools.pages.clusters;
-            if !target.matches(self.hub.data.get(KEY).unwrap_or(&Value::Null)) {
+            if st
+                .releases
+                .target
+                .as_ref()
+                .is_some_and(|old| *old != target)
+            {
                 st.releases = State::default();
                 st.releases.init_inputs(w, cx);
                 st.dialog = None;
             }
+            st.releases.target = Some(target.clone());
             self.fetch_hub(KEY, format!("k8s/releases?{}", target.params()), w, cx);
         }
     }
@@ -229,7 +294,10 @@ impl Workspace {
             if self.hub.data(KEY)[r.capability()] == true {
                 self.release_request(r, Action::History, w, cx);
             } else {
-                *self.releases_mut().channel_mut(r) = Channel::default();
+                let ch = self.releases_mut().channel_mut(r);
+                ch.data = Value::Null;
+                ch.error = None;
+                ch.tracking = None;
             }
             // Resolve latest on the host only. Keep the installed list usable even
             // when GHCR is unavailable. Avoid repeated pulls on hub refreshes.
@@ -282,6 +350,11 @@ impl Workspace {
                 .map(|v| v.read(cx).value().trim().to_owned())
                 .unwrap_or_default()
         });
+        if version.is_empty() && st.custom_version[r as usize] {
+            self.releases_mut().review.error =
+                Some("Enter an exact version or choose Latest stable.".into());
+            return;
+        }
         let tag = if r == Runner && self.can_change(r) {
             st.image
                 .as_ref()
@@ -289,6 +362,13 @@ impl Workspace {
                 .unwrap_or_default()
         } else {
             String::new()
+        };
+        // Pin the displayed stable choice. If it has not been resolved yet,
+        // the host resolves latest as part of this preview.
+        let version = if version.is_empty() && !st.custom_version[r as usize] {
+            st.channel(r).latest.clone().unwrap_or_default()
+        } else {
+            version
         };
         if !version.is_empty() && version_parts(&version).is_none() {
             self.releases_mut().review.error = Some(
@@ -315,18 +395,103 @@ impl Workspace {
             tag,
             ..Default::default()
         };
-        self.request(Method::GET,target.path(r,&version),None,w,cx,move|s,result,_,_|{
-            if s.releases().review.pending!=Some(token){return}
-            let data=result.unwrap_or_default();
-            let preview=&data["review"]["preview"];
-            let valid=target.matches(&data)&&s.reviewed_target().as_ref()==Some(&target);
-            let review=&mut s.releases_mut().review;
-            review.pending=None;
-            if valid && preview["release"]==r.name() && version_parts(field(preview,"version")).is_some() && (version.is_empty()||preview["version"]==version){
-                review.preview=data;
-            }else{
-                review.error=Some(if valid&&!field(&data,"reason").is_empty(){string(&data,"reason")}else{"Could not load the preview. Check the host, context and version and try again.".into()});
+        self.request(Method::GET, target.path(r, &version), None, w, cx, move |s,result,_,_| {
+            if s.releases().review.pending != Some(token) {
+                return;
+            }
+            let data = result.unwrap_or_default();
+            let preview = &data["review"]["preview"];
+            let valid = target.matches(&data) && s.reviewed_target().as_ref() == Some(&target);
+            let review = &mut s.releases_mut().review;
+            review.pending = None;
+            if valid && preview["release"] == r.name()
+                && version_parts(field(preview,"version")).is_some()
+                && (version.is_empty() || preview["version"] == version)
+            {
+                review.preview = data;
+            } else {
+                review.error = Some(if valid && !field(&data,"reason").is_empty() {
+                    string(&data,"reason")
+                } else {
+                    "Could not load the preview. Check the host, context and version and try again.".into()
+                });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_versions_are_compared_numerically() {
+        assert!(version_parts("0.9.10") > version_parts("0.9.9"));
+        for v in [
+            "",
+            "01.2.3",
+            "3.4.5.6",
+            "v1.2.3",
+            "1.2",
+            "0.1.1-rc1",
+            "1.2.",
+        ] {
+            assert_eq!(version_parts(v), None);
+        }
+    }
+
+    #[test]
+    fn version_picker_uses_only_successes_and_the_installed_chart() {
+        let mut state = State::default();
+        let channel = state.channel_mut(Runner);
+        channel.latest = Some("1.0.0".into());
+        channel.data = json!({"report":{"operations":[
+            {"stage":"succeeded","version":"0.9.10"},
+            {"stage":"succeeded","version":"0.9.9"},
+            {"stage":"succeeded","version":"1.0.0"},
+            {"stage":"upgrade_failed","version":"0.9.11"}
+        ]}});
+        let list = json!({"review":{"installed":[{"release":"vesper-runner","version":"0.9.9"}]}});
+        assert_eq!(state.version_options(Runner, &list), ["0.9.10", "0.9.9"]);
+        assert!(state.version_options(Control, &list).is_empty());
+    }
+
+    #[test]
+    fn only_runner_can_install_or_redeploy_with_a_tag() {
+        for r in ALL {
+            let mut review = Review {
+                preview: json!({"review":{"preview":{"version":"0.7.3","changes":[]}}}),
+                ..Default::default()
+            };
+            assert_eq!(review.blocked_reason(r).is_none(), r == Runner);
+            review.preview["review"]["installed"] =
+                json!([{"release":r.name(),"version":"0.7.3","status":"deployed"}]);
+            assert!(review.blocked_reason(r).is_some());
+            review.tag = "new-build".into();
+            assert_eq!(review.blocked_reason(r).is_none(), r == Runner);
+            review.preview["review"]["preview"]["version"] = json!("0.7.4");
+            assert!(review.blocked_reason(r).is_none());
+            review.preview["review"]["installed"][0]["status"] = json!("failed");
+            assert!(review.blocked_reason(r).is_some());
+        }
+    }
+
+    #[test]
+    fn full_target_must_match_and_query_values_are_encoded() {
+        let t = Target {
+            node: "a/b".into(),
+            context: "dev & prod".into(),
+        };
+        let response = json!({"node_id":"a/b","context":"dev & prod","namespace":"vesper"});
+        assert!(t.matches(&response));
+        for field in ["node_id", "context", "namespace"] {
+            let mut stale = response.clone();
+            stale[field] = json!("other");
+            assert!(!t.matches(&stale));
+        }
+        assert_eq!(
+            t.path(Control, "0.9.1"),
+            "/api/v1/k8s/releases?node_id=a%2Fb&context=dev+%26+prod&release=vesper&version=0.9.1"
+        );
     }
 }

@@ -131,12 +131,13 @@ impl Workspace {
                     .child(
                         row()
                             .flex_wrap()
-                            .child(link(
-                                "reload",
-                                "Reload releases",
-                                cx,
-                                Self::reload_cluster_releases,
-                            ))
+                            .child(link("reload", "Reload releases", cx, |s, w, cx| {
+                                if s.cluster_target().is_some() {
+                                    s.reload_cluster_releases(w, cx)
+                                } else {
+                                    s.refresh_hub(w, cx)
+                                }
+                            }))
                             .child(link("choose", "Choose host or cluster", cx, |s, _, cx| {
                                 s.open_cluster_dialog(Dialog::Connection, cx)
                             })),
@@ -163,6 +164,7 @@ impl Workspace {
                         .child(section_title("Recent deploys"))
                         .child(
                             link("view-all", "View all", cx, |s, w, cx| {
+                                s.releases_mut().filter = None;
                                 s.cluster_section(HISTORY, w, cx)
                             })
                             .text_color(rgb(BLUE))
@@ -231,11 +233,20 @@ impl Workspace {
             ops.reverse()
         }
         if ops.is_empty() {
-            return view.child(meta(if loading{"Checking deployment history…"}else if ALL.iter().any(|r|self.can_change(*r)){
+            let message = if loading {
+                "Checking deployment history…"
+            } else if ALL
+                .iter()
+                .any(|r| self.releases().filter.is_none_or(|f| f == *r) && self.can_change(*r))
+            {
                 "No deployments recorded on this host for this selection."
-            }else{"Preview only. Deployment history requires a signed-in session and an enabled host."}).whitespace_normal());
+            } else {
+                "Preview only. Deployment history requires a signed-in session and an enabled host."
+            };
+            return view.child(meta(message).whitespace_normal());
         }
         let compact = width < 680.;
+        let show_time = width >= 540.;
         let mut table = panel().overflow_hidden().child(
             row()
                 .w_full()
@@ -245,8 +256,9 @@ impl Workspace {
                 .child(meta("Release").flex_1())
                 .child(meta("Chart version").flex_1())
                 .child(meta("Status").flex_1())
-                .when(!compact, |row| {
-                    row.child(meta("Duration").flex_1()).child(
+                .when(!compact, |row| row.child(meta("Duration").flex_1()))
+                .when(show_time, |row| {
+                    row.child(
                         link("sort-history", "Started", cx, move |s, w, cx| {
                             s.releases_mut().oldest_first = !(history && s.releases().oldest_first);
                             if !history {
@@ -292,7 +304,11 @@ impl Workspace {
                     row()
                         .flex_1()
                         .when(width > 540., |d| d.child(r.mark()))
-                        .child(div().whitespace_normal().child(r.title())),
+                        .child(
+                            stack()
+                                .child(div().whitespace_normal().child(r.title()))
+                                .when(!show_time, |d| d.child(meta(time.clone()))),
+                        ),
                 )
                 .child(
                     row()
@@ -309,10 +325,8 @@ impl Workspace {
                         .child(div().min_w_0().truncate().child(version)),
                 )
                 .child(outcome(field(op, "stage")).flex_1())
-                .when(!compact, |d| {
-                    d.child(meta(elapsed(op)).flex_1())
-                        .child(meta(time).flex_1())
-                })
+                .when(!compact, |d| d.child(meta(elapsed(op)).flex_1()))
+                .when(show_time, |d| d.child(meta(time).flex_1()))
                 .child(hig::icon(Glyph::ChevronRight, MUTED, 14.));
             table = table.child(
                 Button::new(("release-receipt", index))
@@ -362,10 +376,27 @@ impl Workspace {
                     )
                     .primary(),
                 )
+        } else if self.releases().busy() && access {
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(status_line(Glyph::Clock, "Host busy", MUTED))
+                .child(link(
+                    ("active-release", r as usize),
+                    "View history",
+                    cx,
+                    |s, w, cx| {
+                        s.releases_mut().filter = None;
+                        s.cluster_section(HISTORY, w, cx)
+                    },
+                ))
         } else {
             let current = version_parts(version);
             let latest = ch.latest.as_deref();
-            let hint = if data[r.capability()] != true || ch.error.is_some() {
+            let checking = ch.pending && !access;
+            let hint = if checking {
+                meta("Checking host…")
+            } else if data[r.capability()] != true || ch.error.is_some() {
                 status_line(Glyph::Lock, "Preview only", MUTED)
             } else if ch.check_token.is_some() {
                 meta("Checking for updates…")
@@ -391,7 +422,12 @@ impl Workspace {
             let action = match (r, access) {
                 (Runner, true) if version.is_empty() => "Install runner…",
                 (Runner, true) => "Deploy runner…",
-                (Control, true) if !version.is_empty() && latest != Some(version) => {
+                (Control, true)
+                    if current.is_some()
+                        && latest
+                            .and_then(version_parts)
+                            .is_none_or(|v| Some(v) > current) =>
+                {
                     "Upgrade control plane…"
                 }
                 (Control, true) => "Check readiness…",
@@ -405,6 +441,7 @@ impl Workspace {
                     cx,
                     move |s, _, cx| s.open_cluster_dialog(Dialog::Version(r), cx),
                 )
+                .disabled(checking)
                 .when(access && r == Runner, |b| {
                     b.primary().icon(Glyph::ArrowUpFromLine)
                 })
@@ -469,5 +506,30 @@ impl Workspace {
                     .border_color(rgb(BORDER))
                     .bg(rgb(hig::CHROME)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_require_a_successful_matching_revision() {
+        let mut ch = Channel::default();
+        let installed = json!({"version":"0.7.4","revision":8});
+        for (stage, revision, version) in [
+            ("check_failed", 7, "0.7.4"),
+            ("succeeded", 6, "0.7.4"),
+            ("succeeded", 7, "0.7.3"),
+            ("succeeded", 7, "0.7.4"),
+        ] {
+            ch.data = json!({"report":{"operations":[{
+                "stage":stage,"previous_revision":revision,"version":version,"updated_at":now()
+            }]}});
+            assert_eq!(
+                ch.last_deployed(&installed) == "just now",
+                stage == "succeeded" && revision == 7 && version == "0.7.4"
+            );
+        }
     }
 }

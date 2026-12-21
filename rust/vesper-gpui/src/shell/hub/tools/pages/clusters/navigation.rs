@@ -64,7 +64,9 @@ impl Workspace {
                 .clusters
                 .topology
                 .open(previous == 2, w, cx);
-        } else if matches!(index, RELEASES | HISTORY) && !matches!(previous, RELEASES | HISTORY) {
+        } else if (index == RELEASES && previous != RELEASES)
+            || (index == HISTORY && !matches!(previous, RELEASES | HISTORY))
+        {
             self.reload_cluster_releases(w, cx);
         }
         cx.notify();
@@ -91,6 +93,7 @@ impl Workspace {
                     selected,
                     hig::icon(icon, if selected { BLUE } else { MUTED }, 16.),
                 )
+                .pl_3()
                 .min_h(rems(2.2))
                 .when(idx < 4 && snap.is_object(), |b| {
                     b.child(meta(counts[idx].to_string()))
@@ -135,7 +138,9 @@ impl Workspace {
         let mut list = stack().gap_1().child(section_title("Host"));
         let hosts = array(data, "capable_runner_nodes");
         if hosts.is_empty() {
-            list=list.child(meta("No connected hosts can read a cluster. Check the runner connection and kubectl." ).whitespace_normal())
+            let message =
+                "No connected hosts can read a cluster. Check the runner connection and kubectl.";
+            list = list.child(meta(message).whitespace_normal());
         }
         for (i, host) in hosts.iter().enumerate() {
             let id = string(host, "node_id");
@@ -151,6 +156,7 @@ impl Workspace {
                     host["node_id"] == data["runner_node_id"],
                     hig::icon(Glyph::Laptop, MUTED, 15.),
                 )
+                .pl_3()
                 .tooltip(format!(
                     "{id} · {} {}",
                     field(host, "os"),
@@ -174,6 +180,7 @@ impl Workspace {
                     active,
                     hig::icon(Glyph::ShipWheel, if active { BLUE } else { MUTED }, 16.),
                 )
+                .pl_3()
                 .tooltip(format!(
                     "{name} · {} · {}",
                     field(ctx, "provider_hint"),
@@ -185,9 +192,29 @@ impl Workspace {
                 })),
             );
         }
-        list.child(rule().mt_3()).child(meta("Credentials stay on the host. Kubernetes resources are read-only. Hosts can enable release changes separately.").whitespace_normal())
-            .when(snap.is_object(),|d|d.child(meta(cluster_meta_summary(snap))))
-            .child(link("docker-preview","Docker inspection preview",cx,|s,w,cx|s.cluster_section(DOCKER,w,cx)).text_color(rgb(BLUE)))
+        if hosts.is_empty() || !snap.is_object() {
+            list = list.child(link(
+                "default-cluster",
+                "Use default host and context",
+                cx,
+                |s, w, cx| s.change_cluster(String::new(), String::new(), w, cx),
+            ));
+        }
+        let info = "Credentials stay on the host. Kubernetes resources are read-only. Hosts can enable release changes separately.";
+        list.child(rule().mt_3())
+            .child(meta(info).whitespace_normal())
+            .when(snap.is_object(), |d| {
+                d.child(meta(cluster_meta_summary(snap)))
+            })
+            .child(
+                link(
+                    "docker-preview",
+                    "Docker inspection preview",
+                    cx,
+                    |s, w, cx| s.cluster_section(DOCKER, w, cx),
+                )
+                .text_color(rgb(BLUE)),
+            )
     }
 
     fn change_cluster(&mut self, node: String, context: String, w: &mut Window, cx: &mut Cx) {
@@ -202,6 +229,7 @@ impl Workspace {
         st.releases = Default::default();
         st.scroll = Default::default();
         st.tables = Default::default();
+        self.hub.data.remove("Clusters");
         self.hub.data.remove("Helm review");
         self.hub.pending.remove("Helm review");
         self.init_cluster_search(w, cx);
@@ -214,16 +242,16 @@ impl Workspace {
             .iter()
             .find(|(i, _, _)| *i == self.section(Clusters))
             .map_or("Docker", |(_, name, _)| *name);
-        row().gap_1().child(title_text(name)).when(
-            !self.sidebar_open || self.pane_width < 820.,
-            |d| {
+        row()
+            .gap_1()
+            .child(title_text(name))
+            .when(!self.side_slide.target(), |d| {
                 d.child(
                     tool("Browse Clusters", hig::icon(Glyph::ChevronDown, MUTED, 15.))
                         .debug_selector(|| "cluster-browse".into())
                         .on_click(cx.listener(|s, _, w, cx| s.toggle_sidebar(w, cx))),
                 )
-            },
-        )
+            })
     }
 
     pub(in crate::shell::hub::tools::pages) fn cluster_screen(&self, width: f32, cx: &Cx) -> Div {

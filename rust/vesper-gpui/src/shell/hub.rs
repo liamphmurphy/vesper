@@ -454,6 +454,7 @@ impl Workspace {
             sidebar::Area::Home
         };
         self.hub.pending.remove("Document version");
+        self.close_cluster_dialog();
         self.hub.tools.enter(r);
         self.resume_tool_draft(r);
         self.hub.confirmation = None;

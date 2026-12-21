@@ -122,7 +122,7 @@ fn findings(report: &Value, activity: &Value) -> Vec<Finding> {
     rows
 }
 
-pub(super) fn panel(data: &Value, cx: &Cx) -> Div {
+pub(super) fn panel(data: &Value, expanded: bool, cx: &Cx) -> Div {
     let review = &data["review"];
     let report = &review["readiness"];
     let version = string(&review["preview"], "version");
@@ -144,7 +144,32 @@ pub(super) fn panel(data: &Value, cx: &Cx) -> Div {
             )),
     );
     if report.is_object() {
-        for Finding(title, status, detail) in findings(report, &data["control_plane_activity"]) {
+        let checks = findings(report, &data["control_plane_activity"]);
+        // Keep incomplete or failing evidence visible. A healthy cluster
+        // leaves room for the actual resource changes in the first viewport.
+        if checks.iter().all(|finding| finding.1 == "passed") {
+            panel = panel.child(
+                link(
+                    "toggle-readiness",
+                    format!("{} readiness checks passed", checks.len()),
+                    cx,
+                    |s, _, _| {
+                        s.releases_mut().review.show_readiness ^= true;
+                    },
+                )
+                .icon(if expanded {
+                    Glyph::ChevronDown
+                } else {
+                    Glyph::ChevronRight
+                })
+                .text_color(rgb(GREEN))
+                .justify_start(),
+            );
+            if !expanded {
+                return panel;
+            }
+        }
+        for Finding(title, status, detail) in checks {
             let (word, color) = match status {
                 "passed" => ("✓ Passed", GREEN),
                 "failed" => ("× Blocked", RED),

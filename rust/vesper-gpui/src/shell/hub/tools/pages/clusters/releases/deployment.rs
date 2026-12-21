@@ -48,6 +48,9 @@ pub(super) fn stage(status: &str) -> (&'static str, u32) {
 }
 
 pub(super) fn local_time(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "—".into();
+    }
     jiff::Timestamp::from_second(seconds)
         .map(|t| {
             t.to_zoned(jiff::tz::TimeZone::system())
@@ -101,6 +104,8 @@ impl Workspace {
         let preview = &state.review.preview;
         let v = &preview["review"]["preview"];
         self.can_change(r)
+            && !state.channel(r).pending
+            && state.review.blocked_reason(r).is_none()
             && !state.busy()
             && state.review.pending.is_none()
             && !self.hub.pending.contains_key(KEY)
@@ -193,7 +198,12 @@ impl Workspace {
                 return;
             }
             s.releases_mut().channel_mut(r).pending = false;
-            if s.reviewed_target().as_ref() != Some(&target) {
+            if s.reviewed_target().as_ref() != Some(&target) || s.hub.data(KEY)[r.capability()] != true {
+                if s.releases().review.pending == Some(token) {
+                    let review = &mut s.releases_mut().review;
+                    review.pending = None;
+                    review.error = Some("Host access changed. Refresh and review the target again.".into());
+                }
                 return;
             }
             let auth_failed = result == Err("Mac authentication was not confirmed.");
@@ -227,7 +237,7 @@ impl Workspace {
                 }
                 review.plan = plan.clone();
                 review.acknowledged = false;
-                review.expanded = false;
+                review.expanded = review.preview["review"]["preview"] != plan["preview"];
                 s.hub.tools.pages.clusters.dialog = Some(Dialog::Approval(r));
                 let seconds = (n(plan, "expires_at") - now()).clamp(0, 601);
                 cx.spawn_in(w, async move |this, cx| {
@@ -235,7 +245,7 @@ impl Workspace {
                         .timer(std::time::Duration::from_secs(seconds as u64))
                         .await;
                     let _ = this.update(cx, |s, cx| {
-                        if s.releases().channel(r).token == token {
+                        if s.releases().review.plan.is_object() {
                             cx.notify()
                         }
                     });
@@ -258,7 +268,9 @@ impl Workspace {
                     ch.tracking = None;
                 }
             }
-            if ch.tracking.is_some() && ch.polls < MAX_POLLS {
+            if ch.tracking.is_some() && ch.polls >= MAX_POLLS {
+                ch.error = Some("Automatic checks stopped. Check history or verify the release on the host before retrying.".into());
+            } else if ch.tracking.is_some() {
                 ch.polls += 1;
                 let epoch = s.account.epoch;
                 cx.spawn_in(w, async move |this, cx| {
@@ -278,5 +290,41 @@ impl Workspace {
                 .detach();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn journal(id: &str, stage: &str) -> Value {
+        json!({"report":{"operations":[{"plan_id":id,"stage":stage}]}})
+    }
+
+    #[test]
+    fn lost_response_waits_for_the_same_plan() {
+        let mut channel = Channel {
+            tracking: Some("approved".into()),
+            ..Default::default()
+        };
+        assert!(!channel.receive(journal("earlier", "succeeded")));
+        assert_eq!(channel.tracking.as_deref(), Some("approved"));
+        assert!(!channel.receive(journal("approved", "reconnecting")));
+        assert!(channel.receive(journal("approved", "succeeded")));
+        assert_eq!(channel.tracking, None);
+        assert!(!channel.receive(journal("approved", "succeeded")));
+    }
+
+    #[test]
+    fn reopening_a_running_rollout_tracks_it_until_failure() {
+        let mut channel = Channel::default();
+        assert!(!channel.receive(journal("active", "verifying")));
+        assert_eq!(channel.tracking.as_deref(), Some("active"));
+        assert!(!channel.receive(journal("active", "verification_failed")));
+        assert_eq!(channel.tracking, None);
+        assert_eq!(
+            channel.receipt("active").unwrap()["stage"],
+            "verification_failed"
+        );
     }
 }

@@ -935,9 +935,6 @@ impl Workspace {
     }
     pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let selected_id = self.selected(p);
-        if p == Clusters {
-            return self.cluster_screen(width, cx);
-        }
         let studio_full_bleed = matches!(p, Slides | Designs)
             && !selected_id.is_empty()
             && !self
@@ -1002,7 +999,7 @@ impl Workspace {
             Evals => self.evals_page(cx),
             Recorder => self.record_page(cx),
             Http => self.http_page(cx),
-            Clusters => unreachable!(),
+            Clusters => return self.cluster_screen(width, cx),
             Desktops => self.desktops_page(width, cx),
             Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),

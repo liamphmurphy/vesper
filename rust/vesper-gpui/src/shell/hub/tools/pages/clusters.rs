@@ -443,7 +443,7 @@ impl Workspace {
                                 .child("Cluster snapshot unavailable"),
                         )
                         .child(meta(
-                            "Verify kubectl is installed on the runner node’s login-shell PATH, or pick another runner in the sidebar, then refresh.",
+                            "Check kubectl on the host or choose another host using the cluster menu.",
                         )),
                 );
         }
@@ -1889,7 +1889,14 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                         }
                         if path.starts_with("/api/v1/k8s/snapshot") {
                             req_log.borrow_mut().push(path.to_string());
-                            return Ok(sample_snapshot());
+                            let mut data = sample_snapshot();
+                            if path.contains("node_id=homelab-nuc") {
+                                data["runner_node_id"] = json!("homelab-nuc");
+                                if path.contains("context=orbstack") {
+                                    data["snapshot"]["active_context"] = json!("orbstack");
+                                }
+                            }
+                            return Ok(data);
                         }
                         if path.starts_with("/api/v1/k8s/releases?") {
                             req_log.borrow_mut().push(path.to_string());
@@ -1902,6 +1909,7 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                                 data["review"]["installed"]=json!([{"release":"vesper","version":"0.9.10","revision":5,"status":"deployed"}]);
                             }else if path.contains("release=vesper&") && req_log.borrow().iter().any(|p|p.ends_with("runner-deployments/approve")){
                                 data["control_plane_upgrade_available"]=json!(true);
+                                data["review"]["installed"]=json!([{"release":"vesper","version":"0.9.9","revision":2,"status":"deployed"}]);
                                 data["review"]["preview"]=json!({"release":"vesper","version":"0.9.10","changes":[]});
                             }else if req_log.borrow().iter().any(|p|p.ends_with("/approve")){
                                 data["runner_deployment_available"]=json!(true);
@@ -2143,6 +2151,10 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             };
         use releases::Release::{Control, Runner};
         click(&mut ui, "release-start-vesper");
+        let before_invalid = requested.borrow().len();
+        set_version(&mut ui, Control, "0.9.10-rc");
+        click(&mut ui, "hub-Preview changes");
+        assert_eq!(requested.borrow().len(), before_invalid);
         set_version(&mut ui, Control, "0.9.10");
         click(&mut ui, "hub-Preview changes");
         assert!(
@@ -2223,6 +2235,15 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             "mode {i} {:?}",
             requested.borrow()
         );
+        ui.update(|_, cx| {
+            ws.update(cx, |s, cx| {
+                s.hub.tools.pages.clusters.releases.expire_review();
+                cx.notify();
+            });
+        });
+        ui.run_until_parked();
+        click(&mut ui, "hub-Deploy vesper-runner once");
+        assert!(!requested.borrow().iter().any(|p| p.ends_with("/approve")));
         click(&mut ui, "hub-Back");
         assert!(ui.debug_bounds("hub-Deploy vesper-runner once").is_none());
         assert!(!requested.borrow().iter().any(|p| p.ends_with("/approve")));
@@ -2287,15 +2308,14 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             1
         );
         click(&mut ui, "hub-Done");
-        ui.update(|w, cx| {
-            ws.update(cx, |s, cx| {
-                s.hub.tools.pages.section.insert(Clusters, 1);
-                s.hub.tools.pages.clusters.context = "orbstack".into();
-                s.hub.tools.pages.clusters.node_id = "homelab-nuc".into();
-                s.choose_tool(Route::Page(Clusters), w, cx);
-            });
-        });
-        ui.run_until_parked();
+        click(&mut ui, "cluster-context");
+        click(&mut ui, "cluster-runner-1");
+        // A delayed release response for the old target must never enable a write.
+        assert!(ui.debug_bounds("release-start-vesper").is_none());
+        click(&mut ui, "cluster-context");
+        click(&mut ui, "cluster-ctx-1");
+        assert!(ui.debug_bounds("release-start-vesper-runner").is_none());
+        section(&mut ui, "hub-Pods");
         assert!(
             requested
                 .borrow()
