@@ -868,7 +868,16 @@ impl ProcessTurnExecutor {
                 prompt: spec.prompt.clone(),
                 session_id: spec.resume_session_id.clone().unwrap_or_default(),
                 images: image_attachments,
-                system_append: spec.system_append.clone().unwrap_or_default(),
+                system_append: spec.system_append.clone().unwrap_or_else(|| {
+                    if subagent.is_some() {
+                        return String::new();
+                    }
+                    spec.rules_files
+                        .iter()
+                        .find(|file| file.path == vesper_harness::instructions::AGENTS_SECTION_PATH)
+                        .map(|file| adapter.process_rules(&file.content).to_owned())
+                        .unwrap_or_default()
+                }),
                 config_tag,
             };
 

@@ -261,9 +261,9 @@ fn thread_open_request(ws: &Workspace, t: &Turn) -> (&'static str, Value) {
     if !t.spec.model.is_empty() {
         params.insert("model".into(), Value::from(t.spec.model.clone()));
     }
-    let skip_dev_instructions =
-        !t.session_id.is_empty() && t.system_append.contains(crate::instructions::SECTION_START);
-    if !t.system_append.is_empty() && !skip_dev_instructions {
+    // A resumed process turn can have different instructions (e.g. a
+    // changed Space). Guests already loading AGENTS.md send no append.
+    if !t.system_append.is_empty() {
         params.insert(
             "developerInstructions".into(),
             Value::from(t.system_append.clone()),
@@ -1324,5 +1324,36 @@ impl PersistentSession for CodexPersistentSession {
 
     fn close(&mut self) -> BoxFuture<'_, Result<(), HarnessError>> {
         Box::pin(self.shutdown())
+    }
+}
+
+#[test]
+fn process_rules_are_sent_on_start_and_resume() {
+    use crate::core::Harness;
+    let adapter = super::Codex::default();
+    let section = format!(
+        "{}\n# Space\nUse fenced ui for weather.",
+        crate::instructions::SECTION_START
+    );
+    for session_id in ["", "thread"] {
+        let t = Turn {
+            system_append: adapter.process_rules(&section).to_owned(),
+            session_id: session_id.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_open_request(&Workspace::default(), &t).1["params"]["developerInstructions"],
+            section
+        );
+        let ws = Workspace {
+            mcp_url: "http://api:8000/mcp".into(),
+            ..Workspace::default()
+        };
+        let exec = adapter.invocation(&ws, &t).unwrap();
+        assert!(
+            exec.argv
+                .iter()
+                .any(|a| a.starts_with("developer_instructions=") && a.contains("Space"))
+        );
     }
 }

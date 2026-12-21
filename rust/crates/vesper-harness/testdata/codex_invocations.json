@@ -343,6 +343,8 @@
         "web_search=\"cached\"",
         "-c",
         "features.image_generation=true",
+        "-c",
+        "developer_instructions=\"Be brief.\"",
         "th1",
         "draw"
       ],

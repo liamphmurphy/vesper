@@ -314,6 +314,10 @@ impl Harness for Codex {
         }
     }
 
+    fn process_rules<'a>(&self, section: &'a str) -> &'a str {
+        section
+    }
+
     fn invocation(&self, ws: &Workspace, t: &Turn) -> Result<Invocation, HarnessError> {
         let b = build_codex_config(ws, t, false)?;
         let spec = &t.spec;
@@ -340,6 +344,12 @@ impl Harness for Codex {
         }
         for c in b.cfg {
             opts.extend(["-c".to_string(), c]);
+        }
+        if !t.system_append.is_empty() {
+            opts.extend([
+                "-c".to_string(),
+                format!("developer_instructions={}", toml_string(&t.system_append)),
+            ]);
         }
         let mut argv = vec!["codex".to_string(), "exec".to_string()];
         // --add-dir belongs to exec, not its resume subcommand. Keep it before

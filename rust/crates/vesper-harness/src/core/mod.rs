@@ -430,6 +430,12 @@ pub trait Harness: Send + Sync {
     /// Declarative adapter capabilities (sessions, persistence, steering,
     /// image inputs, and context-token reporting).
     fn capabilities(&self) -> HarnessCapabilities;
+    /// A process node writes the section file, but does not run the guest
+    /// wrapper that prepends it to the repository's AGENTS.md. Adapters that
+    /// depend on that wrapper need a second delivery path here.
+    fn process_rules<'a>(&self, _section: &'a str) -> &'a str {
+        ""
+    }
     fn invocation(&self, ws: &Workspace, turn: &Turn) -> Result<Invocation, HarnessError>;
     fn new_parser(&self, model: &str) -> Box<dyn Parser + Send>;
     fn as_session(&self) -> Option<&dyn SessionHarness> {
