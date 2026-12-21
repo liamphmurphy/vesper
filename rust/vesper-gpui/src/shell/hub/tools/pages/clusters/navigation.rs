@@ -91,9 +91,11 @@ impl Workspace {
                     ("cluster-section", idx),
                     title,
                     selected,
-                    hig::icon(icon, if selected { BLUE } else { MUTED }, 16.),
+                    div()
+                        .pl_2()
+                        .child(hig::icon(icon, if selected { BLUE } else { MUTED }, 16.)),
                 )
-                .pl_3()
+                .pl_1()
                 .min_h(rems(2.2))
                 .when(idx < 4 && snap.is_object(), |b| {
                     b.child(meta(counts[idx].to_string()))
@@ -154,9 +156,9 @@ impl Workspace {
                     ("cluster-runner", i),
                     name,
                     host["node_id"] == data["runner_node_id"],
-                    hig::icon(Glyph::Laptop, MUTED, 15.),
+                    div().pl_2().child(hig::icon(Glyph::Laptop, MUTED, 15.)),
                 )
-                .pl_3()
+                .pl_1()
                 .tooltip(format!(
                     "{id} · {} {}",
                     field(host, "os"),
@@ -178,9 +180,13 @@ impl Workspace {
                     ("cluster-ctx", i),
                     name.clone(),
                     active,
-                    hig::icon(Glyph::ShipWheel, if active { BLUE } else { MUTED }, 16.),
+                    div().pl_2().child(hig::icon(
+                        Glyph::ShipWheel,
+                        if active { BLUE } else { MUTED },
+                        16.,
+                    )),
                 )
-                .pl_3()
+                .pl_1()
                 .tooltip(format!(
                     "{name} · {} · {}",
                     field(ctx, "provider_hint"),

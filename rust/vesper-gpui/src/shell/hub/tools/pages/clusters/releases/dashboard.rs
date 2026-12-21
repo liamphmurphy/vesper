@@ -257,27 +257,29 @@ impl Workspace {
                 .child(meta("Chart version").flex_1())
                 .child(meta("Status").flex_1())
                 .when(!compact, |row| row.child(meta("Duration").flex_1()))
-                .when(show_time, |row| {
-                    row.child(
-                        link("sort-history", "Started", cx, move |s, w, cx| {
-                            s.releases_mut().oldest_first = !(history && s.releases().oldest_first);
-                            if !history {
-                                s.cluster_section(HISTORY, w, cx)
-                            }
-                        })
-                        .child(hig::icon(
-                            if history && self.releases().oldest_first {
-                                Glyph::ArrowUp
-                            } else {
-                                Glyph::ArrowDown
-                            },
-                            MUTED,
-                            13.,
-                        ))
-                        .flex_1()
-                        .justify_start()
-                        .px_0()
-                        .text_color(rgb(MUTED)),
+                .when(show_time, |header| {
+                    header.child(
+                        row().flex_1().child(
+                            link("sort-history", "Started", cx, move |s, w, cx| {
+                                s.releases_mut().oldest_first =
+                                    !(history && s.releases().oldest_first);
+                                if !history {
+                                    s.cluster_section(HISTORY, w, cx)
+                                }
+                            })
+                            .child(hig::icon(
+                                if history && self.releases().oldest_first {
+                                    Glyph::ArrowUp
+                                } else {
+                                    Glyph::ArrowDown
+                                },
+                                MUTED,
+                                13.,
+                            ))
+                            .justify_start()
+                            .px_0()
+                            .text_color(rgb(MUTED)),
+                        ),
                     )
                 })
                 .child(div().w(px(14.))),
@@ -335,7 +337,7 @@ impl Workspace {
                     .h_auto()
                     .rounded_none()
                     .py_2()
-                    .min_h(rems(3.625))
+                    .min_h(rems(3.25))
                     .px_4()
                     .border_t_1()
                     .border_color(rgb(hig::LINE))
