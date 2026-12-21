@@ -163,6 +163,24 @@ fn escaped(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;")
 }
 
+/// Return a ready-to-place element for a verified photo. Use the public
+/// page as the cache key, keeping provider thumbnail URLs out of the prompt.
+pub fn image_element(page: &str, subject: &str) -> Option<String> {
+    if !crate::linkpreview::public_image_url(page)
+        || subject.contains(['`', '<', '>'])
+        || subject.contains(char::is_control)
+    {
+        return None;
+    }
+    let element = format!(
+        r#"<Image url="{}" query="{}" />"#,
+        escaped(page),
+        escaped(subject)
+    );
+    composition::parse(&element, false).ok()?;
+    Some(element)
+}
+
 type Archive<'a> = Option<(&'a Service, Uuid)>;
 
 async fn photograph(

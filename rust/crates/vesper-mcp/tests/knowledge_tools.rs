@@ -469,6 +469,12 @@ async fn find_photos_needs_web_access_and_answers_with_a_gallery_shape() {
     assert_eq!(candidates[0].preview_id, Some(preview));
     assert_eq!(candidates[0].url, page);
     assert!(!gallery.contains("long-token"));
+    let element = result["photos"][0]["ui_image"].as_str().unwrap();
+    assert!(!element.contains("long-token"));
+    let urls = vesper_knowledge::linkpreview::previewable(&format!("```ui\n{element}\n```"));
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0].url, page);
+    assert!(result["guidance"].as_str().unwrap().contains("ui_image"));
 }
 
 // canvas_read used to select chat_canvases.created_by_type and

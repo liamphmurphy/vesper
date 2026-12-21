@@ -45,7 +45,7 @@ impl VisualTurn {
     }
 
     pub fn permits_lookup(&self) -> bool {
-        self.web && eligible(&self.question)
+        self.web && allows_previews(&self.question)
     }
 
     pub async fn enrich(
@@ -54,7 +54,7 @@ impl VisualTurn {
         archive: Option<(&crate::photos::Service, Uuid)>,
         reply: &str,
     ) -> Option<String> {
-        if !self.permits_lookup() {
+        if !self.web || !eligible(&self.question) {
             return None;
         }
         let previous = if reply.contains("<Image")
@@ -90,8 +90,19 @@ impl VisualTurn {
     }
 }
 
+// A person can supply an HTTPS page to illustrate. Do not treat words
+// inside that URL as authorization for additional semantic searches.
+fn allows_previews(q: &str) -> bool {
+    !q.trim().is_empty()
+        && q.len() <= 1200
+        && !q.contains(['`', '@'])
+        && allowed(q)
+        && q.split_whitespace()
+            .all(|word| !word.contains('/') || crate::linkpreview::public_image_url(word))
+}
+
 pub(super) fn eligible(q: &str) -> bool {
-    !q.trim().is_empty() && q.len() <= 1200 && !q.contains(['`', '/', '@']) && allowed(q)
+    !q.contains('/') && allows_previews(q)
 }
 
 fn recent_subject(earlier: &[String]) -> Option<String> {
@@ -109,6 +120,21 @@ fn recent_subject(earlier: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_supplied_web_page_does_not_authorize_automatic_searches() {
+        let q = "Show the car from https://example.org/roadster";
+        assert!(allows_previews(q));
+        assert!(!eligible(q));
+        for prompt in [
+            "no web https://example.org",
+            "open /home/file",
+            "No images",
+            "offline",
+        ] {
+            assert!(!allows_previews(prompt));
+        }
+    }
 
     #[test]
     fn history_stops_at_private_turns_and_ignores_incidental_names() {

@@ -206,7 +206,7 @@ pub fn previewable(md: &str) -> Vec<Recommendation> {
                             doc.resources.get(&node.id)
                         {
                             add(&mut out, url, title);
-                        } else if node.get("url").starts_with("https://") {
+                        } else if public_image_url(node.get("url")) {
                             add(&mut out, node.get("url"), node.get("query"));
                         }
                     }
@@ -303,6 +303,30 @@ fn closes(line: &str, fence: &str) -> bool {
         return false;
     };
     t.len() >= fence.len() && t.starts_with(c) && t.chars().all(|x| x == c)
+}
+
+/// Reject invalid image targets before putting them in a preview plan.
+/// The fetcher also checks DNS answers and each redirect at connection time.
+pub(crate) fn public_image_url(raw: &str) -> bool {
+    raw.starts_with("https://")
+        && !raw.contains(['`', '<', '>', '"'])
+        && !raw.contains(char::is_control)
+        && valid(raw)
+        && Url::parse(raw).is_ok_and(|url| {
+            guard_url(&url).is_ok()
+                && !url.query_pairs().any(|(key, _)| {
+                    matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "access_token"
+                            | "token"
+                            | "key"
+                            | "api_key"
+                            | "signature"
+                            | "x-amz-signature"
+                            | "x-goog-signature"
+                    )
+                })
+        })
 }
 
 /// Reports whether a URL may be previewed: http(s), with a host and no

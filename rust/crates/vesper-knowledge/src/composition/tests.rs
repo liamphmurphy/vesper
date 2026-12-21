@@ -36,6 +36,10 @@ fn previews_respect_fences_and_urls() {
     for bad in [
         format!("````md\n{md}\n````"),
         md.replace("https://", "file://"),
+        md.replace("https://", "http://"),
+        md.replace("example.org", "127.0.0.1"),
+        md.replace("example.org", "example.org:9001"),
+        md.replace("a.jpg", "a.jpg?signature=example"),
         md.replace("https://", "https://user@"),
     ] {
         assert!(crate::linkpreview::previewable(&bad).is_empty());
@@ -141,4 +145,17 @@ fn only_the_full_previous_name_can_be_reused() {
     ] {
         assert!(!terms.permits(other));
     }
+}
+
+#[test]
+fn publisher_elements_round_trip_without_injecting_tags() {
+    let page = "https://example.org/car?size=800&color=blue";
+    let subject = r#"A "classic" & a GT"#;
+    let element = image_element(page, subject).unwrap();
+    let doc = composition::parse(&element, false).unwrap();
+    assert_eq!(doc.root.children.len(), 1);
+    assert_eq!(doc.root.children[0].get("url"), page);
+    assert_eq!(doc.root.children[0].get("query"), subject);
+    assert!(image_element(page, "bad\n```").is_none());
+    assert!(image_element("http://example.org", "car").is_none());
 }
