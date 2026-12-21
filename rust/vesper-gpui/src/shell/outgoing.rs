@@ -92,9 +92,13 @@ impl Outgoing {
         let (stop, cancel) = async_channel::bounded(1);
         self.state = State::Sending;
         self.cancel = Some(stop);
+        let mut options = self.saved.draft.choices.clone();
+        options
+            .context_refs
+            .retain(|r| r["kind"] != composer::excerpts::EXCERPT);
         session.enqueue(Intent::Send {
             text: self.saved.body.clone(),
-            options: Box::new(self.saved.draft.choices.clone()),
+            options: Box::new(options),
             edit: false,
             delivery: Some(Delivery {
                 id: self
@@ -174,7 +178,9 @@ impl Document {
             return;
         }
         let next = self.outgoing.take().and_then(|o| o.saved.next);
+        let body = composer::excerpts::quoted_body(body, &self.options.context_refs);
         self.dispatch_message(raw, body, self.options.clone());
+        self.expanded_draft = false;
         if let Some(next) = next {
             self.replace_draft(next, w, cx);
         } else {

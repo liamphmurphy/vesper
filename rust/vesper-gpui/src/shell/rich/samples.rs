@@ -1,5 +1,15 @@
 // Shared by the screenshot harness and parser regression tests.
 pub(in crate::shell) fn fixture(name: &str) -> String {
+    if name == "forecast" {
+        return r#"```forecast
+{"title":"Lake trail","date":"Saturday, June 6 · Local time · Sample","unit":"C","hours":[{"time":"9 AM","temperature":14,"condition":"Bright spells","precipitation":15},{"time":"10 AM","temperature":16,"precipitation":10,"condition":"Clear"},{"time":"11 AM","temperature":19,"precipitation":5,"condition":"Sunny"},{"time":"Noon","temperature":21,"precipitation":15,"condition":"Sunny"},{"time":"1 PM","temperature":20,"precipitation":30,"condition":"Cloud building"},{"time":"2 PM","temperature":18,"precipitation":70,"condition":"Showers"},{"time":"3 PM","temperature":17,"precipitation":80,"condition":"Rain"}]}
+```"#.into();
+    }
+    if name == "scoreboard" {
+        return r#"```scoreboard
+{"title":"City league","date":"Saturday, June 6 · Sample","games":[{"home":"Valley","away":"Lakeside","scores":[2,1],"status":"Final"},{"home":"West Hill","away":"South End","status":"6 PM"}]}
+```"#.into();
+    }
     if name == "sources" {
         return "See [[Roadmap]] for the release plan [7]. The benchmark report [4] covers both platforms.\n\nSources:\n4. [Benchmark report](https://example.org/benchmark)\n7. [[Roadmap]]".into();
     }

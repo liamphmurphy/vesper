@@ -7,7 +7,6 @@
 use super::*;
 use briefing::PreviewImageLoad;
 use vesper_client_chat::chat::photos::Seen;
-use vesper_client_chat::chat::topic_images::TopicImageCandidate;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub(super) struct ServedPhoto {
@@ -128,40 +127,27 @@ pub(super) fn profile(
     )
 }
 
-/// The topic photos (everything but the portrait) whose pixels have loaded,
-/// in the server's order.
+/// Use the chosen dimensions throughout loading so a later preview cannot
+/// move an earlier tile, swap its index or shift text below the strip.
 pub(super) fn selected(
     served: &Served,
     w: &mut Window,
     cx: &mut App,
-) -> Vec<topic_images::Selected> {
+) -> Vec<media_cards::gallery::Photo> {
     served
         .items
         .iter()
         .filter(|p| !p.profile)
-        .filter_map(|p| {
-            let PreviewImageLoad::Ready(image, dims) = picture(&p.image_url, w, cx) else {
-                return None;
-            };
-            let (width, height) = dims.unwrap_or((p.width, p.height));
-            let caption = Some(p.caption.clone()).filter(|c| !c.trim().is_empty());
-            Some(topic_images::Selected {
-                candidate: TopicImageCandidate {
-                    source_url: p.page_url.clone(),
-                    image_path: p.image_url.clone(),
-                    title: p.caption.clone(),
-                    site: p.source.clone(),
-                    width: Some(width),
-                    height: Some(height),
-                },
-                image,
-                item: Some(cards::RbGalleryItem {
-                    url: Some(p.page_url.clone()),
-                    image: None,
-                    caption,
-                    source: Some(p.source.clone()),
-                }),
-            })
+        .map(|p| media_cards::gallery::Photo {
+            key: p.image_url.clone(),
+            picture: picture(&p.image_url, w, cx),
+            reserved: Some((p.width, p.height)),
+            item: cards::RbGalleryItem {
+                url: Some(p.page_url.clone()),
+                image: None,
+                caption: Some(p.caption.clone()).filter(|c| !c.trim().is_empty()),
+                source: Some(p.source.clone()),
+            },
         })
         .collect()
 }
@@ -178,9 +164,9 @@ pub(super) fn strip(
     if images.is_empty() {
         return None;
     }
-    let previews = Value::Null;
+
     let key = reply.message.clone().unwrap_or_default();
     Some(w.with_id(format!("served-photos-{key}-{row}"), |w| {
-        media_cards::topic_gallery(reply, previews, images, None, w, cx).into_any_element()
+        media_cards::served_gallery(reply, images, None, w, cx).into_any_element()
     }))
 }

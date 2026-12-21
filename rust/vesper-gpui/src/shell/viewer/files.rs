@@ -254,10 +254,10 @@ impl RenderOnce for Files {
                     .tooltip(format!("Preview {name}"))
                     .on_click(open(n));
                 let tile = if let Some(image) = image {
-                    tile.w(px(160.)).h(px(90.)).child(
+                    tile.w(px(112.)).h(px(72.)).child(
                         image
-                            .w(px(160.))
-                            .h(px(90.))
+                            .w(px(112.))
+                            .h(px(72.))
                             .object_fit(ObjectFit::Contain)
                             .rounded_md(),
                     )
@@ -295,8 +295,16 @@ impl RenderOnce for Files {
                     div()
                         .flex_none()
                         .relative()
+                        .group("draft-file")
                         .child(tile)
-                        .child(div().absolute().top_1().right_1().child(remove)),
+                        .child(
+                            div().absolute().top_1().right_1().child(
+                                remove
+                                    .opacity(0.)
+                                    .group_hover("draft-file", |b| b.opacity(1.))
+                                    .focus(|b| b.opacity(1.)),
+                            ),
+                        ),
                 );
             }
             let hint = if count == 1 {

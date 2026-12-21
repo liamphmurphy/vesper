@@ -99,6 +99,7 @@ impl Workspace {
                 Mode::Steer => format!("Guide {person}’s current reply…"),
                 Mode::Aside => "Ask a separate question…".into(),
                 Mode::Interrupt => format!("Stop and redirect {person}…"),
+                Mode::Queue if personal => "Send a follow-up…".into(),
                 _ => format!("What should {person} do next?"),
             }
         } else if personal && d.existing.is_some() {

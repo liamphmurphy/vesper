@@ -3,6 +3,8 @@
 use super::*;
 
 enum Preview {
+    Forecast(Box<everyday::Forecast>),
+    Scoreboard(charts::everyday::Scoreboard),
     Gallery(cards::RbGallerySpec),
     Stats(charts::RbStatsSpec),
     Timeline(comparisons::RbTimelineSpec),
@@ -14,6 +16,10 @@ impl Preview {
     fn parse(kind: &str, prefix: &str, end: &str) -> Option<Self> {
         let source = format!("{prefix}{end}");
         Some(match kind {
+            "forecast" => Self::Forecast(Box::new(everyday::Forecast::new(
+                charts::everyday::forecast(&source).ok()?,
+            ))),
+            "scoreboard" => Self::Scoreboard(charts::everyday::scoreboard(&source).ok()?),
             "gallery" => Self::Gallery(cards::parse_rb_gallery(source)?),
             "stats" => Self::Stats(charts::parse_rb_stats(source).ok()?),
             "timeline" => Self::Timeline(comparisons::parse_rb_timeline(source).ok()?),
@@ -101,7 +107,7 @@ pub(super) fn preview(
     let kind = streaming::rb_streaming_canonical_kind(block.kind.clone());
     if !matches!(
         kind.as_str(),
-        "gallery" | "stats" | "timeline" | "datatable" | "chart"
+        "forecast" | "scoreboard" | "gallery" | "stats" | "timeline" | "datatable" | "chart"
     ) {
         return None;
     }
@@ -132,6 +138,8 @@ pub(super) fn preview(
             .unwrap_or_default()
     };
     let content = match cache.read(cx).parsed.as_ref() {
+        Some(Preview::Forecast(data)) => data.render(base, &controls, controls.read(cx), None),
+        Some(Preview::Scoreboard(data)) => everyday::scoreboard(base, data),
         Some(Preview::Gallery(album)) => {
             let count = album.items.len().min(3);
             let tile = |index: usize| {
@@ -278,6 +286,14 @@ mod tests {
             fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let cases = [
                     (
+                        "forecast",
+                        r#"{"title":"Hill","date":"Tue","unit":"C","hours":[{"time":"1","temperature":4,"precipitation":20},{"time":"2","temperature":6,"precipitation":30},{"time":"3""#,
+                    ),
+                    (
+                        "scoreboard",
+                        r#"{"title":"Cup","date":"Tue","games":[{"home":"A","away":"B","status":"Final","scores":[2,1]},{"home":"C""#,
+                    ),
+                    (
                         "stats",
                         r#"[{"label":"Complete","value":3},{"label":"Pending","value":7"#,
                     ),
@@ -303,16 +319,29 @@ mod tests {
             }
         }
         cx.update(gpui_component::init);
-        let handle = cx.open_window(size(px(360.), px(1100.)), |w, cx| {
+        let handle = cx.open_window(size(px(360.), px(2050.)), |w, cx| {
             let fixture = cx.new(|_| Fixture);
             gpui_component::Root::new(fixture, w, cx)
         });
         let mut ui = VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
-        for key in ["stat-0", "milestone-0", "pending-row-0", "pending-chart"] {
+        for key in [
+            "forecast-0",
+            "game-0",
+            "stat-0",
+            "milestone-0",
+            "pending-row-0",
+            "pending-chart",
+        ] {
             assert!(ui.debug_bounds(key).is_some(), "{key}");
         }
-        for key in ["stat-1", "milestone-1", "pending-row-1", "rich-tools"] {
+        for key in [
+            "game-1",
+            "stat-1",
+            "milestone-1",
+            "pending-row-1",
+            "rich-tools",
+        ] {
             assert!(ui.debug_bounds(key).is_none(), "{key}");
         }
     }

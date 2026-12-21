@@ -250,7 +250,17 @@ pub(super) fn profile(
                 .rounded(px(16.))
                 .bg(rgb(hig::RAISED));
         }
-        media_cards::subject_photo(item, image, w, cx)
+        let reply = w
+            .root::<gpui_component::Root>()
+            .flatten()
+            .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok())
+            .and_then(|view| {
+                let ws = view.read(cx);
+                let page = ws.visible_chat();
+                Reply::new(view.downgrade(), page, ws.pages.get(page)?, row)
+            })
+            .or_else(|| Reply::for_stream(row, w, cx));
+        media_cards::subject_photo(reply.as_ref(), item, image, w, cx)
     });
     Some(Profile {
         photo,

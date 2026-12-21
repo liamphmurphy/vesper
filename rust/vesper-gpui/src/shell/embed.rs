@@ -397,3 +397,38 @@ impl Workspace {
         .detach();
     }
 }
+
+/// A dedicated nonpersistent player with no application bridge. Independent
+/// of the offline application renderer and its network block.
+pub(super) struct Video {
+    pub view: NativeView,
+    web: Retained<WKWebView>,
+}
+impl Video {
+    pub(super) fn new(document: &str, w: &mut Window, cx: &mut App) -> Option<Self> {
+        let main = MainThreadMarker::new()?;
+        let origin =
+            objc2_foundation::NSURL::URLWithString(&NSString::from_str("https://com.vesper.mac/"))?;
+        // SAFETY: The view is created and retained on the main thread. Only
+        // the built-in player template with a validated ID reaches this call.
+        unsafe {
+            let config = WKWebViewConfiguration::new(main);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
+            config
+                .preferences()
+                .setJavaScriptCanOpenWindowsAutomatically(false);
+            let web = WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(main),
+                NSRect::default(),
+                &config,
+            );
+            let view = NativeView::new(NonNull::from(&*web).cast(), w, cx).ok()?;
+            web.loadHTMLString_baseURL(&NSString::from_str(document), Some(&origin))?;
+            Some(Self { view, web })
+        }
+    }
+    pub(super) fn time(&self) -> Option<i64> {
+        // SAFETY: All reads occur in GPUI event handlers on the main thread.
+        unsafe { self.web.title() }?.to_string().parse().ok()
+    }
+}

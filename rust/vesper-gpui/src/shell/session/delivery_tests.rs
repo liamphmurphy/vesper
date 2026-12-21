@@ -463,3 +463,38 @@ fn unrelated_history_never_confirms_a_send(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn excerpts_survive_a_failed_delivery_and_are_sent_just_once(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(760.), px(740.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let (commands, requests) = async_channel::bounded(1);
+            let d = &mut ws.pages[0];
+            d.session = Some(Session {
+                commands,
+                ..Session::fixture()
+            });
+            d.options
+                .context_refs
+                .push(json!({"kind":"page","id":"one"}));
+            assert!(d.add_excerpt("Reading", "18 °C"));
+            assert!(d.add_excerpt("Reading", "18 °C"));
+            d.editor.update(cx, |e, cx| e.set_value("Why?", w, cx));
+            ws.send(w, cx);
+            for attempt in 0..2 {
+                let Ok(Intent::Send { text, options, .. }) = requests.try_recv() else {
+                    panic!()
+                };
+                assert_eq!(text, "Why?\n\n> 18 °C");
+                assert_eq!(options.context_refs, [json!({"kind":"page","id":"one"})]);
+                if attempt == 0 {
+                    ws.receive(0, Update::Failed("Offline"), w, cx);
+                    ws.pages[0].retry_unsent(cx);
+                }
+            }
+        });
+        Root::new(view, w, cx)
+    });
+}

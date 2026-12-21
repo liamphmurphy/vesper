@@ -50,6 +50,8 @@ enum Content {
     Details(data::RbDetailsSpec),
     Chart(Box<charts::RbChartSpec>, Option<visual::Diagram>),
     Stats(charts::RbStatsSpec),
+    Forecast(Box<everyday::Forecast>),
+    Scoreboard(charts::everyday::Scoreboard),
     Gauge(planning::RbGauge),
     Palette(planning::RbPalette),
     Diff(comparisons::RbDiffSpec),
@@ -90,6 +92,9 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
             Chart(Box::new(v), diagram)
         }),
         "stats" => charts::parse_rb_stats(raw()).map(Stats),
+        "forecast" => charts::everyday::forecast(source)
+            .map(|f| Forecast(Box::new(everyday::Forecast::new(f)))),
+        "scoreboard" => charts::everyday::scoreboard(source).map(Scoreboard),
         "gauge" => planning::parse_rb_gauge(raw()).map(Gauge),
         "palette" => planning::parse_rb_palette(raw()).map(Palette),
         "diff" => comparisons::parse_rb_diff(raw(), info).map(Diff),
@@ -405,7 +410,7 @@ impl RenderOnce for View {
             .when(has_heading && !viewer.full, |b| b.child(header()));
         let view = match content {
             Illustration(v) => v.view(base, &state, &s, window, cx),
-            Diagram(v) => v.explore(base, &state, &s, window, cx),
+            Diagram(v) => v.explore(base, &state, &s, reply, window, cx),
             Timeline(v) => visual::timeline(base, v, &state, &s),
             Compare(v) => planning_cards::compare(base, v, &state, &s, window, cx),
             Scene(v) => story::scene(base, v, &state, &s),
@@ -463,7 +468,16 @@ impl RenderOnce for View {
             Http(v) => displays::http(base, v, &card.source, &state, &s, window, cx),
             Table(v) => displays::table(base, v, &state, &s),
             Tree(v) => displays::file_tree(base, v, &state, &s),
-            Chart(v, diagram) => displays::chart(base, v, diagram.as_ref(), &state, &s),
+            Chart(v, diagram) => {
+                let view = displays::chart(base, v, diagram.as_ref(), &state, &s);
+                if diagram.as_ref().is_some_and(|g| g.axis.is_some()) {
+                    inspection::reference(view, v, v.title.as_deref().unwrap_or("Chart"), &s, reply)
+                } else {
+                    view
+                }
+            }
+            Forecast(f) => f.render(base, &state, &s, reply),
+            Scoreboard(board) => everyday::scoreboard(base, board),
             Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16., &[]),
             Gauge(v) => planning_cards::gauge(base, v, &state, &s),
             Palette(v) => planning_cards::palette(base, v, &state, &s),

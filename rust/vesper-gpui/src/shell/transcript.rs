@@ -392,7 +392,7 @@ impl Workspace {
                         s.excerpt = None;
                         cx.notify()
                     }));
-                for (index, name) in ["Quote", "Explain", "Thread", "Clip"]
+                for (index, name) in ["Quote", "Explain", "Thread", "Clip", "Reference"]
                     .into_iter()
                     .enumerate()
                 {
@@ -402,6 +402,14 @@ impl Workspace {
                         move |s, _, w, cx| {
                             s.excerpt = None;
                             if s.pages[i].items.get(n).is_some_and(|m| m.id == source) {
+                                if name == "Reference" {
+                                    let d = &mut s.pages[i];
+                                    if d.add_excerpt(&text, &text) {
+                                        d.editor.update(cx, |e, cx| e.focus(w, cx));
+                                    }
+                                    cx.notify();
+                                    return;
+                                }
                                 s.selected_message_actions(i, n, Some(text.clone()), w, cx);
                                 s.submit_sheet(index, w, cx)
                             }

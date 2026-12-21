@@ -2,6 +2,7 @@ use super::*;
 use crate::shell::style as hig;
 mod commands;
 mod context;
+pub(super) mod excerpts;
 mod models;
 mod modes;
 pub(super) use modes::Mode;
@@ -461,7 +462,11 @@ impl Workspace {
                     })
             })
             .when(busy && !doc.pending_send(), |v| {
-                v.child(self.mode_buttons(i, None, cx))
+                if personal {
+                    v.child(self.personal_mode(i, cx))
+                } else {
+                    v.child(self.mode_buttons(i, None, cx))
+                }
             })
             .when(busy, |v| v.child(self.stop_button(i, cx)))
             .when(!busy || !doc.pending_send(), |v| {
@@ -539,13 +544,17 @@ impl Workspace {
         } else {
             38.
         };
+        let draft = doc.editor.read(cx).value();
+        let long = !draft.is_empty()
+            && (doc.expanded_draft || draft.lines().take(4).count() >= 4 || draft.len() > 220);
+        let expanded = long && doc.expanded_draft;
         let panel =
             div()
                 .debug_selector(|| "composer".into())
                 .w_full()
                 .when(!inline, |v| v.max_w(px(column)).mb(px(16.)))
                 .px_3()
-                .py(px(if personal { 11. } else { 8. }))
+                .py(px(if personal { 12. } else { 8. }))
                 .rounded(px(if start {
                     19.
                 } else if personal {
@@ -556,7 +565,11 @@ impl Workspace {
                 .shadow_sm()
                 .bg(rgb(crate::shell::SURFACE))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(if personal && !self.hub.appearance.contrast {
+                    hig::LINE
+                } else {
+                    BORDER
+                }))
                 .id(("composer-panel", i))
                 .when(self.model_picker == Some(i), |v| {
                     v.border_color(rgb(hig::BLUE))
@@ -655,13 +668,59 @@ impl Workspace {
                             },
                         ))
                         .child(
-                            Textarea::new(&doc.editor)
-                                .on_paste(self.paste_handler(i, cx))
-                                .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
-                                .appearance(false)
-                                .min_h(px(editor_height))
-                                .max_h(px((self.pane_height * 0.17)
-                                    .clamp(editor_height, if small { 140. } else { 180. }))),
+                            div()
+                                .flex()
+                                .w_full()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Textarea::new(&doc.editor)
+                                            .on_paste(self.paste_handler(i, cx))
+                                            .aria_label(format!(
+                                                "Message {}",
+                                                doc.speaker(self.account.demo)
+                                            ))
+                                            .appearance(false)
+                                            .min_h(px(if expanded {
+                                                (self.pane_height * 0.37).clamp(100., 400.)
+                                            } else {
+                                                editor_height
+                                            }))
+                                            .max_h(px(if expanded {
+                                                (self.pane_height * 0.45).clamp(100., 480.)
+                                            } else {
+                                                (self.pane_height * 0.17).clamp(
+                                                    editor_height,
+                                                    if small { 140. } else { 180. },
+                                                )
+                                            })),
+                                    ),
+                                )
+                                .when(long, |row| {
+                                    let label = if expanded {
+                                        "Collapse draft"
+                                    } else {
+                                        "Expand draft"
+                                    };
+                                    row.child(
+                                        Button::new(("expand-draft", i))
+                                            .ghost()
+                                            .small()
+                                            .debug_selector(|| "expand-draft".into())
+                                            .icon(if expanded {
+                                                Glyph::Minimize
+                                            } else {
+                                                Glyph::Maximize
+                                            })
+                                            .accessibility_label(label)
+                                            .tooltip(label)
+                                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                                let d = &mut ws.pages[i];
+                                                d.expanded_draft = !expanded;
+                                                d.editor.update(cx, |e, cx| e.focus(w, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

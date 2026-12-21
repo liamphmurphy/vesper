@@ -1,11 +1,15 @@
 //! One photo surface for authored galleries and selected web previews.
 use super::*;
+mod actions;
+mod editorial;
+use actions::Region;
 
-pub(super) struct Photo {
+pub(in crate::shell::rich) struct Photo {
     // A later preview can change the order of the automatic gallery.
     pub key: String,
     pub item: cards::RbGalleryItem,
     pub picture: PictureState,
+    pub reserved: Option<(u32, u32)>,
 }
 
 impl Photo {
@@ -27,7 +31,7 @@ impl Photo {
     fn dimensions(&self) -> Option<(u32, u32)> {
         match &self.picture {
             PictureState::Ready(_, dims) => dims.filter(|&(x, y)| x > 0 && y > 0),
-            _ => None,
+            _ => self.reserved,
         }
     }
 
@@ -64,6 +68,7 @@ impl Photo {
 
 pub(super) struct Album {
     pub photos: Vec<Photo>,
+    pub layout: Option<cards::RbGalleryLayout>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
     pub automatic: bool,
@@ -75,6 +80,9 @@ struct Selection {
     zoom: f32,
     pan: Point<Pixels>,
     drag: Option<Point<Pixels>>,
+    marking: bool,
+    region: Option<Region>,
+    marked: std::collections::BTreeSet<String>,
 }
 
 impl Selection {
@@ -82,6 +90,7 @@ impl Selection {
         state.update(cx, |s, cx| {
             *s = Self {
                 key: key.to_owned(),
+                marked: std::mem::take(&mut s.marked),
                 ..Self::default()
             };
             cx.notify();
@@ -140,7 +149,7 @@ impl Album {
         let state = w.use_keyed_state("gallery-selection", cx, |_, _| Selection::default());
         // Keep keyboard origins alive while the overlay reserves the inline height.
         let focus = w.use_keyed_state("gallery-focus", cx, |_, cx| {
-            [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()]
+            std::array::from_fn::<_, 12, _>(|_| cx.focus_handle())
         });
         if viewer.full {
             return self.fullscreen(media, &viewer, &state, w, cx);
@@ -154,6 +163,13 @@ impl Album {
         // stacked landscape tiles. Give each portrait the full row height.
         let columns =
             count >= 3 && self.photos[..3].iter().filter(|p| p.ratio(1.) < 1.).count() >= 2;
+        let layout = if profile {
+            cards::RbGalleryLayout::Mosaic
+        } else {
+            self.composition(media, cx)
+        };
+        let custom = layout != cards::RbGalleryLayout::Mosaic;
+        let marks = state.clone();
         let tile = |index: usize, ratio: f32| {
             let photo = &self.photos[index];
             let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
@@ -174,23 +190,27 @@ impl Album {
                         }))
                         .size_full()
                         .bg(rgb(hig::RAISED))
-                        .object_fit(inline_fit(photo.ratio(ratio), ratio))
+                        .object_fit(if custom {
+                            ObjectFit::Contain
+                        } else {
+                            inline_fit(photo.ratio(ratio), ratio)
+                        })
                         .debug_selector(|| format!("media-photo-{index}")),
                     index,
-                    count,
+                    if custom { 1 } else { count },
                     columns,
                 )
                 .into_any_element(),
                 _ => corners(photo.placeholder(), index, count, columns).into_any_element(),
             };
-            Button::new(("gallery-photo", index))
+            let opener = Button::new(("gallery-photo", index))
                 .ghost()
                 .cursor_pointer()
                 .size_full()
                 .p_0()
                 .border_0()
                 .rounded(px(0.))
-                .track_focus(&focus.read(cx)[index])
+                .when_some(focus.read(cx).get(index), |b, h| b.track_focus(h))
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .debug_selector(|| {
@@ -201,7 +221,7 @@ impl Album {
                     }
                 })
                 .child(div().relative().size_full().child(content).when(
-                    index + 1 == count.min(3) && count > 1,
+                    count > 1 && index + 1 == if custom { count } else { count.min(3) },
                     |d| {
                         d.child(
                             div()
@@ -228,7 +248,37 @@ impl Album {
                     cx.stop_propagation();
                     Selection::select(&state, &key, cx);
                     open.toggle(w, cx);
-                })
+                });
+            let mut tile = div()
+                .group("gallery-tile")
+                .relative()
+                .size_full()
+                .child(opener);
+            if let (Some(reply), Some(target)) = (media.reply, photo.target(None)) {
+                let ask = Button::new(("ask-photo", index))
+                    .small()
+                    .rounded_full()
+                    .icon(Glyph::MessageCircle)
+                    .bg(rgb(hig::CHROME))
+                    .debug_selector(move || format!("ask-photo-{index}"))
+                    .accessibility_label("Ask about this photo")
+                    .tooltip("Ask about this photo")
+                    .opacity(0.)
+                    .group_hover("gallery-tile", |b| b.opacity(1.))
+                    .focus(|b| b.opacity(1.));
+                let controls = div()
+                    .absolute()
+                    .top_1()
+                    .left_1()
+                    .right_1()
+                    .flex()
+                    .justify_between()
+                    .child(actions::ask(ask, reply, vec![target], "", None));
+                tile = tile.child(
+                    controls.when(count > 1, |v| v.child(photo.pick(index, &marks, true, cx))),
+                );
+            }
+            tile
         };
         let grid = div()
             .flex()
@@ -241,6 +291,7 @@ impl Album {
             .max_h(px(400.));
         let lead = self.photos[0].ratio(1.2);
         let grid = match self.photos.as_slice() {
+            _ if custom => self.editorial(layout, &tile),
             [_] => {
                 let ratio = if profile {
                     lead.clamp(0.6, 2.6)
@@ -319,7 +370,14 @@ impl Album {
             }
             [] => unreachable!(),
         };
-        let inline = div()
+        let chosen = self
+            .photos
+            .iter()
+            .filter(|photo| {
+                state.read(cx).marked.contains(&photo.key) && photo.target(None).is_some()
+            })
+            .collect::<Vec<_>>();
+        let mut inline = div()
             .flex()
             .flex_col()
             .w_full()
@@ -340,6 +398,55 @@ impl Album {
                     .child(title)
             }))
             .children(self.subtitle.map(muted));
+        if !chosen.is_empty()
+            && let Some(reply) = media.reply
+        {
+            let targets = chosen
+                .iter()
+                .filter_map(|p| p.target(None))
+                .collect::<Vec<_>>();
+            inline = inline.child(
+                row()
+                    .child(strong(format!("{} selected", chosen.len())))
+                    .child(actions::ask(
+                        Button::new("ask-selected").small().label("Ask"),
+                        reply,
+                        targets.clone(),
+                        "",
+                        None,
+                    ))
+                    .when(targets.len() > 1, |d| {
+                        d.child(actions::ask(
+                            Button::new("compare-selected")
+                                .small()
+                                .label("Compare")
+                                .debug_selector(|| "compare-selected".into()),
+                            reply,
+                            targets,
+                            "Compare these photos.",
+                            None,
+                        ))
+                    })
+                    .child(media.bookmark(
+                        "save-selection",
+                        chosen.iter().filter_map(|p| p.link()),
+                        false,
+                        cx,
+                    ))
+                    .child(
+                        Button::new("clear-selected")
+                            .small()
+                            .ghost()
+                            .label("Clear")
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| {
+                                    s.marked.clear();
+                                    cx.notify()
+                                })
+                            }),
+                    ),
+            );
+        }
         viewer.wrap(inline, cx)
     }
 }
@@ -362,6 +469,8 @@ impl Album {
             .position(|p| p.key == current.key)
             .unwrap_or(0);
         let zoom = current.zoom;
+        let region = current.region;
+        let marking = current.marking;
         let photo = &self.photos[index];
         let previous = self.photos[(index + count - 1) % count].key.clone();
         let next = self.photos[(index + 1) % count].key.clone();
@@ -442,7 +551,7 @@ impl Album {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         };
         let credit = photo.item.source.clone().unwrap_or_else(|| host(source));
-        let footer = div()
+        let mut footer = div()
             .w_full()
             .flex_none()
             .flex()
@@ -515,6 +624,69 @@ impl Album {
                     cx,
                 ))
             });
+        if let (Some(reply), Some(target)) = (media.reply, photo.target(region)) {
+            let change = state.clone();
+
+            footer = footer
+                .when(count > 1 && !marking, |v| {
+                    let label = if state.read(cx).marked.contains(&photo.key) {
+                        "Selected"
+                    } else {
+                        "Select"
+                    };
+                    v.child(
+                        photo
+                            .pick(index, state, false, cx)
+                            .rounded(px(8.))
+                            .label(label),
+                    )
+                })
+                .when(fit.is_some(), |v| {
+                    v.child(
+                        Button::new("crop-mode")
+                            .small()
+                            .label(if marking {
+                                "Cancel region"
+                            } else {
+                                "Select region"
+                            })
+                            .debug_selector(|| "crop-mode".into())
+                            .on_click(move |_, _, cx| {
+                                change.update(cx, |s, cx| {
+                                    s.marking = !marking;
+                                    s.region = None;
+                                    s.zoom(0.);
+                                    cx.notify()
+                                })
+                            }),
+                    )
+                })
+                .when(!marking || region.is_some(), |v| {
+                    v.child(actions::ask(
+                        Button::new("ask-current")
+                            .small()
+                            .label(if marking {
+                                "Ask about region"
+                            } else {
+                                "Ask about this"
+                            })
+                            .debug_selector(|| "ask-current".into()),
+                        reply,
+                        vec![target],
+                        "",
+                        Some(viewer.clone()),
+                    ))
+                })
+                .when(!marking, |v| {
+                    v.child(actions::ask(
+                        Button::new("similar").small().label("More like this"),
+                        reply,
+                        photo.target(None).into_iter().collect(),
+                        "Find more photos like this one from other sources or angles.",
+                        Some(viewer.clone()),
+                    ))
+                });
+        }
         let body = div()
             .w_full()
             .flex()
@@ -529,6 +701,39 @@ impl Album {
                 }
             })
             .child(stage.debug_selector(|| format!("gallery-photo-{index}")))
+            .when(count > 1, |v| {
+                let film = div()
+                    .id("gallery-filmstrip")
+                    .flex()
+                    .flex_none()
+                    .gap_1()
+                    .p_1()
+                    .overflow_x_scroll()
+                    .children(self.photos.iter().enumerate().map(|(n, p)| {
+                        let change = state.clone();
+                        let key = p.key.clone();
+                        Button::new(("film", n))
+                            .ghost()
+                            .flex_none()
+                            .p_0()
+                            .w(px(56.))
+                            .h(px(44.))
+                            .debug_selector(move || format!("film-{n}"))
+                            .accessibility_label(format!("Photo {} · {}", n + 1, p.caption()))
+                            .tooltip(p.caption())
+                            .when(n == index, |b| b.border_2().border_color(rgb(hig::VIOLET)))
+                            .child(match &p.picture {
+                                PictureState::Ready(im, _) => img(im.clone())
+                                    .size_full()
+                                    .rounded_md()
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element(),
+                                _ => div().child((n + 1).to_string()).into_any_element(),
+                            })
+                            .on_click(move |_, _, cx| Selection::select(&change, &key, cx))
+                    }));
+                v.child(film)
+            })
             // Long captions at large text sizes must leave room for the photo.
             .child(
                 div()
@@ -566,6 +771,38 @@ impl Album {
 }
 
 impl Photo {
+    fn pick(&self, index: usize, state: &Entity<Selection>, hover: bool, cx: &App) -> Button {
+        let key = self.key.clone();
+        let marked = state.read(cx).marked.contains(&key);
+        let name = if marked {
+            "Deselect photo"
+        } else {
+            "Select photo"
+        };
+        let state = state.clone();
+        Button::new(("pick-photo", index))
+            .small()
+            .rounded_full()
+            .debug_selector(move || format!("pick-photo-{index}"))
+            .bg(rgb(if marked { hig::SELECTED } else { hig::CHROME }))
+            .when(hover && !marked, |b| {
+                b.opacity(0.)
+                    .group_hover("gallery-tile", |b| b.opacity(1.))
+                    .focus(|b| b.opacity(1.))
+            })
+            .icon(if marked { Glyph::Check } else { Glyph::Plus })
+            .tooltip(name)
+            .accessibility_label(name)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                state.update(cx, |s, cx| {
+                    if !s.marked.remove(&key) {
+                        s.marked.insert(key.clone());
+                    }
+                    cx.notify();
+                })
+            })
+    }
     fn stage(&self, state: &Entity<Selection>, w: &mut Window, cx: &mut App) -> (Div, Option<f32>) {
         let stage = div()
             .relative()
@@ -652,6 +889,70 @@ impl Photo {
             point(p.x.clamp(-dx, dx), p.y.clamp(-dy, dy))
         };
         let pan = clamp(selected.pan);
+        if selected.marking {
+            let start = state.clone();
+            let drag = state.clone();
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+            let measure = bounds.clone();
+            let relative_point = move |position: Point<Pixels>| {
+                let pos = position - bounds.get().origin;
+                point(
+                    (f32::from(pos.x) / f32::from(width)).clamp(0., 1.),
+                    (f32::from(pos.y) / f32::from(height)).clamp(0., 1.),
+                )
+            };
+            let down = relative_point.clone();
+            let layer = div()
+                .absolute()
+                .left(left + pan.x)
+                .top(top + pan.y)
+                .w(width)
+                .h(height)
+                .debug_selector(|| "region-image".into())
+                .cursor_crosshair()
+                .child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .child(
+                    canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
+                .when_some(selected.region, |v, r| {
+                    let (x, y, dx, dy) = r.rect();
+                    v.child(
+                        div()
+                            .absolute()
+                            .left(width * x)
+                            .top(height * y)
+                            .w(width * dx)
+                            .h(height * dy)
+                            .bg(rgb(hig::VIOLET).opacity(0.18))
+                            .border_2()
+                            .border_color(rgb(hig::VIOLET)),
+                    )
+                })
+                .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                    start.update(cx, |s, cx| {
+                        let a = down(e.position);
+                        s.region = Some(Region(a, a));
+                        cx.notify()
+                    })
+                })
+                .on_mouse_move(move |e, _, cx| {
+                    if e.dragging() {
+                        drag.update(cx, |s, cx| {
+                            if let Some(region) = &mut s.region {
+                                region.1 = relative_point(e.position);
+                                cx.notify()
+                            }
+                        })
+                    }
+                });
+            return (stage.child(layer), Some(fit));
+        }
         let pinch = state.clone();
         let stage = stage
             .on_pinch(move |event, _, cx| {
