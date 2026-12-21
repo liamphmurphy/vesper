@@ -1144,3 +1144,37 @@ fn chapter_selection_prepares_a_timed_reference_without_playing_or_sending(
         assert!(d.outgoing.is_none());
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for kind in ["forecast", "scoreboard"] {
+        let h = cx.open_window(size(px(760.), px(875.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let d = &mut ws.pages[0];
+                d.pushes.clear();
+                let text = samples::fixture(kind);
+                d.page.messages[1].body = text.clone();
+                d.items[1].body_md = text.clone();
+                d.meta[1]["body_md"] = text.into();
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(h.into(), cx);
+        ui.run_until_parked();
+        if kind == "forecast" {
+            assert!(ui.debug_bounds("forecast-0").is_some());
+            let switch = ui.debug_bounds("precipitation").unwrap();
+            ui.simulate_click(switch.center(), Modifiers::default());
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("forecast-1").is_some());
+        } else {
+            assert!(ui.debug_bounds("game-0").is_some());
+            assert!(ui.debug_bounds("game-1").is_some());
+        }
+    }
+}

@@ -39,6 +39,7 @@ impl Diagram {
         base: Div,
         state: &Entity<State>,
         s: &State,
+        reply: Option<&Reply>,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
@@ -54,7 +55,7 @@ impl Diagram {
         if let Some(map) = &self.map {
             return map.render(
                 base,
-                (self.title.as_deref(), self.subtitle.as_deref()),
+                (self.title.as_deref(), self.subtitle.as_deref(), reply),
                 state,
                 s,
                 window,

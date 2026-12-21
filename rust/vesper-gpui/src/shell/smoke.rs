@@ -540,6 +540,27 @@ impl Workspace {
             "Can you check the v1.0 roadmap against what’s shipped and flag anything still open?"
                 .into();
         d.page.messages[1].body="I checked the [v1.0 roadmap](https://example.org/roadmap) against the latest build. Chat streaming and Knowledge sync both passed.\n\n| Release checks | Status |\n|---|---|\n| Chat streaming | Passed |\n| Knowledge sync | Passed |\n| Global search | Needs review |\n\n**Global search** is the one to revisit. The request timed out before results came back, so I can’t confirm it’s working across apps.".into();
+        if matches!(mode, "forecast" | "scoreboard") {
+            let forecast = mode == "forecast";
+            d.page.title = if forecast {
+                "Lake trail"
+            } else {
+                "City league"
+            }
+            .into();
+            d.page.messages[0].body = if forecast {
+                "When should we start the hike?"
+            } else {
+                "How did the local teams do?"
+            }
+            .into();
+            let lead = if forecast {
+                "Start by **10 AM** to get back before the afternoon showers."
+            } else {
+                "**Valley won 2–1.** The second game kicks off at 6 PM."
+            };
+            d.page.messages[1].body = format!("{lead}\n\n{}", rich::samples::fixture(mode));
+        }
         d.meta[0]["body_md"] = json!(d.page.messages[0].body);
         d.meta[1] = json!({"id":"reply","created_at":now.timestamp().to_string(),"role":"assistant","persona":{"name":"Judy"},"body_md":d.page.messages[1].body});
         d.meta[1]["run_id"] = json!("test");

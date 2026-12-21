@@ -580,3 +580,79 @@ mod tests {
         assert!(Countdown::new(TimerKind::Step(0), f64::INFINITY, now).is_none());
     }
 }
+
+pub(super) struct Forecast {
+    pub data: charts::everyday::Forecast,
+    pub graphs: [Option<visual::Diagram>; 2],
+}
+impl Forecast {
+    pub fn new(data: charts::everyday::Forecast) -> Self {
+        let graphs = [
+            visual::chart(&data.temperature),
+            visual::chart(&data.precipitation),
+        ];
+        Self { data, graphs }
+    }
+    pub fn render(&self, base: Div, state: &Entity<State>, s: &State) -> Div {
+        let metric = s.index.min(1);
+        let chart = if metric == 0 {
+            &self.data.temperature
+        } else {
+            &self.data.precipitation
+        };
+        let idx = s.cursor.unwrap_or(chart.categories.len().saturating_sub(1));
+        let tabs = row()
+            .child(chip("degrees", "Temperature", metric == 0, state, |s| {
+                s.index = 0
+            }))
+            .child(
+                chip("precip", "Precipitation", metric == 1, state, |s| {
+                    s.index = 1
+                })
+                .debug_selector(|| "precipitation".into()),
+            )
+            .child(
+                chip(
+                    "hourly-data",
+                    if s.expanded == Some(true) {
+                        "Chart"
+                    } else {
+                        "Data"
+                    },
+                    false,
+                    state,
+                    |s| s.expanded = Some(s.expanded != Some(true)),
+                )
+                .ghost(),
+            );
+        let header = card_heading(&self.data.title, Some(self.data.date.clone()));
+        let base = base
+            .debug_selector(move || format!("forecast-{metric}"))
+            .child(header)
+            .child(tabs)
+            .children(self.data.conditions.get(idx).cloned().flatten().map(muted));
+        displays::chart(base, chart, self.graphs[metric].as_ref(), state, s)
+    }
+}
+pub(super) fn scoreboard(base: Div, board: &charts::everyday::Scoreboard) -> Div {
+    base.child(card_heading(&board.title, Some(board.date.clone())))
+        .children(board.games.iter().enumerate().map(|(n, game)| {
+            let scores = game.scores;
+            let mut teams = stack().gap_1().flex_1().min_w(px(140.));
+            for (i, name) in game.teams.iter().enumerate() {
+                teams = teams.child(
+                    row()
+                        .child(div().flex_1().min_w_0().child(name.clone()))
+                        .children(
+                            scores.map(|pair| strong(pair[i].to_string()).text_size(rems(1.125))),
+                        ),
+                );
+            }
+            row()
+                .py_2()
+                .when(n > 0, |v| v.border_t_1().border_color(rgb(style::LINE)))
+                .child(teams)
+                .child(muted(game.status.clone()))
+                .debug_selector(move || format!("game-{n}"))
+        }))
+}
