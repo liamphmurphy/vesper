@@ -2,6 +2,8 @@
 //! Only a public subject in this turn can leave the server. Never send the
 //! prompt, answer, earlier messages, user credentials or Space context.
 mod catalog;
+mod estimate;
+pub use estimate::recover_estimate;
 #[cfg(test)]
 mod tests;
 mod weather;

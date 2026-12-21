@@ -3045,12 +3045,8 @@ async fn persist_turn_completion(
         let mut final_text = vesper_knowledge::composition::without_snapshots(&settled.final_text);
         if !failed
             && let Some(chat) = chat.as_ref()
-            && !chat.local_only
-            && !chat.temporary
             && !chat.hidden
-            && run.as_ref().is_some_and(|r| {
-                r.state == "running" && r.resolved_spec["harness_options"]["web_search"] == "true"
-            })
+            && let Some(run) = run.as_ref().filter(|r| r.state == "running")
         {
             let question = sqlx::query_scalar::<_, String>(
                 "SELECT CASE WHEN context_refs='[]'::jsonb
@@ -3062,11 +3058,19 @@ async fn persist_turn_completion(
             .bind(tid)
             .fetch_optional(pool)
             .await;
-            if let Ok(Some(question)) = question
-                && let Some(rich) =
-                    vesper_knowledge::composition::enrich(&question, &final_text).await
-            {
-                final_text = rich;
+            if let Ok(Some(question)) = question {
+                if let Some(estimate) =
+                    vesper_knowledge::composition::recover_estimate(&question, &final_text)
+                {
+                    final_text = estimate;
+                } else if !chat.local_only
+                    && !chat.temporary
+                    && run.resolved_spec["harness_options"]["web_search"] == "true"
+                    && let Some(rich) =
+                        vesper_knowledge::composition::enrich(&question, &final_text).await
+                {
+                    final_text = rich;
+                }
             }
         }
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
