@@ -8511,6 +8511,7 @@ dependencies = [
  "serde_json",
  "uniffi",
  "vesper-client-foundation",
+ "vesper-proto",
 ]
 
 [[package]]

@@ -32,6 +32,7 @@
 
 pub mod auth;
 pub mod codechanges;
+pub mod composition;
 pub mod error;
 pub mod events;
 pub mod health;

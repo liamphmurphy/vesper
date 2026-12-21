@@ -8,6 +8,7 @@
 pub mod cards;
 pub mod charts;
 pub mod comparisons;
+pub mod composed;
 pub mod data;
 pub mod engineering;
 pub mod graphs;
@@ -49,7 +50,7 @@ impl std::error::Error for RbError {}
 pub fn is_knowledge_rich_block_fence_word(word: &str) -> bool {
     matches!(
         word,
-        "run"
+        "ui" | "run"
             | "stacktrace"
             | "changeset"
             | "flame"
