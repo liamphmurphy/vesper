@@ -466,6 +466,7 @@ impl Map {
                         .gap(px(4.))
                         .flex_1()
                         .min_w(px(130.))
+                        .debug_selector(move || format!("map-selection-{focus}"))
                         .child(strong(pin.label.clone()))
                         .children(pin.detail.clone().map(muted))
                         .child(
@@ -487,6 +488,7 @@ impl Map {
                             s.isolate = Some((focus + 1) % count);
                         })
                         .icon(IconName::ChevronRight)
+                        .debug_selector(|| "map-next".into())
                         .tooltip("Next stop")
                         .accessibility_label("Next stop"),
                     )

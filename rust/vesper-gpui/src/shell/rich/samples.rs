@@ -1,8 +1,20 @@
 // Shared by the screenshot harness and parser regression tests.
 pub(in crate::shell) fn fixture(name: &str) -> String {
-    if let Some(index) = ["ui-weather", "ui-albums", "ui-savings"]
-        .iter()
-        .position(|k| *k == name)
+    if name == "ui-before-fares" {
+        return "At $3 per ride, 12 single tickets cost $36. A monthly pass costs $60.\n\n- 12 rides cost $36.\n- 20 rides cost $60.\n- 24 rides cost $72.\n\nAt 20 rides the costs are equal. After that, the pass saves money.".into();
+    }
+    if let Some(index) = [
+        "ui-weather",
+        "ui-albums",
+        "ui-savings",
+        "ui-fares",
+        "ui-timeline",
+        "ui-diagram",
+        "ui-map",
+        "ui-controls",
+    ]
+    .iter()
+    .position(|k| *k == name)
     {
         let guide = include_str!("../../../../../protocol/composable_replies.md");
         let body = guide
@@ -40,6 +52,15 @@ pub(in crate::shell) fn fixture(name: &str) -> String {
             1 => {
                 "On **Future Nostalgia**, the bass drives the song. On **Radical Optimism**, the guitars and synths get more room to breathe.\n\n"
             }
+            3 => {
+                "The pass starts saving you money at **21 rides per month**. Adjust the ride count to compare costs.\n\n"
+            }
+            4 => "Apollo 11 took **eight days** from launch to splashdown.\n\n",
+            5 => {
+                "The browser sends a request to the API. The API queries the database and returns the result.\n\n"
+            }
+            6 => "Portland lies **northwest** of Oregon City along the Willamette.\n\n",
+            7 => "Try different tickets and group sizes to see how the total changes.\n\n",
             _ => "",
         };
         return format!("{lead}```ui\n{body}\n@data {data}\n```");

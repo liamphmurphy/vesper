@@ -31,6 +31,13 @@ impl Workspace {
                 "ui-weather" | "ui-before-weather" => {
                     Some("When’s a good time for a walk in Portland, OR?")
                 }
+                "ui-fares" | "ui-before-fares" => {
+                    Some("When is a $60 monthly pass cheaper than $3 tickets?")
+                }
+                "ui-timeline" => Some("Show me the timeline of Apollo 11."),
+                "ui-diagram" => Some("How does a browser get data from a database?"),
+                "ui-map" => Some("Where are Portland and Oregon City on a map?"),
+                "ui-controls" => Some("Let me estimate the cost of tickets for a group."),
                 "ui-savings" => Some("What happens if I invest $500 a month?"),
                 _ => None,
             } {
