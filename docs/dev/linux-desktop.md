@@ -29,7 +29,17 @@ tar -C "$HOME/Applications" -xzf ".vesper-run/vesper-linux-$(uname -m).tar.gz"
 "$HOME/.local/bin/vesper-gpui" --local
 ```
 
-Without the image directory the archive includes the server and PostgreSQL, and guest images must be provisioned separately. The archive relies on system desktop services and libraries. It is distribution and architecture specific.
+Without the image directory the archive includes the server, `vesper-sandbox`, bundled fonts, and PostgreSQL, and guest images must be provisioned separately. Set `VESPER_CLOUD_HYPERVISOR_BIN` / `VESPER_VIRTIOFSD_BIN` (or `VESPER_BUNDLE_KVM=1` to copy from the build host) to bundle static KVM host binaries into `bin/`; `vesper-gpui` and `vesper` check beside their own executable before falling back to `PATH`. The archive relies on system desktop services and libraries. It is distribution and architecture specific.
+
+To build a single-file AppImage using the same staged layout, install `appimagetool` (or set `APPIMAGETOOL`) and run:
+
+```sh
+VESPER_BUNDLE_KVM=1 VESPER_IMAGES_DIR=/path/to/guest-images make linux-appimage
+chmod +x ".vesper-run/Vesper-$(uname -m).AppImage"
+".vesper-run/Vesper-$(uname -m).AppImage" --local
+```
+
+Build the AppImage on an older glibc baseline (for example Debian 12 or Ubuntu 22.04) if you plan to run it across distributions, since `postgres/` keeps glibc and `libgcc_s` host-provided and `AppRun` intentionally leaves `LD_LIBRARY_PATH` untouched so Wayland, Vulkan, and portal helpers load host libraries. Pass `--client-only` to `./scripts/package-linux-appimage.sh` for a remote-only AppImage.
 
 Choose **Start local workspace** from the launcher or connection panel. Quit before switching modes. Use the local launcher action again to reopen the local workspace. A normal launch can resume the last remote profile. The app supervises the adjacent `vesper app`, redeems a single-use code on the child's ephemeral loopback origin and restores local tabs by user across port changes. Keep DATABASE_URL, VESPER_NO_SIGNIN and VESPER_COMPANION_ADDR unset. Missing virtualization support leaves remote access available. The desktop never automatically selects an unsandboxed runner.
 

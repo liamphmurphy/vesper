@@ -47,7 +47,10 @@ use vesper_runner::engine::playgrounds::PlaygroundConfig;
 use vesper_runner::engine::runner_lifecycle::{
     AttachmentStore, BackendCaps, Blobs, Config as RunnerConfig, Runner,
 };
-use vesper_runner::microvm::kvm::{KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device};
+use vesper_runner::microvm::kvm::{
+    KvmDriver, KvmDriverConfig, KvmVmmKind, check_kvm_device, resolve_preferred_vmm_bin,
+    resolve_virtiofsd_bin_from_env,
+};
 use vesper_runner::microvm::{CacheStore, CacheStoreConfig, Driver, INTERNAL_API_HOST, VzDriver};
 use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelResolver};
 
@@ -387,6 +390,7 @@ fn build_kvm_driver(
     cfg: &Config,
     vm_dir: &Path,
     preferred: Option<KvmVmmKind>,
+    exe_dir: Option<&Path>,
 ) -> anyhow::Result<Arc<dyn Driver>> {
     let state_dir = vm_dir.join("kvm");
     let explicit_bin = cfg.runner.kvm_bin.trim();
@@ -405,15 +409,21 @@ fn build_kvm_driver(
             }
         });
         let mut drv_cfg = KvmDriverConfig::new(kind, PathBuf::from(explicit_bin), state_dir);
-        drv_cfg.virtiofsd_bin = explicit_virtiofsd;
+        drv_cfg.virtiofsd_bin =
+            explicit_virtiofsd.or_else(|| resolve_virtiofsd_bin_from_env(exe_dir));
         return Ok(Arc::new(KvmDriver::new(drv_cfg)));
     }
 
-    let driver = KvmDriver::detect_with_state_dir(state_dir.clone())?;
+    let driver = KvmDriver::detect_with_state_dir_and_exe_dir(state_dir.clone(), exe_dir)?;
     if let Some(want) = preferred
         && driver.config().vmm_kind != want
     {
-        let mut drv_cfg = KvmDriverConfig::new(want, want.default_bin_name(), state_dir);
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let vmm_bin = resolve_preferred_vmm_bin(want, exe_dir, &path_dirs)
+            .unwrap_or_else(|| PathBuf::from(want.default_bin_name()));
+        let mut drv_cfg = KvmDriverConfig::new(want, vmm_bin, state_dir);
         drv_cfg.virtiofsd_bin =
             explicit_virtiofsd.or_else(|| driver.config().virtiofsd_bin.clone());
         return Ok(Arc::new(KvmDriver::new(drv_cfg)));
@@ -467,7 +477,7 @@ async fn build_microvm_backend_with_rootfs(
             (Arc::new(VzDriver::new(socket_path)), vz_proc)
         }
         SelectedVmDriver::Kvm(preferred) => {
-            let drv = build_kvm_driver(cfg, vm_dir, preferred)?;
+            let drv = build_kvm_driver(cfg, vm_dir, preferred, exe_dir)?;
             (drv, None)
         }
     };
