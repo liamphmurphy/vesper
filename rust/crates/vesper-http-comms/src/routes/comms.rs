@@ -2605,18 +2605,6 @@ async fn list_connector_proposals(
     ))
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct ApproveConnectorProposalBody {
-    #[serde(default)]
-    expected_sha256: Option<String>,
-    #[serde(default)]
-    token: Option<String>,
-    #[serde(default)]
-    space_ids: Option<Vec<Uuid>>,
-    #[serde(default)]
-    url: Option<String>,
-}
-
 async fn approve_connector_proposal(
     State(state): State<AppState>,
     ext: Extensions,
@@ -2633,8 +2621,8 @@ async fn approve_connector_proposal(
             "body",
         )
     })?;
-    let b: ApproveConnectorProposalBody = if bytes.iter().all(u8::is_ascii_whitespace) {
-        ApproveConnectorProposalBody::default()
+    let b: connectors::ApproveProposalInput = if bytes.iter().all(u8::is_ascii_whitespace) {
+        connectors::ApproveProposalInput::default()
     } else {
         serde_json::from_slice(&bytes).map_err(|e| {
             ApiError::with_field(
@@ -2651,15 +2639,7 @@ async fn approve_connector_proposal(
     let state_c = state.clone();
     let (c, link) = run_local(move || async move {
         connectors_service(&state_c)?
-            .approve_proposal(
-                ws,
-                uid,
-                prop_id,
-                b.expected_sha256.as_deref(),
-                b.token.as_deref(),
-                b.space_ids,
-                b.url.as_deref(),
-            )
+            .approve_proposal(ws, uid, prop_id, b)
             .await
             .map_err(ApiError::from)
     })
