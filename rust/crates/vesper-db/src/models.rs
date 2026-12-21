@@ -854,6 +854,7 @@ pub struct ChatSuggestion {
     pub items: serde_json::Value,
     pub generated_at: Option<DateTime<Utc>>,
     pub attempted_at: DateTime<Utc>,
+    pub space_id: Option<Uuid>,
 }
 
 /// A `chat_video_frames` row.
@@ -3840,6 +3841,14 @@ pub struct WispPlacement {
     pub placement: serde_json::Value,
 }
 
+/// A `wisp_runtime_settings` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct WispRuntimeSetting {
+    pub goal_id: Uuid,
+    pub effort: String,
+    pub read_only: bool,
+}
+
 /// A `wisp_settings` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct WispSetting {
@@ -4040,7 +4049,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("chat_space_tasks", &[("id", "uuid", false), ("space_id", "uuid", false), ("title", "text", false), ("notes", "text", false), ("done", "bool", false), ("chat_id", "uuid", true), ("position", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("chat_spaces", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("description", "text", false), ("color", "text", false), ("instructions", "text", false), ("persona_id", "uuid", true), ("connector_ids", "_uuid", false), ("space_memory", "bool", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("app", "text", true), ("local_only", "bool", false), ("capability_profile", "text", false), ("coordinator_chat_id", "uuid", true), ("coordinator_default_tier", "text", false), ("coordinator_thread_budget_tokens", "int8", true), ("coordinator_max_parallel", "int4", false), ("vm_deps", "jsonb", false), ("pr_gates", "jsonb", false), ("default_backend", "text", false), ("host_node_id", "text", true), ("host_locked", "bool", false), ("host_approval_mode", "text", false)]),
     ("chat_steers", &[("id", "uuid", false), ("session_id", "uuid", false), ("run_id", "uuid", false), ("message_id", "uuid", false), ("body", "text", false), ("state", "text", false), ("created_at", "timestamptz", false), ("delivered_at", "timestamptz", true), ("file_path", "text", true), ("line_number", "int4", true), ("end_line_number", "int4", true), ("hunk_context", "text", true)]),
-    ("chat_suggestions", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("items", "jsonb", false), ("generated_at", "timestamptz", true), ("attempted_at", "timestamptz", false)]),
+    ("chat_suggestions", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("items", "jsonb", false), ("generated_at", "timestamptz", true), ("attempted_at", "timestamptz", false), ("space_id", "uuid", true)]),
     ("chat_video_frames", &[("job_id", "uuid", false), ("kind", "text", false), ("idx", "int4", false), ("blob_key", "text", false), ("content_type", "text", false), ("size_bytes", "int8", false), ("source_stamp", "text", false), ("updated_at", "timestamptz", false)]),
     ("chat_video_jobs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", true), ("run_id", "uuid", true), ("turn_id", "uuid", true), ("message_id", "uuid", true), ("persona_id", "uuid", true), ("title", "text", false), ("width", "int4", false), ("height", "int4", false), ("fps", "int4", false), ("duration_ms", "int4", false), ("script_path", "text", false), ("script_lines", "int4", false), ("script_tail", "text", false), ("stage", "text", false), ("state", "text", false), ("checks", "jsonb", false), ("frames_done", "int4", false), ("frames_total", "int4", false), ("stage_note", "text", false), ("render_started_at", "timestamptz", true), ("error", "text", true), ("failure_kind", "text", true), ("error_log", "text", false), ("output_blob_key", "text", true), ("output_filename", "text", true), ("output_content_type", "text", true), ("output_size_bytes", "int8", true), ("output_codec", "text", false), ("output_duration_ms", "int4", true), ("library_item_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("finished_at", "timestamptz", true)]),
     ("chat_vm_grants", &[("chat_id", "uuid", false), ("kind", "text", false), ("value", "text", false), ("scope", "text", false), ("granted_at", "timestamptz", false)]),
@@ -4206,6 +4215,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("wisp_drafts", &[("run_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("request_key", "uuid", false), ("request", "jsonb", false), ("grant_id", "uuid", false), ("chat_id", "uuid", false), ("deadline", "timestamptz", false), ("status", "text", false), ("proposal_id", "uuid", true), ("character_svg", "text", true), ("auto_revision", "int8", true), ("release_after", "timestamptz", true), ("released_goal_id", "uuid", true)]),
     ("wisp_host_grants", &[("goal_id", "uuid", false)]),
     ("wisp_placements", &[("goal_id", "uuid", false), ("placement", "jsonb", false)]),
+    ("wisp_runtime_settings", &[("goal_id", "uuid", false), ("effort", "text", false), ("read_only", "bool", false)]),
     ("wisp_settings", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("enabled", "bool", false), ("granted_at", "timestamptz", false), ("grant_id", "uuid", false), ("revision", "int8", false), ("auto_release", "bool", false)]),
     ("workflow_proposals", &[("id", "uuid", false), ("workflow_id", "uuid", false), ("chat_id", "uuid", true), ("summary", "text", false), ("ops", "jsonb", false), ("graph", "jsonb", false), ("state", "text", false), ("created_at", "timestamptz", false)]),
     ("workflow_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("workflow_id", "uuid", true), ("message_id", "uuid", true), ("name", "text", false), ("version", "int4", false), ("graph", "jsonb", false), ("input", "text", false), ("state", "text", false), ("revision_note", "text", false), ("error", "text", false), ("created_at", "timestamptz", false), ("finished_at", "timestamptz", true), ("trigger_id", "uuid", true), ("origin_workflow_run_id", "uuid", true), ("causation_depth", "int4", false), ("untrusted_input", "bool", false)]),

@@ -7522,11 +7522,16 @@ paths:
     get:
       operationId: listChatSuggestions
       summary: Conversation starters for the signed-in person's empty chats
-      description: Written ahead of time from the person's memory and recent messages, so this never waits on a model. Empty until the first batch exists.
+      description: Generated in the background from eligible memories and recent messages in this scope. Empty until a batch exists.
+      parameters:
+        - in: query
+          name: space_id
+          description: Omit for personal chats outside Spaces.
+          schema: { type: string, format: uuid }
       tags: [chats]
       responses:
         "200":
-          description: Four suggestions, or none
+          description: Up to three suggestions, strongest first
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatSuggestionList" }
@@ -8400,13 +8405,14 @@ components:
 
     ChatSuggestionIcon:
       type: string
-      enum: [msg, terminal, edit, wiki, agents, search, graph, bulb, dice, gamepad, compass, dumbbell, film, gear]
+      enum: [msg, terminal, edit, wiki, agents, search, graph, bulb, dice, gamepad, compass, dumbbell, film, gear, layout, branch, code]
     ChatSuggestion:
       type: object
-      required: [title, prompt, icon]
+      required: [title, detail, prompt, icon]
       properties:
         title: { type: string, description: The short label on the card }
-        prompt: { type: string, description: The message sent when the person picks it }
+        detail: { type: string, description: A short hint about the source of this idea }
+        prompt: { type: string, description: Editable text appended to the draft on selection }
         icon: { $ref: "#/components/schemas/ChatSuggestionIcon" }
     ChatSuggestionList:
       type: object
@@ -8414,6 +8420,7 @@ components:
       properties:
         suggestions:
           type: array
+          maxItems: 3
           items: { $ref: "#/components/schemas/ChatSuggestion" }
     MemoryType:
       type: string

@@ -22,6 +22,7 @@ async fn golden_spine_runs_a_control_plane_job_that_has_no_workflow_step() {
         &ControlPlaneJobMeta::ChatSuggestions {
             workspace_id: spine.workspace_id,
             user_id: spine.user_id,
+            space_id: None,
             attempted_at: chrono::Utc::now(),
         },
         &[],

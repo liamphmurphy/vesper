@@ -117,12 +117,46 @@ async fn unauthenticated_requests_are_rejected() {
         (Method::GET, "/api/v1/chats"),
         (Method::POST, "/api/v1/chats"),
         (Method::GET, "/api/v1/chat-search?q=hello"),
+        (Method::GET, "/api/v1/chat-suggestions"),
         (Method::GET, "/api/v1/runs"),
         (Method::GET, "/api/v1/costs"),
     ] {
         let resp = send_json(&app, method, path, None, None).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
+}
+
+#[tokio::test]
+async fn chat_suggestions_are_scoped_and_expire() {
+    let Some(f) = fixture().await else { return };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let space:Uuid=sqlx::query_scalar("INSERT INTO chat_spaces (workspace_id,user_id,name) SELECT workspace_id,id,'Writing' FROM users LIMIT 1 RETURNING id").fetch_one(f.pool()).await.unwrap();
+    for (scope, title) in [(None, "Personal"), (Some(space), "Novel")] {
+        sqlx::query("INSERT INTO chat_suggestions (workspace_id,user_id,space_id,items,generated_at) SELECT workspace_id,user_id,$1,$2,now() FROM chat_spaces WHERE id=$3")
+            .bind(scope).bind(json!([{"title":title,"detail":"Recent chat","prompt":"Edit this","icon":"edit"}])).bind(space).execute(f.pool()).await.unwrap();
+    }
+    let path = "/api/v1/chat-suggestions";
+    for (suffix, title) in [
+        (String::new(), "Personal"),
+        (format!("?space_id={space}"), "Novel"),
+    ] {
+        let resp = send_json(
+            &app,
+            Method::GET,
+            &format!("{path}{suffix}"),
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(json_body(resp).await["suggestions"][0]["title"], title);
+    }
+    sqlx::query("UPDATE chat_suggestions SET generated_at=now()-interval '15 days'")
+        .execute(f.pool())
+        .await
+        .unwrap();
+    let resp = send_json(&app, Method::GET, path, Some(&cookie), None).await;
+    assert_eq!(json_body(resp).await["suggestions"], json!([]));
 }
 
 #[tokio::test]

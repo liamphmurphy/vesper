@@ -10,12 +10,12 @@ use uuid::Uuid;
 use super::*;
 use crate::engine::runner_sweep::TEMPORARY_CHAT_TTL;
 use crate::engine::test_support::{Env, big_stack, setup};
-use crate::runs::chat::{ChatInput, ChatMessageInput};
+use crate::runs::chat::{ChatInput, ChatMessageInput, ChatPatchInput};
 use crate::store::chat as qc;
 use crate::store::chat_suggestions as qcs;
 
 async fn suggestions(e: &Env) -> Option<Vec<ChatSuggestion>> {
-    let raw = qcs::get_chat_suggestions(&e.pool, e.ws, e.me)
+    let raw = qcs::get_chat_suggestions(&e.pool, e.ws, e.me, None)
         .await
         .ok()??;
     Some(serde_json::from_value(raw).expect("unmarshal suggestions"))
@@ -107,67 +107,120 @@ fn harness_calls(path: &Path) -> Vec<Value> {
 
 #[test]
 fn parse_chat_suggestions_validates_and_sanitizes() {
-    let entry = |title: &str, prompt: &str, icon: &str| {
-        format!(r#"{{"title":"{title}","prompt":"{prompt}","icon":"{icon}"}}"#)
-    };
-    let four = format!(
-        "{}{}",
-        format!("{},", entry("Title", "A prompt", "dice")).repeat(3),
-        entry("Last", "Final prompt", "bad")
-    );
-    let got = parse_chat_suggestions(&format!("```json\n[{four}]\n```")).expect("parse valid");
-    assert_eq!(got.len(), 4);
-    assert_eq!(got[0].icon, "dice");
-    assert_eq!(got[3].icon, "msg");
-
-    let long_title = entry(
-        &"x".repeat(CHAT_SUGGESTION_TITLE_SIZE + 1),
-        "A prompt",
-        "dice",
-    );
-    let cases = [
-        ("prose", "I can't help with that.".to_string()),
-        ("malformed", "[{]".to_string()),
-        (
-            "too few",
-            format!("[{}]", entry("Title", "A prompt", "dice")),
-        ),
-        (
-            "too long",
-            format!(
-                "[{}{}]",
-                format!("{},", entry("Title", "A prompt", "dice")).repeat(3),
-                long_title
-            ),
-        ),
-        (
-            "blank",
-            format!(
-                "[{}{}]",
-                format!("{},", entry("Title", "A prompt", "dice")).repeat(3),
-                entry(" ", "A prompt", "dice")
-            ),
-        ),
-    ];
-    for (name, answer) in cases {
-        match parse_chat_suggestions(&answer) {
-            Ok(out) => panic!("{name}: accepted {out:?}"),
-            Err(err) => {
-                assert!(
-                    !err.to_string().contains("can't help"),
-                    "{name}: error repeats the model's text: {err}"
-                );
-            }
-        }
+    let entry = |title: &str, prompt: &str| json!({"title":title,"prompt":prompt,"detail":" Recent   chat ","icon":"dice"});
+    let first = entry("One", "First");
+    let second = entry("Two", "Second");
+    for batch in [json!([]), json!([first]), json!([first, second])] {
+        let got = parse_chat_suggestions(&batch.to_string()).unwrap();
+        assert_eq!(got.len(), batch.as_array().unwrap().len());
     }
+    let batch = json!([null,first,entry("ONE","different"),entry("duplicate","First"),entry("","blank"),second,
+        {"title":"Three","prompt":"Last","icon":"unknown","detail":"Novel"},entry("Extra","Fourth")]);
+    let got = parse_chat_suggestions(&format!("```json\n{batch}\n```")).unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].detail, "Recent chat");
+    assert_eq!(got[1].title, "Two");
+    assert_eq!(got[2].icon, "msg");
+    for answer in [
+        "private prose".into(),
+        "[{]".into(),
+        json!([entry(
+            &"x".repeat(CHAT_SUGGESTION_TITLE_SIZE + 1),
+            "private"
+        )])
+        .to_string(),
+        json!([{"title":"private","prompt":"missing detail"}]).to_string(),
+    ] {
+        let err = parse_chat_suggestions(&answer).unwrap_err();
+        assert!(!err.to_string().contains("private"));
+    }
+}
 
-    let five = format!(
-        "{}{}",
-        format!("{},", entry("Title", "A prompt", "dice")).repeat(4),
-        entry("Fifth", "A prompt", "dice")
+#[tokio::test]
+async fn chat_suggestions_keep_spaces_separate_from_personal_history() {
+    let Some(e) = setup().await else { return };
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id,user_id,name) VALUES ($1,$2,'Writing') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    start_chat(&e, "Personal thread").await;
+    remember(&e, "project", "Personal note", "Only mine").await;
+    let writing = start_chat(&e, "Manuscript revisions").await;
+    sqlx::query("UPDATE chat_sessions SET space_id = $1 WHERE id = $2")
+        .bind(space)
+        .bind(writing)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    for space_id in [None, Some(space)] {
+        let due = NextChatSuggestionsDueRow {
+            workspace_id: e.ws,
+            created_by: e.me,
+            space_id,
+            harness: String::new(),
+            model: String::new(),
+        };
+        let request = chat_suggestion_request(&e.pool, &due)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.contains("Personal thread"), space_id.is_none());
+        assert_eq!(request.contains("Personal note"), space_id.is_none());
+        assert_eq!(request.contains("Manuscript revisions"), space_id.is_some());
+        let claimed = qcs::claim_chat_suggestions(&e.pool, e.ws, e.me, space_id, Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        let items = json!([{"title":space_id}]);
+        assert_eq!(
+            qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, space_id, claimed)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    for space_id in [None, Some(space)] {
+        let got = qcs::get_chat_suggestions(&e.pool, e.ws, e.me, space_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got[0]["title"], json!(space_id));
+    }
+    settle_chats_idle(&e, &[writing]).await;
+    let chat = qc::get_chat_session(&e.pool, writing, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    e.runs
+        .update_chat(
+            e.ws,
+            e.me,
+            writing,
+            ChatPatchInput {
+                revision: chat.revision,
+                space: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        qcs::get_chat_suggestions(&e.pool, e.ws, e.me, Some(space))
+            .await
+            .unwrap()
+            .is_none()
     );
-    let got = parse_chat_suggestions(&format!("[{five}]")).expect("five entries");
-    assert_eq!(got.len(), 4);
+    assert!(
+        qcs::get_chat_suggestions(&e.pool, e.ws, e.me, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    e.finish().await;
 }
 
 #[test]
@@ -207,7 +260,7 @@ fn chat_suggestions_generated_once_from_safe_context() {
         e.runner.sweep(&e.ctx).await;
         e.runner.wait().await;
         let got = suggestions(&e).await.expect("generated suggestions");
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 3);
         assert_eq!(got[0].icon, "dice");
         assert_eq!(got[1].icon, "msg");
 
@@ -284,12 +337,12 @@ fn chat_suggestions_bad_answer_keeps_nothing_and_backs_off() {
 #[tokio::test]
 async fn forget_clears_suggestions_and_discards_in_flight_batch() {
     let Some(e) = setup().await else { return };
-    let claimed = qcs::claim_chat_suggestions(&e.pool, e.ws, e.me, Utc::now())
+    let claimed = qcs::claim_chat_suggestions(&e.pool, e.ws, e.me, None, Utc::now())
         .await
         .expect("claim")
         .expect("claimed row");
     let items = json!([{"title": "t", "prompt": "p", "icon": "msg"}]);
-    let saved = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, claimed)
+    let saved = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, None, claimed)
         .await
         .expect("save");
     assert_eq!(saved, 1);
@@ -300,7 +353,7 @@ async fn forget_clears_suggestions_and_discards_in_flight_batch() {
         .expect("clear");
     assert!(suggestions(&e).await.is_none());
 
-    let late = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, claimed)
+    let late = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, None, claimed)
         .await
         .expect("late save");
     assert_eq!(late, 0);
@@ -321,7 +374,7 @@ fn clearing_suggestions_regenerates_on_next_sweep() {
         backdate_chats(&e).await;
         e.runner.sweep(&e.ctx).await;
         e.runner.wait().await;
-        assert_eq!(suggestions(&e).await.expect("initial").len(), 4);
+        assert_eq!(suggestions(&e).await.expect("initial").len(), 3);
 
         // Deleting a regular chat clears the batch immediately, and the next sweep
         // replaces it instead of backing off for 6 hours.
@@ -332,7 +385,7 @@ fn clearing_suggestions_regenerates_on_next_sweep() {
         assert!(suggestions(&e).await.is_none());
         e.runner.sweep(&e.ctx).await;
         e.runner.wait().await;
-        assert_eq!(suggestions(&e).await.expect("regenerated").len(), 4);
+        assert_eq!(suggestions(&e).await.expect("regenerated").len(), 3);
 
         // Same after clearing suggestions (as memory.Forget does).
         qcs::clear_chat_suggestions(&e.pool, e.ws, e.me)
@@ -341,7 +394,7 @@ fn clearing_suggestions_regenerates_on_next_sweep() {
         assert!(suggestions(&e).await.is_none());
         e.runner.sweep(&e.ctx).await;
         e.runner.wait().await;
-        assert_eq!(suggestions(&e).await.expect("regenerated 2").len(), 4);
+        assert_eq!(suggestions(&e).await.expect("regenerated 2").len(), 3);
 
         e.finish().await;
     });
@@ -412,8 +465,11 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
         backdate_chats(&e).await;
         e.runner.sweep(&e.ctx).await;
         e.runner.wait().await;
-        assert_eq!(suggestions(&e).await.expect("initial").len(), 4);
-        let calls_after_gen = harness_calls(&log).len();
+        assert_eq!(suggestions(&e).await.expect("initial").len(), 3);
+        let calls = harness_calls(&log);
+        let prompt = calls.last().unwrap()["full_prompt"].as_str().unwrap();
+        assert!(!prompt.contains("Internal") && !prompt.contains("Ephemeral"));
+        let calls_after_gen = calls.len();
 
         e.runs
             .delete_chat(e.ws, e.me, hidden)
@@ -425,7 +481,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
             .expect("delete temp manual");
         assert_eq!(
             suggestions(&e).await.expect("kept after hidden/temp").len(),
-            4
+            3
         );
 
         // Expire temp_expired past TEMPORARY_CHAT_TTL and sweep: it should be
@@ -450,7 +506,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
         );
         assert_eq!(
             suggestions(&e).await.expect("kept after temp sweep").len(),
-            4
+            3
         );
         assert_eq!(harness_calls(&log).len(), calls_after_gen);
 

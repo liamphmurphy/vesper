@@ -1120,20 +1120,6 @@ LIMIT $4"#,
     .await
 }
 
-async fn query_chat_suggestions<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<Option<Value>> {
-    sqlx::query_scalar(
-        "SELECT items FROM chat_suggestions WHERE workspace_id = $1 AND user_id = $2 AND generated_at > now() - interval '14 days'",
-    )
-    .bind(workspace_id)
-    .bind(user_id)
-    .fetch_optional(db)
-    .await
-}
-
 async fn query_chat_repositories_for_chats<'e>(
     db: impl PgExecutor<'e>,
     chat_ids: &[Uuid],
@@ -2882,11 +2868,25 @@ async fn set_chat_commit_email(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-async fn list_chat_suggestions(State(state): State<AppState>, ext: Extensions) -> Handled {
+#[derive(Deserialize)]
+struct ChatSuggestionsQuery {
+    space_id: Option<Uuid>,
+}
+
+async fn list_chat_suggestions(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(query): Query<ChatSuggestionsQuery>,
+) -> Handled {
     let u = acting_user(&ext)?;
-    let items = query_chat_suggestions(&state.pool, u.workspace_id, u.id)
-        .await
-        .map_err(|e| db_err("get chat suggestions", e))?;
+    let items = vesper_runner::store::chat_suggestions::get_chat_suggestions(
+        &state.pool,
+        u.workspace_id,
+        u.id,
+        query.space_id,
+    )
+    .await
+    .map_err(|e| db_err("get chat suggestions", e))?;
     let suggestions = match items {
         Some(v) if v.is_array() => v,
         _ => Value::Array(Vec::new()),

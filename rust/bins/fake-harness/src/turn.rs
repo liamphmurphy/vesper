@@ -867,10 +867,9 @@ fn turn(inv: Inv) {
     // Conversation starters: a background prompt with no tools or MCP.
     if mode == "suggestions" {
         let answer = concat!(
-            r#"Here you go: [{"title":"Plan the next session","prompt":"Help me plan my next session.","icon":"dice"},"#,
-            r#"{"title":"Tidy the runner","prompt":"What should I tidy in the runner?","icon":"not-an-icon"},"#,
-            r#"{"title":"Pick a book","prompt":"Suggest a book for this week.","icon":"wiki"},"#,
-            r#"{"title":"Plan a ride","prompt":"Plan a bike ride for Saturday.","icon":"compass"}]"#
+            r#"Here you go: [{"title":"Plan the next session","detail":"Dungeon · Recent chat","prompt":"Help me plan my next session.","icon":"dice"},"#,
+            r#"{"title":"Tidy the runner","detail":"Runner · Recent chat","prompt":"What should I tidy in the runner?","icon":"not-an-icon"},"#,
+            r#"{"title":"Pick a book","detail":"Novel · Reading list","prompt":"Suggest a book for this week.","icon":"wiki"}]"#
         );
         text(answer);
         result(false, answer);
