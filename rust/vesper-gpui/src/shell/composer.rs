@@ -2,6 +2,7 @@ use super::*;
 use crate::shell::style as hig;
 mod commands;
 mod context;
+pub(super) mod excerpts;
 mod models;
 mod modes;
 pub(super) use modes::Mode;

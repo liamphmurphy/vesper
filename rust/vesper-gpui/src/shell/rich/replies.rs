@@ -152,6 +152,38 @@ impl Reply {
         (next.role == "user").then(|| next.body_md.clone())
     }
 
+    pub(super) fn update_draft(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        apply: impl FnOnce(&mut Document, &Value, &mut Window, &mut Context<Workspace>),
+    ) {
+        let _ = self.owner.update(cx, |ws, cx| {
+            if self.current(ws).is_none() || ws.nav.current() != self.page {
+                return;
+            }
+            let d = &mut ws.pages[self.page];
+            if d.archived || d.editing || d.mutating || d.session.is_none() {
+                d.notice = Some("Open a writable reply to add this reference.".into());
+            } else {
+                apply(d, &ws.models, w, cx);
+                d.editor.update(cx, |e, cx| e.focus(w, cx));
+            }
+            cx.notify();
+        });
+    }
+    pub(super) fn reference(&self, button: Button, title: String, body: String) -> Button {
+        let reply = self.clone();
+        button
+            .tooltip("Add a reference to your draft")
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                reply.update_draft(w, cx, |d, _, _, _| {
+                    d.add_excerpt(&title, &body);
+                });
+            })
+    }
+
     pub(super) fn bind(&self, button: Button, text: String) -> Button {
         let target = self.clone();
         button

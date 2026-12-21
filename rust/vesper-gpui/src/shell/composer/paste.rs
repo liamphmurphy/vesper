@@ -136,8 +136,15 @@ impl Workspace {
             .collect();
         for (index, r) in d.options.context_refs.iter().enumerate() {
             let key = context::chip_key(r);
-            let title = d.ctx_picker.labels.get(&key).unwrap_or(&key).clone();
+            let title = if r["kind"] == excerpts::EXCERPT {
+                r["title"].as_str().unwrap_or("Excerpt").to_owned()
+            } else {
+                d.ctx_picker.labels.get(&key).unwrap_or(&key).clone()
+            };
             let file = match (r["kind"].as_str(), r["id"].as_str(), self.client.clone()) {
+                (Some(excerpts::EXCERPT), _, _) => {
+                    File::Text(r["text"].as_str().unwrap_or_default().to_string())
+                }
                 (Some("page" | "artifact"), Some(id), Some(client))
                     if !id.is_empty()
                         && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') =>
