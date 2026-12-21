@@ -8078,6 +8078,7 @@ dependencies = [
  "vesper-mcp",
  "vesper-node",
  "vesper-node-proto",
+ "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
  "vesper-search",

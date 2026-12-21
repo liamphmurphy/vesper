@@ -16,7 +16,7 @@ use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
     HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
 };
-mod composition;
+pub mod composition;
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
 use vesper_node_proto::RunnerPolicyMode;

@@ -23,6 +23,21 @@ use probe::{Probe, counters};
 
 const PRIME: &str = "Reply with only the word OK.";
 type Cases = [(&'static str, &'static str); 4];
+// Temporary, tool-free chats exercise the model output before the
+// fulfillment pass. The regular loopback tests cover resource binding.
+const COMPOSITIONS: Cases = [
+    ("Weather in Portland oregon", "<weather"),
+    (
+        "Compare Dua Lipa’s Future Nostalgia and Radical Optimism.",
+        "<image",
+    ),
+    ("Just text, no graphics. What is a studio album?", "album"),
+    (
+        "What happens if I invest $500 a month? Let me adjust the time and return.",
+        "<slider",
+    ),
+];
+
 const CAFE: Cases = [
     (
         "My new cafe is called Juniper. In two sentences, suggest a slogan including its name and explain it.",
@@ -138,8 +153,20 @@ impl Trial {
             spec.harness_options
                 .insert("local_base_url".into(), url.clone());
         }
+        let mut system_append = String::new();
+        if self.cases == &COMPOSITIONS && !body.is_empty() {
+            system_append.push_str("Answer briefly in Vesper. Use the native display even when tools are disabled. Never invent live facts.\n");
+            system_append
+                .push_str(vesper_runner::agents::assistant::ASSISTANT_RICH_REPLIES_SECTION);
+            if let Some(example) =
+                vesper_runner::engine::turn_compiler::composition::example(body, true)
+            {
+                system_append.push_str(&example);
+            }
+        }
         Prompt {
             spec,
+            system_append,
             prompt: body.to_owned(),
             ..Default::default()
         }
@@ -477,8 +504,40 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
             reply.trim().to_lowercase().contains(expected),
             "turn {seq} failed answer check"
         );
+        if trial.cases == &COMPOSITIONS {
+            let mut blocks = reply.split("```ui").skip(1);
+            if index == 2 {
+                ensure!(blocks.next().is_none(), "ignored text-only request");
+            } else {
+                let body = blocks
+                    .next()
+                    .and_then(|b| b.split_once("```"))
+                    .context("missing closed ui fence")?
+                    .0;
+                let doc =
+                    vesper_proto::composition::parse(body, false).map_err(anyhow::Error::msg)?;
+                let mut count = 0;
+                doc.root.walk(&mut |n| {
+                    if format!("<{}", n.tag.to_ascii_lowercase()) == expected {
+                        count += 1;
+                    }
+                });
+                ensure!(
+                    count >= if index == 1 { 2 } else { 1 },
+                    "missing component in answer"
+                );
+            }
+        }
+        let recovered = if trial.cases == &COMPOSITIONS {
+            vesper_knowledge::composition::recover_estimate(body, &seen.text)
+        } else {
+            None
+        };
+        if recovered.is_some() {
+            println!("Vesper supplied the requested controls on turn {seq}");
+        }
         ensure!(
-            seen.text.trim() == reply.trim(),
+            recovered.as_deref().unwrap_or(&seen.text).trim() == reply.trim(),
             "turn {seq} missing, truncated or duplicated stream"
         );
         let first = seen.word_ms.context("no complete word on stream")?;
@@ -529,7 +588,9 @@ async fn instant_live() -> Result<()> {
         lead: Duration::from_millis(lead),
         probe: Arc::new(Mutex::new(Probe::default())),
         local_url,
-        cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {
+        cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("composition") {
+            &COMPOSITIONS
+        } else if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {
             &BOOKS
         } else {
             &CAFE

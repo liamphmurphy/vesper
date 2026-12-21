@@ -3,7 +3,8 @@
 //! models without a skill reader. Never interpolate the person's text.
 const GUIDE: &str = include_str!("../../../../../../protocol/composable_replies.md");
 
-pub(super) fn example(prompt: &str, public: bool) -> Option<String> {
+/// The live evaluation uses exactly the same fixed playbook as chat turns.
+pub fn example(prompt: &str, public: bool) -> Option<String> {
     if prompt.len() > 1600 || prompt.contains("```") {
         return None;
     }
