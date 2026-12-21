@@ -231,6 +231,7 @@ impl Workspace {
             .unwrap_or(&Value::Null);
         let tint = character::orbit_color(persona, self.hub.appearance.contrast);
         let avatar = div()
+            .debug_selector(|| "orbit-portrait".into())
             .size(px(46.))
             .flex_none()
             .relative()
@@ -256,18 +257,19 @@ impl Workspace {
         } else {
             avatar.child(ring(tint, phase, 0.)).into_any_element()
         };
-        let inline_scene = !open && !queued && phase != Phase::Attention && self.pane_width >= 420.;
-        let avatar = if inline_scene {
-            let kind = match phase {
-                Phase::Stream => "writing-reply",
-                Phase::Tools => a
-                    .running_step()
-                    .map_or("subagent", |step| step.scene.kind.as_str()),
-                _ => "thinking",
-            };
-            a.stage.view(i, kind, still).into_any_element()
+        let inline_scene = if !open && !queued && self.pane_width >= 420. {
+            match phase {
+                Phase::Stream => a.stage.view(i, "writing-reply", still),
+                Phase::Tools => {
+                    let kind = a
+                        .running_step()
+                        .map_or("subagent", |step| step.scene.kind.as_str());
+                    a.stage.view(i, kind, still)
+                }
+                Phase::Wait | Phase::Attention => None,
+            }
         } else {
-            avatar
+            None
         };
         let personal = self.personal_chat_view(i);
         let mut meta = Vec::new();
@@ -323,7 +325,7 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(BORDER))
             .py_2()
-            .child(avatar)
+            .child(inline_scene.unwrap_or(avatar))
             .child(
                 div()
                     .flex_1()
@@ -482,10 +484,7 @@ mod tests {
                 d.meta.truncate(1);
                 d.items.truncate(1);
                 d.activity = Default::default();
-                d.activity.sample_log(true);
                 d.session.as_mut().unwrap().busy = true;
-                d.session.as_mut().unwrap().partial =
-                    Some("A line of streamed text.\n\n".repeat(70));
                 d.editor
                     .update(cx, |editor, cx| editor.set_value("Keep this draft", w, cx));
                 d.scroll.scroll_to_bottom();
@@ -504,7 +503,21 @@ mod tests {
                     let d = &mut ws.pages[0];
                     d.options.harness = Some(harness.to_string());
                     d.session.as_mut().unwrap().error = None;
-                    d.activity.streaming = false;
+                    d.session.as_mut().unwrap().partial = None;
+                    d.activity = Default::default();
+                    cx.notify();
+                })
+            });
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("orbit-portrait").is_some(), "{harness}");
+            assert!(ui.debug_bounds("activity-scene").is_none(), "{harness}");
+            ui.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    let d = &mut ws.pages[0];
+                    d.activity.sample_log(true);
+                    d.session.as_mut().unwrap().partial =
+                        Some("A line of streamed text.\n\n".repeat(70));
+                    d.scroll.scroll_to_bottom();
                     assert!(d.activity.tool_running());
                     cx.notify();
                 })
@@ -522,6 +535,8 @@ mod tests {
             let panel = ui.debug_bounds("orbit-log").expect("log beside reply");
             let head = ui.debug_bounds("orbit-header").expect("chat stays visible");
             assert!(panel.left() >= head.right());
+            assert!(ui.debug_bounds("orbit-portrait").is_some());
+            assert!(panel.contains(&ui.debug_bounds("activity-scene").unwrap().center()));
             ui.update(|_, cx| {
                 view.update(cx, |ws, cx| {
                     let d = &mut ws.pages[0];

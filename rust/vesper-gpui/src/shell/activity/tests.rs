@@ -225,6 +225,9 @@ fn activity_strip_hides_slot_wait_detail_during_dispatch_grace_window(cx: &mut T
     ui.run_until_parked();
     // Newly pending turn stays in "Thinking" (no slot-wait detail subtitle).
     assert!(ui.debug_bounds("activity-strip-detail").is_none());
+    let portrait = ui
+        .debug_bounds("orbit-portrait")
+        .expect("thinking portrait");
 
     // Once the pending turn ages past the grace window, the slot-wait detail renders.
     ui.update(|_, cx| {
@@ -251,6 +254,7 @@ fn activity_strip_hides_slot_wait_detail_during_dispatch_grace_window(cx: &mut T
     });
     ui.run_until_parked();
     assert!(ui.debug_bounds("activity-strip-detail").is_some());
+    assert_eq!(ui.debug_bounds("orbit-portrait"), Some(portrait));
 }
 
 #[cfg(feature = "snapshots")]

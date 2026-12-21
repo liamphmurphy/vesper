@@ -562,7 +562,7 @@ impl Workspace {
             }));
 
         if live && open {
-            head = head.child(
+            head = head.children(
                 a.stage
                     .view(i, log.active_scene(), still || !a.tool_running()),
             );
