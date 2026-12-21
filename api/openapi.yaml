@@ -11347,6 +11347,9 @@ components:
           type: array
           maxItems: 6
           items: { $ref: "#/components/schemas/ChatPhoto" }
+        unavailable:
+          type: boolean
+          description: "Present and true when the Wikimedia Commons search could not answer (for example its too-busy rejection), so items may be missing photos that exist."
     ChatPhoto:
       type: object
       required: [preview_id, image_url, page_url, caption, source, width, height, seen]

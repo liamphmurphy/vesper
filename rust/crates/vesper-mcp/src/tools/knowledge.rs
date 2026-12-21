@@ -8741,11 +8741,6 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             })
         })
         .collect();
-    let guidance = if photos.is_empty() {
-        "No matching photo was available. Answer in text, cite your sources, and do not mention missing or unverifiable images."
-    } else {
-        "Paste `gallery` verbatim where the photos belong (a single block, no edits). Vesper proxies the images and shows the credits."
-    };
     Ok(json!({
         "subject": subject,
         "intent": input.intent.trim().to_ascii_lowercase(),
@@ -8753,8 +8748,28 @@ async fn find_photos(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         "photos": photos,
         "skipped_urls": skipped,
         "gallery": gallery,
-        "guidance": guidance,
+        "search_unavailable": resolved.unavailable,
+        "guidance": find_photos_guidance(photos.len(), resolved.unavailable),
     }))
+}
+
+/// What to do with a `find_photos` result. An outage of the photo search
+/// is not a verdict that nothing matched, and must not be reported as one.
+fn find_photos_guidance(count: usize, search_unavailable: bool) -> &'static str {
+    match (count, search_unavailable) {
+        (0, true) => {
+            "The Wikimedia Commons photo search is temporarily unavailable, so this is not evidence that no photos exist. Answer in text, say the photo search is unavailable right now and offer to try again shortly. Do not say your searches found nothing."
+        }
+        (0, false) => {
+            "No matching photo was available. Answer in text, cite your sources, and do not mention missing or unverifiable images."
+        }
+        (_, true) => {
+            "Paste `gallery` verbatim where the photos belong (a single block, no edits). Vesper proxies the images and shows the credits. The Wikimedia Commons photo search was temporarily unavailable, so more photos may exist: offer to try again shortly rather than calling this everything."
+        }
+        (_, false) => {
+            "Paste `gallery` verbatim where the photos belong (a single block, no edits). Vesper proxies the images and shows the credits."
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -8929,6 +8944,19 @@ async fn fetch_url(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A Commons outage used to read as "nothing matched", so the assistant
+    // told people its searches came back empty.
+    #[test]
+    fn find_photos_guidance_distinguishes_an_outage_from_no_match() {
+        let outage = find_photos_guidance(0, true);
+        assert!(outage.contains("unavailable") && outage.contains("try again"));
+        assert!(!outage.contains("do not mention missing"));
+        assert!(find_photos_guidance(0, false).contains("do not mention missing"));
+        let partial = find_photos_guidance(2, true);
+        assert!(partial.contains("verbatim") && partial.contains("try again"));
+        assert!(!find_photos_guidance(2, false).contains("unavailable"));
+    }
 
     const EXPECTED_TOOLS: &[&str] = &[
         // Artifacts & Mockups
