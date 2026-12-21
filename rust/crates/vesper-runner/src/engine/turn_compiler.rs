@@ -16,6 +16,7 @@ use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
     HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
 };
+mod composition;
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
 use vesper_node_proto::RunnerPolicyMode;
@@ -1246,6 +1247,18 @@ impl TurnCompiler {
                 input.workspace_id,
             )
             .await?;
+        let example = if run_purpose == PURPOSE_CHAT && chat_session.is_some() {
+            let public = resolved_spec
+                .harness_options
+                .get("web_search")
+                .is_some_and(|v| v == "true")
+                && chat_session
+                    .as_ref()
+                    .is_some_and(|chat| !chat.local_only && !chat.temporary && !chat.hidden);
+            composition::example(&input.prompt, public)
+        } else {
+            None
+        };
         // 5a. Auto-RAG: the person's relevant memories and pages for this
         // message, appended to the prompt like the legacy runner did.
         if let (Some(recall), Some(trigger)) = (&self.recall, trigger)
@@ -1277,6 +1290,20 @@ impl TurnCompiler {
         // append).
         let mut instructions_markdown = instructions_markdown;
         let mut system_append = input.system_append.take();
+        if let Some(example) = example {
+            if vesper_harness::registry::for_name(&input.harness)
+                .is_ok_and(|h| h.inline_turn_examples())
+            {
+                system_append
+                    .get_or_insert_with(String::new)
+                    .push_str(&example);
+            } else {
+                instructions_markdown.push_str(&example);
+                if let Some(sa) = system_append.as_mut() {
+                    sa.push_str(&example);
+                }
+            }
+        }
         // Coordinator chats always run in a microVM and have no
         // `propose_execution_backend`, so they get no note.
         if let (Some(chat), Some(run)) = (chat_session.as_ref(), loaded_run.as_ref())

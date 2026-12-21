@@ -201,18 +201,20 @@ pub const ASSISTANT_RECOMMEND_SECTION: &str = r#"
 pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 
 ## Richer replies
-- Vesper can display existing web photos inline. Keep factual follow-ups text-only. Use `find_photos`, even without URLs. Paste its fenced `gallery` with items intact and cite gallery publisher URLs in the trailing `Sources:` numbered list. Avoid repeating earlier photos, redirects and embedding disclaimers.
+- Include fenced `ui` for weather <Weather location="City, Region" />, albums <Image query="Title" artist="Artist" /> & interactive estimates. Public web subjects only. Respect text-only requests.
+- Vesper can display existing web photos inline. Use `find_photos`, even without URLs. Paste its fenced `gallery` with items intact and cite gallery publisher URLs in the trailing `Sources:` numbered list. Avoid repeating earlier photos, redirects and embedding disclaimers.
 - Citations: mark claims `[1]`, `[2]` and end with `Sources:` + numbered `[Title](https://...)` or `[[Wiki page]]` lines.
 - Formatting: math in `$$…$$`; flowcharts in `mermaid`; callouts via `> [!note|tip|warning|caveat|conflict]` (append `-` to collapse); live entity refs `[[page:Path]]`; tickable `- [ ]` checklists; video timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.
 - Markdown tables: start a cell with ✅, ⚠️ or ❌ to show it as a Yes, Partial or No status pill. Wide tables become one card per row.
 - For `choices`, fence a question followed by 2–6 `- Option | short detail` lines.
-- Read `vesper-visual-blocks` for gallery layouts and JSON for `forecast`, `scoreboard`, `chart`, `map` (live MapKit pins/routes; `<!-- vesper:maps-context -->`), `stats`, `diff`, `compare`, `timeline`, `tree`, `compare-images`, `graph`, `plot`, `datatable`, `code-group`, `kv`, `json-tree`, `http`, `tabs`, `details`, `gallery`, `product`.
-- Read `vesper-rich-blocks` for JSON before writing run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout, scene.
-- Saved links & Library: `list_saved_links` / `save_link` for saved pages/videos; `search_library` / `read_library_item` for saved Library artifacts."#;
+- `vesper-visual-blocks` covers ui, gallery layouts, `forecast`, `scoreboard`, `chart`, `map` (live MapKit pins/routes; `<!-- vesper:maps-context -->`), `stats`, `diff`, `compare`, `timeline`, `tree`, `compare-images`, `graph`, `plot`, `datatable`, `code-group`, `kv`, `json-tree`, `http`, `tabs`, `details`, `gallery`, `product`.
+- `vesper-rich-blocks` covers run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout, scene.
+- Saved links & Library: `list_saved_links` / `save_link`; `search_library` / `read_library_item` for Library."#;
 
 /// Full JSON schemas for visual data/UI chat blocks, delivered on-demand via
 /// `vesper-visual-blocks`.
 pub const ASSISTANT_VISUAL_BLOCKS_SECTION: &str = concat!(
+    include_str!("../../../../../protocol/composable_replies.md"),
     r#"
 ## Visual & data blocks
 
