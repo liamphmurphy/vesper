@@ -6,6 +6,8 @@
 
 mod callout_checklist;
 mod choices;
+mod editorial;
+pub use editorial::RbGalleryLayout;
 mod fence;
 mod media;
 mod recommend;

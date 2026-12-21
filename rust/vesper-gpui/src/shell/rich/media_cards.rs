@@ -1,5 +1,5 @@
 //! Artwork and saved IDs come only from the preview of this assistant turn.
-mod gallery;
+pub(super) mod gallery;
 use super::*;
 use briefing::PreviewImageLoad as PictureState;
 use controls::{State, chip};
@@ -601,8 +601,7 @@ pub(super) fn gallery(
         if let Some(served) = reply.served(cx) {
             let images = served::selected(&served, w, cx);
             if !images.is_empty() {
-                let previews = Value::Null;
-                return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
+                return base.child(served_gallery(reply, images, Some(v), w, cx));
             }
             return base.child(gallery_links(v, state));
         }
@@ -625,6 +624,7 @@ pub(super) fn gallery(
         .map(|(index, item)| {
             let picture = media.picture_state(item.image.as_deref(), item.url.as_deref(), w, cx);
             gallery::Photo {
+                reserved: None,
                 key: index.to_string(),
                 item: item.clone(),
                 picture,
@@ -632,6 +632,7 @@ pub(super) fn gallery(
         })
         .collect();
     let album = gallery::Album {
+        layout: v.layout,
         photos,
         title: v.title.clone(),
         subtitle: v.subtitle.clone(),
@@ -694,7 +695,9 @@ pub(super) fn subject_photo(
         previews: Value::Null,
     };
     gallery::Album {
+        layout: None,
         photos: vec![gallery::Photo {
+            reserved: None,
             key: "subject".into(),
             item,
             picture,
@@ -704,6 +707,27 @@ pub(super) fn subject_photo(
         automatic: true,
     }
     .render_inner(&media, true, w, cx)
+}
+
+pub(super) fn served_gallery(
+    reply: &Reply,
+    photos: Vec<gallery::Photo>,
+    album: Option<&cards::RbGallerySpec>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media {
+        reply: Some(reply),
+        previews: Value::Null,
+    };
+    gallery::Album {
+        photos,
+        layout: album.and_then(|a| a.layout),
+        title: album.and_then(|a| a.title.clone()),
+        subtitle: album.and_then(|a| a.subtitle.clone()),
+        automatic: album.is_none(),
+    }
+    .render(&media, w, cx)
 }
 
 pub(super) fn topic_gallery(
@@ -728,6 +752,7 @@ pub(super) fn topic_gallery(
              }| {
                 let source = candidate.domain();
                 gallery::Photo {
+                    reserved: None,
                     key: candidate.image_path,
                     picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
                     item: item.unwrap_or_else(|| cards::RbGalleryItem {
@@ -741,6 +766,7 @@ pub(super) fn topic_gallery(
         )
         .collect();
     gallery::Album {
+        layout: album.and_then(|v| v.layout),
         photos,
         title: album.and_then(|v| v.title.clone()),
         subtitle: album.and_then(|v| v.subtitle.clone()),

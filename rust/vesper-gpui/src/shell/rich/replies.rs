@@ -24,6 +24,9 @@ pub(super) struct Reply {
 }
 
 impl Reply {
+    pub(super) fn position(&self) -> usize {
+        self.row
+    }
     fn new(owner: WeakEntity<Workspace>, page: usize, d: &Document, row: usize) -> Option<Self> {
         let m = d.page.messages.get(row)?;
         let message = match d.items.get(row) {

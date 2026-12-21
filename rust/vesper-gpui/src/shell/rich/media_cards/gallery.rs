@@ -1,13 +1,15 @@
 //! One photo surface for authored galleries and selected web previews.
 use super::*;
 mod actions;
+mod editorial;
 use actions::Region;
 
-pub(super) struct Photo {
+pub(in crate::shell::rich) struct Photo {
     // A later preview can change the order of the automatic gallery.
     pub key: String,
     pub item: cards::RbGalleryItem,
     pub picture: PictureState,
+    pub reserved: Option<(u32, u32)>,
 }
 
 impl Photo {
@@ -29,7 +31,7 @@ impl Photo {
     fn dimensions(&self) -> Option<(u32, u32)> {
         match &self.picture {
             PictureState::Ready(_, dims) => dims.filter(|&(x, y)| x > 0 && y > 0),
-            _ => None,
+            _ => self.reserved,
         }
     }
 
@@ -66,6 +68,7 @@ impl Photo {
 
 pub(super) struct Album {
     pub photos: Vec<Photo>,
+    pub layout: Option<cards::RbGalleryLayout>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
     pub automatic: bool,
@@ -146,7 +149,7 @@ impl Album {
         let state = w.use_keyed_state("gallery-selection", cx, |_, _| Selection::default());
         // Keep keyboard origins alive while the overlay reserves the inline height.
         let focus = w.use_keyed_state("gallery-focus", cx, |_, cx| {
-            [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()]
+            std::array::from_fn::<_, 12, _>(|_| cx.focus_handle())
         });
         if viewer.full {
             return self.fullscreen(media, &viewer, &state, w, cx);
@@ -160,6 +163,12 @@ impl Album {
         // stacked landscape tiles. Give each portrait the full row height.
         let columns =
             count >= 3 && self.photos[..3].iter().filter(|p| p.ratio(1.) < 1.).count() >= 2;
+        let layout = if profile {
+            cards::RbGalleryLayout::Mosaic
+        } else {
+            self.composition(media, cx)
+        };
+        let custom = layout != cards::RbGalleryLayout::Mosaic;
         let marks = state.clone();
         let tile = |index: usize, ratio: f32| {
             let photo = &self.photos[index];
@@ -181,10 +190,14 @@ impl Album {
                         }))
                         .size_full()
                         .bg(rgb(hig::RAISED))
-                        .object_fit(inline_fit(photo.ratio(ratio), ratio))
+                        .object_fit(if custom {
+                            ObjectFit::Contain
+                        } else {
+                            inline_fit(photo.ratio(ratio), ratio)
+                        })
                         .debug_selector(|| format!("media-photo-{index}")),
                     index,
-                    count,
+                    if custom { 1 } else { count },
                     columns,
                 )
                 .into_any_element(),
@@ -197,7 +210,7 @@ impl Album {
                 .p_0()
                 .border_0()
                 .rounded(px(0.))
-                .track_focus(&focus.read(cx)[index])
+                .when_some(focus.read(cx).get(index), |b, h| b.track_focus(h))
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .debug_selector(|| {
@@ -208,7 +221,7 @@ impl Album {
                     }
                 })
                 .child(div().relative().size_full().child(content).when(
-                    index + 1 == count.min(3) && count > 1,
+                    count > 1 && index + 1 == if custom { count } else { count.min(3) },
                     |d| {
                         d.child(
                             div()
@@ -277,6 +290,7 @@ impl Album {
             .max_h(px(400.));
         let lead = self.photos[0].ratio(1.2);
         let grid = match self.photos.as_slice() {
+            _ if custom => self.editorial(layout, &tile),
             [_] => {
                 let ratio = if profile {
                     lead.clamp(0.6, 2.6)

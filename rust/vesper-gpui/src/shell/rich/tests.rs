@@ -1055,6 +1055,7 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
             ui.simulate_resize(size(px(width), px(900.)));
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-count-2").is_some(), "{harness}");
+            assert!(ui.debug_bounds("gallery-labeled").is_some());
             let tile = ui.debug_bounds("topic-image-tile-1").unwrap();
             ui.simulate_click(tile.center(), Default::default());
             ui.run_until_parked();
