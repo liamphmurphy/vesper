@@ -1,5 +1,40 @@
 // Shared by the screenshot harness and parser regression tests.
 pub(in crate::shell) fn fixture(name: &str) -> String {
+    if let Some(index) = ["ui-weather", "ui-albums", "ui-savings"]
+        .iter()
+        .position(|k| *k == name)
+    {
+        let guide = include_str!("../../../../../protocol/composable_replies.md");
+        let body = guide
+            .split("```ui\n")
+            .nth(index + 1)
+            .unwrap()
+            .split("\n```")
+            .next()
+            .unwrap();
+        let data = match index {
+            0 => {
+                let hours:Vec<_>=[39,40,41,42,44,46,48,49,48,46,44,42].iter().enumerate().map(|(i,t)|
+                    serde_json::json!({"time":format!("2026-12-21T{:02}:00",i+8),"celsius":(*t as f64-32.)/1.8,"rain":([60,50,40,30,30,20,10,10,15,40,50,70][i]),"condition":"Partly cloudy"})
+                ).collect();
+                serde_json::json!({"1":{"kind":"forecast","place":"Portland, OR","zone":"America/Los_Angeles","hours":hours,"fahrenheit":true}})
+            }
+            1 => {
+                let doc = vesper_client_rich_blocks::composed::parse(body, false).unwrap();
+                let mut data = serde_json::json!({});
+                doc.root.walk(&mut |node|{
+                    if matches!(node.tag.as_str(),"Image"|"Tracks") {
+                        let first=node.get("query")=="Future Nostalgia"||node.get("album")=="Future Nostalgia";
+                        let (title,tracks,slug)=if first {("Future Nostalgia",["Future Nostalgia","Don't Start Now","Cool"],"fn")} else {("Radical Optimism",["End of an Era","Houdini","Training Season"],"ro")};
+                        data[node.id.to_string()]=serde_json::json!({"kind":"artwork","title":title,"artist":"Dua Lipa","url":format!("https://example.org/{slug}.jpg"),"source":"https://music.apple.com/","tracks":tracks});
+                    }
+                });
+                data
+            }
+            _ => serde_json::json!({}),
+        };
+        return format!("```ui\n{body}\n@data {data}\n```");
+    }
     if name == "forecast" {
         return r#"```forecast
 {"title":"Lake trail","date":"Saturday, June 6 · Local time · Sample","unit":"C","hours":[{"time":"9 AM","temperature":14,"condition":"Bright spells","precipitation":15},{"time":"10 AM","temperature":16,"precipitation":10,"condition":"Clear"},{"time":"11 AM","temperature":19,"precipitation":5,"condition":"Sunny"},{"time":"Noon","temperature":21,"precipitation":15,"condition":"Sunny"},{"time":"1 PM","temperature":20,"precipitation":30,"condition":"Cloud building"},{"time":"2 PM","temperature":18,"precipitation":70,"condition":"Showers"},{"time":"3 PM","temperature":17,"precipitation":80,"condition":"Rain"}]}

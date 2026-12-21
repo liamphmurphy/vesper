@@ -46,6 +46,7 @@ mod actions;
 mod briefing;
 mod card;
 mod checks;
+mod composed;
 mod controls;
 pub(super) mod displays;
 pub(super) use displays::sparkline;
@@ -676,7 +677,7 @@ impl RenderOnce for Body {
         let automatic = pending.as_ref().is_none_or(|p| {
             !matches!(
                 p.kind.as_str(),
-                "gallery" | "hero" | "briefing" | "recommend"
+                "ui" | "gallery" | "hero" | "briefing" | "recommend"
             )
         });
         let (profile, topic_strip) = if let Some(served) = &served {
@@ -750,7 +751,10 @@ impl RenderOnce for Body {
         if let (Some(hold), Some(block)) = (&hold, &mut pending) {
             if matches!(
                 block.kind.as_str(),
-                "stats"
+                "ui"
+                    | "forecast"
+                    | "scoreboard"
+                    | "stats"
                     | "gallery"
                     | "timeline"
                     | "waterfall"

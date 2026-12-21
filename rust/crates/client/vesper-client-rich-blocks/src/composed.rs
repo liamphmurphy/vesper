@@ -25,11 +25,15 @@ impl Range {
         } else {
             number("step")?
         };
-        (max > min && step > 0. && step <= max - min && (max - min) / step <= 1e6).then_some(Self {
-            min,
-            max,
-            step,
-        })
+        (max > min
+            && min.abs() <= 1e12
+            && max.abs() <= 1e12
+            && (min as f32) < (max as f32)
+            && (step as f32) > 0.
+            && step > 0.
+            && step <= max - min
+            && (max - min) / step <= 1e6)
+            .then_some(Self { min, max, step })
     }
 
     pub fn snap(&self, v: f64) -> f64 {

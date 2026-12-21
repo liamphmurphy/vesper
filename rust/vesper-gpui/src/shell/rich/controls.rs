@@ -12,11 +12,15 @@ use vesper_client_chat::chat::cards::{cc_chat_choice_prompt, cc_chat_choices_cho
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub source: bool,
+    pub ui_tabs: HashMap<usize, usize>,
+    pub ui_values: vesper_client_rich_blocks::composed::Values,
+    pub ui_units: HashMap<usize, bool>,
     pub adjusted: Option<Arc<visual::Diagram>>,
     pub large: bool,
     pub fullscreen_height: f32,
     pub zoom: f32,
     pub cursor: Option<usize>,
+    pub highlight: Option<(usize, usize)>,
     pub pinned: bool,
     pub isolate: Option<usize>,
     pub export: Option<bool>,

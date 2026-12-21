@@ -24,6 +24,15 @@ impl Workspace {
         if let Ok(name) = std::env::var("VESPER_GPUI_CARD") {
             page.messages[0].body = format!("Show me an example of the {name} block.");
             page.messages[1].body = rich::samples::fixture(&name);
+            if let Some(prompt) = match name.as_str() {
+                "ui-albums" => Some("Compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
+                "ui-weather" => Some("When’s a good time for a walk in Portland, OR?"),
+                "ui-savings" => Some("What happens if I invest $500 a month?"),
+                _ => None,
+            } {
+                page.messages[0].body = prompt.into();
+                page.title = "Sample conversation".into();
+            }
         }
         let release = std::env::var("VESPER_GPUI_CARD").as_deref() == Ok("release");
         if release {
@@ -44,6 +53,9 @@ impl Workspace {
         d.pushes = vec![
             json!({"message_id":"reply","pr_number":1052,"state":"pushed","title":"Keep Chat controls in the conversation","files":[{"path":"Header.swift","additions":25,"deletions":12}]}),
         ];
+        if std::env::var("VESPER_GPUI_CARD").is_ok_and(|n| n.starts_with("ui-")) {
+            d.pushes.clear();
+        }
         if release {
             d.pushes.clear();
             d.meta[1]["suggested_prompts"] = json!(

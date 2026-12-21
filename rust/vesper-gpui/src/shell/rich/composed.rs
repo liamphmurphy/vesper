@@ -1,0 +1,361 @@
+//! Compositions are native rich cards. Only the presentation and local
+//! controls live here. The same wire tree is used for resource binding.
+use super::*;
+use controls::{State, chip};
+use special::{row, stack, strong};
+use vesper_client_rich_blocks::composed::{self as ui, Document, Node as Part, Resource, Values};
+mod plots;
+
+pub(super) struct Layout {
+    doc: Document,
+    defaults: Values,
+    streaming: bool,
+}
+
+impl Layout {
+    pub(super) fn parse(source: &str, streaming: bool) -> Result<Self, String> {
+        let doc = ui::parse(source, streaming)?;
+        let defaults = ui::initial(&doc)?;
+        Ok(Self {
+            doc,
+            defaults,
+            streaming,
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render(
+        &self,
+        base: Div,
+        state: &Entity<State>,
+        s: &State,
+        reply: Option<&Reply>,
+        width: f32,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let mut values = self.defaults.clone();
+        for (k, v) in &s.ui_values {
+            if let Some(value) = values.get_mut(k) {
+                *value = *v;
+            }
+        }
+        let view = View {
+            layout: self,
+            state,
+            s,
+            values,
+            reply,
+        };
+        view.children(base, &self.doc.root, width, w, cx)
+    }
+}
+
+struct View<'a> {
+    layout: &'a Layout,
+    state: &'a Entity<State>,
+    s: &'a State,
+    values: Values,
+    reply: Option<&'a Reply>,
+}
+
+fn money(value: f64) -> String {
+    let digits = format!("{:.0}", value.abs());
+    let mut out = String::from(if value < 0. { "−$" } else { "$" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn formatted(n: &Part, v: f64) -> String {
+    let mut text = if n.get("format") == "currency" {
+        money(v)
+    } else {
+        interactive::cards::rb_format_number(v, 2)
+    };
+    text.push_str(n.get("suffix"));
+    text
+}
+
+impl View<'_> {
+    fn children(&self, mut base: Div, n: &Part, width: f32, w: &mut Window, cx: &mut App) -> Div {
+        for child in &n.children {
+            if child.tag != "State" {
+                base = base.child(self.node(child, width, w, cx));
+            }
+        }
+        base
+    }
+
+    fn node(&self, n: &Part, width: f32, w: &mut Window, cx: &mut App) -> Div {
+        let id = n.id;
+        // Scope both the render-time state and the eventual element tree.
+        let content = w.with_id(("component", id), |w| self.content(n, width, w, cx));
+        div().min_w_0().w_full().child(
+            div()
+                .id(("component", id))
+                .min_w_0()
+                .w_full()
+                .child(content),
+        )
+    }
+
+    fn content(&self, n: &Part, width: f32, w: &mut Window, cx: &mut App) -> Div {
+        let id = n.id;
+        let data = self.layout.doc.resources.get(&id);
+        let label = n.get("label").to_owned();
+        match n.tag.as_str() {
+            "#" => div().child(markdown_view(
+                ("prose", id),
+                n.text
+                    .lines()
+                    .map(str::trim_start)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                BASIC.clone(),
+            )),
+            "Column"
+                if width >= 285.
+                    && n.children.len() >= 2
+                    && n.children[0].tag == "Image"
+                    && n.children[1].text.starts_with('#') =>
+            {
+                let size = (width * 0.48).min(185.);
+                let mut intro = stack().gap_1().flex_1();
+                for child in &n.children[1..] {
+                    intro = intro.child(self.node(child, width - size - 14., w, cx));
+                }
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().w(px(size)).flex_none().child(self.node(
+                        &n.children[0],
+                        size,
+                        w,
+                        cx,
+                    )))
+                    .child(intro)
+            }
+            "Row" | "Grid" => {
+                let limit = n
+                    .get("columns")
+                    .parse::<usize>()
+                    .unwrap_or(n.children.len())
+                    .clamp(1, 4);
+                let min = if n.children.iter().all(|n| n.tag == "Slider") {
+                    180.
+                } else {
+                    155.
+                };
+                let cols = limit.min(((width + 14.) / (min + 14.)).floor().max(1.) as usize);
+                let mut group = stack().gap_3();
+                let size = (width - 14. * (cols - 1) as f32) / cols as f32;
+                for line in n.children.chunks(cols) {
+                    let mut strip = div().flex().gap(px(14.)).items_start().min_w_0();
+                    for part in line {
+                        strip = strip
+                            .child(div().flex_1().min_w_0().child(self.node(part, size, w, cx)));
+                    }
+                    group = group.child(strip);
+                }
+                group
+            }
+            "Tabs" => {
+                let mut bar = row().border_b_1().border_color(rgb(hig::LINE));
+                let index = self
+                    .s
+                    .ui_tabs
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_default()
+                    .min(n.children.len().saturating_sub(1));
+                for (i, tab) in n.children.iter().enumerate() {
+                    let active = index == i;
+                    bar = bar.child(
+                        div()
+                            .pb_1()
+                            .border_b_2()
+                            .border_color(if active {
+                                rgb(hig::VIOLET)
+                            } else {
+                                gpui::transparent_black().into()
+                            })
+                            .child(
+                                chip(
+                                    ("tab", i),
+                                    tab.get("label").to_owned(),
+                                    false,
+                                    self.state,
+                                    move |s| {
+                                        s.ui_tabs.insert(id, i);
+                                    },
+                                )
+                                .ghost()
+                                .debug_selector(move || format!("ui-tab-{i}")),
+                            ),
+                    );
+                }
+                stack().child(bar).children(
+                    n.children
+                        .get(index)
+                        .map(|part| self.node(part, width, w, cx)),
+                )
+            }
+            "Caption" => self.children(stack().text_sm().text_color(rgb(MUTED)), n, width, w, cx),
+            "Callout" => row()
+                .flex_nowrap()
+                .items_start()
+                .child(
+                    strong(if n.get("icon") == "umbrella" {
+                        "☂"
+                    } else {
+                        "ⓘ"
+                    })
+                    .text_color(rgb(hig::BLUE)),
+                )
+                .child(self.children(stack().flex_1(), n, width - 24., w, cx)),
+            "Metric" | "Rating" => {
+                let Some(value) = ui::eval(n.get("value"), &self.values) else {
+                    return div().child(muted(format!("{label} unavailable")));
+                };
+                let mut metric = row().child(muted(label));
+                if n.tag == "Rating" {
+                    let max = ui::eval(n.get("max"), &self.values).unwrap_or(5.);
+                    if max <= 0. {
+                        return metric;
+                    }
+                    metric = metric.child(strong(format!("{value} / {max}"))).child(
+                        div()
+                            .w_full()
+                            .rounded_full()
+                            .h(px(5.))
+                            .bg(rgb(hig::LINE))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative((value / max).clamp(0., 1.) as f32))
+                                    .bg(rgb(hig::VIOLET)),
+                            ),
+                    );
+                } else {
+                    metric = metric.child(
+                        strong(formatted(n, value))
+                            .text_size(rems(1.8))
+                            .debug_selector(move || format!("ui-metric-{id}-{value:.0}")),
+                    );
+                }
+                metric
+            }
+            "Slider" => self.slider(n, w, cx),
+            "Chart" => plots::savings(n, &self.values, w, cx),
+            "Weather" => plots::forecast(self, n, data, width, w, cx),
+            "Image" => {
+                let (url, source, title) = match data {
+                    Some(Resource::Artwork {
+                        url, source, title, ..
+                    }) => (url.as_str(), source.as_str(), title.as_str()),
+                    _ => (n.get("url"), "", n.get("query")),
+                };
+                if !url.starts_with("https://") || !safe_link(url) {
+                    return self.unavailable(title, "Artwork");
+                }
+                media_cards::inline_image(url, source, title, n.get("aspect"), self.reply, w, cx)
+            }
+            "Tracks" => {
+                let Some(Resource::Artwork {
+                    title,
+                    source,
+                    tracks,
+                    ..
+                }) = data
+                else {
+                    return self.unavailable(n.get("album"), "Tracks");
+                };
+                let mut list = stack()
+                    .debug_selector(|| "ui-tracks".into())
+                    .child(strong(title.clone()));
+                for (i, t) in tracks.iter().take(50).enumerate() {
+                    list = list.child(
+                        row()
+                            .flex_nowrap()
+                            .items_start()
+                            .child(muted((i + 1).to_string()))
+                            .child(div().flex_1().min_w_0().child(t.clone())),
+                    );
+                }
+                if tracks.is_empty() {
+                    list = list.child(muted("Track list unavailable".into()));
+                }
+                if safe_link(source) {
+                    let url = source.clone();
+                    list = list.child(
+                        Button::new(("listen", id))
+                            .small()
+                            .ghost()
+                            .label("Apple Music ↗")
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    );
+                }
+                list
+            }
+            _ => self.children(stack(), n, width, w, cx),
+        }
+    }
+
+    fn unavailable(&self, title: &str, what: &str) -> Div {
+        let status = if self.layout.streaming {
+            "Loading…"
+        } else {
+            "unavailable"
+        };
+        div()
+            .min_w_0()
+            .child(muted(format!("{title} · {what} {status}")))
+    }
+
+    fn slider(&self, n: &Part, w: &mut Window, cx: &mut App) -> Div {
+        use gpui_component::slider::{Slider, SliderEvent, SliderState};
+        let name = n.get("bind").to_owned();
+        let (Some(range), Some(&value)) = (ui::Range::read(n), self.values.get(&name)) else {
+            return div().child(muted("Check slider limits".into()));
+        };
+        let slider = w.use_keyed_state("input", cx, |_, cx| {
+            let entity = cx.entity();
+            self.state.update(cx, |_, cx| {
+                cx.subscribe(&entity, move |s, _, e: &SliderEvent, cx| {
+                    if let SliderEvent::Change(v) = e {
+                        s.ui_values
+                            .insert(name.clone(), range.snap(v.start() as f64));
+                        cx.notify();
+                    }
+                })
+                .detach();
+            });
+            SliderState::new()
+                .min(range.min as f32)
+                .max(range.max as f32)
+                .step(range.step as f32)
+                .default_value(value as f32)
+        });
+        let id = n.id;
+        stack()
+            .gap_1()
+            .child(
+                row()
+                    .justify_between()
+                    .child(muted(n.get("label").to_owned()))
+                    .child(strong(formatted(n, value))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .child(Slider::new(&slider).accessibility_label(n.get("label").to_owned()).bg(rgb(hig::VIOLET)))
+                    .debug_selector(move || format!("ui-slider-{id}")),
+            )
+    }
+}

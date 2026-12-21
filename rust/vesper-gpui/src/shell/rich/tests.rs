@@ -1204,3 +1204,91 @@ fn forecast_switches_metrics_and_scores_distinguish_scheduled_games(cx: &mut Tes
         }
     }
 }
+
+#[gpui::test]
+fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for (name, space, width) in [
+        ("ui-weather", true, 820.),
+        ("ui-albums", false, 760.),
+        ("ui-savings", true, 1180.),
+    ] {
+        let text = samples::fixture(name);
+        let window = cx.open_window(size(px(width), px(1250.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let doc = &mut ws.pages[0];
+                doc.pushes.clear();
+                if !space {
+                    doc.space_id = None;
+                }
+                doc.page.messages[1].body = text.clone();
+                doc.items[1].body_md = text.clone();
+                doc.meta[1]["body_md"] = text.into();
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(window.into(), cx);
+        ui.run_until_parked();
+        match name {
+            "ui-weather" => {
+                for (button, target) in [
+                    ("ui-weather-1-1", "ui-forecast-1-true-true"),
+                    ("ui-unit-1-false", "ui-forecast-1-true-false"),
+                ] {
+                    let bounds = ui.debug_bounds(button).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                    assert!(ui.debug_bounds(target).is_some(), "{target}");
+                }
+            }
+            "ui-albums" => {
+                for (tab, visible) in [("ui-tab-1", true), ("ui-tab-0", false)] {
+                    let bounds = ui.debug_bounds(tab).unwrap();
+                    ui.simulate_click(bounds.center(), Modifiers::default());
+                    ui.run_until_parked();
+                    assert_eq!(ui.debug_bounds("ui-tracks").is_some(), visible);
+                }
+            }
+            _ => {
+                let metric = "ui-metric-4-231020";
+                assert!(ui.debug_bounds(metric).is_some());
+                let slider = ui
+                    .debug_bounds("ui-slider-7")
+                    .unwrap();
+                ui.simulate_click(slider.center(), Modifiers::default());
+                ui.run_until_parked();
+                assert!(
+                    ui.debug_bounds(metric).is_none(),
+                    "slider recalculated metric"
+                );
+                assert!(ui.debug_bounds("chart-inspector").is_some());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn partial_ui_renders_closed_content_before_the_fence_finishes(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    struct Example;
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body(
+                77,
+                "A result\n\n```ui\n<Column><Metric label=\"Cost\" value={6*7}/><Cap",
+                true,
+            )
+        }
+    }
+    let win = cx.open_window(size(px(380.), px(580.)), |w, cx| {
+        w.set_rem_size(px(28.));
+        let view = cx.new(|_| Example);
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(win.into(), cx);
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("ui-metric-2-42").is_some());
+}
