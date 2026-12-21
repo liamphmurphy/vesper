@@ -482,6 +482,9 @@ impl Workspace {
         );
         let settled = matches!(&update, Update::Settled(t, _) if t.active_run.is_none());
         let loaded = matches!(update, Update::Settled(..));
+        // A refresh while composing a steer must not silently queue it.
+        let same_run = matches!(&update, Update::Settled(t, _)
+            if session.busy && session.partial_run.is_some() && t.active_run == session.partial_run);
         #[cfg(target_os = "linux")]
         if settled
             && session.busy
@@ -520,6 +523,7 @@ impl Workspace {
                 }
             }
             Update::Accepted(text, edit, receipt) => {
+                tab.resume_reply = None;
                 tab.interruptions = Default::default();
                 if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
                     tab.page.messages.truncate(i);
@@ -656,6 +660,25 @@ impl Workspace {
                 if session.busy && settled && session.error.is_none() {
                     tab.activity.settled = Some(std::time::Instant::now());
                 }
+                // Only offer the new reply when the reader was following the tail.
+                // An earlier scroll position, search hit or explicit jump takes priority.
+                let last = messages.items.last();
+                if messages.active_run.is_some() || last.map(|m| &m.id) != tab.resume_reply.as_ref()
+                {
+                    tab.resume_reply = None;
+                }
+                if session.busy
+                    && settled
+                    && follow
+                    && tab.jump.is_none()
+                    && (self.nav.current() != page || !window.is_window_active())
+                    && let Some(m) = last
+                    && m.role == "assistant"
+                    && tab.items.last().is_none_or(|old| old.id != m.id)
+                    && (m.body_md.chars().nth(600).is_some() || m.body_md.lines().nth(12).is_some())
+                {
+                    tab.resume_reply = Some(m.id.clone());
+                }
                 session.busy = messages.active_run.is_some();
                 tab.running = session.busy;
                 session.proposal = proposal;
@@ -747,7 +770,9 @@ impl Workspace {
             self.refresh_usage(window, cx);
         }
         if sync {
-            self.pages[page].mode = composer::Mode::Queue;
+            if !same_run {
+                self.pages[page].mode = composer::Mode::Queue;
+            }
             self.refresh_speaker(page, window, cx);
             self.sync_activity(page, window, cx);
             self.sync_permissions(page, window, cx);

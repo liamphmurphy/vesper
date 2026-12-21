@@ -87,6 +87,7 @@ struct Document {
     // The server's view, for chats with no live session here.
     running: bool,
     read_seq: u64,
+    resume_reply: Option<String>,
     session: Option<Session>,
     existing: Option<String>,
     // Companion sessions share the real transcript without becoming sidebar chats.
@@ -161,6 +162,7 @@ impl Document {
             unread: false,
             running: false,
             read_seq: 0,
+            resume_reply: None,
             session: None,
             existing: None,
             dock_only: false,

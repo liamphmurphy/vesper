@@ -182,6 +182,56 @@ impl Workspace {
             .overflow_hidden()
             .child(div().flex_1().min_h_0().child(rows))
             .when(
+                self.personal_chat_view(index)
+                    && d.existing.is_some()
+                    && !d.deleted
+                    && d.resume_reply.is_some()
+                    && d.scroll.at_end()
+                    && messages > 0,
+                |v| {
+                    v.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .py_1()
+                            .justify_center()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(("resume", index))
+                                    .small()
+                                    .debug_selector(|| "chat-resume".into())
+                                    .rounded(px(16.))
+                                    .icon(IconName::ArrowUp)
+                                    .label("Read from start of reply")
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        let d = &mut ws.pages[index];
+                                        if let Some(id) = d.resume_reply.take()
+                                            && let Some(row) =
+                                                d.items.iter().position(|m| m.id == id)
+                                        {
+                                            d.scroll
+                                                .scroll_to_top_of_item(row + usize::from(d.more));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(("dismiss-resume", index))
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .accessibility_label("Dismiss return to reply")
+                                    .tooltip("Dismiss")
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        ws.pages[index].resume_reply = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .when(
                 d.existing.is_some() && !d.deleted && count > 0 && !d.scroll.at_end(),
                 |v| {
                     v.child(
@@ -204,6 +254,7 @@ impl Workspace {
                                     .label("Latest")
                                     .tooltip("Jump to the latest reply")
                                     .on_click(cx.listener(move |ws, _, w, cx| {
+                                        ws.pages[index].resume_reply = None;
                                         ws.pages[index].scroll.scroll_to_bottom();
                                         ws.mark_read(index, w, cx);
                                         cx.notify();
