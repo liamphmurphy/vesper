@@ -2,7 +2,7 @@
 //!
 //! Renders the zero-secret `K8sSnapshotResponse` returned by
 //! `GET /api/v1/k8s/snapshot`. All cluster metadata is untrusted external
-//! output. Only the separate Releases review can approve a runner deployment.
+//! output. Only an explicit, target-bound release review can authorize a write.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -11,10 +11,13 @@ use super::*;
 use vesper_client_workbenches::engineering::clusters::{
     Kind, Resource, matches_query as row_matches_query,
 };
+mod navigation;
 mod releases;
+use releases::Dialog;
 mod topology;
 const TOPOLOGY: usize = 4;
-const RELEASES: usize = 5;
+pub(super) const RELEASES: usize = 5;
+const HISTORY: usize = 7;
 const DOCKER: usize = 6;
 
 #[derive(Debug, Clone)]
@@ -25,9 +28,9 @@ pub(in crate::shell) struct ClusterViewState {
     selected: Option<Resource>,
     tables: [ScrollHandle; TOPOLOGY],
     topology: topology::State,
-    chart_version: Option<Entity<InputState>>,
-    deploy: releases::deployment::State,
-    upgrade: releases::upgrade::State,
+    releases: releases::State,
+    dialog: Option<Dialog>,
+    scroll: [ScrollHandle; HISTORY + 1],
     pub(super) sort_col: &'static str,
     pub(super) sort_asc: bool,
 }
@@ -41,9 +44,9 @@ impl Default for ClusterViewState {
             selected: None,
             tables: Default::default(),
             topology: Default::default(),
-            chart_version: None,
-            deploy: Default::default(),
-            upgrade: Default::default(),
+            releases: Default::default(),
+            dialog: None,
+            scroll: Default::default(),
             sort_col: "name",
             sort_asc: true,
         }
@@ -94,28 +97,6 @@ fn provider_meta(raw: &str) -> (&'static str, u32) {
         "local" | "kind" | "k3s" | "minikube" | "colima" => ("Local", BLUE),
         _ => ("Cluster", MUTED),
     }
-}
-
-fn short_ctx(name: &str) -> String {
-    if name.len() <= 28 {
-        return name.to_owned();
-    }
-    let parts: Vec<&str> = name.split('_').collect();
-    if parts.len() >= 4 {
-        let zone = parts[parts.len() - 2];
-        let cluster = parts[parts.len() - 1];
-        return format!("{}_{}…{}_{}", parts[0], "", zone, cluster);
-    }
-    let head: String = name.chars().take(12).collect();
-    let tail: String = name
-        .chars()
-        .rev()
-        .take(12)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{head}…{tail}")
 }
 
 fn or_dash(s: &str) -> &str {
@@ -378,137 +359,13 @@ fn cluster_meta_summary(snap: &Value) -> String {
 
 impl Workspace {
     pub(in crate::shell::hub) fn init_cluster_search(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.hub
-            .tools
-            .pages
-            .clusters
-            .deploy
-            .image
-            .get_or_insert_with(|| input("Use chart values", w, cx));
-        self.hub
-            .tools
-            .pages
-            .clusters
-            .chart_version
-            .get_or_insert_with(|| input("Latest stable", w, cx));
+        self.hub.tools.pages.clusters.releases.init_inputs(w, cx);
         self.hub
             .tools
             .pages
             .filters
             .entry(Clusters)
             .or_insert_with(|| search("Filter name, namespace, image, node…", w, cx));
-    }
-
-    pub(super) fn clusters_side(&self, cx: &Cx) -> Div {
-        let data = self.hub.data("Clusters");
-        let snap = &data["snapshot"];
-        let active_ctx = if !self.hub.tools.pages.clusters.context.is_empty() {
-            self.hub.tools.pages.clusters.context.as_str()
-        } else {
-            field(snap, "active_context")
-        };
-        let active_runner = if !self.hub.tools.pages.clusters.node_id.is_empty() {
-            self.hub.tools.pages.clusters.node_id.as_str()
-        } else {
-            field(data, "runner_node_id")
-        };
-
-        let mut nav = stack().gap_1().child(sidebar_group("Kubeconfig Contexts"));
-        let contexts = array(snap, "contexts");
-        if contexts.is_empty() {
-            nav = nav.child(
-                div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .child(meta("No contexts discovered yet.")),
-            );
-        } else {
-            for (i, ctx_item) in contexts.iter().enumerate().take(60) {
-                let ctx_name = string(ctx_item, "name");
-                let provider = field(ctx_item, "provider_hint");
-                let auth = or_dash(field(ctx_item, "auth_kind"));
-                let (_, color) = provider_meta(provider);
-                let is_active = ctx_name == active_ctx || (active_ctx.is_empty() && i == 0);
-                let display = short_ctx(&ctx_name);
-                nav = nav.child(
-                    side_item_led(
-                        ("cluster-ctx", i),
-                        display,
-                        is_active,
-                        div().size(px(7.)).rounded_full().flex_none().bg(rgb(color)),
-                    )
-                    .tooltip(format!("{ctx_name} ({provider} · {auth})"))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        let st = &mut s.hub.tools.pages.clusters;
-                        st.context = ctx_name.clone();
-                        st.namespace.clear();
-                        st.selected = None;
-                        st.topology = Default::default();
-                        s.choose_tool(Route::Page(Clusters), w, cx);
-                    })),
-                );
-            }
-        }
-
-        let runners = array(data, "capable_runner_nodes");
-        if !runners.is_empty() {
-            nav = nav.child(sidebar_group("Capable Runners"));
-            for (i, r) in runners.iter().enumerate().take(20) {
-                let rid = string(r, "node_id");
-                let rname = if !field(r, "name").is_empty() {
-                    field(r, "name")
-                } else {
-                    rid.as_str()
-                };
-                let is_active = rid == active_runner;
-                nav = nav.child(
-                    side_item(("cluster-runner", i), rname.to_owned(), is_active)
-                        .icon(hig::icon(
-                            Glyph::Cpu,
-                            if is_active { BLUE } else { MUTED },
-                            14.,
-                        ))
-                        .tooltip(format!(
-                            "{} ({} · {})",
-                            rid,
-                            field(r, "os"),
-                            field(r, "arch")
-                        ))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let st = &mut s.hub.tools.pages.clusters;
-                            st.node_id = rid.clone();
-                            st.context.clear();
-                            st.namespace.clear();
-                            st.selected = None;
-                            st.topology = Default::default();
-                            s.choose_tool(Route::Page(Clusters), w, cx);
-                        })),
-                );
-            }
-        }
-
-        nav.child(
-            div()
-                .mt_3()
-                .mx_1()
-                .px(px(9.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .bg(rgb(hig::CHROME))
-                .border_1()
-                .border_color(rgb(hig::LINE))
-                .child(meta(
-                    if self.section(Clusters) == RELEASES
-                        && self.hub.data("Helm review")["runner_deployment_available"] == true
-                    {
-                        "Deploy with approval"
-                    } else {
-                        "● Read-only snapshot"
-                    },
-                ))
-                .child(meta("Zero creds on Plane 1")),
-        )
-        .child(self.destination_links(Clusters, cx))
     }
 
     pub(super) fn clusters_page(&self, width: f32, cx: &Cx) -> Div {
@@ -521,63 +378,7 @@ impl Workspace {
         let scale = (f32::from(gpui_component::Theme::global(cx).font_size) / 16.).max(1.);
         let compact = width.min(1080.) / scale < 760.;
 
-        let (prov_label, prov_color) = provider_meta(field(snap, "provider"));
-        let region_badge = snap["regions"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-            .unwrap_or("—");
-        let zone_badge = {
-            let zones: Vec<&str> = snap["zones"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            if zones.is_empty() {
-                "—".to_owned()
-            } else {
-                zones.join(", ")
-            }
-        };
-
         let mut page = stack().gap_3().w_full();
-
-        // Header bar
-        let mut title_group = row()
-            .gap_2()
-            .items_center()
-            .flex_wrap()
-            .child(hig::icon(Glyph::Network, BLUE, 19.))
-            .child(section_title("Clusters"));
-        if has_snap {
-            title_group = title_group
-                .child(badge_pill(prov_label, prov_color, 0.14))
-                .child(badge_pill(region_badge.to_owned(), MUTED, 0.12))
-                .child(badge_pill(zone_badge, MUTED, 0.12));
-        }
-
-        let mut header_right = row().gap_2().items_center().flex_wrap();
-        if has_snap {
-            header_right = header_right.child(badge_pill(cluster_meta_summary(snap), MUTED, 0.12));
-        }
-        header_right = header_right.child(self.tool_actions(Route::Page(Clusters), cx));
-
-        page = page.child(
-            div()
-                .w_full()
-                .bg(rgb(hig::CHROME))
-                .border_1()
-                .border_color(rgb(hig::LINE))
-                .rounded(px(10.))
-                .px(px(12.))
-                .py(px(10.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(title_group)
-                .child(header_right),
-        );
 
         // Initial loading skeleton
         if pending && data.is_null() {
@@ -620,7 +421,7 @@ impl Workspace {
                         .py(px(10.))
                         .text_sm()
                         .text_color(rgb(RED))
-                        .child(format!("No capable runner: {reason}")),
+                        .child(format!("Cluster unavailable · {reason}")),
                 )
                 .child(
                     div()
@@ -761,7 +562,12 @@ impl Workspace {
             )));
         }
 
-        // KPI strip
+        let active_tab = self.section(Clusters);
+        if matches!(active_tab, RELEASES | HISTORY) {
+            return page.child(self.releases_view(width / scale, cx));
+        }
+
+        // Resource health and capacity are scoped to the current snapshot.
         let ready_nodes = nodes.iter().filter(|nd| nd["ready"] == true).count();
         let rolling = deployments
             .iter()
@@ -815,50 +621,6 @@ impl Workspace {
                 format!("{} active RS", replica_sets.len()),
                 MUTED,
             ));
-
-        // Resource tabs
-        let active_tab = self.section(Clusters);
-        let tab_specs = [
-            ("Deployments", deployments.len().to_string()),
-            ("Pods", pods.len().to_string()),
-            ("Nodes", nodes.len().to_string()),
-            (
-                "Services & Ingress",
-                (services.len() + ingresses.len()).to_string(),
-            ),
-            ("Topology", String::new()),
-            ("Releases", String::new()),
-            ("Docker", "P3".into()),
-        ];
-        let mut tabs_bar = row().gap_1().flex_wrap();
-        for (i, (label, cnt)) in tab_specs.into_iter().enumerate() {
-            tabs_bar = tabs_bar.child(
-                tab(
-                    ("cluster-tab", i),
-                    if cnt.is_empty() {
-                        label.to_owned()
-                    } else {
-                        format!("{label} ({cnt})")
-                    },
-                    active_tab == i,
-                )
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    s.hub.tools.pages.section.insert(Clusters, i);
-                    if i == RELEASES {
-                        s.review_release(None, w, cx);
-                    }
-                    if i == TOPOLOGY && active_tab != TOPOLOGY {
-                        let st = &mut s.hub.tools.pages.clusters;
-                        st.topology.open(active_tab == 2, w, cx);
-                    }
-                    cx.notify();
-                })),
-            );
-        }
-
-        if active_tab == RELEASES {
-            return page.child(tabs_bar).child(self.releases_view(cx));
-        }
 
         // Filter row (namespace chips + search input + sort label)
         let filter_entity = self.hub.tools.pages.filters.get(&Clusters);
@@ -952,12 +714,28 @@ impl Workspace {
         } else {
             table_card
         };
+        page = page.child(
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(self.cluster_title(cx))
+                .child(
+                    row()
+                        .child(hig::icon(Glyph::Lock, MUTED, 14.))
+                        .child(meta("Read-only snapshot")),
+                )
+                .child(
+                    link("open-releases", "Open releases", cx, |s, w, cx| {
+                        s.cluster_section(RELEASES, w, cx)
+                    })
+                    .text_color(rgb(BLUE)),
+                ),
+        );
         let left_col = stack()
             .flex_1()
             .min_w_0()
             .gap_2()
             .child(kpis)
-            .child(tabs_bar)
             .child(filter_bar)
             .child(table_card);
 
@@ -2099,12 +1877,12 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                                     "node_id":"local-app-host", "context":"gke_project_us-west1-a_vesper",
                                     "confirm_release":"vesper-runner", "plan_id":"fixture"
                                 }));
-                                data["report"]["operations"] = json!([{"version":"0.9.10","stage":"upgrading"}]);
+                                data["report"]["operations"] = json!([{"plan_id":"fixture","version":"0.9.10","stage":"upgrading"}]);
                             } else {
                                 assert_eq!(method, Method::GET);
                                 assert!(path.contains("node_id=local-app-host&context=gke_project_us-west1-a_vesper"));
                                 if req_log.borrow().iter().any(|p| p.ends_with("/approve")) {
-                                    data["report"]["operations"] = json!([{"version":"0.9.10","stage":"succeeded"}]);
+                                    data["report"]["operations"] = json!([{"plan_id":"fixture","version":"0.9.10","stage":"succeeded"}]);
                                 }
                             }
                             return Ok(data);
@@ -2115,7 +1893,10 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                         }
                         if path.starts_with("/api/v1/k8s/releases?") {
                             req_log.borrow_mut().push(path.to_string());
-                            let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","review":{"installed":[]}});
+                            let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","runner_deployment_available":true,"review":{"installed":[]}});
+                            if req_log.borrow().iter().any(|p|p.ends_with("runner-deployments/approve")) {
+                                data["control_plane_upgrade_available"]=json!(true);
+                            }
                             if req_log.borrow().iter().any(|p|p.ends_with("control-plane-upgrades/approve")){
                                 data["control_plane_upgrade_available"]=json!(true);
                                 data["review"]["installed"]=json!([{"release":"vesper","version":"0.9.10","revision":5,"status":"deployed"}]);
@@ -2178,7 +1959,7 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
         let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
 
-        // Click sorting, row selection, tabs, and sidebar context switcher
+        // Exercise both release management and read-only exploration.
         let click = |ui: &mut gpui::VisualTestContext, name: &'static str| {
             let pos = ui
                 .debug_bounds(name)
@@ -2188,6 +1969,15 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             ui.run_until_parked();
         };
 
+        assert!(ui.debug_bounds("release-start-vesper-runner").is_some());
+        assert!(ui.debug_bounds("release-start-vesper").is_some());
+        let section = |ui: &mut gpui::VisualTestContext, selector: &'static str| {
+            if ui.debug_bounds(selector).is_none() {
+                click(ui, "cluster-browse");
+            }
+            click(ui, selector);
+        };
+        section(&mut ui, "hub-Deployments");
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
                 assert_eq!(s.hub.data("Clusters")["available"], true);
@@ -2241,7 +2031,7 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
         if i == 0 {
             click(&mut ui, "hub-Open in Topology");
         } else {
-            click(&mut ui, "hub-Topology");
+            section(&mut ui, "hub-Topology");
         }
         let pod = "topology-vesper-vesper-api-7d9b-p2";
         assert!(ui.debug_bounds(pod).is_none());
@@ -2336,23 +2126,25 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             "Topology must reuse the snapshot"
         );
 
-        click(&mut ui, "hub-Releases");
-        assert!(requested.borrow().last().unwrap().ends_with(
+        section(&mut ui, "hub-Releases");
+        assert!(requested.borrow().iter().any(|path| path.ends_with(
             "k8s/releases?node_id=local-app-host&context=gke_project_us-west1-a_vesper"
-        ));
-        ui.update(|w, cx| {
-            let version = ws
-                .read(cx)
-                .hub
-                .tools
-                .pages
-                .clusters
-                .chart_version
-                .clone()
-                .unwrap();
-            version.update(cx, |v, cx| v.set_value("0.9.10", w, cx));
-        });
-        click(&mut ui, "hub-Preview control plane");
+        )));
+        let set_version =
+            |ui: &mut gpui::VisualTestContext, release: releases::Release, value: &'static str| {
+                ui.update(|w, cx| {
+                    let input = ws.read(cx).hub.tools.pages.clusters.releases.versions
+                        [release as usize]
+                        .clone()
+                        .unwrap();
+                    input.update(cx, |v, cx| v.set_value(value, w, cx));
+                });
+                ui.run_until_parked();
+            };
+        use releases::Release::{Control, Runner};
+        click(&mut ui, "release-start-vesper");
+        set_version(&mut ui, Control, "0.9.10");
+        click(&mut ui, "hub-Preview changes");
         assert!(
             requested
                 .borrow()
@@ -2360,28 +2152,10 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .unwrap()
                 .ends_with("&release=vesper&version=0.9.10")
         );
-        ui.read(|cx| {
-            assert_eq!(
-                ws.read(cx).hub.data("Helm review")["review"]["preview"]["version"],
-                "0.9.10"
-            )
-        });
-        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        assert!(ui.debug_bounds("hub-Review upgrade").is_none());
         assert!(ui.debug_bounds("hub-Check again").is_some());
-        // Rechecking a preview must stay on the version being reviewed.
-        ui.update(|w, cx| {
-            let input = ws
-                .read(cx)
-                .hub
-                .tools
-                .pages
-                .clusters
-                .chart_version
-                .clone()
-                .unwrap();
-            input.update(cx, |v, cx| v.set_value("0.9.11", w, cx));
-        });
-        ui.run_until_parked();
+        // A recheck stays pinned to the preview, even if the input changed.
+        set_version(&mut ui, Control, "0.9.11");
         click(&mut ui, "hub-Check again");
         assert_eq!(
             requested
@@ -2389,8 +2163,7 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .iter()
                 .filter(|p| p.contains("release=vesper&"))
                 .count(),
-            2,
-            "width mode {i}"
+            2
         );
         assert!(
             requested
@@ -2400,32 +2173,34 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .ends_with("&release=vesper&version=0.9.10")
         );
         ui.read(|cx| {
+            let state = &ws.read(cx).hub.tools.pages.clusters.releases;
             assert_eq!(
-                ws.read(cx).hub.data("Helm review")["review"]["readiness"]["backup"],
+                state.versions[Control as usize]
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .to_string(),
+                "0.9.11"
+            );
+            assert_eq!(
+                state.versions[Runner as usize]
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .to_string(),
+                ""
+            );
+            assert_eq!(
+                state.preview_for_test()["review"]["readiness"]["backup"],
                 "failed"
-            )
+            );
         });
-        assert!(ui.debug_bounds("hub-Review deployment").is_none());
-        ui.update(|w, cx| {
-            let input = ws
-                .read(cx)
-                .hub
-                .tools
-                .pages
-                .clusters
-                .chart_version
-                .clone()
-                .unwrap();
-            assert_eq!(input.read(cx).value().to_string(), "0.9.11");
-            input.update(cx, |v, cx| v.set_value("0.9.10", w, cx));
-        });
+        ui.simulate_keystrokes("escape");
         ui.run_until_parked();
-        click(&mut ui, "hub-Back to releases");
-        click(&mut ui, "hub-Preview runner");
-        assert!(ui.debug_bounds("hub-Preview control plane").is_none());
-        click(&mut ui, "hub-Reload releases");
-        assert!(ui.debug_bounds("hub-Preview control plane").is_some());
-        click(&mut ui, "hub-Preview runner");
+        click(&mut ui, "release-start-vesper-runner");
+        set_version(&mut ui, Runner, "0.9.10");
         ui.update(|w, cx| {
             let tag = ws
                 .read(cx)
@@ -2433,49 +2208,29 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .tools
                 .pages
                 .clusters
-                .deploy
+                .releases
                 .image
                 .clone()
                 .unwrap();
             tag.update(cx, |v, cx| v.set_value("v0.9.10", w, cx));
         });
-        ui.run_until_parked();
+        click(&mut ui, "hub-Preview changes");
+        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        click(&mut ui, "hub-Retry preview");
         click(&mut ui, "hub-Review deployment");
         assert!(
             ui.debug_bounds("hub-Deploy vesper-runner once").is_some(),
-            "mode {i} {:?} {:?}",
-            ui.debug_bounds("hub-Review deployment"),
+            "mode {i} {:?}",
             requested.borrow()
         );
-        let click_decision = |ui: &mut gpui::VisualTestContext, selector: &'static str| {
-            // The consequence text wraps at 175%. Scroll to the decision
-            // instead of dispatching an off-window mouse event.
-            let pos = ui.debug_bounds(selector).unwrap().center();
-            let height = px(if i == 0 { 825. } else { 1350. });
-            if pos.y > height - px(40.) {
-                ui.simulate_event(ScrollEvent {
-                    position: point(pos.x, height - px(110.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), height - pos.y - px(90.))),
-                    ..Default::default()
-                });
-                ui.run_until_parked();
-            }
-            assert!(
-                ui.debug_bounds(selector).unwrap().center().y < height,
-                "mode {i} {:?}",
-                ui.debug_bounds(selector)
-            );
-            click(ui, selector);
-        };
-        click_decision(&mut ui, "hub-Cancel");
+        click(&mut ui, "hub-Back");
         assert!(ui.debug_bounds("hub-Deploy vesper-runner once").is_none());
         assert!(!requested.borrow().iter().any(|p| p.ends_with("/approve")));
         click(&mut ui, "hub-Review deployment");
-        click_decision(&mut ui, "hub-Deploy vesper-runner once");
+        click(&mut ui, "hub-Deploy vesper-runner once");
         assert!(ui.debug_bounds("hub-Deploy vesper-runner once").is_none());
         assert!(ui.debug_bounds("hub-Review deployment").is_none());
-        click_decision(&mut ui, "hub-Check history");
-        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        click(&mut ui, "hub-Check history");
         ui.read(|cx| {
             assert_eq!(
                 ws.read(cx).hub.data("Helm review")["review"]["installed"][0]["revision"],
@@ -2490,15 +2245,29 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .count(),
             1
         );
-
-        click_decision(&mut ui, "hub-Preview control plane");
+        click(&mut ui, "hub-View history");
+        click(&mut ui, "release-receipt-0");
+        click(&mut ui, "hub-Done");
+        section(&mut ui, "hub-Releases");
+        click(&mut ui, "release-start-vesper");
+        set_version(&mut ui, Control, "0.9.10");
+        click(&mut ui, "hub-Preview changes");
         click(&mut ui, "hub-Review upgrade");
-        click_decision(&mut ui, "hub-Cancel upgrade");
+        click(&mut ui, "hub-Cancel");
         assert!(ui.debug_bounds("hub-Upgrade vesper once").is_none());
+        click(&mut ui, "release-start-vesper");
+        click(&mut ui, "hub-Preview changes");
         click(&mut ui, "hub-Review upgrade");
-        click_decision(&mut ui, "hub-Upgrade vesper once");
+        click(&mut ui, "hub-Upgrade vesper once");
+        assert!(
+            !requested
+                .borrow()
+                .iter()
+                .any(|p| p.ends_with("control-plane-upgrades/approve"))
+        );
+        click(&mut ui, "ack-downtime");
+        click(&mut ui, "hub-Upgrade vesper once");
         assert!(ui.debug_bounds("hub-Upgrade vesper once").is_none());
-        assert!(ui.debug_bounds("hub-Review upgrade").is_none());
         ui.cx
             .executor()
             .advance_clock(std::time::Duration::from_secs(6));
@@ -2517,7 +2286,7 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 .count(),
             1
         );
-
+        click(&mut ui, "hub-Done");
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
                 s.hub.tools.pages.section.insert(Clusters, 1);

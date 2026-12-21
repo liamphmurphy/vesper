@@ -1,234 +1,332 @@
-//! Release data is fetched only while reviewing the selected snapshot target.
-//! Never infer a kube context from a display label or use the CLI default.
+//! The resource snapshot is read-only. Release plans are bound to the full
+//! snapshot target, the exact preview version and a one-time approval.
 use super::*;
-
-pub(super) mod deployment;
+mod dashboard;
+mod deployment;
+mod dialog;
+#[cfg(feature = "snapshots")]
+mod fixtures;
 mod readiness;
-pub(super) mod upgrade;
-const KEY: &str = "Helm review";
 
-fn target(data: &Value) -> Option<(&str, &str)> {
-    let node = field(data, "runner_node_id");
-    let context = field(&data["snapshot"], "active_context");
-    (!node.is_empty() && !context.is_empty()).then_some((node, context))
+use Release::{Control, Runner};
+use deployment::{Action, Channel, local_time};
+const KEY: &str = "Helm review";
+const ALL: [Release; 2] = [Runner, Control];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Release {
+    Runner,
+    Control,
+}
+impl Release {
+    fn name(self) -> &'static str {
+        match self {
+            Runner => "vesper-runner",
+            Control => "vesper",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Runner => "Runner",
+            Control => "Control plane",
+        }
+    }
+    fn capability(self) -> &'static str {
+        match self {
+            Runner => "runner_deployment_available",
+            Control => "control_plane_upgrade_available",
+        }
+    }
+    fn path(self) -> &'static str {
+        match self {
+            Runner => "/api/v1/k8s/runner-deployments",
+            Control => "/api/v1/k8s/control-plane-upgrades",
+        }
+    }
+    fn mark(self) -> Div {
+        match self {
+            Runner => hig::tile(Glyph::SquareTerminal, BLUE, 28.),
+            Control => hig::tile(Glyph::Layers, GREEN, 28.),
+        }
+    }
+    fn installed(self, data: &Value) -> Option<&Value> {
+        array(&data["review"], "installed")
+            .iter()
+            .find(|r| r["release"] == self.name())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Dialog {
+    Connection,
+    Version(Release),
+    Changes(Release),
+    Approval(Release),
+    Progress(Release, String),
+}
+
+#[derive(Debug, Clone, Default)]
+struct Review {
+    pending: Option<u64>,
+    preview: Value,
+    plan: Value,
+    error: Option<String>,
+    acknowledged: bool,
+    expanded: bool,
+    tag: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct State {
+    channels: [Channel; 2],
+    review: Review,
+    filter: Option<Release>,
+    oldest_first: bool,
+    pub(super) versions: [Option<Entity<InputState>>; 2],
+    pub(super) image: Option<Entity<InputState>>,
+}
+
+impl State {
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(super) fn preview_for_test(&self) -> &Value {
+        &self.review.preview
+    }
+
+    pub(super) fn init_inputs(&mut self, w: &mut Window, cx: &mut Cx) {
+        for v in &mut self.versions {
+            v.get_or_insert_with(|| input("Latest stable", w, cx));
+        }
+        self.image
+            .get_or_insert_with(|| input("Use chart default", w, cx));
+    }
+    fn channel(&self, r: Release) -> &Channel {
+        &self.channels[r as usize]
+    }
+    fn channel_mut(&mut self, r: Release) -> &mut Channel {
+        &mut self.channels[r as usize]
+    }
+    fn busy(&self) -> bool {
+        self.channels.iter().any(|ch| ch.tracking.is_some())
+    }
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+pub(super) fn age(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "—".into();
+    }
+    let elapsed = now() - seconds;
+    match elapsed {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", elapsed / 60),
+        3600..7200 => "1 hour ago".into(),
+        7200..86400 => format!("{} hours ago", elapsed / 3600),
+        86400..172800 => "1 day ago".into(),
+        172800..604800 => format!("{} days ago", elapsed / 86400),
+        _ => local_time(seconds),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    node: String,
+    context: String,
+}
+impl Target {
+    fn matches(&self, v: &Value) -> bool {
+        v["node_id"] == self.node && v["context"] == self.context && v["namespace"] == "vesper"
+    }
+    fn params(&self) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("node_id", &self.node)
+            .append_pair("context", &self.context)
+            .finish()
+    }
+    fn path(&self, release: Release, version: &str) -> String {
+        let mut params = url::form_urlencoded::Serializer::new(self.params());
+        params.append_pair("release", release.name());
+        if !version.is_empty() {
+            params.append_pair("version", version);
+        }
+        format!("/api/v1/k8s/releases?{}", params.finish())
+    }
+}
+
+fn version_parts(v: &str) -> Option<[u64; 3]> {
+    let mut parts = v.split('.');
+    let mut next = || {
+        let field = parts.next()?;
+        if field.len() > 1 && field.starts_with('0') || !field.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        field.parse().ok()
+    };
+    let version = [next()?, next()?, next()?];
+    (parts.next().is_none() && v.len() <= 48).then_some(version)
 }
 
 impl Workspace {
+    fn releases(&self) -> &State {
+        &self.hub.tools.pages.clusters.releases
+    }
+    fn releases_mut(&mut self) -> &mut State {
+        &mut self.hub.tools.pages.clusters.releases
+    }
+    fn cluster_target(&self) -> Option<Target> {
+        let data = self.hub.data("Clusters");
+        let st = &self.hub.tools.pages.clusters;
+        let node = field(data, "runner_node_id");
+        let context = field(&data["snapshot"], "active_context");
+        (data["available"] == true
+            && !node.is_empty()
+            && !context.is_empty()
+            && (st.node_id.is_empty() || node == st.node_id)
+            && (st.context.is_empty() || context == st.context))
+            .then(|| Target {
+                node: node.into(),
+                context: context.into(),
+            })
+    }
+    fn reviewed_target(&self) -> Option<Target> {
+        let target = self.cluster_target()?;
+        let data = self.hub.data(KEY);
+        (target.matches(data) && data["review"].is_object()).then_some(target)
+    }
+
     pub(in crate::shell::hub::tools) fn reload_cluster_releases(
         &mut self,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.section(Clusters) == RELEASES && self.route() == Some(Route::Page(Clusters)) {
-            self.review_release(None, w, cx);
+        if self.route() != Some(Route::Page(Clusters))
+            || !matches!(self.section(Clusters), RELEASES | HISTORY)
+            || self.hub.pending.contains_key("Clusters")
+        {
+            return;
+        }
+        if let Some(target) = self.cluster_target() {
+            let st = &mut self.hub.tools.pages.clusters;
+            if !target.matches(self.hub.data.get(KEY).unwrap_or(&Value::Null)) {
+                st.releases = State::default();
+                st.releases.init_inputs(w, cx);
+                st.dialog = None;
+            }
+            self.fetch_hub(KEY, format!("k8s/releases?{}", target.params()), w, cx);
         }
     }
 
-    pub(super) fn review_release(&mut self, release: Option<&str>, w: &mut Window, cx: &mut Cx) {
-        self.review_at(release, None, w, cx)
-    }
-
-    fn review_at(
+    pub(in crate::shell::hub::tools) fn cluster_releases_loaded(
         &mut self,
-        release: Option<&str>,
-        pinned: Option<&str>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.hub.pending.contains_key("Clusters") {
-            return;
-        }
-        let Some((node, context)) = target(self.hub.data("Clusters")) else {
+        let Some(target) = self.reviewed_target() else {
             return;
         };
-        let mut params = url::form_urlencoded::Serializer::new(String::new());
-        params
-            .append_pair("node_id", node)
-            .append_pair("context", context);
-        if let Some(name) = release {
-            params.append_pair("release", name);
-            if let Some(version) = pinned {
-                params.append_pair("version", version);
-            } else if let Some(input) = &self.hub.tools.pages.clusters.chart_version {
-                let version = input.read(cx).value();
-                if !version.trim().is_empty() {
-                    params.append_pair("version", version.trim());
-                }
+        for r in ALL {
+            if self.hub.data(KEY)[r.capability()] == true {
+                self.release_request(r, Action::History, w, cx);
+            } else {
+                *self.releases_mut().channel_mut(r) = Channel::default();
             }
-        }
-        self.hub.tools.pages.clusters.deploy.reset();
-        self.hub.tools.pages.clusters.upgrade = Default::default();
-        self.fetch_hub(KEY, format!("k8s/releases?{}", params.finish()), w, cx);
-    }
-
-    pub(super) fn releases_view(&self, cx: &Cx) -> Div {
-        let mut view = stack().gap_3();
-        if self.hub.pending.contains_key("Clusters") {
-            return view.child(meta("Loading cluster…"));
-        }
-        let Some((node, context)) = target(self.hub.data("Clusters")) else {
-            return view.child(meta(
-                "Select a runner and kubeconfig context to review releases.",
-            ));
-        };
-        view = view
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(label("Helm releases"))
-                    .child(badge_pill(
-                        if self.hub.data(KEY)["runner_deployment_available"] == true {
-                            "Runner deployments"
-                        } else {
-                            "Read-only"
-                        },
-                        BLUE,
-                        0.14,
-                    ))
-                    .child(meta("Namespace · vesper")),
-            )
-            .child(meta(format!("{node}  ·  {context}")).whitespace_normal());
-        if self.hub.pending.contains_key(KEY) {
-            return view.child(meta("Checking releases on the runner…"));
-        }
-        let data = self.hub.data(KEY);
-        if let Some(panel) = self.upgrade_panel(data, cx) {
-            if self.hub.tools.pages.clusters.upgrade.focused() {
-                return stack().gap_3().child(panel);
-            }
-            view = view.child(panel);
-        }
-        if field(data, "node_id") != node
-            || field(data, "context") != context
-            || data["namespace"] != "vesper"
-            || !data["review"].is_object()
-        {
-            let reason = if field(data, "node_id") == node
-                && field(data, "context") == context
-                && !field(data, "reason").is_empty()
+            // Resolve latest on the host only. Keep the installed list usable even
+            // when GHCR is unavailable. Avoid repeated pulls on hub refreshes.
+            if self.section(Clusters) == RELEASES
+                && r.installed(self.hub.data(KEY)).is_some()
+                && now() - self.releases().channel(r).checked_at >= 300
             {
-                string(data, "reason")
-            } else {
-                "Could not load the review. Check the runner, context and chart version.".into()
-            };
-            return self
-                .deployment_panel(view, &Value::Null, cx)
-                .child(meta(reason).text_color(rgb(GOLD)).whitespace_normal())
-                .child(
-                    row().child(link("retry-releases", "Reload releases", cx, |s, w, cx| {
-                        s.review_release(None, w, cx)
-                    })),
-                );
+                self.check_latest(r, target.clone(), w, cx);
+            }
         }
-        let review = &data["review"];
-        if review["preview"]["release"] == "vesper" {
-            return changes(view.child(readiness::panel(data, cx)), &review["preview"])
-                .child(meta("The diff compares the installed Helm manifest with the rendered chart. Secrets and hooks are excluded.").whitespace_normal());
-        }
-        if self.hub.tools.pages.clusters.deploy.data["report"]["plan"].is_object() {
-            return self.deployment_panel(stack(), &review["preview"], cx);
-        }
-        view = self.deployment_panel(view, &review["preview"], cx);
-        if let Some(input) = &self.hub.tools.pages.clusters.chart_version {
-            view = view.child(
-                row()
-                    .flex_wrap()
-                    .child(label("Chart version"))
-                    .child(
-                        div()
-                            .w(rems(13.))
-                            .max_w_full()
-                            .child(Input::new(input).aria_label("Chart version").small()),
-                    )
-                    .child(meta("Leave blank for latest stable, or enter x.y.z.")),
-            );
-        }
-        let mut cards = row().items_start().flex_wrap().gap_2();
-        for (release, title, action) in [
-            ("vesper", "Control plane", "Preview control plane"),
-            ("vesper-runner", "Runner", "Preview runner"),
-        ] {
-            let current = array(review, "installed")
-                .iter()
-                .find(|r| r["release"] == release);
-            let info = current.map_or_else(
-                || "Not installed".into(),
-                |r| {
-                    format!(
-                        "{} · revision {} · {}",
-                        field(r, "version"),
-                        n(r, "revision"),
-                        field(r, "status")
-                    )
-                },
-            );
-            cards = cards.child(
-                stack()
-                    .flex_1()
-                    .min_w(rems(14.))
-                    .max_w_full()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(SURFACE))
-                    .child(row().flex_wrap().child(label(title)).child(meta(release)))
-                    .child(meta(info))
-                    .child(row().child(link(action, action, cx, move |s, w, cx| {
-                        s.review_release(Some(release), w, cx)
-                    }))),
-            );
-        }
-        view = view.child(cards);
-        let preview = &review["preview"];
-        if preview.is_object() {
-            let release = field(preview, "release");
-            view = view.child(label(format!("Preview · {release} {}", field(preview,"version"))))
-                    .child(meta("Includes the separate runner NetworkPolicy comparison against the cluster.")
-                        .text_color(rgb(GOLD)).whitespace_normal());
-            view = changes(view, preview);
-        }
-        view.child(meta("Compares the installed Helm manifest with a local render using vesper-infra values. The resource diff excludes Secrets and Helm hooks. Preview makes no changes.").whitespace_normal())
     }
-}
-
-fn changes(mut view: Div, preview: &Value) -> Div {
-    let changes = array(preview, "changes");
-    let short = |key| field(preview, key).chars().take(12).collect::<String>();
-    view = view.child(
-        meta(format!(
-            "{} {} · SHA-256 · chart {}… · values {}…",
-            changes.len(),
-            if changes.len() == 1 {
-                "change"
-            } else {
-                "changes"
+    fn check_latest(&mut self, r: Release, target: Target, w: &mut Window, cx: &mut Cx) {
+        self.hub.serial += 1;
+        let token = self.hub.serial;
+        let ch = self.releases_mut().channel_mut(r);
+        ch.check_token = Some(token);
+        ch.checked_at = now();
+        self.request(
+            Method::GET,
+            target.path(r, ""),
+            None,
+            w,
+            cx,
+            move |s, result, _, _| {
+                if s.cluster_target().as_ref() != Some(&target) {
+                    return;
+                }
+                let ch = s.releases_mut().channel_mut(r);
+                if ch.check_token != Some(token) {
+                    return;
+                }
+                ch.check_token = None;
+                ch.latest = result
+                    .ok()
+                    .filter(|v| target.matches(v) && v["review"]["preview"]["release"] == r.name())
+                    .map(|v| string(&v["review"]["preview"], "version"))
+                    .filter(|v| version_parts(v).is_some());
             },
-            short("chart_sha256"),
-            short("values_sha256")
-        ))
-        .whitespace_normal(),
-    );
-    if changes.is_empty() {
-        view = view.child(meta("No changes to the compared resources."));
-    }
-    for change in changes {
-        let (action, color) = match field(change, "action") {
-            "add" => ("+ Add", GREEN),
-            "remove" => ("− Remove", RED),
-            _ => ("~ Change", GOLD),
-        };
-        view = view.child(
-            row()
-                .flex_wrap()
-                .py_1()
-                .border_b_1()
-                .border_color(rgb(hig::LINE))
-                .child(div().w(rems(6.)).child(badge_pill(action, color, 0.14)))
-                .child(meta(string(change, "kind")))
-                .child(label(string(change, "name")).whitespace_normal()),
         );
     }
-    view
+
+    fn preview_release(&mut self, r: Release, pinned: Option<String>, w: &mut Window, cx: &mut Cx) {
+        let Some(target) = self.reviewed_target() else {
+            return;
+        };
+        let st = self.releases();
+        let version = pinned.unwrap_or_else(|| {
+            st.versions[r as usize]
+                .as_ref()
+                .map(|v| v.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        });
+        let tag = if r == Runner && self.can_change(r) {
+            st.image
+                .as_ref()
+                .map(|v| v.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if !version.is_empty() && version_parts(&version).is_none() {
+            self.releases_mut().review.error = Some(
+                "Use a stable chart version such as 0.7.4 or leave it blank for latest stable."
+                    .into(),
+            );
+            return;
+        }
+        if tag.len() > 128
+            || tag.starts_with(['-', '.'])
+            || !tag
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        {
+            self.releases_mut().review.error =
+                Some("Enter just the image tag, without the registry or image name.".into());
+            return;
+        }
+        self.hub.serial += 1;
+        let token = self.hub.serial;
+        self.open_cluster_dialog(Dialog::Changes(r), cx);
+        self.releases_mut().review = Review {
+            pending: Some(token),
+            tag,
+            ..Default::default()
+        };
+        self.request(Method::GET,target.path(r,&version),None,w,cx,move|s,result,_,_|{
+            if s.releases().review.pending!=Some(token){return}
+            let data=result.unwrap_or_default();
+            let preview=&data["review"]["preview"];
+            let valid=target.matches(&data)&&s.reviewed_target().as_ref()==Some(&target);
+            let review=&mut s.releases_mut().review;
+            review.pending=None;
+            if valid && preview["release"]==r.name() && version_parts(field(preview,"version")).is_some() && (version.is_empty()||preview["version"]==version){
+                review.preview=data;
+            }else{
+                review.error=Some(if valid&&!field(&data,"reason").is_empty(){string(&data,"reason")}else{"Could not load the preview. Check the host, context and version and try again.".into()});
+            }
+        });
+    }
 }

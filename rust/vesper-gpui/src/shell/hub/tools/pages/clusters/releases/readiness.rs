@@ -126,32 +126,23 @@ pub(super) fn panel(data: &Value, cx: &Cx) -> Div {
     let review = &data["review"];
     let report = &review["readiness"];
     let version = string(&review["preview"], "version");
-    let installed = array(review, "installed")
-        .iter()
-        .find(|r| r["release"] == "vesper")
-        .map(|r| {
-            format!(
-                "{} · revision {} · {}",
-                field(r, "version"),
-                n(r, "revision"),
-                field(r, "status")
-            )
-        })
-        .unwrap_or_else(|| "No installed release found".into());
-    let mut panel = stack().gap_2().p_3().rounded(px(10.)).border_1()
-        .border_color(rgb(BORDER)).bg(rgb(SURFACE))
-        .child(row().flex_wrap()
-            .child(link("back-to-releases","Back to releases",cx,|s,w,cx| s.review_release(None,w,cx)))
-            .child(label(format!("Control plane · {version}")).whitespace_normal())
-            .child(badge_pill("Read only",BLUE,0.14))
-            .when(report.is_object(), |r| r.child(meta(format!("Checked {}",deployment::local_time(n(report,"checked_at"))))))
-            .child(link("recheck-control-plane","Check again",cx,move |s,w,cx| {
-                s.review_at(Some("vesper"),Some(&version),w,cx)
-            })))
-        .child(meta(format!("{} · {} · namespace vesper", field(data,"node_id"),field(data,"context"))).whitespace_normal())
-        .child(meta(format!("Installed · {installed}")).whitespace_normal())
-        .child(meta("Recreate stops the API and disconnects runners until the replacement pod is ready.")
-            .text_color(rgb(GOLD)).whitespace_normal());
+    let mut panel = stack().gap_2().child(
+        row()
+            .flex_wrap()
+            .child(label("Readiness"))
+            .when(report.is_object(), |r| {
+                r.child(meta(format!(
+                    "Checked {}",
+                    deployment::local_time(n(report, "checked_at"))
+                )))
+            })
+            .child(link(
+                "recheck-control-plane",
+                "Check again",
+                cx,
+                move |s, w, cx| s.preview_release(Control, Some(version.clone()), w, cx),
+            )),
+    );
     if report.is_object() {
         for Finding(title, status, detail) in findings(report, &data["control_plane_activity"]) {
             let (word, color) = match status {
