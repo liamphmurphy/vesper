@@ -242,9 +242,11 @@ pub(super) fn profile(
     let photo = w.with_id(key, |w| {
         if matches!(image, PreviewImageLoad::Loading) {
             let (x, y) = dimensions.unwrap_or((1, 1));
+            let ratio = (x as f32 / y.max(1) as f32).clamp(0.6, 2.6);
             return div()
                 .w_full()
-                .aspect_ratio((x as f32 / y.max(1) as f32).clamp(0.6, 2.6))
+                .max_w(px(400. * ratio))
+                .aspect_ratio(ratio)
                 .min_h(px(96.))
                 .max_h(px(400.))
                 .rounded(px(16.))

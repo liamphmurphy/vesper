@@ -1422,3 +1422,150 @@ fn composed_charts_keep_separate_inspection_state_and_recover_locally(cx: &mut T
         assert_eq!(ui.debug_bounds("ui-metric-4-0").is_some(), zero, "{button}");
     }
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn closed_ui_fence_while_streaming_keeps_catalog_images_in_loading_frame(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    struct LiveClosed;
+    impl Render for LiveClosed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            body(
+                91,
+                "```ui\n<Row><Column><Image artist=\"Dua Lipa\" query=\"Future Nostalgia\" /></Column></Row>\n<Itinerary title=\"Ashland\"><Day label=\"Day 1\"><Stop time=\"09:00\" title=\"Lithia Park\" kind=\"sight\" /></Day></Itinerary>\n```\n\nTrailing summary while settlement enriches…",
+                true,
+            )
+        }
+    }
+    let win = cx.open_window(size(px(760.), px(900.)), |w, cx| {
+        let view = cx.new(|_| LiveClosed);
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(win.into(), cx);
+    ui.run_until_parked();
+    assert!(
+        ui.debug_bounds("photo-loading").is_some(),
+        "closed ui fence on an unsettled streaming turn must render a loading frame"
+    );
+    assert!(
+        ui.debug_bounds("photo-unavailable").is_none(),
+        "closed ui fence on an unsettled streaming turn must not flash Artwork unavailable"
+    );
+    assert!(
+        ui.debug_bounds("ui-itinerary-4").is_some(),
+        "embedded <Itinerary> inside ui renders as a native itinerary card"
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn single_four_by_three_photo_preserves_full_aspect_at_400px_height_cap(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(1180.), px(960.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            let body = "```ui\n<Image url=\"https://example.org/ashland.jpg\" query=\"Ashland Plaza\" />\n```";
+            doc.page.messages[1].body = body.into();
+            doc.items[1].body_md = body.into();
+            doc.meta[1]["body_md"] = body.into();
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 640, 480, |path| {
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews?plan=true");
+                serde_json::json!({"previews": [{
+                    "url": "https://example.org/ashland.jpg",
+                    "image_url": "/api/v1/link-previews/ashland/image"
+                }]})
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let frame = ui.debug_bounds("frame-0").expect("single photo frame");
+    let ratio = f32::from(frame.size.width) / f32::from(frame.size.height);
+    assert!(
+        f32::from(frame.size.height) <= 401. && (ratio - (4. / 3.)).abs() < 0.03,
+        "expected uncropped 4:3 frame capped at 400px height (~533x400), got {:?} (ratio {ratio})",
+        frame.size
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn partial_preview_batch_keeps_unfetched_siblings_in_loading_state(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(960.), px(900.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            let body = "```ui\n<Row><Column><Image url=\"https://example.org/one.jpg\" query=\"First\" /></Column><Column><Image url=\"https://example.org/two.jpg\" query=\"Second\" /></Column></Row>\n```";
+            doc.page.messages[1].body = body.into();
+            doc.items[1].body_md = body.into();
+            doc.meta[1]["body_md"] = body.into();
+            // Seed a partial in-flight batch (index=0 arrived, index=1 still in flight).
+            let key = format!(
+                "{}-0-/api/v1/chat-messages/reply/link-previews",
+                ws.account.epoch
+            );
+            let partial = serde_json::json!({
+                "loading": true,
+                "previews": [{
+                    "url": "https://example.org/one.jpg",
+                    "image_url": "/api/v1/link-previews/one/image"
+                }]
+            });
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 600, 600, |_| {
+                serde_json::json!({"previews": []})
+            });
+            ws.media.previews.seed_for_test(key, partial, true, cx);
+            ws.client = Some(client);
+            ws
+        });
+        workspace = Some(view.clone());
+        gpui_component::Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(
+        ui.debug_bounds("media-photo-0").is_some(),
+        "arrived sibling renders immediately"
+    );
+    assert!(
+        ui.debug_bounds("photo-loading").is_some(),
+        "pending sibling stays in Loading while batch is still in flight"
+    );
+    assert!(
+        ui.debug_bounds("photo-unavailable").is_none(),
+        "pending sibling must not flash Failed while batch is still in flight"
+    );
+    // Once the batch settles without a row for two.jpg, it transitions to unavailable.
+    ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            let key = format!(
+                "{}-0-/api/v1/chat-messages/reply/link-previews",
+                ws.account.epoch
+            );
+            ws.media.previews.seed_for_test(
+                key,
+                serde_json::json!({
+                    "previews": [{
+                        "url": "https://example.org/one.jpg",
+                        "image_url": "/api/v1/link-previews/one/image"
+                    }]
+                }),
+                false,
+                cx,
+            );
+            cx.notify();
+        });
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("photo-loading").is_none());
+    assert!(ui.debug_bounds("photo-unavailable").is_some());
+}

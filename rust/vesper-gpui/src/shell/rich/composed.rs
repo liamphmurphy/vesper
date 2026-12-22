@@ -47,6 +47,7 @@ impl Layout {
         state: &Entity<State>,
         s: &State,
         reply: Option<&Reply>,
+        live_turn: bool,
         width: f32,
         w: &mut Window,
         cx: &mut App,
@@ -63,6 +64,7 @@ impl Layout {
             s,
             values,
             reply,
+            pending_resources: self.streaming || live_turn,
         };
         view.children(base, &self.doc.root, width, w, cx)
     }
@@ -74,6 +76,7 @@ struct View<'a> {
     s: &'a State,
     values: Values,
     reply: Option<&'a Reply>,
+    pending_resources: bool,
 }
 
 fn money(value: f64) -> String {
@@ -115,7 +118,12 @@ impl View<'_> {
             let mut part = self
                 .node(child, (width - inset).max(1.), w, cx)
                 .pr(px(inset));
-            if first && matches!(child.tag.as_str(), "Chart" | "Diagram" | "Map" | "Timeline") {
+            if first
+                && matches!(
+                    child.tag.as_str(),
+                    "Chart" | "Diagram" | "Map" | "Timeline" | "Itinerary"
+                )
+            {
                 part = part.pt(px(20.));
             }
             base = base.child(part);
@@ -216,7 +224,7 @@ impl View<'_> {
                     child.walk(&mut |node| {
                         wide |= matches!(
                             node.tag.as_str(),
-                            "Chart" | "Diagram" | "Map" | "Timeline" | "Weather"
+                            "Chart" | "Diagram" | "Map" | "Timeline" | "Weather" | "Itinerary"
                         )
                     });
                 }
@@ -337,7 +345,7 @@ impl View<'_> {
             {
                 plots::savings(n, &self.values, w, cx)
             }
-            "Chart" | "Timeline" | "Diagram" | "Map" => self.visual(n, w, cx),
+            "Chart" | "Timeline" | "Diagram" | "Map" | "Itinerary" => self.visual(n, w, cx),
             "Stepper" | "Toggle" | "Choice" | "Reset" => self.input(n),
             "Weather" => plots::forecast(self, n, data, width, w, cx),
             "Image" => {
@@ -348,6 +356,15 @@ impl View<'_> {
                     _ => (n.get("url"), "", n.get("query")),
                 };
                 if !url.starts_with("https://") || !safe_link(url) {
+                    if self.pending_resources && n.get("url").is_empty() {
+                        return media_cards::loading_image(
+                            title,
+                            n.get("aspect"),
+                            n.get("fit"),
+                            w,
+                            cx,
+                        );
+                    }
                     return self.unavailable(title, "Artwork");
                 }
                 let image = media_cards::inline_image(
@@ -355,6 +372,7 @@ impl View<'_> {
                     source,
                     title,
                     n.get("aspect"),
+                    n.get("fit"),
                     self.reply,
                     w,
                     cx,
@@ -449,7 +467,7 @@ impl View<'_> {
     }
 
     fn unavailable(&self, title: &str, what: &str) -> Div {
-        let status = if self.layout.streaming {
+        let status = if self.pending_resources {
             "Loading…"
         } else {
             "unavailable"

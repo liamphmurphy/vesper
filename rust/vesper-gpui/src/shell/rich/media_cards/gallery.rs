@@ -4,12 +4,28 @@ mod actions;
 mod editorial;
 use actions::Region;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell::rich) enum PhotoFit {
+    Contain,
+    Cover,
+}
+
+impl PhotoFit {
+    fn object_fit(self) -> ObjectFit {
+        match self {
+            Self::Contain => ObjectFit::Contain,
+            Self::Cover => ObjectFit::Cover,
+        }
+    }
+}
+
 pub(in crate::shell::rich) struct Photo {
     // A later preview can change the order of the automatic gallery.
     pub key: String,
     pub item: cards::RbGalleryItem,
     pub picture: PictureState,
     pub reserved: Option<(u32, u32)>,
+    pub fit: Option<PhotoFit>,
 }
 
 impl Photo {
@@ -29,6 +45,9 @@ impl Photo {
     }
 
     fn dimensions(&self) -> Option<(u32, u32)> {
+        if self.fit == Some(PhotoFit::Cover) && self.reserved.is_some() {
+            return self.reserved;
+        }
         match &self.picture {
             PictureState::Ready(_, dims) => dims.filter(|&(x, y)| x > 0 && y > 0),
             _ => self.reserved,
@@ -53,6 +72,13 @@ impl Photo {
             .p_2()
             .text_color(rgb(MUTED))
             .text_xs()
+            .debug_selector(move || {
+                if loading {
+                    "photo-loading".into()
+                } else {
+                    "photo-unavailable".into()
+                }
+            })
             .child(hig::icon(
                 if loading { Glyph::Clock } else { Glyph::Image },
                 MUTED,
@@ -108,10 +134,10 @@ impl Selection {
 
 const GAP: f32 = 2.;
 
-// A tall headshot in a wide tile can lose most of the face. When filling
-// the tile would discard over a third of its height, keep the whole frame.
+// A tall headshot in a wide tile or a wide panorama in a narrow tile loses
+// critical framing. Keep the whole frame when cover would crop heavily.
 fn inline_fit(photo_ratio: f32, tile_ratio: f32) -> ObjectFit {
-    if photo_ratio < tile_ratio * (2. / 3.) {
+    if photo_ratio < tile_ratio * (2. / 3.) || photo_ratio > tile_ratio * 1.5 {
         ObjectFit::Contain
     } else {
         ObjectFit::Cover
@@ -190,7 +216,9 @@ impl Album {
                         }))
                         .size_full()
                         .bg(rgb(hig::RAISED))
-                        .object_fit(if custom {
+                        .object_fit(if let Some(fit) = photo.fit {
+                            fit.object_fit()
+                        } else if custom || count == 1 {
                             ObjectFit::Contain
                         } else {
                             inline_fit(photo.ratio(ratio), ratio)
@@ -298,13 +326,16 @@ impl Album {
                 } else {
                     lead.clamp(1.3, 2.6)
                 };
-                grid.aspect_ratio(ratio).child(tile(0, ratio))
+                grid.max_w(px(400. * ratio))
+                    .aspect_ratio(ratio)
+                    .child(tile(0, ratio))
             }
             [_, right] => {
                 let sum = lead + right.ratio(1.2);
                 let ratio = sum.clamp(1.55, 2.55);
                 let split = (lead / sum).clamp(0.4, 0.6);
-                grid.aspect_ratio(ratio)
+                grid.max_w(px(400. * ratio))
+                    .aspect_ratio(ratio)
                     .child(
                         div()
                             .min_w_0()
@@ -321,7 +352,8 @@ impl Album {
             [_, second, third, ..] if columns => {
                 let widths = [lead, second.ratio(1.), third.ratio(1.)].map(|r| r.clamp(0.6, 1.2));
                 let sum = widths.iter().sum::<f32>();
-                grid.aspect_ratio(sum)
+                grid.max_w(px(400. * sum))
+                    .aspect_ratio(sum)
                     .debug_selector(|| "gallery-columns".into())
                     .children(widths.into_iter().enumerate().map(|(i, width)| {
                         div()
@@ -339,7 +371,8 @@ impl Album {
                 let lead_fraction = (0.596 + 0.08 * (lead - 1.2)).clamp(0.55, 0.64);
                 let ratio = 680. / 338.;
                 let side = ratio * (1. - lead_fraction);
-                grid.aspect_ratio(ratio)
+                grid.max_w(px(400. * ratio))
+                    .aspect_ratio(ratio)
                     .debug_selector(|| "gallery-mosaic".into())
                     .child(
                         div()
@@ -1025,8 +1058,9 @@ impl Photo {
 mod tests {
     use super::{ObjectFit, inline_fit};
     #[test]
-    fn portrait_in_wide_side_tile_keeps_the_whole_frame() {
+    fn portrait_in_wide_side_tile_and_panorama_in_narrow_tile_keep_the_whole_frame() {
         assert!(matches!(inline_fit(0.75, 1.6), ObjectFit::Contain));
+        assert!(matches!(inline_fit(3.0, 1.6), ObjectFit::Contain));
         assert!(matches!(inline_fit(0.8, 1.1), ObjectFit::Cover));
         assert!(matches!(inline_fit(1.5, 1.6), ObjectFit::Cover));
     }

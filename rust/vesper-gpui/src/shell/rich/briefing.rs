@@ -94,11 +94,17 @@ impl Artwork {
         })
     }
 
-    fn image(&self, index: usize, window: &mut Window, cx: &mut App) -> Option<Arc<Image>> {
+    fn image(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Arc<Image>, Option<(u32, u32)>)> {
         let path = self.paths[index].as_ref()?;
-        self.cache
-            .image(&self.client, self.epoch, path, window, cx)
-            .ready()
+        match self.cache.image(&self.client, self.epoch, path, window, cx) {
+            PreviewImageLoad::Ready(image, dims) => Some((image, dims)),
+            PreviewImageLoad::Loading | PreviewImageLoad::Failed => None,
+        }
     }
 }
 #[derive(Clone)]
@@ -145,7 +151,7 @@ fn banner(
     story: &Story,
     index: usize,
     hero: bool,
-    image: Option<Arc<Image>>,
+    image: Option<(Arc<Image>, Option<(u32, u32)>)>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -157,17 +163,32 @@ fn banner(
         .overflow_hidden()
         .w_full()
         .flex_none()
-        .h(px(if hero { 158. } else { 100. }))
         .bg(linear_gradient(
             115.,
             linear_color_stop(gpui::rgb(0x161b34), 0.),
             linear_color_stop(tint, 1.),
         ));
-    if let Some(image) = image {
+    if let Some((image, dims)) = image {
+        let photo_ratio = dims
+            .filter(|&(x, y)| x > 0 && y > 0)
+            .map_or(16. / 9., |(x, y)| x as f32 / y as f32);
+        let box_ratio = if hero {
+            photo_ratio.clamp(1.6, 2.4)
+        } else {
+            16. / 9.
+        };
+        let fit = if photo_ratio < box_ratio * 0.8 || photo_ratio > box_ratio * 1.35 {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        };
         header = header
+            .aspect_ratio(box_ratio)
+            .max_h(px(if hero { 340. } else { 190. }))
             .debug_selector(move || format!("briefing-photo-{index}"))
-            .child(img(image).size_full().object_fit(ObjectFit::Cover));
+            .child(img(image).size_full().object_fit(fit));
     } else {
+        header = header.h(px(if hero { 158. } else { 100. }));
         let name = story.icon.as_deref().unwrap_or("newspaper.fill");
         let icon = window.use_keyed_state(("briefing-symbol", index), cx, |_, _| symbol(name));
         let size = if hero { 72. } else { 48. };

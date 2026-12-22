@@ -142,6 +142,7 @@ pub(super) fn selected(
             key: p.image_url.clone(),
             picture: picture(&p.image_url, w, cx),
             reserved: Some((p.width, p.height)),
+            fit: None,
             item: cards::RbGalleryItem {
                 url: Some(p.page_url.clone()),
                 image: None,

@@ -101,12 +101,18 @@ pub(super) fn preview(
     block: &streaming::RbStreamingPendingRichBlock,
     offset: usize,
     cards: Option<&Entity<CardStates>>,
+    live: Option<&Reply>,
+    animate: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Div> {
     let kind = streaming::rb_streaming_canonical_kind(block.kind.clone());
     if kind == "ui" {
-        let target = cards.map(|cards| card::Target::Streaming(cards.clone(), offset, None));
+        let target = Some(card::Target::Streaming(
+            cards.cloned(),
+            offset,
+            live.cloned(),
+        ));
         return card::partial_ui(&block.raw_body, target)
             .map(|v| div().debug_selector(|| "pending-visual".into()).child(v));
     }
@@ -139,6 +145,7 @@ pub(super) fn preview(
         }));
     let opacity = |n| {
         cards
+            .filter(|_| animate)
             .map(|c| c.read(cx).records.borrow_mut().opacity(offset, n, window))
             .unwrap_or_default()
     };
@@ -317,7 +324,9 @@ mod tests {
                     let display =
                         streaming::rb_streaming_prepare_for_display(format!("~~~{kind}\n{data}"));
                     let block = display.pending_rich_block.unwrap();
-                    let view = w.with_id(kind, |w| preview(&block, 0, None, w, cx).unwrap());
+                    let view = w.with_id(kind, |w| {
+                        preview(&block, 0, None, None, false, w, cx).unwrap()
+                    });
                     body = body.child(div().id(kind).child(view));
                 }
                 body
