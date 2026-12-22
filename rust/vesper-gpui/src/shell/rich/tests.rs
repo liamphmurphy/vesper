@@ -1218,6 +1218,8 @@ fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
         ("ui-timeline", true, 760.),
         ("ui-diagram", false, 1060.),
         ("ui-map", true, 1150.),
+        ("ui-layout", false, 760.),
+        ("ui-layout", true, 1180.),
     ] {
         let text = samples::fixture(name);
         let window = cx.open_window(size(px(width), px(1250.)), |w, cx| {
@@ -1287,6 +1289,23 @@ fn composed_answers_work_in_personal_chat_and_spaces(cx: &mut TestAppContext) {
                         "{button} updates total to {total}"
                     );
                 }
+            }
+            "ui-layout" => {
+                // Above 16 rides the pass card earns its badge.
+                for click in 0..5 {
+                    assert!(ui.debug_bounds("ui-badge-10").is_none(), "click {click}");
+                    let plus = ui.debug_bounds("ui-step-3-Increase").unwrap();
+                    ui.simulate_click(plus.center(), Modifiers::default());
+                    ui.run_until_parked();
+                }
+                assert!(ui.debug_bounds("ui-badge-10").is_some());
+                let plus = ui.debug_bounds("ui-step-3-Increase").unwrap();
+                ui.simulate_click(plus.center(), Modifiers::default());
+                ui.run_until_parked();
+                assert!(
+                    ui.debug_bounds("ui-metric-6-45").is_some(),
+                    "18 rides cost $45"
+                );
             }
             "ui-fares" => {
                 assert!(ui.debug_bounds("chart-inspector").is_some());
