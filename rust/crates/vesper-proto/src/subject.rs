@@ -12,7 +12,9 @@ impl Subject {
         if question.len() > 120 || question.contains(char::is_control) {
             return None;
         }
-        let text = question.trim().trim_end_matches(['?', '.', '!']);
+        let text = Self::strip_leading_mentions(question)
+            .trim()
+            .trim_end_matches(['?', '.', '!']);
         let lower = text.to_ascii_lowercase();
         let start = [
             "tell me about ",
@@ -52,14 +54,46 @@ impl Subject {
         })
     }
 
+    /// Strip leading `@Persona` handoff tokens without stripping email addresses
+    /// or domain handles such as `@example.org`.
+    pub fn strip_leading_mentions(mut text: &str) -> &str {
+        loop {
+            let trimmed = text.trim_start();
+            let Some(after_at) = trimmed.strip_prefix('@') else {
+                return trimmed;
+            };
+            let end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+            let token = after_at[..end].trim_end_matches([',', ':', ';']);
+            if token.is_empty()
+                || token.len() > 32
+                || !token
+                    .chars()
+                    .all(|c| c.is_alphabetic() || matches!(c, '-' | '_'))
+            {
+                return trimmed;
+            }
+            text = &after_at[end..];
+        }
+    }
+
     fn valid(name: &str) -> bool {
         // No arbitrary text, identifiers, context markers, URLs, follow-up
-        // instructions or personal qualifiers. A single noun may be lowercase.
+        // instructions or personal qualifiers. A single noun may be lowercase,
+        // and a multi-word capitalized subject may carry one `Place, Region` comma.
         let words: Vec<_> = name.split(' ').collect();
+        let mut commas = 0usize;
         !(name.len() > 72
             || words.len() > 5
-            || words.iter().any(|word| {
-                word.chars().count() < 2
+            || words.iter().enumerate().any(|(i, raw_word)| {
+                let word = match raw_word.strip_suffix(',') {
+                    Some(stem) if words.len() > 1 && i + 1 < words.len() => {
+                        commas += 1;
+                        stem
+                    }
+                    _ => raw_word,
+                };
+                commas > 1
+                    || word.chars().count() < 2
                     || !word
                         .chars()
                         .all(|c| c.is_alphabetic() || matches!(c, '-' | '’' | '\''))
@@ -91,6 +125,7 @@ impl Subject {
                             | "confidential"
                             | "project"
                             | "and"
+                            | "or"
                             | "without"
                             | "no"
                     )
@@ -100,13 +135,36 @@ impl Subject {
     pub fn introduces(&self, markdown: &str) -> bool {
         let lead = markdown.split("\n\n").next().unwrap_or_default();
         let lead = lead.trim_start_matches([' ', '#', '*', '_']);
-        let lead = lead
+        let mut rest = lead
             .strip_prefix("The ")
             .unwrap_or(lead)
             .trim_start_matches(['*', '_']);
-        lead.get(..self.title.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(&self.title))
-            && lead[self.title.len()..].starts_with(|c: char| !c.is_alphanumeric())
+        for (i, word) in self
+            .title
+            .split_whitespace()
+            .map(|w| w.trim_end_matches(','))
+            .filter(|w| !w.is_empty())
+            .enumerate()
+        {
+            if i > 0 {
+                rest = rest.trim_start_matches(['*', '_']);
+                rest = rest.strip_prefix(',').unwrap_or(rest);
+                rest = rest.trim_start_matches(['*', '_']);
+                let trimmed = rest.trim_start_matches(' ');
+                if trimmed.len() == rest.len() {
+                    return false;
+                }
+                rest = trimmed.trim_start_matches(['*', '_']);
+            }
+            let Some(head) = rest.get(..word.len()) else {
+                return false;
+            };
+            if !head.eq_ignore_ascii_case(word) {
+                return false;
+            }
+            rest = &rest[word.len()..];
+        }
+        rest.starts_with(|c: char| !c.is_alphanumeric())
     }
 }
 
@@ -129,6 +187,23 @@ fn only_standalone_subjects_and_matching_introductions() {
             .unwrap()
             .introduces("The **axolotl** is")
     );
+    let no_comma = Subject::from_question("Tell me about Ashland Oregon").unwrap();
+    assert_eq!(no_comma.title, "Ashland Oregon");
+    assert!(no_comma.introduces("**Ashland, Oregon** is a small, arts-heavy city."));
+    assert!(no_comma.introduces("**Ashland**, Oregon is in the Rogue Valley."));
+    assert!(!no_comma.introduces("**Ashland, Oregonian** history begins"));
+    let with_comma = Subject::from_question("@Iris Tell me about Ashland, Oregon").unwrap();
+    assert_eq!(with_comma.title, "Ashland, Oregon");
+    assert!(with_comma.introduces("**Ashland, Oregon** is a small, arts-heavy city."));
+    assert!(with_comma.introduces("**Ashland Oregon** is a small, arts-heavy city."));
+    for q in [
+        "Tell me about Ashland,",
+        "Tell me about Ashland, Oregon,",
+        "Tell me about A, B, C",
+        "Tell me about Ashland, or Medford",
+    ] {
+        assert_eq!(Subject::from_question(q), None, "{q}");
+    }
     for q in [
         "Tell me about my client",
         "Tell me about her",

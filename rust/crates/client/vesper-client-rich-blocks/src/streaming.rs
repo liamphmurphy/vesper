@@ -351,7 +351,7 @@ impl OpenFenceState {
     fn media(&self) -> bool {
         matches!(
             self.lang.as_str(),
-            "gallery" | "product" | "recommend" | "briefing" | "hero"
+            "gallery" | "product" | "recommend" | "briefing" | "hero" | "ui"
         )
     }
 }
@@ -451,7 +451,13 @@ impl StreamingFenceState {
                 }
             }
         }
-        if self.open_fence.is_none() && (line.contains("https://") || line.contains("http://")) {
+        if (self.open_fence.is_none()
+            || self
+                .open_fence
+                .as_ref()
+                .is_some_and(|active| active.lang == "ui"))
+            && (line.contains("https://") || line.contains("http://"))
+        {
             self.preview_revision = next_pos;
         }
         if self
@@ -1964,6 +1970,28 @@ mod tests {
         state.reset();
         state.advance("~~~rust\n```mockup\n");
         assert_eq!(state.pending_kind(), None);
+
+        // `ui` fences bump `preview_revision` mid-fence when an `<Image url="https://..."/>`
+        // line completes, and again when the closing delimiter arrives.
+        state.reset();
+        let mut ui_stream = String::from("```ui\n<Row>\n");
+        state.advance(&ui_stream);
+        assert_eq!(state.preview_revision(&ui_stream), 0);
+        ui_stream
+            .push_str("  <Image url=\"https://example.org/lithia.jpg\" query=\"Lithia Park\" />\n");
+        state.advance(&ui_stream);
+        let mid_rev = state.preview_revision(&ui_stream);
+        assert!(
+            mid_rev > 0,
+            "completed Image url line inside ui fence should bump preview_revision"
+        );
+        ui_stream.push_str("</Row>\n```");
+        state.advance(&ui_stream);
+        let close_rev = state.preview_revision(&ui_stream);
+        assert!(
+            close_rev > mid_rev,
+            "closing delimiter on ui fence should bump preview_revision"
+        );
     }
 
     #[test]
