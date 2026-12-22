@@ -79,6 +79,114 @@ pub fn unlinked_controls(doc: &Document) -> std::collections::BTreeSet<usize> {
         .collect()
 }
 
+/// Conditions a `When` may test. Each written comparison must hold.
+const CONDITIONS: [&str; 4] = ["equals", "above", "below", "not"];
+
+fn conditions(n: &Node) -> Option<Vec<(&'static str, f64)>> {
+    let mut out = Vec::new();
+    for key in CONDITIONS {
+        let raw = n.get(key);
+        if !raw.is_empty() {
+            out.push((key, finite(raw.parse().ok()?)?));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether a `When` shows its children for the current values.
+pub fn shows(n: &Node, values: &Values) -> bool {
+    let (Some(&v), Some(tests)) = (values.get(n.get("bind")), conditions(n)) else {
+        return false;
+    };
+    tests.iter().all(|&(key, target)| match key {
+        "equals" => v == target,
+        "above" => v > target,
+        "below" => v < target,
+        _ => v != target,
+    })
+}
+
+/// What `check_ui` reports: the parse, plus the state and visual rules the
+/// renderer applies, so a persona can fix a layout before sending it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Check {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub notes: Vec<String>,
+    pub components: usize,
+}
+
+pub fn check(source: &str) -> Check {
+    let doc = match parse(source, false) {
+        Ok(doc) => doc,
+        Err(error) => {
+            return Check {
+                error: Some(format!(
+                    "{error}. Quote values as \"text\" or {{expression}}, close every container and self-close leaves like <Image ... />"
+                )),
+                ..Check::default()
+            };
+        }
+    };
+    let mut notes = doc.notes.clone();
+    let mut components = 0;
+    doc.root.walk(&mut |_| components += 1);
+    let values = match initial(&doc) {
+        Ok(values) => values,
+        Err(error) => {
+            return Check {
+                error: Some(error),
+                notes,
+                components: components - 1,
+                ..Check::default()
+            };
+        }
+    };
+    for id in unlinked_controls(&doc) {
+        doc.root.walk(&mut |n| {
+            if n.id == id {
+                notes.push(format!(
+                    "<{}> binds '{}' but nothing reads it; use the name in a Metric, Series, Chart data or When",
+                    n.tag,
+                    n.get("bind")
+                ));
+            }
+        });
+    }
+    let mut error = None;
+    doc.root.walk(&mut |n| {
+        if error.is_some() {
+            return;
+        }
+        match n.tag.as_str() {
+            "Timeline" | "Diagram" | "Map" | "Itinerary" => {
+                if let Err(e) = visual_source(n, &values) {
+                    error = Some(format!("<{}>: {e}", n.tag));
+                }
+            }
+            "Chart" if !(n.props.len() == 1 && n.props.contains_key("data")) => {
+                if let Err(e) = visual_source(n, &values) {
+                    error = Some(format!("<Chart>: {e}"));
+                }
+            }
+            "Metric" | "Rating" if eval(n.get("value"), &values).is_none() => {
+                error = Some(format!(
+                    "<{}> value '{}' is not a number or an expression over State names",
+                    n.tag,
+                    n.get("value")
+                ));
+            }
+            _ => (),
+        }
+    });
+    Check {
+        ok: error.is_none(),
+        error,
+        notes,
+        components: components - 1,
+    }
+}
+
 pub fn option_value(n: &Node) -> Option<f64> {
     finite(n.get("value").parse().ok()?)
 }
@@ -110,8 +218,7 @@ pub fn initial(doc: &Document) -> Result<Values, String> {
     }
     doc.root.walk(&mut |n| {
         if n.tag == "When" {
-            bad |= !values.contains_key(n.get("bind"))
-                || n.get("equals").parse().ok().and_then(finite).is_none();
+            bad |= !values.contains_key(n.get("bind")) || conditions(n).is_none();
             return;
         }
         let Some(v) = values.get_mut(n.get("bind")) else {
@@ -291,11 +398,45 @@ mod tests {
             r#"<Choice bind="n"><Option label="One" value={1}/><Option label="Two" value={1}/></Choice>"#,
             r#"<Toggle bind="n"/><Stepper bind="n" min={0} max={10}/>"#,
             r#"<When bind="n" equals={inf}>x</When>"#,
+            r#"<When bind="n">x</When>"#,
+            r#"<When bind="n" above={x}>x</When>"#,
             r#"<Toggle bind="unknown"/>"#,
             r#"<Stepper bind="n" min={0} max={10} step={0}/>"#,
         ] {
             assert!(check(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn when_combines_comparisons_and_check_explains_mistakes() {
+        let doc = parse(
+            r#"<State name="rides" value={9}/><Stepper bind="rides" min={1} max={30}/><When bind="rides" above={8} below={20}>Pass wins</When><When bind="rides" not={9}>Other</When>"#,
+            false,
+        )
+        .unwrap();
+        let mut v = initial(&doc).unwrap();
+        let whens: Vec<_> = doc
+            .root
+            .children
+            .iter()
+            .filter(|n| n.tag == "When")
+            .collect();
+        assert!(shows(whens[0], &v) && !shows(whens[1], &v));
+        v.insert("rides".into(), 25.);
+        assert!(!shows(whens[0], &v) && shows(whens[1], &v));
+
+        assert!(check(r#"<Card title="A"><Text>Hi</Text></Card>"#).ok);
+        let unlinked = check(r#"<State name="n" value={1}/><Toggle bind="n"/>"#);
+        assert!(unlinked.ok && unlinked.notes[0].contains("nothing reads it"));
+        let bad = check(r#"<Metric label="A" value="x+1"/>"#);
+        assert!(!bad.ok && bad.error.unwrap().contains("State names"));
+        let syntax = check(r#"<Row><Image query=bare/></Row>"#);
+        assert!(syntax.error.unwrap().contains("Quote values"));
+        let lenient = check(r#"<Row><Image glow="1" query="A"/></Row>"#);
+        assert!(
+            lenient.ok && lenient.notes[0].contains("allowed:"),
+            "{lenient:?}"
+        );
     }
 
     #[test]
