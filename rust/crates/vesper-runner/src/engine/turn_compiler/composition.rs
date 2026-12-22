@@ -3,6 +3,21 @@
 //! with the individual turn. The stored question stays unchanged.
 const GUIDE: &str = include_str!("../../../../../../protocol/composable_replies.md");
 
+/// The generated grammar card, for harnesses whose capabilities say they
+/// compose well. Others keep the one-line hint in the rich-replies section.
+pub fn schema_card(harness: &str) -> Option<String> {
+    vesper_harness::agentdef::caps_of(harness)
+        .ui_schema_card
+        .then(|| {
+            format!(
+                "
+
+{}",
+                vesper_proto::composition::schema_card()
+            )
+        })
+}
+
 pub fn guide_turn(prompt: &mut String, public: bool) {
     if let Some(mut reference) = example(prompt, public) {
         reference.push_str("\n## Current request\n");
@@ -195,6 +210,40 @@ fn shopping(word: &impl Fn(&[&str]) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_guide_example_parses_without_notes() {
+        let mut count = 0;
+        for block in GUIDE.split("```ui").skip(1) {
+            let body = block.split_once("```").unwrap().0;
+            let doc = vesper_proto::composition::parse(body, false).unwrap();
+            assert!(doc.notes.is_empty(), "{:?}\n{body}", doc.notes);
+            count += 1;
+        }
+        assert!(count >= 10, "{count}");
+    }
+
+    #[test]
+    fn the_card_follows_the_ui_schema_capability() {
+        let mut with_card = 0;
+        for name in vesper_harness::agentdef::HARNESSES {
+            let card = schema_card(name);
+            assert_eq!(
+                card.is_some(),
+                vesper_harness::agentdef::caps_of(name).ui_schema_card,
+                "{name}"
+            );
+            if let Some(card) = card {
+                assert!(
+                    card.contains("<Box ") && card.contains("check_ui"),
+                    "{name}"
+                );
+                with_card += 1;
+            }
+        }
+        // Claude Code, Codex and Antigravity compose; Local keeps the hint.
+        assert_eq!(with_card, 3);
+    }
+
     #[test]
     fn only_relevant_examples_reach_each_harness() {
         for name in vesper_harness::agentdef::HARNESSES {

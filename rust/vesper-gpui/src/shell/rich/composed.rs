@@ -5,6 +5,7 @@ use controls::{State, chip};
 use special::{row, stack, strong};
 use vesper_client_rich_blocks::composed::{self as ui, Document, Node as Part, Resource, Values};
 mod inputs;
+mod layout;
 mod plots;
 
 pub(super) struct Layout {
@@ -135,10 +136,7 @@ impl View<'_> {
     fn visible(&self, n: &Part) -> bool {
         match n.tag.as_str() {
             "State" => false,
-            "When" => self
-                .values
-                .get(n.get("bind"))
-                .is_some_and(|value| n.get("equals").parse::<f64>().ok() == Some(*value)),
+            "When" => ui::shows(n, &self.values),
             _ => true,
         }
     }
@@ -174,6 +172,9 @@ impl View<'_> {
             return row()
                 .child(muted(format!("{title} · {status}")))
                 .debug_selector(move || format!("ui-unlinked-{id}"));
+        }
+        if let Some(part) = self.presentation(n, width, w, cx) {
+            return part;
         }
         match n.tag.as_str() {
             "#" => div().child(markdown_view(
@@ -298,12 +299,20 @@ impl View<'_> {
                 .flex_nowrap()
                 .items_start()
                 .child(
-                    strong(if n.get("icon") == "umbrella" {
-                        "☂"
-                    } else {
-                        "ⓘ"
+                    strong(match n.get("icon") {
+                        "umbrella" => "☂",
+                        "tip" => "✦",
+                        "warning" => "⚠",
+                        "success" => "✓",
+                        _ => "ⓘ",
                     })
-                    .text_color(rgb(hig::BLUE)),
+                    .text_color(rgb(layout::tone(n.get("tone")).unwrap_or(
+                        match n.get("icon") {
+                            "warning" => hig::ORANGE,
+                            "success" => hig::GREEN,
+                            _ => hig::BLUE,
+                        },
+                    ))),
                 )
                 .child(self.children(stack().flex_1(), n, width - 24., w, cx)),
             "Metric" | "Rating" => {

@@ -1153,3 +1153,48 @@ async fn search_and_read_library_file_items() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn check_ui_reports_fatal_errors_and_lenient_notes() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let ok = h
+        .call(
+            "check_ui",
+            json!({"source": "```ui\n<Card title=\"Plan\" tone=\"accent\"><Text size=\"title\">Hi</Text><Badge label=\"New\"/></Card>\n```"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["notes"].as_array().unwrap().len(), 0, "{ok}");
+    let lenient = h
+        .call(
+            "check_ui",
+            json!({"source": "<Row><Image glow=\"1\" query=\"A\"/></Row>"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lenient["ok"], true);
+    assert!(
+        lenient["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("allowed: query"),
+        "{lenient}"
+    );
+    let bad = h
+        .call("check_ui", json!({"source": "<Row><Image query=bare/>"}))
+        .await
+        .unwrap();
+    assert_eq!(bad["ok"], false);
+    assert!(
+        bad["error"].as_str().unwrap().contains("Quote values"),
+        "{bad}"
+    );
+    let err = h
+        .call("check_ui", json!({"source": "  "}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("source"), "{err}");
+}
