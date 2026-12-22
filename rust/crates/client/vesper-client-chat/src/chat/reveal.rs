@@ -62,7 +62,10 @@ impl Reveal {
             } else if self.in_code || tail.contains(['|', '[', ']', '`', '~']) {
                 tail.len()
             } else {
-                let groups = (MAX_WAIT - age).as_millis().div_ceil(GROUP.as_millis()) as usize;
+                // Under a millisecond before the deadline rounds down to zero
+                // groups; the frame still gets one.
+                let groups =
+                    ((MAX_WAIT - age).as_millis().div_ceil(GROUP.as_millis()) as usize).max(1);
                 let target = tail.len().div_ceil(groups);
                 // Keep paired emphasis in the same burst when it is already
                 // available, especially a bold name introducing a portrait.
@@ -151,6 +154,18 @@ mod tests {
             Reveal::default().frame(link, Instant::now(), true).bytes,
             link.len()
         );
+    }
+    #[test]
+    fn frame_under_a_millisecond_before_the_deadline_does_not_panic() {
+        // 104.6ms rounds down to no whole milliseconds left before
+        // MAX_WAIT, which used to divide the backlog by zero groups.
+        let mut r = Reveal::default();
+        let t = Instant::now();
+        let s = "Plain words arriving in one steady stream of prose";
+        let first = r.frame(s, t, true).bytes;
+        assert!(first < s.len());
+        let f = r.frame(s, t + Duration::from_micros(104_600), true);
+        assert!(f.bytes > first && s.is_char_boundary(f.bytes));
     }
     #[test]
     fn code_is_coalesced_without_word_splitting() {
