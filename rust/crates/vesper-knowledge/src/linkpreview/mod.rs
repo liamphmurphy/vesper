@@ -90,8 +90,18 @@ pub struct Recommendation {
 }
 
 /// Finds fenced blocks, skipping any fence quoted inside another: calls
-/// `f(info_words, body_start, end, lines)` for each fence that closed.
+/// `f(info_words, body_start, end)` for each fence that closed.
 pub(crate) fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize)) {
+    each_fence_with_open(lines, false, |info, start, end, _| f(info, start, end));
+}
+
+/// Like [`each_fence`], optionally visiting a trailing top-level unclosed fence
+/// with `closed = false` while still skipping fences quoted inside an outer fence.
+pub(crate) fn each_fence_with_open(
+    lines: &[&str],
+    allow_open: bool,
+    mut f: impl FnMut(&[&str], usize, usize, bool),
+) {
     let mut i = 0;
     while i < lines.len() {
         let Some(m) = FENCE_OPEN.captures(lines[i].trim_end_matches('\r')) else {
@@ -108,8 +118,12 @@ pub(crate) fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize
         while end < lines.len() && !closes(lines[end], fence) {
             end += 1;
         }
-        if !info.is_empty() && end > i + 1 && end < lines.len() {
-            f(&info, i, end);
+        if !info.is_empty() && end > i + 1 {
+            if end < lines.len() {
+                f(&info, i, end, true);
+            } else if allow_open {
+                f(&info, i, end, false);
+            }
         }
         i = end + 1;
     }
@@ -193,17 +207,19 @@ pub fn previewable(md: &str) -> Vec<Recommendation> {
         add(&mut out, &r.url, &r.note);
     }
 
-    // 2. Gallery, product and briefing/hero JSON fences (ignoring fences nested inside outer code blocks).
+    // 2. Gallery, product and briefing/hero JSON fences, plus closed or in-flight ui fences
+    // (ignoring fences nested inside outer code blocks).
     let lines: Vec<&str> = md.split('\n').collect();
-    each_fence(&lines, |info, i, end| {
+    each_fence_with_open(&lines, true, |info, i, end, closed| {
         let lang = info[0].to_lowercase();
         if lang == "ui" {
             use vesper_proto::composition::{Resource, parse};
-            if let Ok(doc) = parse(&lines[i + 1..end].join("\n"), false) {
+            if let Ok(doc) = parse(&lines[i + 1..end].join("\n"), !closed) {
                 doc.root.walk(&mut |node| {
                     if node.tag == "Image" {
-                        if let Some(Resource::Artwork { url, title, .. }) =
-                            doc.resources.get(&node.id)
+                        if closed
+                            && let Some(Resource::Artwork { url, title, .. }) =
+                                doc.resources.get(&node.id)
                         {
                             add(&mut out, url, title);
                         } else if public_image_url(node.get("url")) {
@@ -214,7 +230,7 @@ pub fn previewable(md: &str) -> Vec<Recommendation> {
             }
             return;
         }
-        if !matches!(lang.as_str(), "gallery" | "product" | "briefing" | "hero") {
+        if !closed || !matches!(lang.as_str(), "gallery" | "product" | "briefing" | "hero") {
             return;
         }
         let Ok(spec) = serde_json::from_str::<GallerySpec>(&lines[i + 1..end].join("\n")) else {

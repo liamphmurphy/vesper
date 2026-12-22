@@ -10,16 +10,18 @@ mod turn;
 pub use turn::VisualTurn;
 mod weather;
 
-use crate::linkpreview::{each_fence, valid};
+use crate::linkpreview::{each_fence, each_fence_with_open, valid};
 use crate::photos::{Request, Service};
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+use tokio::time::Instant;
 use uuid::Uuid;
 use vesper_proto::composition::{self, DATA, Document, Resources};
 use vesper_proto::photos::{Intent, Plan};
+use vesper_proto::subject::Subject;
 
 async fn get(client: &Client, url: &'static str, args: &[(&str, &str)]) -> Option<Value> {
     let mut response = client
@@ -124,7 +126,8 @@ fn location(q: &str) -> Option<&str> {
     static LOCATION: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:what(?:'s| is) (?:the )?)?(?:current |today.s )?(?:weather|forecast|temperature)(?: (?:in|for|at))? ([\pL .,'’-]{2,65}?)(?: (?:right now|today|now))?[?.!]*$").ok()
     });
-    let loc = LOCATION.as_ref()?.captures(q.trim())?.get(1)?.as_str();
+    let clean = Subject::strip_leading_mentions(q).trim();
+    let loc = LOCATION.as_ref()?.captures(clean)?.get(1)?.as_str();
     (loc.split_whitespace().count() <= 5
         && !["tomorrow", "next ", "week", "yesterday", "this ", " or "]
             .iter()
@@ -136,7 +139,8 @@ fn performer(q: &str) -> Option<&str> {
     static ARTIST: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:(?:please )?(?:compare|describe|rank|show me|tell me about|list|what are|how do|what do you think of) (?:the )?)?(?:albums (?:by|of) )?([\pL. -]{2,46}?)(?:['’]s (?:.*)| (?:studio )?albums[.?!]*$)").ok()
     });
-    let name = ARTIST.as_ref()?.captures(q.trim())?.get(1)?.as_str();
+    let clean = Subject::strip_leading_mentions(q).trim();
+    let name = ARTIST.as_ref()?.captures(clean)?.get(1)?.as_str();
     (artist_name(name) && name.split_whitespace().count() <= 4 && public_term(q, name))
         .then_some(name)
 }
@@ -218,25 +222,31 @@ async fn photograph(
     })
 }
 
-async fn bind(
-    archive: Archive<'_>,
-    client: &Client,
-    terms: Terms<'_>,
-    doc: &Document,
-    artist: &str,
-    catalog: Option<&Value>,
-) -> Resources {
-    let q = terms.question;
-    let mut targets = BTreeMap::new();
-    let mut tracks = false;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TargetSpec {
+    title: String,
+    kind: String,
+    who: String,
+    unit: String,
+    ids: Vec<usize>,
+    tracks: bool,
+}
+
+fn collect_targets(doc: &Document, q: &str, artist: &str) -> (Vec<TargetSpec>, Vec<String>) {
+    let mut grouped: BTreeMap<(String, String, String, String), TargetSpec> = BTreeMap::new();
+    let mut direct_urls = Vec::new();
     doc.root.walk(&mut |n| {
-        let (title, kind) = match n.tag.as_str() {
-            "Weather" => (n.get("location"), "weather"),
-            "Image" if n.get("url").is_empty() => (n.get("query"), n.get("kind")),
-            "Tracks" => {
-                tracks = true;
-                (n.get("album"), "album")
+        if n.tag == "Image" && !n.get("url").is_empty() {
+            let url = n.get("url");
+            if crate::linkpreview::public_image_url(url) && !direct_urls.iter().any(|u| u == url) {
+                direct_urls.push(url.to_owned());
             }
+            return;
+        }
+        let (title, kind, want_tracks) = match n.tag.as_str() {
+            "Weather" => (n.get("location"), "weather", false),
+            "Image" if n.get("url").is_empty() => (n.get("query"), n.get("kind"), false),
+            "Tracks" => (n.get("album"), "album", true),
             _ => return,
         };
         let kind = match kind {
@@ -249,32 +259,44 @@ async fn bind(
         } else {
             n.get("artist")
         };
-        let target = (
-            title.to_owned(),
-            kind.to_owned(),
-            who.to_owned(),
-            n.get("unit").to_owned(),
-        );
-        targets.entry(target).or_insert_with(Vec::new).push(n.id);
+        let entry = grouped
+            .entry((
+                key(title),
+                kind.to_owned(),
+                key(who),
+                n.get("unit").to_owned(),
+            ))
+            .or_insert_with(|| TargetSpec {
+                title: title.to_owned(),
+                kind: kind.to_owned(),
+                who: who.to_owned(),
+                unit: n.get("unit").to_owned(),
+                ids: Vec::new(),
+                tracks: false,
+            });
+        entry.ids.push(n.id);
+        entry.tracks |= want_tracks;
     });
-    let requests = targets
-        .into_iter()
-        .take(6)
-        .map(|((title, kind, who, unit), ids)| async move {
-            let resource = if kind == "weather" {
-                weather::forecast(client, q, &title, &unit).await
-            } else if kind == "photo" {
-                photograph(archive, terms, &title).await
-            } else {
-                let data = if key(&who) == key(artist) {
-                    catalog
-                } else {
-                    None
-                };
-                catalog::lookup(client, terms, &title, &who, &kind, data, tracks).await
-            };
+    (grouped.into_values().take(6).collect(), direct_urls)
+}
+
+async fn bind_with<F, Fut>(
+    targets: Vec<TargetSpec>,
+    deadline: Instant,
+    mut resolver: F,
+) -> Resources
+where
+    F: FnMut(TargetSpec) -> Fut,
+    Fut: std::future::Future<Output = Option<composition::Resource>>,
+{
+    let requests = targets.into_iter().map(|spec| {
+        let ids = spec.ids.clone();
+        let fut = resolver(spec);
+        async move {
+            let resource = tokio::time::timeout_at(deadline, fut).await.ok().flatten();
             (ids, resource)
-        });
+        }
+    });
     let mut resources = Resources::new();
     let mut work = stream::iter(requests).buffer_unordered(3);
     while let Some((ids, resource)) = work.next().await {
@@ -284,6 +306,59 @@ async fn bind(
             }
         }
     }
+    resources
+}
+
+async fn bind(
+    archive: Archive<'_>,
+    client: &Client,
+    terms: Terms<'_>,
+    doc: &Document,
+    artist: &str,
+    catalog: Option<&Value>,
+    deadline: Instant,
+) -> Resources {
+    let q = terms.question;
+    let (targets, direct_urls) = collect_targets(doc, q, artist);
+    let warm_direct = async {
+        if let Some((photos, ws)) = archive {
+            let budget = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(2500));
+            if !budget.is_zero() {
+                let warms = direct_urls.into_iter().take(4).map(|url| async move {
+                    let _ = tokio::time::timeout(budget, photos.preview(ws, &url)).await;
+                });
+                futures_util::future::join_all(warms).await;
+            }
+        }
+    };
+    let resolve_targets = bind_with(targets, deadline, |spec| async move {
+        if spec.kind == "weather" {
+            weather::forecast(client, q, &spec.title, &spec.unit).await
+        } else if spec.kind == "photo" {
+            photograph(archive, terms, &spec.title).await
+        } else {
+            let data = if key(&spec.who) == key(artist) {
+                catalog
+            } else {
+                None
+            };
+            catalog::lookup(
+                archive,
+                client,
+                terms,
+                &spec.title,
+                &spec.who,
+                &spec.kind,
+                data,
+                spec.tracks,
+                deadline,
+            )
+            .await
+        }
+    });
+    let (_, resources) = tokio::join!(warm_direct, resolve_targets);
     resources
 }
 
@@ -353,6 +428,7 @@ async fn resolve(
     client: &Client,
     terms: Terms<'_>,
     reply: &str,
+    deadline: Instant,
 ) -> Option<String> {
     let q = terms.question;
     let lines: Vec<_> = reply.lines().collect();
@@ -377,6 +453,13 @@ async fn resolve(
         .filter(|_| album_request(q) && (music(q) || music(reply) || !blocks.is_empty()))
         .unwrap_or_default()
         .to_string();
+    let fetch_catalog = |artist: String| async move {
+        let catalog_deadline = (Instant::now() + Duration::from_secs(3)).min(deadline);
+        tokio::time::timeout_at(catalog_deadline, catalog::catalog(client, terms, &artist))
+            .await
+            .ok()
+            .flatten()
+    };
     if !blocks.is_empty() {
         let mut result = reply.split('\n').map(String::from).collect::<Vec<_>>();
         for (start, end) in blocks.into_iter().take(3).rev() {
@@ -403,11 +486,20 @@ async fn resolve(
                 }
             });
             let data = if needs_catalog {
-                catalog::catalog(client, terms, &artist).await
+                fetch_catalog(artist.clone()).await
             } else {
                 None
             };
-            let resources = bind(archive, client, terms, &doc, &artist, data.as_ref()).await;
+            let resources = bind(
+                archive,
+                client,
+                terms,
+                &doc,
+                &artist,
+                data.as_ref(),
+                deadline,
+            )
+            .await;
             let body = attach(source, &resources).unwrap_or_else(|| source.to_owned());
             result.splice(start + 1..end, [body]);
         }
@@ -425,13 +517,22 @@ async fn resolve(
     let source = if let Some(place) = location(q) {
         format!("<Weather location=\"{}\" />", escaped(place))
     } else if !artist.is_empty() {
-        catalog = catalog::catalog(client, terms, &artist).await;
+        catalog = fetch_catalog(artist.clone()).await;
         default_albums(catalog.as_ref()?, &artist, q, reply)?
     } else {
         return None;
     };
     let doc = composition::parse(&source, false).ok()?;
-    let resources = bind(archive, client, terms, &doc, &artist, catalog.as_ref()).await;
+    let resources = bind(
+        archive,
+        client,
+        terms,
+        &doc,
+        &artist,
+        catalog.as_ref(),
+        deadline,
+    )
+    .await;
     let body = attach(&source, &resources)?;
     let block = format!("```ui\n{body}\n```");
     Some(if bare {
@@ -441,14 +542,15 @@ async fn resolve(
     })
 }
 
-/// Recognize actual composition fences, leaving quoted code examples alone.
+/// Recognize actual composition fences (including an in-flight streaming `ui`
+/// fence), leaving quoted code examples alone.
 pub fn has_images(text: &str) -> bool {
     if !text.contains("<Image") {
         return false;
     }
     let lines: Vec<_> = text.lines().collect();
     let mut found = false;
-    each_fence(&lines, |info, start, end| {
+    each_fence_with_open(&lines, true, |info, start, end, _| {
         found |= info[0].eq_ignore_ascii_case("ui")
             && lines[start + 1..end]
                 .iter()
@@ -504,11 +606,13 @@ async fn enrich(
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
-    tokio::time::timeout(
-        Duration::from_secs(6),
-        resolve(archive, &client, Terms { question, previous }, reply),
+    let deadline = Instant::now() + Duration::from_secs(6);
+    resolve(
+        archive,
+        &client,
+        Terms { question, previous },
+        reply,
+        deadline,
     )
     .await
-    .ok()
-    .flatten()
 }

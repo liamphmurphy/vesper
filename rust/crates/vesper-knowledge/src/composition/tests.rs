@@ -6,9 +6,17 @@ fn only_public_subjects_and_current_turn_visual_requests() {
         location("Weather in Portland oregon"),
         Some("Portland oregon")
     );
+    assert_eq!(
+        location("@Iris Weather in Portland oregon"),
+        Some("Portland oregon")
+    );
     assert_eq!(location("Weather in Portland tomorrow"), None);
     assert_eq!(
         performer("Compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
+        Some("Dua Lipa")
+    );
+    assert_eq!(
+        performer("@Judy, compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
         Some("Dua Lipa")
     );
     assert_eq!(
@@ -33,6 +41,15 @@ fn previews_respect_fences_and_urls() {
     assert!(has_images(md));
     assert!(!has_images(&format!("````md\n{md}\n````")));
     assert_eq!(crate::linkpreview::previewable(md).len(), 1);
+    let unclosed =
+        "```ui\n<Row>\n  <Image query=\"Lithia Park\" url=\"https://example.org/lithia.jpg\" />\n";
+    assert!(has_images(unclosed));
+    assert!(!has_images(&format!("````md\n{unclosed}")));
+    assert_eq!(
+        crate::linkpreview::previewable(unclosed)[0].url,
+        "https://example.org/lithia.jpg"
+    );
+    assert!(crate::linkpreview::previewable(&format!("````md\n{unclosed}")).is_empty());
     for bad in [
         format!("````md\n{md}\n````"),
         md.replace("https://", "file://"),
@@ -158,4 +175,66 @@ fn publisher_elements_round_trip_without_injecting_tags() {
     assert_eq!(doc.root.children[0].get("query"), subject);
     assert!(image_element(page, "bad\n```").is_none());
     assert!(image_element("http://example.org", "car").is_none());
+}
+
+#[tokio::test]
+async fn tracks_scope_to_requested_albums_and_partial_deadlines_preserve_resolved_siblings() {
+    let doc = composition::parse(
+        r#"<Row><Image artist="Dua Lipa" query="Future Nostalgia"/><Image artist="Dua Lipa" query="Radical Optimism"/><Image url="https://example.org/stage.jpg" query="Live"/></Row><Tracks artist="Dua Lipa" album="Future Nostalgia"/>"#,
+        false,
+    )
+    .unwrap();
+    let (targets, direct) = collect_targets(&doc, "Compare Dua Lipa's albums", "Dua Lipa");
+    assert_eq!(direct, vec!["https://example.org/stage.jpg".to_string()]);
+    assert_eq!(targets.len(), 2);
+    let fn_spec = targets
+        .iter()
+        .find(|t| t.title == "Future Nostalgia")
+        .unwrap();
+    let ro_spec = targets
+        .iter()
+        .find(|t| t.title == "Radical Optimism")
+        .unwrap();
+    assert!(
+        fn_spec.tracks,
+        "Future Nostalgia has <Tracks> and should request songs"
+    );
+    assert_eq!(
+        fn_spec.ids.len(),
+        2,
+        "Image and Tracks share one catalog lookup"
+    );
+    assert!(
+        !ro_spec.tracks,
+        "Radical Optimism has no <Tracks> and must skip song lookup"
+    );
+    let fn_ids = fn_spec.ids.clone();
+    let ro_ids = ro_spec.ids.clone();
+
+    let deadline = Instant::now() + Duration::from_millis(40);
+    let resources = bind_with(targets, deadline, |spec| async move {
+        if spec.title == "Radical Optimism" {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Some(composition::Resource::Artwork {
+            title: spec.title,
+            artist: spec.who,
+            url: "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg".into(),
+            source: "https://music.apple.com/us/album/1".into(),
+            tracks: if spec.tracks {
+                vec!["Don't Start Now".into()]
+            } else {
+                vec![]
+            },
+        })
+    })
+    .await;
+    // Future Nostalgia binds both its <Image> and <Tracks> nodes even though Radical Optimism timed out.
+    assert_eq!(resources.len(), 2);
+    for id in &fn_ids {
+        assert!(resources.contains_key(id));
+    }
+    for id in &ro_ids {
+        assert!(!resources.contains_key(id));
+    }
 }

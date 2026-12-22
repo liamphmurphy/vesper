@@ -1,8 +1,10 @@
 //! Match the requested edition in the artist's catalog. A title search
 //! alone often ranks singles, covers and tribute albums ahead of the album.
-use super::{Terms, get, key};
+use super::{Archive, Terms, get, key};
 use reqwest::Client;
 use serde_json::Value;
+use std::time::Duration;
+use tokio::time::Instant;
 use vesper_proto::composition::Resource;
 
 const SEARCH: &str = "https://itunes.apple.com/search";
@@ -79,7 +81,24 @@ pub(super) fn albums<'a>(
     })
 }
 
+async fn warm_artwork(archive: Archive<'_>, url: &str, deadline: Instant) {
+    let Some((photos, ws)) = archive else {
+        return;
+    };
+    if url.is_empty() {
+        return;
+    }
+    let budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(2500));
+    if !budget.is_zero() {
+        let _ = tokio::time::timeout(budget, photos.preview(ws, url)).await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn lookup(
+    archive: Archive<'_>,
     client: &Client,
     terms: Terms<'_>,
     title: &str,
@@ -87,6 +106,7 @@ pub(super) async fn lookup(
     kind: &str,
     catalog: Option<&Value>,
     tracks: bool,
+    deadline: Instant,
 ) -> Option<Resource> {
     if matches!(kind, "movie" | "ebook") && terms.permits(title) {
         let data = get(
@@ -104,7 +124,11 @@ pub(super) async fn lookup(
                         .as_str()
                         .is_some_and(|v| key(v) == key(artist)))
         })?;
-        return art(item, title, vec![]);
+        let result = art(item, title, vec![])?;
+        if let Resource::Artwork { url, .. } = &result {
+            warm_artwork(archive, url, deadline).await;
+        }
+        return Some(result);
     }
     let data;
     let catalog = if let Some(c) = catalog {
@@ -123,19 +147,40 @@ pub(super) async fn lookup(
     };
     let (name, item) = albums(catalog, artist).find(|(name, _)| key(name) == key(title))?;
     let mut result = art(item, name, vec![])?;
-    if tracks
-        && let Some(id) = item["collectionId"].as_u64()
-        && let Some(body) = get(
-            client,
-            LOOKUP,
-            &[
-                ("id", &id.to_string()),
-                ("entity", "song"),
-                ("country", "US"),
-            ],
-        )
-        .await
-    {
+    let art_url = match &result {
+        Resource::Artwork { url, .. } => url.clone(),
+        _ => String::new(),
+    };
+    let song_budget = deadline.saturating_duration_since(Instant::now());
+    let fetch_songs = async {
+        if tracks
+            && !song_budget.is_zero()
+            && let Some(id) = item["collectionId"].as_u64()
+        {
+            tokio::time::timeout(
+                song_budget,
+                get(
+                    client,
+                    LOOKUP,
+                    &[
+                        ("id", &id.to_string()),
+                        ("entity", "song"),
+                        ("country", "US"),
+                    ],
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|body| (id, body))
+        } else {
+            None
+        }
+    };
+    // Warm the cover preview concurrently with the track list lookup so the
+    // JPEG download is already cached in link_previews before settlement commits.
+    let (_, song_body) = tokio::join!(warm_artwork(archive, &art_url, deadline), fetch_songs);
+    if let Some((id, body)) = song_body {
         let songs: Vec<_> = records(&body)
             .filter(|r| r["collectionId"] == id && r["kind"] == "song")
             .take(50)
