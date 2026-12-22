@@ -37,8 +37,11 @@ Send. The submitted prompt goes through the ordinary turn path once.
 
 * The scheduler's existing sticky placement brings follow-ups to the same
   node when available. Each executor keeps up to eight idle sessions for
-  two minutes. Only the next sequence on the same run with the expected
-  session ID can check one out. A change to the workspace, rules, model,
+  two minutes, and the three most recently used for up to ten, so a reply
+  sent after reading the last one stays warm. A parked microVM session keeps
+  its run VM booted at full memory, which is why so few may linger. Only the
+  next sequence on the same run with the expected session ID can check one
+  out. A change to the workspace, rules, model,
   effort, policy, tools, environment or credential grant forces a cold open.
 * The compiler can reuse a run bearer for up to 15 minutes on one assignment.
   It checks the grant in Postgres before each reuse. The bounded in-memory

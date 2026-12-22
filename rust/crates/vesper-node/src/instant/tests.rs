@@ -243,8 +243,8 @@ async fn registry_reuse_expiry_mismatch_and_recovery() {
             Some("reply 1"),
             "{name}"
         );
-        tokio::time::advance(IDLE + Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
+        tokio::time::advance(LINGER + Duration::from_secs(1)).await;
+        settle().await;
         assert!(pool.0.lock().unwrap().is_empty());
         s.seq += 1;
         assert_eq!(
@@ -277,6 +277,68 @@ async fn registry_reuse_expiry_mismatch_and_recovery() {
         assert!(exercise(&pool, &s).await.unwrap().is_none());
         assert!(pool.0.lock().unwrap().is_empty());
     }
+}
+
+/// Lets the pool's expiry tasks observe a paused-clock advance.
+async fn settle() {
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A follow-up sent after reading a reply for a few minutes reuses the
+/// session instead of reopening the harness and replaying the history.
+#[tokio::test(start_paused = true)]
+async fn registry_session_survives_a_reading_pause() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        tokio::time::advance(Duration::from_secs(150)).await;
+        settle().await;
+        assert!(pool.has_idle(&s.run_id), "{name}");
+        s.seq += 1;
+        s.resume_session_id = Some("sid".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 2"),
+            "{name}: same process, so the session was reused"
+        );
+    }
+}
+
+/// Every parked session lasts the short window, but only the most recently
+/// used few keep their (VM-pinning) processes beyond it.
+#[tokio::test(start_paused = true)]
+async fn only_the_most_recent_sessions_linger() {
+    let pool = SessionPool::default();
+    let runs: Vec<String> = (0..=LINGER_CAPACITY).map(|i| format!("run-{i}")).collect();
+    for run in &runs {
+        let s = PreparedTurnSpec {
+            run_id: run.clone(),
+            ..spec(HARNESS_CLAUDE_CODE)
+        };
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    settle().await;
+    assert!(runs.iter().all(|run| pool.has_idle(run)));
+
+    tokio::time::advance(IDLE).await;
+    settle().await;
+    assert!(!pool.has_idle(&runs[0]), "oldest session left at IDLE");
+    assert!(runs[1..].iter().all(|run| pool.has_idle(run)));
+
+    tokio::time::advance(LINGER).await;
+    settle().await;
+    assert!(pool.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
