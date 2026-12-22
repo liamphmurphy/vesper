@@ -1208,6 +1208,9 @@ pub(crate) async fn chat_instructions(
     // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
     spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
     spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
+    if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness) {
+        spec.instructions.push_str(&card);
+    }
     spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
     spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
     if suggest_followups {

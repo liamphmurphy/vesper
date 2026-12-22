@@ -3,6 +3,14 @@
 //! with the individual turn. The stored question stays unchanged.
 const GUIDE: &str = include_str!("../../../../../../protocol/composable_replies.md");
 
+/// The generated grammar card for harnesses that compose well. Local models
+/// keep the one-line hint in the rich-replies section: a full card costs them
+/// more context than it earns.
+pub fn schema_card(harness: &str) -> Option<String> {
+    (harness != vesper_harness::agentdef::HARNESS_LOCAL)
+        .then(|| format!("\n\n{}", vesper_proto::composition::schema_card()))
+}
+
 pub fn guide_turn(prompt: &mut String, public: bool) {
     if let Some(mut reference) = example(prompt, public) {
         reference.push_str("\n## Current request\n");
@@ -162,6 +170,34 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_guide_example_parses_without_notes() {
+        let mut count = 0;
+        for block in GUIDE.split("```ui").skip(1) {
+            let body = block.split_once("```").unwrap().0;
+            let doc = vesper_proto::composition::parse(body, false).unwrap();
+            assert!(doc.notes.is_empty(), "{:?}\n{body}", doc.notes);
+            count += 1;
+        }
+        assert!(count >= 10, "{count}");
+    }
+
+    #[test]
+    fn every_composing_harness_gets_the_card_and_local_does_not() {
+        for name in vesper_harness::agentdef::HARNESSES {
+            let card = schema_card(name);
+            if name == vesper_harness::agentdef::HARNESS_LOCAL {
+                assert!(card.is_none());
+            } else {
+                let card = card.unwrap();
+                assert!(
+                    card.contains("<Box ") && card.contains("check_ui"),
+                    "{name}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_relevant_examples_reach_each_harness() {
         for name in vesper_harness::agentdef::HARNESSES {
