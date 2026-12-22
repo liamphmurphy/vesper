@@ -466,6 +466,11 @@ pub struct PreparedTurnSpec {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Harness options from the run's resolved spec that the node's harness
+    /// adapter needs (such as `web_search`), which the node can't derive
+    /// from the policy mode. Older nodes ignore it; older servers send none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness_options: BTreeMap<String, String>,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_append: Option<String>,
@@ -1228,6 +1233,7 @@ impl fmt::Debug for PreparedTurnSpec {
             .field("backend", &self.backend)
             .field("model", &self.model)
             .field("effort", &self.effort)
+            .field("harness_options", &self.harness_options)
             .field("prompt_len", &self.prompt.len())
             .field("hydrate_from_checkpoint", &self.hydrate_from_checkpoint)
             .field("checkpoint_branch", &self.checkpoint_branch)
@@ -1547,6 +1553,7 @@ mod tests {
             approval_wait_secs: 600,
             model: Some("model-pro".into()),
             effort: Some("high".into()),
+            harness_options: BTreeMap::from([("web_search".into(), "true".into())]),
             prompt: "Continue Turn 2 from checkpoint".into(),
             system_append: Some("Stay concise.".into()),
             hydrate_from_checkpoint: true,

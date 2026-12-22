@@ -105,8 +105,10 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     {
         "For an interactive estimate"
     } else if public
-        && (word(&["weather", "forecast", "rain", "raining"])
-            || has(&["time for a walk", "temperature in"]))
+        && (word(&[
+            "weather", "forecast", "rain", "raining", "snow", "snowing", "snowy", "sleet", "icy",
+            "storm", "storms",
+        ]) || has(&["time for a walk", "temperature in", "road conditions"]))
     {
         "For local weather"
     } else if public
@@ -159,7 +161,7 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
             "side by side",
             "visual comparison",
             "what does it look like",
-        ]))
+        ]) || shopping(&word))
         && !word(&["generate", "draw", "paint", "edit"])
     {
         "For illustrated answers"
@@ -172,6 +174,37 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
     Some(format!(
         "## Vesper display reference for this turn only\nFor the requested visual use a single fenced `ui` block and the exact component and attribute names below. Adapt the sample to the current request. Keep prose concise, avoid duplicate tables, respect opt-outs and never invent facts. Skip visuals for code, unrelated topics and simple facts.\n{section}{before}```ui{body}```\n"
     ))
+}
+
+/// A request to recommend or buy something physical, which reads better
+/// with photos ("what cars would you recommend?"). Software picks don't.
+fn shopping(word: &impl Fn(&[&str]) -> bool) -> bool {
+    word(&[
+        "recommend",
+        "recommendation",
+        "recommendations",
+        "buy",
+        "buying",
+        "shopping",
+    ]) && !word(&[
+        "crate",
+        "crates",
+        "library",
+        "libraries",
+        "package",
+        "packages",
+        "framework",
+        "frameworks",
+        "sdk",
+        "api",
+        "plugin",
+        "plugins",
+        "extension",
+        "extensions",
+        "app",
+        "apps",
+        "software",
+    ])
 }
 
 #[cfg(test)]
@@ -287,6 +320,24 @@ mod tests {
             .unwrap()
             .contains("<Image")
         );
+        // Real chats that got no display reference: a drive planned around
+        // snow, and a car recommendation that came back without photos.
+        let drive = "I plan to drive from Portland OR to Ashland OR today for the holidays, \
+            my plan is to leave Portland around 11am so I can hit the Sexton Pass at 3pm to \
+            avoid any snow/ice. Is that a good plan for today?";
+        assert!(example(drive, true).unwrap().contains("<Weather"));
+        let cars = "I have a 2015 Honda Fit and love it. If I wanted to buy a new car (or a \
+            used car no older than 5 years old), what cars would you recommend?";
+        let guide = example(cars, true).unwrap();
+        assert!(guide.contains("For illustrated answers") && guide.contains("find_photos"));
+        assert!(example(cars, false).is_none());
+        for prompt in [
+            "Which crate would you recommend for parsing TOML?",
+            "Should I buy this app or use the free plugin?",
+            "Let's brainstorm names for the release",
+        ] {
+            assert!(example(prompt, true).is_none(), "{prompt}");
+        }
         for prompt in [
             "Investigate this change",
             "Fix the graph renderer",

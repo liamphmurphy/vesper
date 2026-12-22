@@ -14,7 +14,8 @@ use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
-    HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING, Resolved, Skill,
+    HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING,
+    OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, Resolved, Skill,
 };
 pub mod composition;
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
@@ -498,6 +499,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         backend,
         model: params.model.filter(|m| !m.trim().is_empty()),
         effort: params.effort.filter(|e| !e.trim().is_empty()),
+        // `compile` sets these from the run's resolved spec.
+        harness_options: BTreeMap::new(),
         prompt: params.prompt,
         system_append,
         hydrate_from_checkpoint,
@@ -534,6 +537,28 @@ pub fn prepared_mcp_servers(resolved: &Resolved) -> Vec<McpServerSpec> {
             url: m.url.clone(),
             description: m.description.clone(),
             connector: m.connector,
+        })
+        .collect()
+}
+
+/// Harness options the node must hear from the run's resolved spec: the
+/// chat's web search grant and inline image generation. Without them a
+/// node launches Claude Code with WebSearch and WebFetch disallowed and
+/// Codex with search and image generation off, while the instructions
+/// (built here from the full spec) still promise those tools.
+pub const FORWARDED_HARNESS_OPTIONS: &[&str] = &[
+    OPTION_WEB_SEARCH,
+    OPTION_VESPER_WEB_SEARCH,
+    OPTION_IMAGE_GENERATION,
+];
+
+/// The [`FORWARDED_HARNESS_OPTIONS`] a run's resolved spec sets.
+pub fn prepared_harness_options(resolved: &Resolved) -> BTreeMap<String, String> {
+    FORWARDED_HARNESS_OPTIONS
+        .iter()
+        .filter_map(|&key| {
+            let value = resolved.option(key);
+            (!value.is_empty()).then(|| (key.to_owned(), value.to_owned()))
         })
         .collect()
 }
@@ -1376,6 +1401,7 @@ impl TurnCompiler {
         // Connectors, `vesper_secrets` and Custom App servers the run was
         // resolved with: the node writes them into the harness config.
         spec.mcp_servers = prepared_mcp_servers(&resolved_spec);
+        spec.harness_options = prepared_harness_options(&resolved_spec);
         // Where the turn runs comes only from the run's frozen spec; a node
         // refuses a turn whose isolation doesn't match its own.
         if let Some(run) = loaded_run.as_ref() {
@@ -1479,6 +1505,7 @@ impl TurnCompiler {
             spec.mcp_token = None;
             spec.mcp_servers.clear();
             spec.scopes.clear();
+            spec.harness_options.clear();
             spec.effort = Some("low".into());
             spec.timeout_secs = Some(30);
             spec.resume_session_id = None;
@@ -2644,8 +2671,25 @@ mod locality_and_hydration_tests {
 mod execution_tests {
     use serde_json::json;
 
-    use super::{execution_note, turn_execution};
+    use super::{execution_note, prepared_harness_options, turn_execution};
     use crate::execution::HOST_APPROVAL_HOOK_SECS;
+
+    // Only the options a node can't derive cross the wire: placement and
+    // sandboxing stay with the frozen spec and the policy mode.
+    #[test]
+    fn turns_carry_their_chats_web_and_image_options_only() {
+        let resolved = serde_json::from_value(json!({"harness_options": {
+            "web_search": "true", "vesper_web_search": "true", "image_generation": "true",
+            "readonly": "true", "sandbox": "read-only", "isolation": "host", "effort": "high"
+        }}))
+        .unwrap();
+        let sent = prepared_harness_options(&resolved);
+        assert_eq!(
+            sent.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["image_generation", "vesper_web_search", "web_search"]
+        );
+        assert!(prepared_harness_options(&Default::default()).is_empty());
+    }
 
     #[test]
     fn turns_carry_their_runs_isolation_and_approval_wait() {

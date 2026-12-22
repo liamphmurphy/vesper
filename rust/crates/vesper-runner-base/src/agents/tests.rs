@@ -196,6 +196,11 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "{harness}"
             );
             assert!(md.contains("Avoid repeating earlier photos"), "{harness}");
+            // Without a keyword-matched example the model only has this line,
+            // so it must say to show weather and product photos unprompted.
+            for hint in ["Unasked", "(trips too)", "photos of things you recommend"] {
+                assert!(md.contains(hint), "{harness}: {hint}");
+            }
         }
     }
 }

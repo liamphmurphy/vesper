@@ -1551,6 +1551,45 @@ async fn golden_spine_turn_examples_refresh_without_leaking_into_followups() {
     spine.stop().await;
 }
 
+// Every chat is granted native web search (`runs/chat.rs`), but the node
+// rebuilt the harness options without it, so Claude Code launched with
+// WebSearch and WebFetch disallowed while its instructions promised them.
+#[tokio::test]
+async fn golden_spine_chat_turns_launch_with_native_web_tools() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let args = spine._dir.path().join("claude-args");
+    std::fs::write(
+        spine._dir.path().join("harness-env"),
+        format!("printf '%s\\n' --- \"$@\" >> '{}'\n", args.display()),
+    )
+    .unwrap();
+    let chat = spine.new_chat("Web tools").await;
+    spine.post(chat, "What cars would you recommend?").await;
+    let run = spine.run_id(chat).await;
+    let turn = spine.settled_turn(run, 1).await;
+    assert_eq!(turn.exit_code, Some(0), "{turn:?}");
+    let recorded = std::fs::read_to_string(&args).unwrap();
+    let launch: Vec<&str> = recorded
+        .split("---\n")
+        .map(|argv| argv.lines().collect::<Vec<_>>())
+        .find(|argv| argv.contains(&"--mcp-config"))
+        .expect("a chat launch");
+    let after = |flag: &str| {
+        launch
+            .iter()
+            .position(|a| *a == flag)
+            .map_or("", |i| launch[i + 1])
+    };
+    assert!(after("--allowedTools").contains("WebSearch"), "{launch:?}");
+    assert!(
+        !after("--disallowedTools").contains("WebSearch"),
+        "{launch:?}"
+    );
+    spine.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "live public sources in a disposable loopback app"]
 async fn golden_spine_plain_replies_gain_current_turn_resources() {

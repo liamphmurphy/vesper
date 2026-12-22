@@ -201,7 +201,7 @@ pub const ASSISTANT_RECOMMEND_SECTION: &str = r#"
 pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 
 ## Richer replies
-- Use fenced `ui` for <Weather location="City" />, <Image query="Album" artist="Artist" />, estimates, Chart, Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Respect text-only and web opt-outs.
+- Unasked, use fenced `ui` when it beats prose: <Weather location="City, Region" /> for weather (trips too), photos of things you recommend, <Image query="Album" artist="Artist" />, Chart, Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Respect text-only and web opt-outs.
 - To display existing web photos inline, prefer native search and <Image url="…"/> (verified HTTPS image or publisher page, never redirects like grounding-api-redirect); on redirects or missing pages use `find_photos` for `ui_image` or fenced `gallery` and cite gallery publisher URLs in the trailing `Sources:` numbered list. Avoid repeating earlier photos. Credit photos; never send private data.
 - Cite `[1]`, `[2]` with trailing `Sources:` numbered `[Title](https://...)` or `[[Wiki page]]` lines.
 - Formatting: math `$$…$$`; flowcharts `ui`/`mermaid`; callouts `> [!note|tip|warning|caveat|conflict]` (`-` collapses); entity refs `[[page:Path]]`; `- [ ]` tasks; timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.

@@ -342,7 +342,9 @@ impl HarnessOutputPump {
 /// Translate the wire policy identically in process and microVM executors.
 #[must_use]
 pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::HarnessOptions {
-    let mut options = BTreeMap::new();
+    // The server's options come first, so the turn's effort and the policy
+    // mode below always win over them.
+    let mut options = spec.harness_options.clone();
     if let Some(effort) = spec
         .effort
         .as_deref()
@@ -561,6 +563,78 @@ mod tests {
             assert_eq!(options["effort"], "low");
             assert_eq!(options["sandbox"], "read-only");
         }
+    }
+
+    // A chat's web search grant crossed the wire and was then dropped here,
+    // so every node turn launched Claude Code with WebSearch and WebFetch
+    // disallowed and Codex with search disabled.
+    #[test]
+    fn server_harness_options_reach_every_registered_harness() {
+        use vesper_harness::agentdef::{
+            HARNESSES, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH, Resolved, caps_of,
+        };
+        use vesper_harness::core::{Turn, Workspace};
+        let ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            token_env: "VESPER_TOKEN".into(),
+            ..Workspace::default()
+        };
+        for backend in HARNESSES {
+            let launch = |server: &[(&str, &str)]| {
+                let spec = PreparedTurnSpec {
+                    backend: backend.to_string(),
+                    effort: Some("low".into()),
+                    harness_options: server
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                    ..Default::default()
+                };
+                let wire = serde_json::to_vec(&spec).unwrap();
+                let options = harness_options(&serde_json::from_slice(&wire).unwrap());
+                let turn = Turn {
+                    spec: Resolved {
+                        harness: backend.to_string(),
+                        harness_options: options.clone(),
+                        ..Resolved::default()
+                    },
+                    prompt: "hi".into(),
+                    ..Turn::default()
+                };
+                let invocation = vesper_harness::registry::for_name(backend)
+                    .unwrap()
+                    .invocation(&ws, &turn)
+                    .unwrap();
+                (options, invocation)
+            };
+            let (options, granted) = launch(&[
+                (OPTION_WEB_SEARCH, "true"),
+                (OPTION_IMAGE_GENERATION, "true"),
+                ("effort", "high"),
+            ]);
+            assert_eq!(options[OPTION_WEB_SEARCH], "true", "{backend}");
+            assert_eq!(options[OPTION_IMAGE_GENERATION], "true", "{backend}");
+            assert_eq!(
+                options["effort"], "low",
+                "{backend}: the turn's effort wins"
+            );
+            if caps_of(backend).native_web_search {
+                let (_, plain) = launch(&[(OPTION_IMAGE_GENERATION, "true")]);
+                assert_ne!(
+                    (granted.argv, granted.files),
+                    (plain.argv, plain.files),
+                    "{backend}: the web search grant must change the launch"
+                );
+            }
+        }
+        let wisp = PreparedTurnSpec {
+            harness_options: BTreeMap::from([("readonly".to_owned(), "false".to_owned())]),
+            policy_mode: vesper_node_proto::RunnerPolicyMode::WispReadOnly,
+            ..Default::default()
+        };
+        assert_eq!(harness_options(&wisp)["readonly"], "true");
     }
 
     #[test]
