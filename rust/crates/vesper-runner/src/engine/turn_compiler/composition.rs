@@ -3,12 +3,19 @@
 //! with the individual turn. The stored question stays unchanged.
 const GUIDE: &str = include_str!("../../../../../../protocol/composable_replies.md");
 
-/// The generated grammar card for harnesses that compose well. Local models
-/// keep the one-line hint in the rich-replies section: a full card costs them
-/// more context than it earns.
+/// The generated grammar card, for harnesses whose capabilities say they
+/// compose well. Others keep the one-line hint in the rich-replies section.
 pub fn schema_card(harness: &str) -> Option<String> {
-    (harness != vesper_harness::agentdef::HARNESS_LOCAL)
-        .then(|| format!("\n\n{}", vesper_proto::composition::schema_card()))
+    vesper_harness::agentdef::caps_of(harness)
+        .ui_schema_card
+        .then(|| {
+            format!(
+                "
+
+{}",
+                vesper_proto::composition::schema_card()
+            )
+        })
 }
 
 pub fn guide_turn(prompt: &mut String, public: bool) {
@@ -183,19 +190,25 @@ mod tests {
     }
 
     #[test]
-    fn every_composing_harness_gets_the_card_and_local_does_not() {
+    fn the_card_follows_the_ui_schema_capability() {
+        let mut with_card = 0;
         for name in vesper_harness::agentdef::HARNESSES {
             let card = schema_card(name);
-            if name == vesper_harness::agentdef::HARNESS_LOCAL {
-                assert!(card.is_none());
-            } else {
-                let card = card.unwrap();
+            assert_eq!(
+                card.is_some(),
+                vesper_harness::agentdef::caps_of(name).ui_schema_card,
+                "{name}"
+            );
+            if let Some(card) = card {
                 assert!(
                     card.contains("<Box ") && card.contains("check_ui"),
                     "{name}"
                 );
+                with_card += 1;
             }
         }
+        // Claude Code, Codex and Antigravity compose; Local keeps the hint.
+        assert_eq!(with_card, 3);
     }
 
     #[test]

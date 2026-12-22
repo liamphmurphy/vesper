@@ -44,6 +44,14 @@ pub struct Caps {
         deserialize_with = "null_default"
     )]
     pub collects_generated_images: bool,
+    /// Composes rich `ui` replies well enough to earn the generated grammar
+    /// card in every turn's instructions.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "null_default"
+    )]
+    pub ui_schema_card: bool,
     /// Reports the latest request's prompt size in tokens.
     #[serde(
         default,
@@ -139,6 +147,7 @@ pub fn capabilities() -> BTreeMap<&'static str, Caps> {
 pub fn caps_of(harness: &str) -> Caps {
     match harness {
         HARNESS_CLAUDE_CODE => Caps {
+            ui_schema_card: true,
             tool_gating: true,
             permission_prompt: true,
             native_cost: true,
@@ -156,6 +165,7 @@ pub fn caps_of(harness: &str) -> Caps {
             ..Caps::default()
         },
         HARNESS_CODEX => Caps {
+            ui_schema_card: true,
             tool_gating: true,
             permission_prompt: true,
             resume: true,
@@ -173,6 +183,7 @@ pub fn caps_of(harness: &str) -> Caps {
             ..Caps::default()
         },
         HARNESS_ANTIGRAVITY => Caps {
+            ui_schema_card: true,
             tool_gating: true,
             permission_prompt: true,
             resume: true,
