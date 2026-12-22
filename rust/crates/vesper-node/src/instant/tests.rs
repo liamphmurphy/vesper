@@ -311,6 +311,37 @@ async fn registry_session_survives_a_reading_pause() {
     }
 }
 
+/// Desktop asks to prepare an existing chat when its composer is focused or
+/// typed in. After the session expired, preparation reopens it with the
+/// saved session ID and Send then uses that process.
+#[tokio::test(start_paused = true)]
+async fn registry_expired_followup_is_prepared_before_send() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        tokio::time::advance(LINGER + Duration::from_secs(1)).await;
+        settle().await;
+        assert!(!pool.has_idle(&s.run_id), "{name}");
+        s.seq += 1;
+        s.resume_session_id = Some("sid".into());
+        s.prompt.clear();
+        assert!(exercise(&pool, &s).await.unwrap().is_none(), "{name}");
+        assert!(pool.has_idle(&s.run_id), "{name}");
+        s.prompt = "question".into();
+        s.turn_id = "spawn-failure".into();
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}: Send used the prepared process"
+        );
+    }
+}
+
 /// Every parked session lasts the short window, but only the most recently
 /// used few keep their (VM-pinning) processes beyond it.
 #[tokio::test(start_paused = true)]
