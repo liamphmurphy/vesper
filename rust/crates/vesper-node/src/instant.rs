@@ -1,7 +1,7 @@
 //! Node-local, exclusive checkout of a chat's bidirectional CLI. Only the
 //! handshake is retryable. Once run_turn starts, even EOF is ambiguous.
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
@@ -18,7 +18,14 @@ use vesper_node_proto::{PreparedTurnSpec, RunnerTurnEvent};
 use crate::turn_common::TurnRedactorBuilder;
 use crate::{HarnessOutputPump, NodeError, TurnTimer, steered_event};
 
+/// Every parked session stays warm this long: enough for a quick follow-up.
 const IDLE: Duration = Duration::from_secs(120);
+/// The most recently used sessions stay warm this long, covering the pause
+/// while a person reads a reply before answering it.
+const LINGER: Duration = Duration::from_secs(600);
+/// A parked microVM session keeps its run VM booted, unballooned and
+/// unpaused, so only a few may stay past [`IDLE`].
+const LINGER_CAPACITY: usize = 3;
 const CAPACITY: usize = 8;
 
 /// Drop terminates the process tree. Implementations also reap the process
@@ -38,7 +45,49 @@ struct Idle {
     key: [u8; 32],
     session_id: String,
     seq: i32,
-    expires: Instant,
+    parked: Instant,
+}
+
+impl Idle {
+    fn new(prepared: bool, live: Live, key: [u8; 32], session_id: String, seq: i32) -> Self {
+        Self {
+            prepared,
+            live,
+            key,
+            session_id,
+            seq,
+            parked: Instant::now(),
+        }
+    }
+
+    fn expires(&self) -> Instant {
+        self.parked + LINGER
+    }
+}
+
+fn lock_trimmed(pool: &Mutex<HashMap<String, Idle>>) -> MutexGuard<'_, HashMap<String, Idle>> {
+    let mut entries = pool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    trim(&mut entries, Instant::now());
+    entries
+}
+
+/// Drops expired sessions and, past [`IDLE`], all but the
+/// [`LINGER_CAPACITY`] most recently parked ones.
+fn trim(entries: &mut HashMap<String, Idle>, now: Instant) {
+    entries.retain(|_, idle| idle.expires() > now);
+    let mut lingering: Vec<_> = entries
+        .iter()
+        .filter(|(_, idle)| idle.parked + IDLE <= now)
+        .map(|(id, idle)| (idle.parked, id.clone()))
+        .collect();
+    if let Some(excess) = lingering.len().checked_sub(LINGER_CAPACITY) {
+        lingering.sort_unstable();
+        for (_, id) in &lingering[..excess] {
+            entries.remove(id);
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -85,7 +134,7 @@ impl SessionPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
-            .is_some_and(|i| i.expires > Instant::now())
+            .is_some_and(|i| i.expires() > Instant::now())
     }
 
     pub fn clear(&self) {
@@ -103,8 +152,7 @@ impl SessionPool {
     }
 
     fn park(&self, id: String, idle: Idle, cancel: CancellationToken) {
-        let expires = idle.expires;
-        let seq = idle.seq;
+        let (parked, seq) = (idle.parked, idle.seq);
         let mut entries = self
             .0
             .lock()
@@ -112,25 +160,34 @@ impl SessionPool {
         if entries.len() >= CAPACITY
             && let Some(oldest) = entries
                 .iter()
-                .min_by_key(|(_, v)| v.expires)
+                .min_by_key(|(_, v)| v.parked)
                 .map(|(k, _)| k.clone())
         {
             entries.remove(&oldest);
         }
         entries.insert(id.clone(), idle);
+        drop(entries);
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
-            tokio::select! {
-                () = tokio::time::sleep_until(expires) => {},
-                () = cancel.cancelled() => {},
+            // Leaving the short window is when this session starts to count
+            // against LINGER_CAPACITY, so the oldest lingering one may go.
+            let cancelled = tokio::select! {
+                () = tokio::time::sleep_until(parked + IDLE) => false,
+                () = cancel.cancelled() => true,
+            };
+            if !cancelled {
+                let Some(pool) = weak.upgrade() else { return };
+                drop(lock_trimmed(&pool));
+                tokio::select! {
+                    () = tokio::time::sleep_until(parked + LINGER) => {},
+                    () = cancel.cancelled() => {},
+                }
             }
             if let Some(pool) = weak.upgrade() {
-                let mut entries = pool
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut entries = lock_trimmed(&pool);
                 if entries
                     .get(&id)
-                    .is_some_and(|i| i.expires == expires && i.seq == seq)
+                    .is_some_and(|i| i.parked == parked && i.seq == seq)
                 {
                     entries.remove(&id);
                 }
@@ -228,7 +285,7 @@ impl SessionPool {
                 && idle.seq.checked_add(1) == Some(spec.seq)
                 && (!idle.session_id.is_empty() || idle.seq == 0)
                 && idle.session_id == turn.session_id
-                && idle.expires > Instant::now()
+                && idle.expires() > Instant::now()
                 && idle.live.session.alive()
                 && idle.live.guard.alive())
             .then_some((idle.live, idle.prepared))
@@ -303,14 +360,7 @@ impl SessionPool {
             if !cancel.is_cancelled() {
                 self.park(
                     spec.run_id.clone(),
-                    Idle {
-                        prepared: true,
-                        live,
-                        key,
-                        session_id: turn.session_id.clone(),
-                        seq: spec.seq - 1,
-                        expires: Instant::now() + IDLE,
-                    },
+                    Idle::new(true, live, key, turn.session_id.clone(), spec.seq - 1),
                     cancel.clone(),
                 );
             }
@@ -417,14 +467,7 @@ impl SessionPool {
         {
             self.park(
                 spec.run_id.clone(),
-                Idle {
-                    prepared: false,
-                    live,
-                    key,
-                    session_id: result.session_id.clone(),
-                    seq: spec.seq,
-                    expires: Instant::now() + IDLE,
-                },
+                Idle::new(false, live, key, result.session_id.clone(), spec.seq),
                 cancel.clone(),
             );
         }
