@@ -132,9 +132,9 @@ For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled
 <Reset label="Reset estimate" />
 ```
 
-For illustrated answers, use your permitted native web search or browsing tools to choose relevant public photos. For photos supplied by the person, put their exact public HTTPS URLs in Image url, even when browsing is unavailable. For research, use a verified direct image or the original publisher page. Vesper checks and caches the picture. Use query as a short description and cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, use search redirects, or send private context, repository data, attachments or credentials. Respect web and image opt-outs.
+For illustrated answers, use your permitted native web search or browsing tools to choose relevant public photos. For photos supplied by the person, put their exact public HTTPS URLs in Image url, even when browsing is unavailable. For research, use a verified direct image or the original publisher page. Vesper checks and caches the picture. Image shows the full uncropped frame by default (fit="contain"); add fit="cover" with an explicit aspect such as aspect="16:9" only when matching tile heights matters more than edge framing. Use query as a short description and cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, use search redirects (such as grounding-api-redirect), or send private context, repository data, attachments or credentials. Respect web and image opt-outs.
 
-If you lack a verified URL, use find_photos with a public subject and optional publisher pages. Place a returned ui_image inside the layout, credit its source and cite page_url. For a public subject the person named you can also use Image kind="photo" with that subject as query. If nothing qualifies, keep the prose and omit the picture.
+When native web search only returns redirect links or lacks a verified photo page, call find_photos for each key public subject and optional publisher pages. Place each returned ui_image inside the layout, credit its source and cite page_url. Image kind="photo" only resolves subjects named in the person's message; for subjects or recommendations you introduce yourself, use a verified URL or find_photos. If nothing qualifies, keep the prose and omit the picture.
 
 ```ui
 <Grid columns={2}>
@@ -147,4 +147,28 @@ If you lack a verified URL, use find_photos with a public subject and optional p
     <Caption>Coupe</Caption>
   </Column>
 </Grid>
+```
+
+For places and travel, pair verified landmark photos with an Itinerary (for day-by-day trip plans) or a Map (for sightseeing guides with known coordinates) inside one ui block. Because landmarks and attractions are usually chosen by you rather than named in the prompt, do not rely on Image kind="photo" for them: use a verified direct image or original publisher page from search, or call find_photos per landmark when search returns redirect wrappers (such as grounding-api-redirect) or lacks photo pages, and place the returned ui_image tags with source credits and trailing Sources citations. Itinerary takes Day children with date or label, and Stop children with title and optional time, kind (flight, train, car, stay, food, sight, meeting, other), place, numeric lat and lon, confirmation and note.
+
+```ui
+<Grid columns={2}>
+  <Column>
+    <Image url="https://example.org/festival-stage" query="Elizabethan Stage" />
+    <Caption>Oregon Shakespeare Festival</Caption>
+  </Column>
+  <Column>
+    <Image url="https://example.org/lithia-creek.jpg" query="Ashland Creek trail" />
+    <Caption>Lithia Park</Caption>
+  </Column>
+</Grid>
+<Itinerary title="Two days in Ashland">
+  <Day label="Day 1 · Downtown & theater">
+    <Stop time="10:00" title="Lithia Park loop" kind="sight" place="Ashland Plaza" lat={42.1946} lon={-122.7095} note="Follow Ashland Creek up to the Japanese garden." />
+    <Stop time="20:00" title="Evening play at OSF" kind="sight" place="15 S Pioneer St" lat={42.1966} lon={-122.7109} />
+  </Day>
+  <Day label="Day 2 · Rogue Valley">
+    <Stop time="09:30" title="Morning pastry & coffee" kind="food" place="Downtown Ashland" />
+  </Day>
+</Itinerary>
 ```

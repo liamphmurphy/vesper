@@ -102,6 +102,34 @@ pub fn example(prompt: &str, public: bool) -> Option<String> {
         "For album comparisons"
     } else if public
         && (word(&[
+            "itinerary",
+            "itineraries",
+            "sightseeing",
+            "attractions",
+            "landmarks",
+        ]) || has(&[
+            "things to do in ",
+            "things to see in ",
+            "places to visit in ",
+            "places to see in ",
+            "what to see in ",
+            "what to do in ",
+            "where to visit in ",
+            "top sights in ",
+            "best sights in ",
+            "must see in ",
+            "weekend trip to ",
+            "weekend in ",
+            "day trip to ",
+            "travel guide to ",
+            "travel guide for ",
+            "trip itinerary",
+        ]))
+        && !word(&["generate", "draw", "paint", "edit"])
+    {
+        "For places and travel"
+    } else if public
+        && (word(&[
             "photo",
             "photos",
             "photograph",
@@ -148,6 +176,14 @@ mod tests {
                 ("Draw a request diagram", "<Diagram"),
                 ("Show Portland on a map", "<Map"),
                 ("Draw a bar chart", "<Series"),
+                (
+                    "Plan a 2-day weekend itinerary for Ashland, Oregon",
+                    "<Itinerary",
+                ),
+                (
+                    "What are the best things to see in Ashland, Oregon?",
+                    "find_photos",
+                ),
             ] {
                 let mut rules = q.to_owned();
                 guide_turn(&mut rules, true);
@@ -162,8 +198,13 @@ mod tests {
         }
         assert!(example("Weather in Portland", false).is_none());
         assert!(example("Compare cars with photos", false).is_none());
+        assert!(example("Plan a weekend itinerary for Ashland", false).is_none());
         let guide = example("Show me photos of the Alps", true).unwrap();
-        assert!(guide.contains("native web search") && guide.contains("ui_image"));
+        assert!(
+            guide.contains("native web search")
+                && guide.contains("ui_image")
+                && guide.contains("grounding-api-redirect")
+        );
         let sample = guide
             .split_once("```ui")
             .unwrap()
@@ -172,6 +213,16 @@ mod tests {
             .unwrap()
             .0;
         vesper_proto::composition::parse(sample, false).unwrap();
+        let travel = example("Plan a 2-day itinerary for Ashland, Oregon", true).unwrap();
+        assert!(travel.contains("find_photos") && travel.contains("<Itinerary"));
+        let travel_sample = travel
+            .split_once("```ui")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        vesper_proto::composition::parse(travel_sample, false).unwrap();
         assert!(
             example("Show a timeline", false)
                 .unwrap()
