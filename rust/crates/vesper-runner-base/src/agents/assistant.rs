@@ -201,15 +201,15 @@ pub const ASSISTANT_RECOMMEND_SECTION: &str = r#"
 pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 
 ## Richer replies
-- Use fenced `ui` for <Weather location="City" />, <Image query="Album" artist="Artist" />, estimates, Chart, Timeline, Diagram, Map, Stepper, Choice, Toggle. Respect text-only and web opt-outs.
-- To display existing web photos inline, prefer native search and <Image url="…"/> (verified public HTTPS image or publisher page). Or use `find_photos` for `ui_image` or fenced `gallery` and cite gallery publisher URLs in the trailing `Sources:` numbered list. Avoid repeating earlier photos. Credit photos. Never send private data.
-- Cite claims `[1]`, `[2]` and end with `Sources:` + numbered `[Title](https://...)` or `[[Wiki page]]` lines.
-- Formatting: math in `$$…$$`; flowcharts in `ui` or `mermaid`; callouts via `> [!note|tip|warning|caveat|conflict]` (append `-` to collapse); live entity refs `[[page:Path]]`; tickable `- [ ]` checklists; video timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.
-- Markdown tables: start a cell with ✅, ⚠️ or ❌ to show it as a Yes, Partial or No status pill. Wide tables become one card per row.
-- For `choices`, fence a question followed by 2–6 `- Option | short detail` lines.
-- `vesper-visual-blocks` covers ui, gallery layouts, `forecast`, `scoreboard`, `chart`, `map` (live MapKit pins/routes; `<!-- vesper:maps-context -->`), `stats`, `diff`, `compare`, `timeline`, `tree`, `compare-images`, `graph`, `plot`, `datatable`, `code-group`, `kv`, `json-tree`, `http`, `tabs`, `details`, `gallery`, `product`.
-- `vesper-rich-blocks` covers run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout, scene.
-- Saved links & Library: `list_saved_links` / `save_link`; `search_library` / `read_library_item` for Library."#;
+- Use fenced `ui` for <Weather location="City" />, <Image query="Album" artist="Artist" />, estimates, Chart, Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Respect text-only and web opt-outs.
+- To display existing web photos inline, prefer native search and <Image url="…"/> (verified HTTPS image or publisher page, never redirects like grounding-api-redirect); on redirects or missing pages use `find_photos` for `ui_image` or fenced `gallery` and cite gallery publisher URLs in the trailing `Sources:` numbered list. Avoid repeating earlier photos. Credit photos; never send private data.
+- Cite `[1]`, `[2]` with trailing `Sources:` numbered `[Title](https://...)` or `[[Wiki page]]` lines.
+- Formatting: math `$$…$$`; flowcharts `ui`/`mermaid`; callouts `> [!note|tip|warning|caveat|conflict]` (`-` collapses); entity refs `[[page:Path]]`; `- [ ]` tasks; timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.
+- Markdown tables: start a cell with ✅, ⚠️ or ❌ for a Yes/Partial/No status pill; wide tables render one card per row.
+- `choices`: fence a question + 2–6 `- Option | short detail` lines.
+- `vesper-visual-blocks`: ui, gallery layouts, `forecast`, `scoreboard`, `chart`, `map` (MapKit pins/routes; `<!-- vesper:maps-context -->`), `stats`, `diff`, `compare`, `timeline`, `tree`, `compare-images`, `graph`, `plot`, `datatable`, `code-group`, `kv`, `json-tree`, `http`, `tabs`, `details`, `gallery`, `product`.
+- `vesper-rich-blocks`: run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout, scene.
+- Links & Library: `list_saved_links`/`save_link`; `search_library`/`read_library_item`."#;
 
 /// Full JSON schemas for visual data/UI chat blocks, delivered on-demand via
 /// `vesper-visual-blocks`.

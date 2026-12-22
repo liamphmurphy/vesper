@@ -172,8 +172,10 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "native search",
                 "<Image url=",
                 "publisher page",
+                "grounding-api-redirect",
                 "find_photos",
                 "ui_image",
+                "Itinerary",
                 "web opt-outs",
             ] {
                 assert!(md.contains(hint), "{harness}: {hint}");

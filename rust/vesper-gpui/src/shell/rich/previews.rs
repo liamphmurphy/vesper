@@ -293,11 +293,13 @@ impl PreviewCache {
         } else {
             Duration::from_secs(300)
         };
-        let value = batch.value.clone();
+        let mut value = batch.value.clone();
+        let mut loading = batch.loading;
         if !batch.loading
             && (batch.revision != Some(revision)
                 || batch.fetched.is_some_and(|t| t.elapsed() >= ttl))
         {
+            loading = true;
             state.update(cx, |batch, cx| {
                 batch.loading = true;
                 batch.revision = Some(revision);
@@ -343,6 +345,7 @@ impl PreviewCache {
                                             }
                                         }
                                     }
+                                    visible["loading"] = true.into();
                                     batch.value = visible;
                                     cx.notify();
                                     w.refresh();
@@ -361,6 +364,9 @@ impl PreviewCache {
                         if let Some(value) = result {
                             batch.value = value;
                         } else {
+                            if let Some(obj) = batch.value.as_object_mut() {
+                                obj.remove("loading");
+                            }
                             batch.value["unavailable"] = true.into();
                         }
                         batch.fetched = Some(Instant::now());
@@ -372,7 +378,28 @@ impl PreviewCache {
                 .detach();
             });
         }
+        if loading && value.is_object() {
+            value["loading"] = true.into();
+        }
         value
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_for_test(&self, key: String, value: Value, loading: bool, cx: &mut App) {
+        let slot = retain(
+            &mut self.0.borrow_mut().metadata,
+            &key,
+            96,
+            |_, _| true,
+            cx,
+            |cx| cx.new(|_| Batch::default()),
+        );
+        slot.update(cx, |batch, _| {
+            batch.value = value;
+            batch.revision = Some(0);
+            batch.loading = loading;
+            batch.fetched = Some(Instant::now());
+        });
     }
 }
 

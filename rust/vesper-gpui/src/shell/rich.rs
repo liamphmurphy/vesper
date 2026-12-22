@@ -837,9 +837,9 @@ impl RenderOnce for Body {
                                         card::Target::Stored(r)
                                     })
                                     .or_else(|| {
-                                        card_states.clone().map(|c| {
+                                        streaming.then(|| {
                                             card::Target::Streaming(
-                                                c,
+                                                card_states.clone(),
                                                 offset,
                                                 streaming_target.clone(),
                                             )
@@ -999,7 +999,9 @@ impl RenderOnce for Body {
                         progressive::preview(
                             &p,
                             pending_offset,
-                            cards.as_ref().filter(|_| animate),
+                            cards.as_ref(),
+                            live.as_ref(),
+                            animate,
                             w,
                             cx,
                         )

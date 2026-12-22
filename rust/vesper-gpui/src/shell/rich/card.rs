@@ -192,14 +192,14 @@ pub(super) enum Target {
     // when a chart's data changes or the child is hidden behind another tab.
     Embedded(Entity<controls::State>, Option<Reply>),
     // A live row can be inspected but has no durable message to act on.
-    Streaming(Entity<CardStates>, usize, Option<Reply>),
+    Streaming(Option<Entity<CardStates>>, usize, Option<Reply>),
 }
 
 impl Target {
     fn states<'a>(&self, cx: &'a App) -> Option<&'a CardStates> {
         match self {
             Self::Embedded(..) => None,
-            Self::Streaming(states, ..) => Some(states.read(cx)),
+            Self::Streaming(states, ..) => states.as_ref().map(|s| s.read(cx)),
             Self::Stored(r) => Some(&r.current(r.owner.upgrade()?.read(cx))?.card_states),
         }
     }
@@ -217,6 +217,7 @@ impl RenderOnce for View {
             Some(Target::Streaming(_, _, live)) => live.as_ref(),
             _ => reply,
         };
+        let live_turn = matches!(self.1, Some(Target::Streaming(..)));
         let state = self
             .1
             .as_ref()
@@ -510,7 +511,9 @@ impl RenderOnce for View {
                     view
                 }
             }
-            Ui(layout) => layout.render(base, &state, &s, media_reply, width, window, cx),
+            Ui(layout) => {
+                layout.render(base, &state, &s, media_reply, live_turn, width, window, cx)
+            }
             Forecast(f) => f.render(base, &state, &s, reply),
             Scoreboard(board) => everyday::scoreboard(base, board),
             Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16., &[]),

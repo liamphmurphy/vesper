@@ -166,10 +166,68 @@ fn map(n: &Node, obj: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn itinerary(n: &Node) -> Result<String> {
+    if let [body] = n.children.as_slice()
+        && body.tag == "#"
+        && n.props.is_empty()
+    {
+        return Ok(body.text.clone());
+    }
+    if n.children.is_empty() || n.children.iter().any(|d| d.tag != "Day") {
+        return Err("Itinerary needs Day entries or a single itinerary JSON object");
+    }
+    let mut days = Vec::new();
+    for day in &n.children {
+        if day.children.is_empty() {
+            return Err("Each itinerary day needs at least one Stop");
+        }
+        let mut items = Vec::new();
+        for stop in &day.children {
+            if stop.get("title").trim().is_empty() {
+                return Err("Each itinerary stop needs a title");
+            }
+            let mut item = serde_json::Map::new();
+            for key in ["title", "time", "place", "kind", "confirmation", "note"] {
+                let val = stop.get(key);
+                if !val.trim().is_empty() {
+                    item.insert(key.into(), json!(val));
+                }
+            }
+            let (lat, lon) = (stop.get("lat"), stop.get("lon"));
+            if !lat.is_empty() || !lon.is_empty() {
+                let parse_num = |v: &str| {
+                    v.parse::<f64>()
+                        .map_err(|_| "Stop coordinates need numeric lat and lon")
+                };
+                let [lat, lon] = coord([parse_num(lat)?, parse_num(lon)?])?;
+                item.insert("lat".into(), json!(lat));
+                item.insert("lon".into(), json!(lon));
+            }
+            items.push(Value::Object(item));
+        }
+        let mut day_obj = serde_json::Map::new();
+        for key in ["date", "label"] {
+            let val = day.get(key);
+            if !val.trim().is_empty() {
+                day_obj.insert(key.into(), json!(val));
+            }
+        }
+        day_obj.insert("items".into(), Value::Array(items));
+        days.push(Value::Object(day_obj));
+    }
+    let mut out = serde_json::Map::new();
+    if !n.get("title").trim().is_empty() {
+        out.insert("title".into(), json!(n.get("title")));
+    }
+    out.insert("days".into(), Value::Array(days));
+    Ok(Value::Object(out).to_string())
+}
+
 pub fn visual_source(n: &Node, vars: &Values) -> Result<(&'static str, String)> {
     let mut obj = json!({"title":n.get("title"),"subtitle":n.get("subtitle")});
     let kind = match n.tag.as_str() {
         "Chart" => return Ok(("chart", chart(n, vars)?)),
+        "Itinerary" => return Ok(("itinerary", itinerary(n)?)),
         "Map" => {
             map(n, &mut obj)?;
             "map"
@@ -253,6 +311,14 @@ mod tests {
             )
             .is_err()
         );
+        let trip = source(
+            r#"<Itinerary title="Ashland weekend"><Day date="2027-05-01" label="Arrival"><Stop time="14:00" title="Lithia Park" kind="sight" place="Downtown" lat={42.1913} lon={-122.7155} note="Walk the creek trail." /></Day></Itinerary>"#,
+        )
+        .unwrap();
+        let parsed = crate::interactive::itinerary::parse_rb_itinerary(trip).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Ashland weekend"));
+        assert_eq!(parsed.days[0].items[0].title, "Lithia Park");
+        assert_eq!(parsed.days[0].items[0].lat, Some(42.1913));
     }
 
     #[test]
@@ -263,6 +329,8 @@ mod tests {
             r#"<Chart data={projection(1,2,3)}><Series values="4"/></Chart>"#,
             r#"<Map><Pin lat="NaN" lon={3}/></Map>"#,
             r#"<Map><Route points="1,2;91,3"/></Map>"#,
+            r#"<Itinerary><Day><Stop title="Park" lat={95} lon={-122}/></Day></Itinerary>"#,
+            r#"<Itinerary><Day><Stop time="10:00"/></Day></Itinerary>"#,
             r#"<Diagram><Node id="n"/><Node id="n"/></Diagram>"#,
             r#"<Timeline><Event at={1} end={3} label="A"/></Timeline>"#,
         ] {

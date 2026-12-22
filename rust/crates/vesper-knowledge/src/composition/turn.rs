@@ -90,19 +90,48 @@ impl VisualTurn {
     }
 }
 
+fn is_persona_mention(word: &str) -> bool {
+    let trimmed = word.trim_start_matches('(').trim_end_matches(')');
+    let Some(rest) = trimmed.strip_prefix('@') else {
+        return false;
+    };
+    let handle = rest.trim_end_matches([',', ':', ';', '?', '!']);
+    !handle.is_empty()
+        && handle.len() <= 32
+        && handle
+            .chars()
+            .all(|c| c.is_alphabetic() || matches!(c, '-' | '_'))
+}
+
+fn is_prose_slash_word(word: &str) -> bool {
+    let token = word
+        .trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ':' | ';' | '?' | '!'))
+        .to_ascii_lowercase();
+    matches!(
+        token.as_str(),
+        "and/or" | "either/or" | "indoor/outdoor" | "day/night" | "am/pm" | "24/7" | "w/" | "w/o"
+    )
+}
+
 // A person can supply an HTTPS page to illustrate. Do not treat words
 // inside that URL as authorization for additional semantic searches.
 fn allows_previews(q: &str) -> bool {
     !q.trim().is_empty()
         && q.len() <= 1200
-        && !q.contains(['`', '@'])
+        && !q.contains('`')
         && allowed(q)
-        && q.split_whitespace()
-            .all(|word| !word.contains('/') || crate::linkpreview::public_image_url(word))
+        && q.split_whitespace().all(|word| {
+            (!word.contains('@') || is_persona_mention(word))
+                && (!word.contains('/')
+                    || is_prose_slash_word(word)
+                    || crate::linkpreview::public_image_url(word))
+        })
 }
 
 pub(super) fn eligible(q: &str) -> bool {
-    !q.contains('/') && allows_previews(q)
+    allows_previews(q)
+        && q.split_whitespace()
+            .all(|word| !word.contains('/') || is_prose_slash_word(word))
 }
 
 fn recent_subject(earlier: &[String]) -> Option<String> {
@@ -129,10 +158,22 @@ mod tests {
         for prompt in [
             "no web https://example.org",
             "open /home/file",
+            "inspect rust/Cargo.toml",
+            "email a@example.org",
+            "check @example.org",
             "No images",
             "offline",
         ] {
-            assert!(!allows_previews(prompt));
+            assert!(!allows_previews(prompt), "{prompt}");
+        }
+        for prompt in [
+            "@Iris Tell me about Ashland, Oregon",
+            "@Judy, compare Dua Lipa's albums",
+            "Plan an indoor/outdoor weekend in Ashland",
+            "Places open 24/7 and/or late",
+        ] {
+            assert!(allows_previews(prompt), "{prompt}");
+            assert!(eligible(prompt), "{prompt}");
         }
     }
 

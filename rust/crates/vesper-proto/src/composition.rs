@@ -68,7 +68,7 @@ fn properties(tag: &str) -> Option<&'static str> {
         | "PrecipitationChart" => "",
         "Grid" => "columns",
         "Tab" => "label",
-        "Image" => "query aspect artist kind url",
+        "Image" => "query aspect artist kind url fit",
         "Tracks" => "album artist",
         "Weather" => "location hours unit",
         "Highlight" => "from to",
@@ -91,6 +91,9 @@ fn properties(tag: &str) -> Option<&'static str> {
         "Map" => "title subtitle route",
         "Pin" => "label lat lon detail",
         "Route" => "label points",
+        "Itinerary" => "title",
+        "Day" => "date label",
+        "Stop" => "time title kind place lat lon confirmation note",
         _ => return None,
     })
 }
@@ -102,17 +105,23 @@ fn permits(parent: &str, tag: &str) -> bool {
         | ("Timeline", "Event")
         | ("Diagram", "Node" | "Edge")
         | ("Map", "Pin" | "Route")
+        | ("Itinerary", "Day" | "#")
+        | ("Day", "Stop")
         | ("Tabs", "Tab")
         | ("Weather", "TemperatureChart" | "PrecipitationChart" | "Highlight") => true,
-        ("Tabs" | "Weather" | "Choice" | "Chart" | "Timeline" | "Diagram" | "Map", _)
+        (
+            "Tabs" | "Weather" | "Choice" | "Chart" | "Timeline" | "Diagram" | "Map" | "Itinerary"
+            | "Day",
+            _,
+        )
         | (
             _,
             "Tab" | "TemperatureChart" | "PrecipitationChart" | "Highlight" | "Option" | "Series"
-            | "Event" | "Node" | "Edge" | "Pin" | "Route",
+            | "Event" | "Node" | "Edge" | "Pin" | "Route" | "Day" | "Stop",
         ) => false,
         (
             "Image" | "State" | "Metric" | "Slider" | "Rating" | "Tracks" | "Stepper" | "Toggle"
-            | "Option" | "Reset" | "Series" | "Event" | "Node" | "Edge" | "Pin" | "Route"
+            | "Option" | "Reset" | "Series" | "Event" | "Node" | "Edge" | "Pin" | "Route" | "Stop"
             | "TemperatureChart" | "PrecipitationChart" | "Highlight",
             _,
         ) => false,
@@ -194,6 +203,9 @@ impl Parser<'_> {
                         ("Event", "date") => "at",
                         ("Event", "title") => "label",
                         ("Event", "description" | "detail" | "note") => "annotation",
+                        ("Day", "title") => "label",
+                        ("Stop", "label" | "name") => "title",
+                        ("Stop", "location") => "place",
                         (_, key) => key,
                     };
                     if !allowed.split_whitespace().any(|k| k == key) || node.props.contains_key(key)
@@ -284,8 +296,22 @@ mod tests {
             (event.get("at"), event.get("label"), event.get("annotation")),
             ("1969-07-16", "Launch", "Florida")
         );
+        let trip = parse(
+            r#"<Stack><Image url="https://example.org/park.jpg" aspect="16:9" fit="contain" /><Itinerary title="Ashland"><Day label="Day 1"><Stop time="09:00" label="Lithia Park" kind="sight" location="Ashland" lat={42.1913} lon={-122.7155} /></Day></Itinerary></Stack>"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(trip.root.children[0].children[0].get("fit"), "contain");
+        let stop = &trip.root.children[0].children[1].children[0].children[0];
+        assert_eq!(
+            (stop.get("title"), stop.get("place")),
+            ("Lithia Park", "Ashland")
+        );
         for invalid in [
             "<Row>",
+            "<Day/>",
+            "<Stop title=\"Walk\"/>",
+            "<Itinerary><Stop title=\"Walk\"/></Itinerary>",
             "<Row></Tabs>",
             "<Tab/>",
             "<Pin/>",

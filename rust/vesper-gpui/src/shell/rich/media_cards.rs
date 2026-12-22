@@ -24,18 +24,6 @@ impl<'a> Media<'a> {
             .and_then(|rows| rows.iter().find(|row| row["url"] == url))
             .unwrap_or(&Value::Null)
     }
-    fn picture(
-        &self,
-        image: Option<&str>,
-        link: Option<&str>,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> Option<Arc<Image>> {
-        match self.picture_state(image, link, w, cx) {
-            PictureState::Ready(im, _) => Some(im),
-            PictureState::Loading | PictureState::Failed => None,
-        }
-    }
     fn picture_state(
         &self,
         image: Option<&str>,
@@ -64,18 +52,21 @@ impl<'a> Media<'a> {
         if self.previews.is_null() {
             return PictureState::Loading;
         }
-        let Some(path) = [image, link]
-            .into_iter()
-            .flatten()
-            .filter(|u| safe_link(u))
-            .find_map(|url| briefing::preview_path(self.meta(url)))
-        else {
-            return PictureState::Failed;
-        };
-        ws.media
-            .previews
+        let urls = [image, link].into_iter().flatten().filter(|u| safe_link(u));
+        if let Some(path) = urls
             .clone()
-            .image(&client, epoch, &path, w, cx)
+            .find_map(|url| briefing::preview_path(self.meta(url)))
+        {
+            return ws
+                .media
+                .previews
+                .clone()
+                .image(&client, epoch, &path, w, cx);
+        }
+        if self.previews["loading"] == true && urls.clone().any(|url| self.meta(url).is_null()) {
+            return PictureState::Loading;
+        }
+        PictureState::Failed
     }
     fn saved(&self, url: &str, cx: &App) -> Option<String> {
         let owner = self.reply?.owner.upgrade()?;
@@ -626,6 +617,7 @@ pub(super) fn gallery(
             let picture = media.picture_state(item.image.as_deref(), item.url.as_deref(), w, cx);
             gallery::Photo {
                 reserved: None,
+                fit: None,
                 key: index.to_string(),
                 item: item.clone(),
                 picture,
@@ -699,6 +691,7 @@ pub(super) fn subject_photo(
         layout: None,
         photos: vec![gallery::Photo {
             reserved: None,
+            fit: None,
             key: "subject".into(),
             item,
             picture,
@@ -754,6 +747,7 @@ pub(super) fn topic_gallery(
                 let source = candidate.domain();
                 gallery::Photo {
                     reserved: None,
+                    fit: None,
                     key: candidate.image_path,
                     picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
                     item: item.unwrap_or_else(|| cards::RbGalleryItem {
@@ -842,7 +836,11 @@ pub(super) fn recommend(
         site
     };
     let video = v.youtube_video_id.is_some();
-    let image = media.picture(None, Some(&v.url), w, cx);
+    let picture = media.picture_state(None, Some(&v.url), w, cx);
+    let (image, image_dims) = match picture {
+        PictureState::Ready(im, dims) => (Some(im), dims),
+        PictureState::Loading | PictureState::Failed => (None, None),
+    };
     let chapters = chapters(
         v,
         &media.previews,
@@ -879,11 +877,24 @@ pub(super) fn recommend(
         .render(base, reply, state, w, cx);
     } else if image.is_some() {
         let url = watch.clone();
+        let box_h = (width * 0.52).clamp(158., 320.);
+        let box_ratio = (width.max(280.) / box_h).max(1.);
+        let fit =
+            image_dims
+                .filter(|&(x, y)| x > 0 && y > 0)
+                .map_or(ObjectFit::Contain, |(x, y)| {
+                    let r = x as f32 / y as f32;
+                    if r < box_ratio * 0.75 || r > box_ratio * 1.35 {
+                        ObjectFit::Contain
+                    } else {
+                        ObjectFit::Cover
+                    }
+                });
         base = base.child(
-            photo(image, 0, ObjectFit::Cover)
+            photo(image, 0, fit)
                 .id("preview")
                 .cursor_pointer()
-                .h(px((width * 0.33).clamp(158., 250.)))
+                .h(px(box_h))
                 .rounded(px(11.))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -973,6 +984,60 @@ mod tests {
     }
 }
 
+fn parse_aspect(aspect: &str) -> (u32, u32) {
+    match aspect {
+        "portrait" | "2:3" => (2, 3),
+        "3:4" => (3, 4),
+        "4:3" => (4, 3),
+        "3:2" => (3, 2),
+        "wide" | "16:9" => (16, 9),
+        _ => (1, 1),
+    }
+}
+
+fn parse_fit(fit: &str) -> Option<gallery::PhotoFit> {
+    match fit {
+        "cover" => Some(gallery::PhotoFit::Cover),
+        "contain" => Some(gallery::PhotoFit::Contain),
+        _ => None,
+    }
+}
+
+/// Reserve the target frame while catalog/@data binding is still in flight on
+/// a live turn so closing the `ui` fence never flashes "Artwork unavailable".
+pub(super) fn loading_image(
+    title: &str,
+    aspect: &str,
+    fit: &str,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media {
+        reply: None,
+        previews: Value::Null,
+    };
+    let photo = gallery::Photo {
+        key: format!("pending:{title}"),
+        reserved: Some(parse_aspect(aspect)),
+        fit: parse_fit(fit),
+        item: cards::RbGalleryItem {
+            image: None,
+            url: None,
+            caption: Some(title.into()),
+            source: None,
+        },
+        picture: PictureState::Loading,
+    };
+    gallery::Album {
+        layout: None,
+        photos: vec![photo],
+        title: None,
+        subtitle: None,
+        automatic: false,
+    }
+    .render_inner(&media, true, w, cx)
+}
+
 /// A single image uses the same authenticated cache, zoom, save and
 /// conversational actions as a gallery. Keep the cover's full aspect.
 pub(super) fn inline_image(
@@ -980,19 +1045,23 @@ pub(super) fn inline_image(
     source: &str,
     title: &str,
     aspect: &str,
+    fit: &str,
     reply: Option<&Reply>,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
     let media = Media::new(reply, w, cx);
     let picture = media.picture_state(Some(url), None, w, cx);
+    let fit = parse_fit(fit);
+    let reserved = if !aspect.is_empty() || !matches!(picture, PictureState::Ready(..)) {
+        Some(parse_aspect(aspect))
+    } else {
+        None
+    };
     let photo = gallery::Photo {
         key: url.to_owned(),
-        reserved: Some(match aspect {
-            "portrait" | "2:3" => (2, 3),
-            "wide" | "16:9" => (16, 9),
-            _ => (1, 1),
-        }),
+        reserved,
+        fit,
         item: cards::RbGalleryItem {
             image: Some(url.into()),
             url: safe_link(source).then(|| source.to_owned()),
