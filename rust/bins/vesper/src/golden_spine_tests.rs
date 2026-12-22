@@ -1996,7 +1996,7 @@ echo '{"type":"control_response","response":{"request_id":"init-1","subtype":"su
 n=0
 while read -r prompt; do
     n=$((n + 1))
-    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer \n~~~recommend\nhttps://example.org/live\nA link\n~~~\nSources:\n1. https://example.org/part"}}}'
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer \n~~~recommend\nhttps://example.org/live\nA link\n~~~\n~~~ui\n<Image url=\"https://example.org/live\"/>\n~~~\nSources:\n1. https://example.org/part"}}}'
     while [ ! -f "$FAKE_HARNESS_HOLD" ]; do sleep 0.02; done
     echo '{"type":"control_request","request_id":"permit","request":{"subtype":"can_use_tool","tool_name":"mcp__vesper__whoami","input":{}}}'
     read -r verdict || exit 12
@@ -2125,6 +2125,27 @@ exit 0
         .unwrap();
     assert_eq!(cards["previews"].as_array().unwrap().len(), 1);
     assert_eq!(cards["previews"][0]["url"], "https://example.org/live");
+    // A local-only lock also applies to the already-streamed image and
+    // its duplicate link. Unlocking restores the same preview plan.
+    for locked in [true, false] {
+        sqlx::query("UPDATE chat_sessions SET local_only=$2 WHERE id=$1")
+            .bind(chat)
+            .bind(locked)
+            .execute(&spine.pool)
+            .await
+            .unwrap();
+        let plan: Value = client
+            .get(format!("{preview}?plan=true"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(plan["count"], usize::from(!locked));
+    }
     let wrong_chat = format!("{url}/{}/turns/{turn_id}/link-previews", Uuid::now_v7());
     assert_eq!(client.get(wrong_chat).send().await.unwrap().status(), 404);
     std::fs::write(&spine.hold, "").unwrap();
@@ -2257,4 +2278,152 @@ async fn golden_spine_terminal_targets_exclude_process_runners_and_settled_turns
         reqwest::StatusCode::CONFLICT
     );
     spine.stop().await;
+}
+
+fn reply_with(spine: &Spine, text: &str) {
+    let event = serde_json::json!({"type":"result","subtype":"success","session_id":"image-session","result":text});
+    std::fs::write(
+        spine._dir.path().join("harness-env"),
+        format!("cat <<'RESULT'\n{event}\nRESULT\nexit 0\n"),
+    )
+    .unwrap();
+}
+
+async fn stored_previews(spine: &Spine, turn: Uuid) -> serde_json::Value {
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chat_messages WHERE run_turn_id=$1 AND role='assistant'",
+    )
+    .bind(turn)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    let url = format!("{}/api/v1/chat-messages/{id}/link-previews", spine.base_url);
+    reqwest::get(url)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn golden_spine_image_previews_follow_the_originating_turn() {
+    let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {
+        return;
+    };
+    let chat = spine.new_chat("Publisher photos").await;
+    reply_with(
+        &spine,
+        r#"```ui
+<Image url="https://example.org/car" query="Sports car" aspect="16:9" />
+<Image url="https://example.org/restricted?signature=example" query="Restricted" />
+```
+Sources:
+1. https://example.org/restricted?signature=example"#,
+    );
+    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title,blob_key,image_width,image_height) VALUES ($1,'https://example.org/car','site','Car','fixture',800,450)")
+        .bind(spine.workspace_id).execute(&spine.pool).await.unwrap();
+    // Even a regression cannot cause a network call in this fixture.
+    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind) VALUES ($1,'https://example.org/restricted?signature=example','site')")
+        .bind(spine.workspace_id).execute(&spine.pool).await.unwrap();
+    for (i, question) in ["Compare these cars", "No web, compare these cars"]
+        .iter()
+        .enumerate()
+    {
+        spine.post(chat, question).await;
+        let turn = spine
+            .settled_turn(spine.run_id(chat).await, i as i32 + 1)
+            .await;
+        let data = stored_previews(&spine, turn.id).await;
+        assert_eq!(
+            data["previews"].as_array().unwrap().len(),
+            usize::from(i == 0),
+            "{question}"
+        );
+        if i == 0 {
+            assert!(
+                data["previews"][0]["image_url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("/api/v1/link-previews/")
+            );
+        }
+    }
+    spine.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "live Apple catalog in a disposable loopback app"]
+async fn golden_spine_album_follow_up_uses_the_named_artist() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Album covers").await;
+    reply_with(&spine, "A pop singer.");
+    spine.post(chat, "Tell me about Dua Lipa").await;
+    let run = spine.run_id(chat).await;
+    spine.settled_turn(run, 1).await;
+    reply_with(
+        &spine,
+        r#"```ui
+<Row>
+<Image artist="Dua Lipa" query="Dua Lipa" />
+<Image artist="Dua Lipa" query="Future Nostalgia" />
+<Image artist="Dua Lipa" query="Radical Optimism" />
+</Row>
+<Tracks artist="Dua Lipa" album="Future Nostalgia" />
+```"#,
+    );
+    spine.post(chat, "compare her albums").await;
+    let body = spine.reply(spine.settled_turn(run, 2).await.id).await;
+    spine.stop().await;
+    assert_eq!(
+        vesper_knowledge::linkpreview::previewable(&body).len(),
+        3,
+        "{body}"
+    );
+    assert!(body.contains("Physical"));
+}
+
+#[tokio::test]
+#[ignore = "live manufacturer page in a disposable loopback app"]
+async fn golden_spine_publisher_page_serves_cached_image_bytes() {
+    let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {
+        return;
+    };
+    let chat = spine.new_chat("Phone").await;
+    reply_with(
+        &spine,
+        r#"```ui
+<Image url="https://www.apple.com/iphone/" query="iPhone" aspect="16:9" />
+```"#,
+    );
+    spine
+        .post(
+            chat,
+            "Show me a phone photo from https://www.apple.com/iphone/",
+        )
+        .await;
+    let turn = spine.settled_turn(spine.run_id(chat).await, 1).await;
+    let cards = stored_previews(&spine, turn.id).await;
+    let path = cards["previews"][0]["image_url"]
+        .as_str()
+        .expect("a publisher photo");
+    assert!(path.starts_with("/api/v1/link-previews/"));
+    let bytes = reqwest::get(format!("{}{path}", spine.base_url))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let (w, h) = vesper_knowledge::linkpreview::image_dimensions(&bytes).unwrap();
+    spine.stop().await;
+    assert!(
+        w >= 320 && h >= 180,
+        "expected a product photo, got {w}x{h}"
+    );
 }

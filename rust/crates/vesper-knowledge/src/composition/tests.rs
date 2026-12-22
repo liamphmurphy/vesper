@@ -30,10 +30,16 @@ fn only_public_subjects_and_current_turn_visual_requests() {
 #[test]
 fn previews_respect_fences_and_urls() {
     let md = "```ui\n<Image query=\"cover\" url=\"https://example.org/a.jpg\" />\n```";
+    assert!(has_images(md));
+    assert!(!has_images(&format!("````md\n{md}\n````")));
     assert_eq!(crate::linkpreview::previewable(md).len(), 1);
     for bad in [
         format!("````md\n{md}\n````"),
         md.replace("https://", "file://"),
+        md.replace("https://", "http://"),
+        md.replace("example.org", "127.0.0.1"),
+        md.replace("example.org", "example.org:9001"),
+        md.replace("a.jpg", "a.jpg?signature=example"),
         md.replace("https://", "https://user@"),
     ] {
         assert!(crate::linkpreview::previewable(&bad).is_empty());
@@ -57,7 +63,7 @@ async fn public_sources() {
         ),
     ];
     for (q, reply, needle) in cases {
-        let body = enrich(None, q, reply)
+        let body = enrich(None, q, reply, None)
             .await
             .unwrap_or_else(|| panic!("no resolution for {q}"));
         assert!(
@@ -106,10 +112,50 @@ async fn respect_opt_out_and_unrelated_turns() {
         "Weather in Portland, no web",
         "Compare Sue’s projects and deadlines",
     ] {
-        assert_eq!(enrich(None, q, "Here's a text answer.").await, None);
+        assert_eq!(enrich(None, q, "Here's a text answer.", None).await, None);
     }
     for q in ["Weather in Portland", "Compare Dua Lipa’s albums"] {
         let input = "````markdown\n```ui\n<Weather location=\"Portland\" />\n```\n````";
-        assert_eq!(enrich(None, q, input).await, None);
+        assert_eq!(enrich(None, q, input, None).await, None);
     }
+}
+
+#[test]
+fn never_look_up_a_pronoun_as_an_artist() {
+    assert!(artist_name("H.E.R."));
+    for pronoun in ["her", "his", "their"] {
+        assert!(!artist_name(pronoun));
+        assert_eq!(performer(&format!("compare {pronoun} albums")), None);
+    }
+}
+
+#[test]
+fn only_the_full_previous_name_can_be_reused() {
+    let terms = Terms {
+        question: "compare her albums",
+        previous: Some("Dua Lipa"),
+    };
+    assert!(terms.permits("Dua Lipa"));
+    for other in [
+        "Dua",
+        "Lipa",
+        "Dua Lipa project",
+        "Future Nostalgia",
+        "Secret Project",
+    ] {
+        assert!(!terms.permits(other));
+    }
+}
+
+#[test]
+fn publisher_elements_round_trip_without_injecting_tags() {
+    let page = "https://example.org/car?size=800&color=blue";
+    let subject = r#"A "classic" & a GT"#;
+    let element = image_element(page, subject).unwrap();
+    let doc = composition::parse(&element, false).unwrap();
+    assert_eq!(doc.root.children.len(), 1);
+    assert_eq!(doc.root.children[0].get("url"), page);
+    assert_eq!(doc.root.children[0].get("query"), subject);
+    assert!(image_element(page, "bad\n```").is_none());
+    assert!(image_element("http://example.org", "car").is_none());
 }

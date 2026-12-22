@@ -240,6 +240,12 @@ async fn resolves_cited_pages_and_commons_in_parallel_and_skips_repeats() {
         .unwrap();
     assert_eq!(commons.source, "Ana · Wikimedia Commons · CC BY-SA 4.0");
     assert_eq!(commons.caption, "Alex Rivera gala");
+    let element = crate::composition::image_element(&commons.page_url, "Alex Rivera").unwrap();
+    let urls = crate::linkpreview::previewable(&format!("```ui\n{element}\n```"));
+    assert_eq!(urls.len(), 1);
+    let cached = e.svc.preview(e.ws, &urls[0].url).await.unwrap();
+    assert!(!cached.blob_key.is_empty());
+    assert_eq!(cached.image_source, commons.image_source);
 
     // Replaying a tool gallery at settlement must keep the photo even
     // though only a Commons category identifies the dress.

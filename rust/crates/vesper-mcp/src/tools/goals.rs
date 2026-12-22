@@ -741,6 +741,13 @@ async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
     serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
 }
 
+fn placement_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["mode"],
+    "description":"For Wisps, call list_runners for IDs, OS, labels and isolation. Automatic inherits defaults. Prefer allows any eligible fallback. Require waits for a match. Placement never authorizes host access. The owner must explicitly select host during review.",
+    "properties":{"mode":{"type":"string","enum":["automatic","prefer","require"]},
+    "targets":{"type":"array","maxItems":16,"items":{"type":"string"},"description":"Ordered node:<id> or label:<label> alternatives, e.g. label:always-on or label:os=linux. Omit for automatic."}}})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,11 +783,4 @@ mod tests {
         assert!(!reg.get("update_wisp_contract").unwrap().read_only);
         assert!(!crate::tools::ASIDE_TOOLS.contains(&"update_wisp_contract"));
     }
-}
-
-fn placement_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["mode"],
-    "description":"For Wisps, call list_runners for IDs, OS, labels and isolation. Automatic inherits defaults. Prefer allows any eligible fallback. Require waits for a match. Placement never authorizes host access. The owner must explicitly select host during review.",
-    "properties":{"mode":{"type":"string","enum":["automatic","prefer","require"]},
-    "targets":{"type":"array","maxItems":16,"items":{"type":"string"},"description":"Ordered node:<id> or label:<label> alternatives, e.g. label:always-on or label:os=linux. Omit for automatic."}}})
 }

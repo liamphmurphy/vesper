@@ -13,7 +13,7 @@ For local weather, include the public city and region the person named. The firs
 <Callout icon="umbrella">Check the rain chances before leaving.</Callout>
 ```
 
-For album comparisons, pair covers with short explanations and put longer details behind tabs. Use the exact album title and artist. For a single album use one Column. A movie or book can use Image with kind="movie" or kind="ebook" and its title as query.
+For album comparisons, pair covers with short explanations and put longer details behind tabs. Use the exact album title and full artist name even on follow-ups. Prefer the catalog for named artists. For new recommendations or other editions, use a verified public HTTPS image or publisher page as Image url when available. For a single album use one Column. A movie or book can use Image with kind="movie" or kind="ebook" and its title as query.
 
 ```ui
 <Row>
@@ -50,7 +50,7 @@ For album comparisons, pair covers with short explanations and put longer detail
 </Tabs>
 ```
 
-Public lookups depend on web access. Use only public subjects from the question, never private context, attachments or repository data. Verify current facts independently. For a public photo use Image with kind="photo" and the exact subject as query. For multiple angles use find_photos and gallery. You can also give Image a verified direct HTTPS url and descriptive query. Never invent URLs or data. Do not write @data.
+Public lookups require web access. For covers and track lists, keep the full artist name on follow-ups. Use the catalog for subjects the person named. For a new recommendation or an edition the catalog may miss, use a verified HTTPS image or publisher page in Image url. Never write @data.
 
 For an interactive estimate, declare State once per variable. Use distinct Slider bindings with numeric min, max and step. Numeric expressions support names, parentheses, + - * / and balance(monthlyDeposit, wholeYears, annualPercent). Chart takes projection with those same arguments. Deposits are made at month end. For other data use Chart with Series as shown below.
 
@@ -130,4 +130,21 @@ For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled
 <Toggle label="Checked bags" bind="bags" />
 <When bind="bags" equals={1}><Caption>One $10 bag per traveler.</Caption></When>
 <Reset label="Reset estimate" />
+```
+
+For illustrated answers, use your permitted native web search or browsing tools to choose relevant public photos. For photos supplied by the person, put their exact public HTTPS URLs in Image url, even when browsing is unavailable. For research, use a verified direct image or the original publisher page. Vesper checks and caches the picture. Use query as a short description and cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, use search redirects, or send private context, repository data, attachments or credentials. Respect web and image opt-outs.
+
+If you lack a verified URL, use find_photos with a public subject and optional publisher pages. Place a returned ui_image inside the layout, credit its source and cite page_url. For a public subject the person named you can also use Image kind="photo" with that subject as query. If nothing qualifies, keep the prose and omit the picture.
+
+```ui
+<Grid columns={2}>
+  <Column>
+    <Image url="https://example.org/roadster.jpg" query="Roadster exterior" aspect="16:9" />
+    <Caption>Roadster</Caption>
+  </Column>
+  <Column>
+    <Image url="https://example.org/coupe" query="Coupe exterior" aspect="16:9" />
+    <Caption>Coupe</Caption>
+  </Column>
+</Grid>
 ```

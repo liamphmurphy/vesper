@@ -168,7 +168,16 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 md.contains("cite gallery publisher URLs in the trailing `Sources:` numbered list"),
                 "{harness}"
             );
-            assert!(md.contains("find_photos"), "{harness}");
+            for hint in [
+                "native search",
+                "<Image url=",
+                "publisher page",
+                "find_photos",
+                "ui_image",
+                "web opt-outs",
+            ] {
+                assert!(md.contains(hint), "{harness}: {hint}");
+            }
             for term in ["forecast", "scoreboard", "gallery layouts"] {
                 assert!(md.contains(term), "{harness} {term}");
             }

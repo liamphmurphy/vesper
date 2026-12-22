@@ -1172,19 +1172,6 @@ impl TurnCompiler {
             )
             .await?;
 
-        // Select display guidance from the question itself. File names and
-        // retrieved notes must not steer presentation or become lookup terms.
-        if run_purpose == PURPOSE_CHAT && chat_session.is_some() {
-            let public = resolved_spec
-                .harness_options
-                .get("web_search")
-                .is_some_and(|v| v == "true")
-                && chat_session
-                    .as_ref()
-                    .is_some_and(|chat| !chat.local_only && !chat.temporary && !chat.hidden);
-            composition::guide_turn(&mut input.prompt, public);
-        }
-
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();
         let mut context_versions = Vec::new();
@@ -1197,6 +1184,7 @@ impl TurnCompiler {
         {
             message_seq = Some(msg.seq);
             let seq = input.seq.max(1);
+            let mut context_note = String::new();
             if is_chat_purpose(&run_purpose) {
                 let mut conn = self.pool.acquire().await.map_err(db)?;
                 let (files, note, versions) =
@@ -1205,12 +1193,26 @@ impl TurnCompiler {
                 paths.extend(files.iter().map(|f| f.path.clone()));
                 context_files = files;
                 context_versions = versions;
-                input.prompt.push_str(&note);
+                context_note = note;
             }
             let (digests, note) = self
                 .resolve_turn_attachments(msg.id, seq, &mut paths)
                 .await?;
             attachment_digests = digests;
+            // Only the question selects the display example. Keep names
+            // and content from references and uploads out of that decision.
+            if run_purpose == PURPOSE_CHAT
+                && let Some(chat) = chat_session.as_ref()
+            {
+                let public = resolved_spec.option("web_search") == "true"
+                    && !is_local_only
+                    && !chat.temporary
+                    && !chat.hidden
+                    && msg.context_refs.as_array().is_some_and(Vec::is_empty)
+                    && attachment_digests.is_empty();
+                composition::guide_turn(&mut input.prompt, public);
+            }
+            input.prompt.push_str(&context_note);
             input.prompt.push_str(&note);
         }
         // 3b. An image_followup turn carries what the previous turn's

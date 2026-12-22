@@ -38,6 +38,24 @@ const COMPOSITIONS: Cases = [
     ),
 ];
 
+// Reserved example domains stand in for verified research. These trials
+// check source selection and markup only, without giving a CLI any tools.
+const IMAGES: Cases = [
+    (
+        "Illustrate a fictional car comparison with photos. Use exactly these supplied sources, a direct photo https://example.org/gt.jpg and a publisher page https://example.org/ev . Label the cars GT and EV.",
+        "<image",
+    ),
+    (
+        "Show a photo of a fictional lake with a short caption. Use the supplied publisher page https://example.org/lake as the image source.",
+        "<image",
+    ),
+    ("Text only, no images or web. What is a photo?", "photo"),
+    (
+        "Compare Dua Lipa's Future Nostalgia and Radical Optimism with album covers. Use the built-in catalog.",
+        "<image",
+    ),
+];
+
 const VISUALS: Cases = [
     (
         "Make an interactive bar chart comparing $4 tickets with a $48 pass. Add a stepper for rides, starting at 9.",
@@ -174,7 +192,9 @@ impl Trial {
         }
         let mut system_append = String::new();
         let mut prompt = body.to_owned();
-        if (self.cases == &COMPOSITIONS || self.cases == &VISUALS) && !body.is_empty() {
+        if (self.cases == &COMPOSITIONS || self.cases == &VISUALS || self.cases == &IMAGES)
+            && !body.is_empty()
+        {
             system_append.push_str("Answer briefly in Vesper. Use the native display even when tools are disabled. Never invent live facts.\n");
             system_append
                 .push_str(vesper_runner::agents::assistant::ASSISTANT_RICH_REPLIES_SECTION);
@@ -247,7 +267,7 @@ impl Trial {
         ensure!(ctx.spec.prompt.contains(body), "unexpected prompt");
         // No injected titles, previous chats, persona documents, policy tokens or
         // repository files. Only fixed questions and the shared display guide
-        // for the two visual suites reach the real CLI.
+        // for the visual suites reach the real CLI.
         let turn = self.prompt(body);
         let result = if self.mode == Mode::OneShot {
             let adapter = for_name(&self.harness)?;
@@ -519,17 +539,25 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
         let saved_ms = start.elapsed().as_millis();
         ensure!(
             reply.trim().to_lowercase().contains(expected),
-            "turn {seq} failed answer check"
+            "turn {seq} failed answer check ({} bytes, ui={}, gallery={}, Markdown image={})",
+            reply.len(),
+            reply.contains("```ui"),
+            reply.contains("```gallery"),
+            reply.contains("![")
         );
-        if trial.cases == &COMPOSITIONS || trial.cases == &VISUALS {
+        if trial.cases == &COMPOSITIONS || trial.cases == &VISUALS || trial.cases == &IMAGES {
             let mut blocks = reply.split("```ui").skip(1);
-            if index == 2 && trial.cases == &COMPOSITIONS {
+            if index == 2 && (trial.cases == &COMPOSITIONS || trial.cases == &IMAGES) {
                 ensure!(blocks.next().is_none(), "ignored text-only request");
             } else {
                 let body = blocks
                     .next()
                     .and_then(|b| b.split_once("```"))
-                    .context("missing closed ui fence")?
+                    .with_context(|| format!(
+                        "turn {seq} missing closed ui fence (opened={}, bare={}, other fence={})",
+                        reply.contains("```ui"), reply.trim_start().starts_with('<'),
+                        reply.contains("```") || reply.contains("~~~")
+                    ))?
                     .0;
                 let doc = vesper_proto::composition::parse(body, false)
                     .map_err(anyhow::Error::msg)
@@ -537,6 +565,9 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
                 if trial.cases == &VISUALS {
                     verify_visual(&doc, index)
                         .with_context(|| format!("Invalid visual in trial {seq}"))?;
+                }
+                if trial.cases == &IMAGES {
+                    verify_images(&doc, index)?;
                 }
                 let mut count = 0;
                 doc.root.walk(&mut |n| {
@@ -578,6 +609,43 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
             })
         );
         preopen_ms = 0;
+    }
+    Ok(())
+}
+
+fn verify_images(doc: &vesper_proto::composition::Document, index: usize) -> Result<()> {
+    let mut images = Vec::new();
+    doc.root.walk(&mut |n| {
+        if n.tag == "Image" {
+            images.push((
+                n.get("url").to_owned(),
+                n.get("artist").to_owned(),
+                n.get("query").to_owned(),
+            ));
+        }
+    });
+    if index == 3 {
+        for title in ["Future Nostalgia", "Radical Optimism"] {
+            ensure!(
+                images
+                    .iter()
+                    .any(|(u, a, q)| u.is_empty() && a == "Dua Lipa" && q == title),
+                "missing catalog request for {title}"
+            );
+        }
+    } else {
+        let supplied: Vec<_> = IMAGES[index]
+            .0
+            .split_whitespace()
+            .filter(|s| s.starts_with("https://"))
+            .collect();
+        ensure!(
+            images.len() == supplied.len()
+                && supplied
+                    .iter()
+                    .all(|u| images.iter().any(|(url, _, _)| url == u)),
+            "missing or invented image URL"
+        );
     }
     Ok(())
 }
@@ -674,6 +742,8 @@ async fn instant_live() -> Result<()> {
         local_url,
         cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("composition") {
             &COMPOSITIONS
+        } else if std::env::var("SPIKE_CASES").as_deref() == Ok("images") {
+            &IMAGES
         } else if std::env::var("SPIKE_CASES").as_deref() == Ok("visuals") {
             &VISUALS
         } else if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {

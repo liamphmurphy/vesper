@@ -337,6 +337,16 @@ pub struct Probe {
     pub error: String,
 }
 
+/// Optional overrides for [`Service::approve_proposal`].
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ApproveProposalInput {
+    pub expected_sha256: Option<String>,
+    pub token: Option<String>,
+    pub space_ids: Option<Vec<Uuid>>,
+    pub url: Option<String>,
+}
+
 /// Input to [`Service::create`].
 #[derive(Debug, Clone)]
 pub struct CreateInput {
@@ -1294,10 +1304,7 @@ impl Service {
         ws: Uuid,
         user: Uuid,
         proposal_id: Uuid,
-        expected_sha256: Option<&str>,
-        token: Option<&str>,
-        space_ids: Option<Vec<Uuid>>,
-        url_override: Option<&str>,
+        input: ApproveProposalInput,
     ) -> Result<(Connector, String), AppError> {
         let proposal = match self.get_connector_proposal(proposal_id, ws, user).await? {
             Some(p) if p.state == "pending" => p,
@@ -1309,7 +1316,7 @@ impl Service {
             }
         };
 
-        if let Some(exp) = expected_sha256
+        if let Some(exp) = input.expected_sha256.as_deref()
             && !exp.is_empty()
             && exp != proposal.bundle_sha256
         {
@@ -1323,7 +1330,7 @@ impl Service {
             serde_json::from_value(proposal.launch_spec.clone()).unwrap_or_default();
         let files: BTreeMap<String, String> =
             serde_json::from_value(proposal.bundle_files.clone()).unwrap_or_default();
-        let effective_spaces = space_ids.or_else(|| proposal.space_ids.clone());
+        let effective_spaces = input.space_ids.or_else(|| proposal.space_ids.clone());
 
         if proposal.proposal_kind == PROPOSAL_UPDATE {
             let target_id = proposal.target_connector_id.ok_or_else(|| {
@@ -1466,7 +1473,7 @@ impl Service {
         }
 
         // Default: install proposal.
-        let effective_url = resolve_proposal_approval_url(&proposal.url, url_override)?;
+        let effective_url = resolve_proposal_approval_url(&proposal.url, input.url.as_deref())?;
         let bundle_files_opt = if files.is_empty() { None } else { Some(files) };
         let bundle_sha_opt = if proposal.bundle_sha256.is_empty() {
             None
@@ -1480,7 +1487,7 @@ impl Service {
                 name: proposal.name,
                 url: effective_url,
                 auth: proposal.auth_kind,
-                token: token.unwrap_or_default().to_string(),
+                token: input.token.unwrap_or_default(),
                 proposal_id: Some(proposal.id),
                 kind: proposal.kind,
                 source_type: proposal.source_type,
@@ -2400,6 +2407,21 @@ mod tests {
             headers,
             body: body.as_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn approval_distinguishes_inherited_and_empty_space_grants() {
+        let inherited: ApproveProposalInput = serde_json::from_str("{}").unwrap();
+        assert!(inherited.space_ids.is_none());
+        assert!(inherited.url.is_none());
+        let explicit: ApproveProposalInput =
+            serde_json::from_str(r#"{"space_ids":[],"url":"https://mcp.linear.app/mcp/readonly"}"#)
+                .unwrap();
+        assert_eq!(explicit.space_ids, Some(vec![]));
+        assert_eq!(
+            explicit.url.as_deref(),
+            Some("https://mcp.linear.app/mcp/readonly")
+        );
     }
 
     #[test]

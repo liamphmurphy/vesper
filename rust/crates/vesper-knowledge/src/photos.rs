@@ -500,6 +500,7 @@ impl Service {
             self.store_preview(ws, &key, p).await?
         };
         let row = self.with_metadata(row).await?;
+        self.alias_commons_page(ws, &row).await?;
         Ok(Some(row).filter(|r| !r.blob_key.is_empty()))
     }
 
@@ -557,6 +558,15 @@ impl Service {
         .collect())
     }
 
+    // A composition uses the public file page as the cache key. Make
+    // previously cached files work too, without re-fetching their HTML.
+    async fn alias_commons_page(&self, ws: Uuid, row: &LinkPreview) -> Result<(), Error> {
+        if !row.blob_key.is_empty() && crate::linkpreview::public_image_url(&row.final_url) {
+            self.alias_preview(ws, &row.final_url, row).await?;
+        }
+        Ok(())
+    }
+
     async fn commons_preview(&self, ws: Uuid, photo: &CommonsPhoto) -> Result<LinkPreview, Error> {
         let key = commons_key(&photo.file);
         let cached = sqlx::query_as::<_, LinkPreview>(
@@ -569,6 +579,7 @@ impl Service {
         .fetch_optional(&self.pool)
         .await?;
         if let Some(row) = cached {
+            self.alias_commons_page(ws, &row).await?;
             return Ok(row);
         }
         let thumbnail = {
@@ -599,6 +610,7 @@ impl Service {
         let row = self.store_preview(ws, &key, p).await?;
         if !row.blob_key.is_empty() {
             self.alias_preview(ws, &photo.thumb_url, &row).await?;
+            self.alias_commons_page(ws, &row).await?;
         }
         Ok(row)
     }
