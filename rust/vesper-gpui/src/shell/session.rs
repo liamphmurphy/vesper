@@ -3,6 +3,11 @@ use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
 use crate::shell::style as hig;
 use vesper_client_store::chat_stream::stream_store::CsStreamStore;
+
+/// A node keeps a parked session for at least two minutes, so asking to warm
+/// the same chat more often than this can't help.
+const WARM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Document {
     fn preparation_selection(&self) -> Option<serde_json::Value> {
         (self.existing.is_none()
@@ -201,6 +206,13 @@ impl Session {
         self.online && !self.busy && !self.syncing && self.partial.is_none()
     }
 
+    /// No turn is running, recovering or awaiting a decision here. Unlike
+    /// [`Self::ready`], a transcript refresh (as on window activation)
+    /// doesn't count: it isn't a turn.
+    pub(super) fn between_turns(&self) -> bool {
+        self.online && !self.busy && self.partial.is_none() && self.proposal.is_none()
+    }
+
     pub(super) fn submit(&mut self, command: Intent) {
         if !self.online
             || self.busy
@@ -305,6 +317,50 @@ impl Workspace {
             },
         );
     }
+
+    /// Asks the server to reopen an existing chat's harness session when the
+    /// person focuses or types in its composer, so a session that expired
+    /// while they read the last reply is warm again by Send. Best effort and
+    /// never awaited: the server skips ineligible chats and busy nodes, a node
+    /// with the session still parked does nothing, and a real turn always
+    /// preempts a preparation. Returns whether it sent a request.
+    pub(super) fn warm_session(
+        &mut self,
+        page: usize,
+        now: std::time::Instant,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let demo = self.account.demo;
+        let Some(d) = self.pages.get_mut(page) else {
+            return false;
+        };
+        let Some(id) = d.existing.clone() else {
+            return false;
+        };
+        if demo
+            || d.archived
+            || d.deleted
+            || d.dock_only
+            || !d.session.as_ref().is_some_and(Session::between_turns)
+            || d.warmed.as_ref().is_some_and(|(chat, at)| {
+                *chat == id && now.saturating_duration_since(*at) < WARM_EVERY
+            })
+        {
+            return false;
+        }
+        d.warmed = Some((id.clone(), now));
+        self.request_background(
+            vesper_transport::Method::POST,
+            "/api/v1/chats/prepare".into(),
+            Some(serde_json::json!({ "chat_id": id })),
+            w,
+            cx,
+            |_, _, _, _| {},
+        );
+        true
+    }
+
     pub fn connect(
         &mut self,
         port: u16,
@@ -379,8 +435,11 @@ impl Workspace {
         // Restoring a draft alone leaves it cold. An explicit picker change
         // on that draft can still request the selected session.
         let preparation = (!self.account.demo && tab.existing.is_none()).then_some(selection);
+        let attached_warm = tab.existing.clone().filter(|_| !self.account.demo);
         let (commands, updates) = client.conversation(tab.existing.clone(), prepare);
         let tab = &mut self.pages[page];
+        // Attaching already asks to prepare an idle chat.
+        tab.warmed = attached_warm.map(|id| (id, std::time::Instant::now()));
         if self.account.demo && tab.existing.is_none() && tab.options.harness.is_none() {
             tab.options.harness = Some("claude-code".into());
         }
@@ -390,10 +449,19 @@ impl Workspace {
             &tab.editor,
             window,
             move |this, editor, event: &gpui_component::input::InputEvent, w, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change)
-                    && this.pages[page].editor == *editor
-                {
-                    this.observe_draft(page, w, cx);
+                use gpui_component::input::InputEvent;
+                if this.pages[page].editor != *editor {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => {
+                        this.observe_draft(page, w, cx);
+                        this.warm_session(page, std::time::Instant::now(), w, cx);
+                    }
+                    InputEvent::Focus => {
+                        this.warm_session(page, std::time::Instant::now(), w, cx);
+                    }
+                    _ => {}
                 }
             },
         )
@@ -1052,6 +1120,147 @@ mod interaction_tests {
     use gpui::{
         AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
     };
+    fn recording_prepares(
+        cx: &mut gpui::App,
+    ) -> (
+        crate::live::Client,
+        async_channel::Receiver<serde_json::Value>,
+    ) {
+        let (tx, rx) = async_channel::unbounded();
+        let client = crate::live::documents_fixture_result(
+            cx,
+            move |method, path, body| {
+                if method == vesper_transport::Method::POST && path == "/api/v1/chats/prepare" {
+                    tx.try_send(body).unwrap();
+                }
+                Ok(serde_json::json!({}))
+            },
+            |_| vec![],
+        );
+        (client, rx)
+    }
+
+    fn drain(rx: &async_channel::Receiver<serde_json::Value>) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// A session that expired while the person read the last reply is warmed
+    /// again when they come back to the composer, before they press Send.
+    #[gpui::test]
+    fn focusing_or_typing_in_an_existing_chat_warms_its_session(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        cx.update(gpui_component::init);
+        let mut prepares = None;
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let (client, rx) = recording_prepares(cx);
+                prepares = Some(rx);
+                v.client = Some(client);
+                // Render the composer, so its focus handle is in the frame.
+                v.area = crate::shell::sidebar::Area::Chats;
+                v.pages[0].existing = Some("chat".into());
+                v.attach_chat(0, w, cx);
+                v.pages[0].session.as_mut().unwrap().online = true;
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let (view, prepares) = (workspace.unwrap(), prepares.unwrap());
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        // GPUI only reports focus changes in the active window. Activation
+        // also starts a transcript refresh, which this fixture never answers:
+        // the chat stays syncing, as it briefly does after switching back.
+        ui.update(|w, _| w.activate_window());
+        ui.run_until_parked();
+        ui.read(|cx| assert!(view.read(cx).pages[0].session.as_ref().unwrap().syncing));
+        let backdate = |ui: &mut VisualTestContext| {
+            ui.update(|_, cx| {
+                view.update(cx, |v, _| {
+                    let at = &mut v.pages[0].warmed.as_mut().unwrap().1;
+                    *at = at.checked_sub(Duration::from_secs(61)).unwrap();
+                });
+            });
+        };
+        let editor = ui.read(|cx| view.read(cx).pages[0].editor.clone());
+        let type_text = |ui: &mut VisualTestContext, text: &str| {
+            ui.simulate_input(text);
+            ui.run_until_parked();
+        };
+
+        // Attaching already asked, so focusing right away doesn't ask again.
+        ui.update(|w, cx| editor.update(cx, |e, cx| e.focus(w, cx)));
+        ui.run_until_parked();
+        assert!(drain(&prepares).is_empty());
+
+        // Restoring a draft programmatically isn't the person coming back.
+        backdate(&mut ui);
+        ui.update(|w, cx| editor.update(cx, |e, cx| e.set_value("Restored", w, cx)));
+        ui.run_until_parked();
+        assert!(drain(&prepares).is_empty());
+
+        type_text(&mut ui, " and");
+        assert_eq!(drain(&prepares), [serde_json::json!({"chat_id": "chat"})]);
+        type_text(&mut ui, " more");
+        assert!(drain(&prepares).is_empty(), "once a minute at most");
+
+        backdate(&mut ui);
+        ui.update(|_, cx| view.update(cx, |v, _| v.pages[0].session.as_mut().unwrap().busy = true));
+        type_text(&mut ui, " steer");
+        assert!(drain(&prepares).is_empty(), "never while a turn runs");
+
+        ui.update(|_, cx| {
+            view.update(cx, |v, _| v.pages[0].session.as_mut().unwrap().busy = false)
+        });
+        // Coming back to the composer later is a focus in a new frame.
+        ui.update(|w, cx| w.blur(cx));
+        ui.run_until_parked();
+        ui.update(|w, cx| editor.update(cx, |e, cx| e.focus(w, cx)));
+        ui.run_until_parked();
+        assert_eq!(drain(&prepares), [serde_json::json!({"chat_id": "chat"})]);
+    }
+
+    #[gpui::test]
+    fn warming_skips_new_archived_and_offline_chats(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut prepares = None;
+        cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let (client, rx) = recording_prepares(cx);
+                prepares = Some(rx);
+                v.client = Some(client);
+                let now = std::time::Instant::now();
+                let d = &mut v.pages[0];
+                d.session = Some(Session::fixture());
+                assert!(!v.warm_session(0, now, w, cx), "a new chat prepares itself");
+
+                v.pages[0].existing = Some("chat".into());
+                v.pages[0].archived = true;
+                assert!(!v.warm_session(0, now, w, cx), "archived");
+                v.pages[0].archived = false;
+                v.pages[0].session.as_mut().unwrap().online = false;
+                assert!(!v.warm_session(0, now, w, cx), "offline");
+                v.pages[0].session.as_mut().unwrap().online = true;
+                assert!(v.warm_session(0, now, w, cx));
+
+                // The throttle belongs to the chat, not the tab.
+                v.pages[0].existing = Some("other".into());
+                assert!(v.warm_session(0, now, w, cx));
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            drain(&prepares.unwrap()),
+            [
+                serde_json::json!({"chat_id": "chat"}),
+                serde_json::json!({"chat_id": "other"})
+            ]
+        );
+    }
+
     #[gpui::test]
     fn finished_turn_refreshes_harness_usage_before_the_next_poll(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);

@@ -87,6 +87,8 @@ struct Document {
     // The server's view, for chats with no live session here.
     running: bool,
     read_seq: u64,
+    /// The chat and time this tab last asked the server to warm its session.
+    warmed: Option<(String, std::time::Instant)>,
     resume_reply: Option<String>,
     session: Option<Session>,
     existing: Option<String>,
@@ -162,6 +164,7 @@ impl Document {
             unread: false,
             running: false,
             read_seq: 0,
+            warmed: None,
             resume_reply: None,
             session: None,
             existing: None,

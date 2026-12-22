@@ -29,6 +29,11 @@ at a time. While a handshake runs it remembers only the latest eligible
 request and rechecks eligibility before starting it. Real work or a
 disconnect cancels both outstanding requests.
 
+Focusing or typing in an existing idle chat's composer asks again, at most
+once a minute per chat and never while a turn runs, so a session that
+expired while the person read the last reply is reopened before Send. A node
+that still has the session parked does nothing.
+
 New reservations are hidden, capped at four per person and expire in two
 minutes. Send never waits for the optional request. It checks the current
 selection, permissions and assignment again. An expired reservation or
