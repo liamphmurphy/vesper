@@ -105,7 +105,7 @@ RUN set -eu; \
     esac; \
     tarball="sccache-${SCCACHE_VERSION}-${target}.tar.gz"; \
     curl -fsSL -o /tmp/sccache.tgz "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${tarball}"; \
-    echo "${want}  /tmp/sccache.tgz" | sha512sum -c -; \
+    echo "${want}  /tmp/sccache.tgz" | sha256sum -c -; \
     tar -xzf /tmp/sccache.tgz -C /tmp "sccache-${SCCACHE_VERSION}-${target}/sccache"; \
     install -m 0755 "/tmp/sccache-${SCCACHE_VERSION}-${target}/sccache" /usr/local/bin/sccache; \
     rm -rf /tmp/sccache.tgz "/tmp/sccache-${SCCACHE_VERSION}-${target}"
