@@ -123,6 +123,16 @@ pub static SKILL_VISUAL_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
     )
 });
 
+/// Only the `ui` composition guide, so composing a reply doesn't also load
+/// every other block's JSON schema from `vesper-visual-blocks`.
+pub static SKILL_UI_COMPOSITION: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-ui-composition",
+        "Read before writing a fenced `ui` reply when you want worked examples: free-form Box, Card, Section, Text, Quote and Badge layouts, interactive State and controls, weather, albums, charts, timelines, diagrams, maps, photos and itineraries. Smaller than vesper-visual-blocks.",
+        include_str!("../../../../../protocol/composable_replies.md"),
+    )
+});
+
 pub static SKILL_KNOWLEDGE: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
         "vesper-knowledge",
@@ -150,6 +160,7 @@ pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> 
         &SKILL_PDFS,
         &SKILL_PERSONA_CHARACTER,
         &SKILL_RICH_BLOCKS,
+        &SKILL_UI_COMPOSITION,
         &SKILL_VISUAL_BLOCKS,
         &SKILL_WORKSPACE_TOOLS,
     ]
@@ -282,12 +293,13 @@ mod tests {
                 "vesper-pdfs",
                 "vesper-persona-character",
                 "vesper-rich-blocks",
+                "vesper-ui-composition",
                 "vesper-visual-blocks",
                 "vesper-workspace-tools",
             ]
         );
         assert_eq!(
-            names(true, true, true)[8..],
+            names(true, true, true)[9..],
             [
                 "vesper-videos",
                 "vesper-audio",

@@ -93,7 +93,7 @@ For timelines use Event with at for a milestone or start and end for a duration.
 </Timeline>
 ```
 
-For diagrams use Diagram with Node and Edge. Use only the attributes in the example. Use unique ids and refer to them in from and to. Arrows are directed by default. Use directed={false} for undirected relationships.
+For diagrams use Diagram with Node and Edge. Use unique ids and refer to them in from and to. Arrows are directed by default. Use directed={false} for undirected relationships.
 
 ```ui
 <Diagram title="How a request reaches the database">
@@ -115,7 +115,7 @@ For maps use Map and Pin with known numeric coordinates. Optional route connects
 <Caption>The line connects the city centers. Follow local directions for travel.</Caption>
 ```
 
-For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled numeric options, and Toggle with 0 or 1. Declare one control per state. When shows its children if the bound value equals a number. Reset restores the initial values. Keep all changes local to the answer.
+For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled numeric options, and Toggle with 0 or 1. Declare one control per state. When shows its children while the bound value matches every comparison it names: equals, above, below or not (numbers). Reset restores the initial values. Keep all changes local to the answer.
 
 ```ui
 <State name="people" value={2} />
@@ -171,4 +171,24 @@ For places and travel, pair verified landmark photos with an Itinerary (for day-
     <Stop time="09:30" title="Morning pastry & coffee" kind="food" place="Downtown Ashland" />
   </Day>
 </Itinerary>
+```
+
+For free-form layouts, arrange the answer the way you would present it yourself. Box lays children out with direction="row" or "column", gap and pad from 0 to 6, align, justify and a surface (plain, raised, sunken, outline). Card is a bordered panel with an optional title, Section a headed group, Text sets size (title, headline, body, small, caption), weight and align, Quote holds a pull quote with cite, Badge is a small labelled pill and Divider a rule. tone (neutral, accent, info, success, warning, danger) colours Card, Text, Quote, Badge and Callout from the theme, so both appearances stay readable. Combine these with any other component, including controls and charts. Unknown components or attributes are dropped with a note rather than failing the block; call check_ui to see the notes before sending.
+
+```ui
+<Section title="Which plan fits?" subtitle="Drag the rides you expect this month">
+  <State name="rides" value={12} />
+  <Stepper label="Rides" bind="rides" min={1} max={60} />
+  <Box direction="row" gap={3}>
+    <Card title="Pay per ride" tone="info">
+      <Metric label="Monthly cost" value="rides*2.5" format="currency" />
+    </Card>
+    <Card title="Monthly pass" tone="accent">
+      <Metric label="Monthly cost" value="40" format="currency" />
+      <When bind="rides" above={16}><Badge label="Best value" tone="success" /></When>
+    </Card>
+  </Box>
+  <Divider />
+  <Quote cite="Transit FAQ">The pass pays for itself after 16 rides.</Quote>
+</Section>
 ```

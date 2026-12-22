@@ -59,7 +59,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "get_pr_review_guide", "list_pr_checks", "propose_pr_review", "draft_pr_thread_reply",
     "start_war_room", "get_war_room_synthesis", "record_decision_outcome",
     "list_due_decision_reviews", "codegraph_blast_radius", "codegraph_package_deps",
-    "db_inspect_schema", "db_run_readonly_query", "web_search", "fetch_url", "find_photos",
+    "db_inspect_schema", "db_run_readonly_query", "web_search", "fetch_url", "find_photos", "check_ui",
     "list_messaging_bridges", "send_channel_notification", "list_turn_checkpoints",
     "propose_skill", "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",

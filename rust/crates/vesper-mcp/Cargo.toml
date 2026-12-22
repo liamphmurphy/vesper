@@ -35,6 +35,7 @@ vesper-dev.workspace = true
 vesper-harness.workspace = true
 vesper-knowledge.workspace = true
 vesper-proto.workspace = true
+vesper-client-rich-blocks.workspace = true
 vesper-node-proto.workspace = true
 vesper-realtime.workspace = true
 vesper-runner.workspace = true

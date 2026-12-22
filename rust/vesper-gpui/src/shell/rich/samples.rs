@@ -3,6 +3,18 @@ pub(in crate::shell) fn fixture(name: &str) -> String {
     if name == "ui-before-fares" {
         return "At $3 per ride, 12 single tickets cost $36. A monthly pass costs $60.\n\n- 12 rides cost $36.\n- 20 rides cost $60.\n- 24 rides cost $72.\n\nAt 20 rides the costs are equal. After that, the pass saves money.".into();
     }
+    if name == "ui-layout" {
+        // The free-form example closes the guide.
+        let guide = include_str!("../../../../../protocol/composable_replies.md");
+        let body = guide
+            .rsplit("```ui\n")
+            .next()
+            .unwrap()
+            .split("\n```")
+            .next()
+            .unwrap();
+        return format!("Here is how the two plans compare.\n\n```ui\n{body}\n```");
+    }
     if let Some(index) = [
         "ui-weather",
         "ui-albums",
