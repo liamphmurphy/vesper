@@ -2549,6 +2549,47 @@ pub fn register(reg: &mut ToolRegistry) {
         true,
         find_photos,
     ));
+
+    reg.register(ToolDef::new(
+        "check_ui",
+        "Validate a fenced `ui` layout before you send it. Pass the block body (without the fence). Returns ok, a fatal error to fix if any, and notes on what lenient rendering would drop or ignore, with the attributes each component allows. Purely local: nothing is stored or fetched.",
+        json!({
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "The ui block body, up to 32 KB"
+                }
+            },
+            "required": ["source"]
+        }),
+        true,
+        check_ui,
+    ));
+}
+
+#[derive(Deserialize)]
+struct CheckUiIn {
+    source: String,
+}
+
+async fn check_ui(_ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: CheckUiIn = parse_args(args)?;
+    let source = input
+        .source
+        .trim()
+        .trim_start_matches("```ui")
+        .trim_end_matches("```");
+    if source.trim().is_empty() {
+        return Err(AppError::invalid("source", "source is required").into());
+    }
+    let report = vesper_client_rich_blocks::composed::check(source);
+    Ok(json!({
+        "ok": report.ok,
+        "error": report.error,
+        "notes": report.notes,
+        "components": report.components,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -9067,6 +9108,7 @@ mod tests {
         "web_search",
         "fetch_url",
         "find_photos",
+        "check_ui",
     ];
 
     #[test]
