@@ -1266,7 +1266,8 @@ async fn host_tool_policy_asks_the_person() {
     assert_eq!(d.decision, "allow");
 
     // A microVM chat is unchanged: no approval asked.
-    let vm_chat = e.chat(None, "code").await;
+    let vm_space = e.space("microvm", false, None).await;
+    let vm_chat = e.chat(Some(vm_space.id), "code").await;
     let vm_run_id = e.running(vm_chat.id).await;
     let vm_run = q::get_run(e.pool(), vm_run_id, e.ws)
         .await

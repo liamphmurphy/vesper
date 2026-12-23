@@ -463,6 +463,16 @@ pub const OPTION_SPACE_COORDINATOR: &str = "space_coordinator";
 /// ("true") marks an Eval Lab chat turn: no follow-up prompts, no persona
 /// relays, no friction skill mining, and the segment ends once settled.
 pub const OPTION_EVAL: &str = "eval";
+/// ("true") marks a chat outside any Space. Chat is for quick answers and
+/// personal-assistant errands; repository, delegation and other Space-only
+/// context stays out of its instructions and tools until the chat moves into
+/// a Space (Decision "Chat is for quick answers; Space work stays in Spaces").
+pub const OPTION_OUTSIDE_SPACE: &str = "outside_space";
+
+/// Whether spec's run is a chat outside any Space.
+pub fn outside_space(spec: &Resolved) -> bool {
+    spec.option(OPTION_OUTSIDE_SPACE) == "true"
+}
 
 /// Whether tier is one of the recognized subagent tiers.
 pub fn valid_subagent_tier(tier: &str) -> bool {

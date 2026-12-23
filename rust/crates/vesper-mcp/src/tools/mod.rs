@@ -35,7 +35,7 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::runs::{
     self, PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR,
     chat_personas::chat_speaker_id,
-    chat_tools::{CHAT_TOOLS as RUNNER_CHAT_TOOLS, HOST_HIDDEN_CHAT_TOOLS},
+    chat_tools::{CHAT_TOOLS as RUNNER_CHAT_TOOLS, HOST_HIDDEN_CHAT_TOOLS, chat_tool_in_place},
     coordinator_spec::{COORDINATOR_READ_TOOLS, COORDINATOR_TOOLS as RUNNER_COORDINATOR_TOOLS},
     learning::PURPOSE_LEARNING,
     research::PURPOSE_RESEARCH,
@@ -57,6 +57,8 @@ pub const PROFILE_CHAT: &str = "chat";
 pub const PROFILE_CHAT_CODE: &str = "chat-code";
 pub const PROFILE_CHAT_NO_SCRIPT: &str = "chat-no-script";
 pub const PROFILE_CHAT_CODE_NO_SCRIPT: &str = "chat-code-no-script";
+/// A chat outside every Space: the personal-assistant tools, without Space work.
+pub const PROFILE_CHAT_QUICK: &str = "chat-quick";
 pub const PROFILE_SPACE_COORDINATOR: &str = "space-coordinator";
 pub const PROFILE_SPACE_COORDINATOR_NO_SCRIPT: &str = "space-coordinator-no-script";
 pub const PROFILE_ASIDE: &str = "aside";
@@ -274,6 +276,11 @@ pub fn is_aside_run(run: &Run) -> bool {
     }
 }
 
+/// Reports whether a chat run is outside every Space (`agentdef::outside_space`).
+pub fn is_outside_space_run(run: &Run) -> bool {
+    runs::spec(run).is_ok_and(|spec| agentdef::outside_space(&spec))
+}
+
 /// Reports whether a chat run has `repo:read` enabled (coding chat).
 pub fn is_coding_chat_run(run: &Run) -> bool {
     runs::spec(run).is_ok_and(|spec| spec.mode("repo:read") != Mode::Denied)
@@ -326,6 +333,9 @@ pub fn profile_for(run: &Run) -> &'static str {
         PURPOSE_CHAT => {
             if is_aside_run(run) {
                 return PROFILE_ASIDE;
+            }
+            if is_outside_space_run(run) {
+                return PROFILE_CHAT_QUICK;
             }
             match (is_coding_chat_run(run), is_code_mode_run(run)) {
                 (true, true) => PROFILE_CHAT_CODE,
@@ -387,7 +397,11 @@ pub fn profile_instructions(profile: &str) -> &'static str {
         PROFILE_WORKFLOW | PROFILE_WORKFLOW_WEB => {
             "You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output."
         }
-        PROFILE_CHAT | PROFILE_CHAT_CODE | PROFILE_CHAT_NO_SCRIPT | PROFILE_CHAT_CODE_NO_SCRIPT => {
+        PROFILE_CHAT
+        | PROFILE_CHAT_CODE
+        | PROFILE_CHAT_NO_SCRIPT
+        | PROFILE_CHAT_CODE_NO_SCRIPT
+        | PROFILE_CHAT_QUICK => {
             "You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked."
         }
         PROFILE_SPACE_COORDINATOR => {
@@ -467,9 +481,18 @@ pub fn allowed_tools_for_run<'a>(
 /// Reports whether `name` is permitted by the static allowlist for `profile`.
 pub fn is_tool_allowed_in_profile(name: &str, profile: &str) -> bool {
     match profile {
-        PROFILE_CHAT | PROFILE_CHAT_CODE => CHAT_TOOLS.contains(&name),
+        PROFILE_CHAT | PROFILE_CHAT_CODE => {
+            CHAT_TOOLS.contains(&name) && chat_tool_in_place(name, false)
+        }
         PROFILE_CHAT_NO_SCRIPT | PROFILE_CHAT_CODE_NO_SCRIPT => {
-            CHAT_TOOLS.contains(&name) && !CODE_MODE_TOOLS.contains(&name)
+            CHAT_TOOLS.contains(&name)
+                && chat_tool_in_place(name, false)
+                && !CODE_MODE_TOOLS.contains(&name)
+        }
+        PROFILE_CHAT_QUICK => {
+            CHAT_TOOLS.contains(&name)
+                && chat_tool_in_place(name, true)
+                && !CODE_MODE_TOOLS.contains(&name)
         }
         PROFILE_SPACE_COORDINATOR => COORDINATOR_TOOLS.contains(&name),
         PROFILE_SPACE_COORDINATOR_NO_SCRIPT => {

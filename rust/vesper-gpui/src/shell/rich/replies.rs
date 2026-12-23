@@ -26,6 +26,10 @@ impl Reply {
     pub(super) fn position(&self) -> usize {
         self.row
     }
+    /// The open page this reply belongs to. Check [`Self::current`] first.
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
     pub(super) fn new(
         owner: WeakEntity<Workspace>,
         page: usize,

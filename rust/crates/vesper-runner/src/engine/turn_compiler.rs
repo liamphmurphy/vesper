@@ -1189,13 +1189,19 @@ impl TurnCompiler {
         // identity, policy, workspace instructions and credentials).
         let user = input.dispatched_by_user_id;
         // 2. Resolve attached repositories.
-        let repo_checkouts = self
-            .resolve_repositories(
+        // A chat outside every Space gets no checkout: no code to work on,
+        // and no repository AGENTS.md loaded into a quick answer. Its
+        // attached repositories come back once it moves into a Space.
+        let repo_checkouts = if vesper_harness::agentdef::outside_space(&resolved_spec) {
+            Vec::new()
+        } else {
+            self.resolve_repositories(
                 chat_session.as_ref(),
                 input.checkpoint_branch.as_deref(),
                 repo_writable,
             )
-            .await?;
+            .await?
+        };
 
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();

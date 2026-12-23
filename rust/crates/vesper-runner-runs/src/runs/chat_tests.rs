@@ -836,10 +836,27 @@ async fn chat_segments_and_capabilities() {
         .await
         .unwrap();
 
+    // Coding happens in a Space; outside one the chat would drop code.
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'App') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .fetch_one(&e.svc.pool)
+    .await
+    .unwrap();
+
     // No persona given: the default's id is stored on the chat.
     let chat = e
         .svc
-        .start_chat(e.ws, e.user, ChatInput::default())
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                space_id: Some(space),
+                ..ChatInput::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(chat.persona_id, Some(p.id));
@@ -1074,4 +1091,70 @@ async fn context_refs_need_a_resolver() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A coding persona's chat outside every Space answers without code on
+/// every harness; the same persona in a Space keeps its code (Decision "Chat
+/// is for quick answers; Space work stays in Spaces").
+#[test]
+fn chat_spec_outside_a_space_drops_code_and_space_work() {
+    let base = |h: &str| Resolved {
+        harness: h.to_owned(),
+        model: "m".to_owned(),
+        scopes: vec![scope("repo:*", Mode::Allowed)],
+        ..Resolved::default()
+    };
+    let in_space = ChatCaps {
+        code: true,
+        repo_url: "https://github.com/a/b".to_owned(),
+        code_mode: true,
+        ..ChatCaps::default()
+    };
+    let in_chat = ChatCaps {
+        outside_space: true,
+        ..in_space.clone()
+    };
+    assert!(in_chat.code_needs_space() && !in_chat.coding() && !in_chat.repo_coding());
+    assert!(!in_space.code_needs_space() && in_space.coding() && in_space.repo_coding());
+    for h in vesper_harness::agentdef::HARNESSES {
+        let chat = chat_spec(&base(h), &in_chat);
+        for s in ["repo:read", "repo:write", "tests:run"] {
+            assert_eq!(chat.mode(s), Mode::Denied, "{h}: {s}");
+        }
+        assert_eq!(chat.option("outside_space"), "true", "{h}");
+        assert_eq!(chat.option("subagents"), "false", "{h}");
+        assert_eq!(chat.option("readonly"), "true", "{h}");
+        assert!(!code_mode_on(&chat), "{h}: Code Mode in Chat");
+        assert!(!chat.instructions.contains("## Working in code"), "{h}");
+
+        let tools = chat_tools_for(&chat);
+        for gone in [
+            "run_subagents",
+            "use_repository",
+            "request_push",
+            "run_script",
+            "code_grep",
+        ] {
+            assert!(!tools.iter().any(|t| t == gone), "{h}: Chat lists {gone}");
+        }
+        for kept in [
+            "propose_chat_move",
+            "list_spaces",
+            "save_memory",
+            "generate_image",
+            "list_calendar_events",
+            "propose_goal",
+        ] {
+            assert!(tools.iter().any(|t| t == kept), "{h}: Chat lost {kept}");
+        }
+
+        let space = chat_spec(&base(h), &in_space);
+        assert_eq!(space.mode("repo:write"), Mode::Allowed, "{h}");
+        assert_eq!(space.option("outside_space"), "", "{h}");
+        assert!(space.instructions.contains("## Working in code"), "{h}");
+        let space_tools = chat_tools_for(&space);
+        assert!(space_tools.iter().any(|t| t == "use_repository"), "{h}");
+        assert!(!space_tools.iter().any(|t| t == "propose_chat_move"), "{h}");
+        assert!(tools.len() < space_tools.len(), "{h}");
+    }
 }

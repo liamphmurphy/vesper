@@ -366,6 +366,8 @@ mod tests {
         assert!(is_supported_fence_info(Some("diff go")));
         assert!(!is_supported_fence_info(Some("ask")));
         assert!(!is_supported_fence_info(Some("choices")));
+        assert!(!is_supported_fence_info(Some("workflow-run")));
+        assert!(!is_supported_fence_info(Some("space-move")));
         assert!(!is_supported_fence_info(Some("swift")));
         assert!(!is_supported_fence_info(None));
     }

@@ -272,3 +272,45 @@ fn spoken_turn_answers_quickly_and_briefly() {
     );
     assert_eq!(d.notes.len(), 2);
 }
+
+#[test]
+fn code_asks_in_chat_offer_a_space_instead_of_attempting() {
+    let in_chat = ChatCaps {
+        code: true,
+        repo_url: "r".to_owned(),
+        outside_space: true,
+        ..ChatCaps::default()
+    };
+    let ask = |caps: ChatCaps| {
+        classify_turn(TurnSignals {
+            caps,
+            ..signals("fix the bug in chat.go")
+        })
+    };
+    // A coding persona in Chat is pointed at a Space, not told it can't code.
+    let d = ask(in_chat.clone());
+    assert!(
+        d.fired.iter().any(|f| f == "capability_mismatch"),
+        "fired {:?}",
+        d.fired
+    );
+    assert!(!d.fired.iter().any(|f| f == "needs_code"), "{:?}", d.fired);
+    let note = d.prompt("x");
+    assert!(note.contains("propose_chat_move"), "{note}");
+    assert!(!note.contains("persona allowed to write code"), "{note}");
+
+    // The same persona in a Space works on the code as before.
+    let d = ask(ChatCaps {
+        outside_space: false,
+        ..in_chat
+    });
+    assert!(d.fired.iter().any(|f| f == "needs_code"), "{:?}", d.fired);
+    assert!(!d.fired.iter().any(|f| f == "capability_mismatch"));
+
+    // A persona that can't code still hears that it needs one that can.
+    let d = ask(ChatCaps {
+        outside_space: true,
+        ..ChatCaps::default()
+    });
+    assert!(d.prompt("x").contains("persona allowed to write code"));
+}

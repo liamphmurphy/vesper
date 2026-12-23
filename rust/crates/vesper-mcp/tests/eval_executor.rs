@@ -466,7 +466,9 @@ async fn real_chat_turn_executor_propagates_turn_failures_and_cleans_up() {
         ws,
         SettleSpec {
             expected_harness: HARNESS_CODEX,
-            expected_code_mode: true,
+            // No override: the eval chat runs as a chat outside a Space
+            // does, which has no Code Mode.
+            expected_code_mode: false,
             expected_system_prompt_fragment: "",
             reply_text: String::new(),
             usage: Usage::default(),

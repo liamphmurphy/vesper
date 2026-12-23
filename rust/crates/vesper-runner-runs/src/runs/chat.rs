@@ -27,8 +27,9 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
-    OPTION_IMAGE_GENERATION, OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, Resolved, ResolvedScope,
-    SECRETS_MCP_NAME, Source, caps_of, code_mode_on, mode_for,
+    OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS, OPTION_VESPER_WEB_SEARCH,
+    OPTION_WEB_SEARCH, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source, caps_of, code_mode_on,
+    mode_for,
 };
 
 mod preparation;
@@ -113,18 +114,27 @@ pub struct ChatCaps {
     /// Whether a real Vesper web_search backend (Brave, Tavily, or SearXNG)
     /// is configured via env vars or workspace secrets.
     pub vesper_web_search: bool,
+    /// The chat is in Chat, outside every Space: quick answers and
+    /// personal-assistant errands. A coding persona answers without code
+    /// there; moving the chat into a Space gives the next segment its code.
+    pub outside_space: bool,
 }
 
 impl ChatCaps {
     /// Whether the chat may write and run code in its workspace.
     pub fn coding(&self) -> bool {
-        self.code
+        self.code && !self.outside_space
     }
 
     /// Whether the chat works in a checked-out repository, with branches and
     /// pushes, rather than an empty scratch workspace.
     pub fn repo_coding(&self) -> bool {
-        self.code && !self.repo_url.is_empty()
+        self.coding() && !self.repo_url.is_empty()
+    }
+
+    /// A coding persona answering in Chat: code waits for a Space.
+    pub fn code_needs_space(&self) -> bool {
+        self.code && self.outside_space
     }
 }
 
@@ -229,6 +239,11 @@ pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
     }
     if caps.aside {
         opts.insert(OPTION_ASIDE.to_owned(), "true".to_owned());
+    } else if caps.outside_space {
+        // Chat answers directly: scripts and sub agents are Space tools, and
+        // the MCP server lists the slimmer chat profile for this option.
+        opts.insert(OPTION_OUTSIDE_SPACE.to_owned(), "true".to_owned());
+        opts.insert(OPTION_SUBAGENTS.to_owned(), "false".to_owned());
     } else if caps.code_mode {
         opts.insert(OPTION_CODE_MODE.to_owned(), "true".to_owned());
     }
@@ -257,6 +272,7 @@ pub(crate) async fn chat_caps(
     }
     let code_mode_only = ChatCaps {
         code_mode: true,
+        outside_space: chat.space_id.is_none(),
         ..ChatCaps::default()
     };
     let Some(id) = chat_speaker_id(chat) else {
@@ -318,6 +334,7 @@ pub(crate) async fn chat_caps(
         aside: false,
         code_mode: p.code_mode,
         vesper_web_search,
+        outside_space: chat.space_id.is_none(),
     })
 }
 
@@ -1932,6 +1949,10 @@ impl Service {
         let mut caps = chat_caps(conn, chat).await?;
         if let Some(code_mode) = opts.code_mode_override {
             caps.code_mode = code_mode;
+            // An eval that names its tool surface measures that surface, so
+            // both arms of a Code Mode A/B run with the full chat tools
+            // rather than Chat's slim set (which has no Code Mode at all).
+            caps.outside_space = false;
         }
         base.harness = chat.harness.clone();
         base.model = chat.model.clone();

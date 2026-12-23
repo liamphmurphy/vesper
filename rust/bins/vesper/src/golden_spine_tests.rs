@@ -382,6 +382,33 @@ impl Spine {
             .id
     }
 
+    /// A chat filed in a new Space: only chats in a Space work in
+    /// repositories (a chat outside one gets no checkout).
+    async fn new_space_chat(&self, title: &str) -> Uuid {
+        let space: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(self.workspace_id)
+        .bind(self.user_id)
+        .bind(format!("{title} space"))
+        .fetch_one(&self.pool)
+        .await
+        .expect("create space");
+        self.runs
+            .start_chat(
+                self.workspace_id,
+                self.user_id,
+                ChatInput {
+                    title: title.into(),
+                    space_id: Some(space),
+                    ..ChatInput::default()
+                },
+            )
+            .await
+            .expect("start space chat")
+            .id
+    }
+
     async fn post(&self, chat_id: Uuid, body: &str) {
         let mut msg = ChatMessageInput::default();
         msg.body = body.into();
@@ -1279,7 +1306,7 @@ async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
         return;
     };
 
-    let chat = spine.new_chat("Checkpoint Hydration").await;
+    let chat = spine.new_space_chat("Checkpoint Hydration").await;
     let saved_ref = "refs/vesper/checkpoints/chat/deadbeef/01900000-0000-7000-8000-000000000001";
     sqlx::query(
         "INSERT INTO chat_repositories (chat_id, repo_url, directory, checkpoint_branch) \
@@ -1339,6 +1366,30 @@ async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
     assert!(
         !s2.hydrate_from_checkpoint,
         "warm follow-up turn on the same node must not re-hydrate over live edits"
+    );
+
+    // A chat outside a Space never checks out its repository, even with one
+    // attached and a saved checkpoint: code work happens in a Space.
+    let quick = spine.new_chat("Quick Question").await;
+    sqlx::query(
+        "INSERT INTO chat_repositories (chat_id, repo_url, directory, checkpoint_branch) \
+         VALUES ($1, 'https://github.com/example/vesper-test.git', '.', $2)",
+    )
+    .bind(quick)
+    .bind(saved_ref)
+    .execute(&spine.pool)
+    .await
+    .expect("attach repo to a chat outside a Space");
+    spine.post(quick, "what's a good used car?").await;
+    let quick_run = spine.run_id(quick).await;
+    let q1 = spine.settled_turn(quick_run, 1).await;
+    assert_eq!(q1.exit_code, Some(0), "quick turn: {q1:?}");
+    let recorded = specs.lock().expect("lock specs").clone();
+    let s3 = recorded.last().expect("quick turn spec");
+    assert!(
+        s3.repo_checkouts.is_empty() && !s3.hydrate_from_checkpoint,
+        "a chat outside a Space got a checkout: {:?}",
+        s3.repo_checkouts
     );
 
     spine.stop().await;

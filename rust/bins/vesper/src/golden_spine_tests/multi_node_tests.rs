@@ -131,7 +131,7 @@ async fn golden_spine_two_node_non_instant_failover_hydrates_checkpoint_and_cold
 
     let bare = create_bare_origin_repo(spine._dir.path(), "failover-repo");
     let repo_url = format!("ssh://127.0.0.1{}", bare.display());
-    let chat = spine.new_chat("Two-Node Non-Instant Failover").await;
+    let chat = spine.new_space_chat("Two-Node Non-Instant Failover").await;
     attach_chat_repo(&spine.pool, chat, &repo_url).await;
 
     // Turn 1 lands on `node-a` (4 free slots > 2 free slots), edits tracked
@@ -815,7 +815,7 @@ async fn golden_spine_multi_node_idle_chat_expiry_and_remote_workspace_cleanup_p
 
     let bare = create_bare_origin_repo(spine._dir.path(), "cleanup-repo");
     let repo_url = format!("ssh://127.0.0.1{}", bare.display());
-    let chat = spine.new_chat("Failover & Idle Cleanup").await;
+    let chat = spine.new_space_chat("Failover & Idle Cleanup").await;
     attach_chat_repo(&spine.pool, chat, &repo_url).await;
 
     // 1. Turn 1 runs on `node-a`, materializes its workspace, and checkpoints.
@@ -838,7 +838,7 @@ async fn golden_spine_multi_node_idle_chat_expiry_and_remote_workspace_cleanup_p
 
     // 3. Also create a second chat on `node-b` whose checkpoint errored so
     //    cleanup must NOT delete its workspace.
-    let err_chat = spine.new_chat("Unsaved Failure").await;
+    let err_chat = spine.new_space_chat("Unsaved Failure").await;
     attach_chat_repo(&spine.pool, err_chat, &repo_url).await;
     spine
         .post(err_chat, "sh: printf 'precious\\n' > precious.txt")
@@ -974,7 +974,7 @@ async fn golden_spine_multi_node_cancelled_turn_checkpoints_and_repo_cache_hit_s
 
     let bare = create_bare_origin_repo(spine._dir.path(), "cancel-and-cache-repo");
     let repo_url = format!("ssh://127.0.0.1{}", bare.display());
-    let chat = spine.new_chat("Cancel Then Drain Failover").await;
+    let chat = spine.new_space_chat("Cancel Then Drain Failover").await;
     attach_chat_repo(&spine.pool, chat, &repo_url).await;
 
     // 1. Turn 1 runs on 4-slot `node-a`, then Turn 2 writes dirty files on
@@ -1094,7 +1094,7 @@ async fn golden_spine_multi_node_cancelled_turn_checkpoints_and_repo_cache_hit_s
         .error_for_status()
         .expect("active 200");
 
-    let second_chat = spine.new_chat("Second Chat Same Repo").await;
+    let second_chat = spine.new_space_chat("Second Chat Same Repo").await;
     attach_chat_repo(&spine.pool, second_chat, &repo_url).await;
     spine.post(second_chat, "build with warm repo cache").await;
     let second_run = spine.run_id(second_chat).await;

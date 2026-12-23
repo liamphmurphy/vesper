@@ -391,12 +391,20 @@ pub fn chat_agents_md_in_space(
         );
     }
     b += "Files the person attaches are listed in their message under `.vesper-run/attachments/`; read them with your file-reading tool.\n\n";
-    b += "## Creating skills\n\n";
-    b += "Check your skills before repeating a multi-step procedure. When you work out a reusable playbook, hit a non-obvious tool gotcha, or get corrected on a recurring task, and no skill or pending proposal (`list_skill_proposals`) covers it, stage a concise `SKILL.md` with `propose_skill` for the person to approve. Reference facts and runbooks belong in Knowledge, fixed pipelines in Workflows.\n\n";
+    let in_chat = agentdef::outside_space(spec);
+    if in_chat {
+        b += SPACE_MOVE_GUIDE;
+    } else {
+        b += "## Creating skills\n\n";
+        b += "Check your skills before repeating a multi-step procedure. When you work out a reusable playbook, hit a non-obvious tool gotcha, or get corrected on a recurring task, and no skill or pending proposal (`list_skill_proposals`) covers it, stage a concise `SKILL.md` with `propose_skill` for the person to approve. Reference facts and runbooks belong in Knowledge, fixed pipelines in Workflows.\n\n";
+    }
     if scope_allowed(spec, "repo:write") {
         b += GOAL_MODE_CORE;
     }
     b += WISPS_CORE;
+    if in_chat {
+        b += WISPS_IN_CHAT_NOTE;
+    }
     if temporary {
         b += TEMPORARY_CHAT_GUIDE;
     } else {
@@ -717,6 +725,19 @@ fn delegation_section(spec: &Resolved, max_parallel_delegations: i64) -> String 
 Only when delegation is justified, delegate a slice to a fresh copy of yourself with acceptance_criteria, {checks} (read_only for a review). Commit first. Each child gets a worktree; the server checks and merges successful results. {parallel} End your turn after delegating. Review the returned diff, reuse passing checks, and use continue_run_id for follow-up fixes.\n\n"
     )
 }
+
+/// Chat outside a Space: what belongs here, and how to hand real work to a
+/// Space. The model decides when a request is Space work; nothing here keys
+/// on the person's wording.
+const SPACE_MOVE_GUIDE: &str = "## Chat and Spaces\n\n\
+This chat is in Chat, outside any Space: it's for quick answers, learning about something, and personal-assistant errands (memory, Knowledge, calendar, reminders, mail, images, files). \
+Repository and code work, pull requests, delegation to subagents and other multi-step projects belong in a Space, where those tools are. \
+When the person asks for that kind of work here, don't attempt it or refuse flatly: say briefly that it's Space work and offer to move this chat. \
+Call `list_spaces`; if one clearly fits, call `propose_chat_move` with its `space_id`, otherwise with a short `new_space_name`, and include the `chat_block` it returns verbatim. \
+Nothing moves until the person clicks the card, and the conversation comes along. Offer it at most once per request.\n\n";
+
+/// Appended to the Wisps guide in Chat.
+const WISPS_IN_CHAT_NOTE: &str = "A Wisp started here runs with this chat's tools. If its checks would need repository or other Space work, offer to move this chat to a Space first instead of proposing it here.\n\n";
 
 /// When a chat reaches for subagents, with the pointer to `vesper-subagents`
 /// for the roster, tiers and briefing rules. Antigravity also keeps the line

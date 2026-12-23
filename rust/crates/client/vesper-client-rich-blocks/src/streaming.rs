@@ -39,6 +39,7 @@ const RICH_FENCE_LANGUAGES: &[&str] = &[
     "gallery",
     "product",
     "workflow-run",
+    "space-move",
     "mermaid",
     "svg-image",
     "svg-steps",
@@ -741,6 +742,7 @@ pub fn rb_streaming_badge_label(kind: String) -> String {
         "compare-images" => "COMPARE".to_string(),
         "svg-image" | "svg-steps" => "SVG".to_string(),
         "workflow-run" => "WORKFLOW".to_string(),
+        "space-move" => "SPACE".to_string(),
         "research-plan" => "PLAN".to_string(),
         "sheet-range" => "SHEET".to_string(),
         "sheet-chart" => "CHART".to_string(),
@@ -1557,7 +1559,7 @@ mod tests {
     #[test]
     fn rich_fence_languages_includes_all_24_rich_block_kinds_and_aliases() {
         let langs = rb_streaming_rich_fence_languages();
-        assert_eq!(langs.len(), 65);
+        assert_eq!(langs.len(), 66);
         assert!(langs.iter().any(|s| s == "forecast"));
         assert!(langs.iter().any(|s| s == "scoreboard"));
         for kind in [
@@ -1695,6 +1697,7 @@ mod tests {
         assert_eq!(rb_streaming_badge_label("compare-images".into()), "COMPARE");
         assert_eq!(rb_streaming_badge_label("svg-steps".into()), "SVG");
         assert_eq!(rb_streaming_badge_label("workflow-run".into()), "WORKFLOW");
+        assert_eq!(rb_streaming_badge_label("space-move".into()), "SPACE");
         assert_eq!(rb_streaming_badge_label("research-plan".into()), "PLAN");
         assert_eq!(rb_streaming_badge_label("sheet-range".into()), "SHEET");
         assert_eq!(rb_streaming_badge_label("sheet-chart".into()), "CHART");

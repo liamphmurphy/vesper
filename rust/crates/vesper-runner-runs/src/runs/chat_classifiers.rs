@@ -230,6 +230,8 @@ fn classify_turn(mut s: TurnSignals) -> TurnDecision {
     }
     if IMAGE_ASK.is_match(&t) && !s.caps.images {
         d.fire("capability_mismatch", "This message seems to ask for a generated image, which you aren't allowed to make. Say so, and that image generation can be enabled in the persona's settings, instead of attempting it.");
+    } else if s.caps.code_needs_space() && CODE_ASK.is_match(&t) && code {
+        d.fire("capability_mismatch", "This message seems to ask for changes to code. Code work happens in a Space, not in Chat: say so briefly and offer to move this chat with propose_chat_move instead of attempting it.");
     } else if !s.caps.coding() && CODE_ASK.is_match(&t) && code {
         d.fire("capability_mismatch", "This message seems to ask for changes to code, which you can't make in this chat. Say so, and that it needs a persona allowed to write code, instead of attempting it.");
     }

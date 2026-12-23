@@ -121,21 +121,37 @@ impl Workspace {
     pub(super) fn change_chat(
         &mut self,
         i: usize,
-        mut patch: Value,
+        patch: Value,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.change_chat_then(i, patch, w, cx, |_, _, _, _| {});
+    }
+
+    /// [`Self::change_chat`], then `done` with the outcome once the server
+    /// answers. Returns an error, without calling `done`, when the request
+    /// could not be sent.
+    pub(super) fn change_chat_then(
+        &mut self,
+        i: usize,
+        mut patch: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<(), &'static str>, &mut Window, &mut Context<Self>)
+        + 'static,
+    ) -> Result<(), &'static str> {
         let d = &mut self.pages[i];
         let Some(chat) = &d.existing else {
-            return;
+            return Err("Save the chat before changing it");
         };
         if d.mutating {
-            return;
+            return Err("Wait for the chat to finish updating");
         }
         let Some(revision) = d.extra["revision"].as_i64() else {
-            d.notice = Some("Refresh the chat before changing it".into());
+            let error = "Refresh the chat before changing it";
+            d.notice = Some(error.into());
             cx.notify();
-            return;
+            return Err(error);
         };
         patch["revision"] = json!(revision);
         let path = format!("/api/v1/chats/{chat}");
@@ -167,14 +183,17 @@ impl Workspace {
                             }
                         }
                         this.refresh_context(i, w, cx);
+                        done(this, Ok(()), w, cx);
                     }
                     Err(e) => {
                         d.notice = Some(e.into());
                         this.refresh_context(i, w, cx);
+                        done(this, Err(e), w, cx);
                     }
                 }
             },
         );
+        Ok(())
     }
 
     pub(super) fn confirm(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {

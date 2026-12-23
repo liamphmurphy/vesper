@@ -16,7 +16,7 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, Resolved, Skill,
-    is_eval_spec, mode_for,
+    is_eval_spec, mode_for, outside_space,
 };
 use vesper_harness::gocompat::go_quote;
 use vesper_harness::instructions::{
@@ -1226,7 +1226,8 @@ pub(crate) async fn chat_instructions(
     let build_workflows = speaker_can_create_workflows(conn, chat)
         .await
         .map_err(fail("Could not load the conversation's persona."))?;
-    if purpose != PURPOSE_SPACE_COORDINATOR {
+    // Repositories and their PR gates are Space work: Chat never checks one out.
+    if purpose != PURPOSE_SPACE_COORDINATOR && !outside_space(&spec) {
         let note = chat_repository_note(conn, sources, chat)
             .await
             .map_err(fail("Could not load repositories."))?;

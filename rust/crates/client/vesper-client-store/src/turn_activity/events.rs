@@ -614,6 +614,7 @@ fn reply_block_status(kind: &str) -> TaStatusInfo {
         "mermaid" => TaStatusInfo::new("diagram", "drawing a diagram"),
         "choices" => TaStatusInfo::new("choices", "laying out your options"),
         "workflow-run" => TaStatusInfo::new("workflow", "lining up a workflow"),
+        "space-move" => TaStatusInfo::new("space", "suggesting a space"),
         "recommend" => TaStatusInfo::new("web", "picking something for you to look at"),
         "pdf" => TaStatusInfo::new("pdf", "attaching a PDF"),
         "diff" => TaStatusInfo::new("writing-code", "preparing a diff"),

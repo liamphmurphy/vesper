@@ -5710,12 +5710,23 @@ mod tests {
 
         // 2. Start a mesh chat assigned to `node-midturn-1`, then enqueue a mid-turn `subagent_jobs`
         // row and verify `ServerFrame::TurnJobRequest(Subagent)` is dispatched to `node-midturn-1`.
+        // Subagents run only in a Space (a chat outside one turns them off).
+        let mesh_space: Uuid = sqlx::query_scalar(
+            "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Mesh') \
+             RETURNING id",
+        )
+        .bind(me.workspace_id)
+        .bind(me.id)
+        .fetch_one(&pool)
+        .await
+        .expect("create mesh space");
         let mesh_chat = runs
             .start_chat(
                 me.workspace_id,
                 me.id,
                 vesper_runner::runs::chat::ChatInput {
                     title: "Mesh Job Chat".into(),
+                    space_id: Some(mesh_space),
                     ..Default::default()
                 },
             )
