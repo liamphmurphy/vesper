@@ -19,7 +19,9 @@ use vesper_harness::agentdef::{
     is_eval_spec, mode_for,
 };
 use vesper_harness::gocompat::go_quote;
-use vesper_harness::instructions::{Persona as HarnessPersona, chat_agents_md_in_space};
+use vesper_harness::instructions::{
+    Persona as HarnessPersona, chat_agents_md_in_space, chat_reference_skills,
+};
 use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_harness::skills::merge_skills;
 
@@ -34,7 +36,7 @@ use crate::agents::assistant::{
     ASSISTANT_FOLLOWUPS_SECTION, ASSISTANT_KNOWLEDGE_SECTION, ASSISTANT_RECOMMEND_SECTION,
     ASSISTANT_RICH_REPLIES_SECTION, ASSISTANT_WORKFLOW_SECTION,
 };
-use crate::agents::assistant_skills::assistant_skills;
+use crate::agents::assistant_skills::{SKILL_UI_COMPOSITION, assistant_skills};
 use crate::chatmodels::{
     claude_oauth_token, key_secret, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
 };
@@ -1210,9 +1212,6 @@ pub(crate) async fn chat_instructions(
     // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
     spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
     spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
-    if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness) {
-        spec.instructions.push_str(&card);
-    }
     spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
     spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
     if suggest_followups {
@@ -1235,7 +1234,7 @@ pub(crate) async fn chat_instructions(
         .await
         .map_err(fail("Could not load the course."))?;
     spec.instructions.push_str(&tutor);
-    let mut skills = assistant_skills(allowed_scope(&spec, "repo:write"), build_workflows, svg);
+    let mut skills = chat_skills(&spec, build_workflows, svg);
     if let Some(sources) = sources {
         let mut targets = Vec::new();
         if let Some(id) = chat_speaker_id(chat).filter(|id| !id.is_nil()) {
@@ -1264,6 +1263,23 @@ pub(crate) async fn chat_instructions(
         chat.temporary,
     );
     Ok((md, skills))
+}
+
+/// The references a chat turn reads on demand: the assistant playbooks, and
+/// the how-to of each feature whose "when" its instructions carry
+/// (`chat_reference_skills`). On harnesses that compose `ui` replies well,
+/// the generated grammar card heads `vesper-ui-composition` rather than
+/// riding in every turn's instructions.
+pub(crate) fn chat_skills(spec: &Resolved, workflows: bool, svg: bool) -> Vec<Skill> {
+    let mut skills = assistant_skills(allowed_scope(spec, "repo:write"), workflows, svg);
+    if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness)
+        && let Some(ui) = skills
+            .iter_mut()
+            .find(|s| s.name == SKILL_UI_COMPOSITION.name)
+    {
+        ui.body = format!("{}\n\n{}", card.trim(), ui.body);
+    }
+    merge_skills(&[&skills, &chat_reference_skills(spec)])
 }
 
 /// The memory index of the person the chat belongs to: titles and summaries

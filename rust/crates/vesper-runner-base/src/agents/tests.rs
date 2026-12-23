@@ -305,36 +305,54 @@ fn agents_assistant_instructions_memory_vs_knowledge() {
     );
 }
 
+// A coding chat's core says when to reach for the push playbook and the one
+// ordering rule it can't get wrong; the playbook itself is a reference.
 #[test]
 fn agents_assistant_coding_chat_checks_conflicts_before_push() {
     let coding = assistant_instructions_for(true, false, false);
     for want in [
-        "check for conflicts against the target branch",
         "git merge origin/HEAD",
-        "before calling request_push",
+        "before `run_pr_gates`",
+        "`vesper-pr-gates` skill",
     ] {
         assert!(
             coding.contains(want),
             "coding instructions missing {want:?}"
         );
     }
-    assert!(!assistant_instructions_for(false, false, false).contains("check for conflicts"));
+    let plain = assistant_instructions_for(false, false, false);
+    assert!(!plain.contains("run_pr_gates") && !plain.contains("vesper-pr-gates"));
 }
 
 #[test]
-fn agents_assistant_coding_chat_avoids_duplicate_gate_runs() {
-    let coding = assistant_instructions_for(true, false, false);
+fn agents_pr_gates_playbook_is_a_coding_reference() {
+    let body = &assistant_skills::SKILL_PR_GATES.body;
     for want in [
-        "run only fast targeted tests while iterating",
+        "check for conflicts against the target branch",
+        "git merge origin/HEAD",
+        "run only fast targeted tests",
         "let run_pr_gates execute the full gate suite",
         "staging reuses passing clean-worktree gate results",
+        "skip_gates_reason",
+        "propose_pr_gate_settings",
     ] {
-        assert!(
-            coding.contains(want),
-            "coding instructions missing {want:?}"
-        );
+        assert!(body.contains(want), "vesper-pr-gates missing {want:?}");
     }
-    assert!(!assistant_instructions_for(false, false, false).contains("run_pr_gates"));
+    // Each fact in one place: the playbook isn't also inline.
+    let coding = assistant_instructions_for(true, false, false);
+    for moved in [
+        "skip_gates_reason",
+        "staging reuses",
+        "propose_pr_gate_settings",
+    ] {
+        assert!(!coding.contains(moved), "{moved} is still inline");
+    }
+    let has = |coding| {
+        assistant_skills::assistant_skills(coding, false, false)
+            .iter()
+            .any(|s| s.name == "vesper-pr-gates")
+    };
+    assert!(has(true) && !has(false));
 }
 
 #[test]

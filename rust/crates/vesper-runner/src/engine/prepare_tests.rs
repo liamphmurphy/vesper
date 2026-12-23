@@ -631,3 +631,30 @@ fn chat_repo_setup_removes_stray_untracked_login_files() {
         chat_repo_setup_script("https://github.com/o/r.git", &[], "A", "a@x").contains(&script)
     );
 }
+
+// A chat turn's references, per harness: the grammar card heads the ui
+// reference (never the instructions) where the harness composes well, and
+// every feature the core points at has its reference.
+#[test]
+fn chat_skills_carry_the_ui_card_and_every_core_reference() {
+    for harness in vesper_harness::agentdef::HARNESSES {
+        let s = spec(harness, &[("repo:write", Mode::Allowed)]);
+        let skills = chat_skills(&s, false, false);
+        let ui = skills
+            .iter()
+            .find(|k| k.name == "vesper-ui-composition")
+            .unwrap();
+        let card = super::super::turn_compiler::composition::schema_card(harness);
+        assert_eq!(
+            ui.body.starts_with("## Composing `ui` replies"),
+            card.is_some(),
+            "{harness}"
+        );
+        for name in ["vesper-pr-gates", "vesper-goals", "vesper-wisps"] {
+            assert!(skills.iter().any(|k| k.name == name), "{harness}: {name}");
+        }
+        for k in chat_reference_skills(&s) {
+            assert!(skills.contains(&k), "{harness}: {}", k.name);
+        }
+    }
+}

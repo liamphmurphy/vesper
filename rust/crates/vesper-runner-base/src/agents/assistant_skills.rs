@@ -16,8 +16,8 @@ use vesper_harness::agentdef::Skill;
 use super::assistant::{
     ASSISTANT_AUDIO_SECTION, ASSISTANT_CANVAS_SECTION, ASSISTANT_CUSTOM_APPS_SECTION,
     ASSISTANT_KNOWLEDGE_DETAIL_SECTION, ASSISTANT_PDF_SECTION, ASSISTANT_PERSONA_CHARACTER_SECTION,
-    ASSISTANT_PLAYGROUND_SECTION, ASSISTANT_SVG_SECTION, ASSISTANT_VIDEO_SECTION,
-    ASSISTANT_VISUAL_BLOCKS_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
+    ASSISTANT_PLAYGROUND_SECTION, ASSISTANT_PR_GATES_SECTION, ASSISTANT_SVG_SECTION,
+    ASSISTANT_VIDEO_SECTION, ASSISTANT_VISUAL_BLOCKS_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
     ASSISTANT_WORKSPACE_TOOLS_SECTION,
 };
 
@@ -56,6 +56,14 @@ pub static SKILL_PLAYGROUND: LazyLock<Skill> = LazyLock::new(|| {
         "vesper-playground",
         "Read before letting the person try a web UI or API you built (start_playground, playground_status, stop_playground, set_playground_openapi) or mapping an app's API: processes, routes, the playground card and checking your work in it.",
         ASSISTANT_PLAYGROUND_SECTION,
+    )
+});
+
+pub static SKILL_PR_GATES: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-pr-gates",
+        "Read before pushing a branch or opening a PR (run_pr_gates, request_push), when a gate fails, when the person asks to skip the gates, or before changing gate config: merge-first ordering, gate result reuse, draft backup, skipping and remediation.",
+        ASSISTANT_PR_GATES_SECTION,
     )
 });
 
@@ -168,7 +176,15 @@ pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> 
     .map(|s| (**s).clone())
     .collect();
     if coding {
-        out.extend([&SKILL_VIDEOS, &SKILL_AUDIO, &SKILL_PLAYGROUND].map(|s| (**s).clone()));
+        out.extend(
+            [
+                &SKILL_PR_GATES,
+                &SKILL_VIDEOS,
+                &SKILL_AUDIO,
+                &SKILL_PLAYGROUND,
+            ]
+            .map(|s| (**s).clone()),
+        );
     }
     if workflows {
         out.push((*SKILL_WORKFLOW_EDITING).clone());
@@ -301,6 +317,7 @@ mod tests {
         assert_eq!(
             names(true, true, true)[9..],
             [
+                "vesper-pr-gates",
                 "vesper-videos",
                 "vesper-audio",
                 "vesper-playground",
