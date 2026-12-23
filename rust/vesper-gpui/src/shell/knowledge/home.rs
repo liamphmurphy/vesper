@@ -211,9 +211,6 @@ impl Home {
     pub(super) fn showing(&self, pane: Pane) -> bool {
         self.pane == pane
     }
-    pub(super) fn inbox_count(&self) -> usize {
-        self.vault.summary.inbox_captures.len()
-    }
     pub(in crate::shell) fn screen_label(&self) -> String {
         match &self.pane {
             Pane::Home => "Home".into(),

@@ -41,7 +41,6 @@ pub(super) enum Action {
     Move(Target, String),
     Delete(Target),
     Capture,
-    Today,
     Switch,
     Preview(String),
 }
@@ -55,7 +54,6 @@ impl Action {
             Self::Move(..) => "Move to folder",
             Self::Delete(_) => "Delete permanently?",
             Self::Capture => "Quick capture",
-            Self::Today => "Today’s note",
             Self::Switch => "Quick switcher",
             Self::Preview(_) => "Attachment",
         }
@@ -152,7 +150,7 @@ impl Workspace {
         tree.dialog = Some(action.clone());
         match action {
             Action::Capture => tree.capture.update(cx, |s, cx| s.focus(w, cx)),
-            Action::Delete(_) | Action::Preview(_) | Action::Today => w.focus(&tree.focus, cx),
+            Action::Delete(_) | Action::Preview(_) => w.focus(&tree.focus, cx),
             _ => {
                 let (value, placeholder) = match &action {
                     Action::Rename(t) => (t.name(), "New name"),
@@ -168,9 +166,6 @@ impl Workspace {
                     s.select_all(w, cx);
                 });
             }
-        }
-        if matches!(action, Action::Today) {
-            self.explorer_submit(w, cx);
         }
         cx.notify();
     }
@@ -235,11 +230,6 @@ impl Workspace {
                 self.explorer_create(name.to_string(), folder, w, cx);
                 return Ok(());
             }
-            Action::Today => (
-                Method::POST,
-                format!("{API}/daily"),
-                json!({"date":jiff::Zoned::now().date().to_string()}),
-            ),
             Action::Capture => {
                 let input = kn::capture_input(&tree.capture.read(cx).value())
                     .ok_or("Write something to capture.")?;
@@ -380,10 +370,8 @@ impl Workspace {
                     tree.data.preferences.pins.retain(|p| !deleted.contains(p));
                     tree.data.notes.retain(|p| !deleted.contains(&p.id));
                 }
-                Some(Action::Today | Action::Capture) => {
-                    if matches!(action, Some(Action::Capture)) {
-                        tree.capture.update(cx, |s, cx| s.set_value("", w, cx));
-                    }
+                Some(Action::Capture) => {
+                    tree.capture.update(cx, |s, cx| s.set_value("", w, cx));
                     open = result["id"].as_str().map(str::to_string);
                 }
                 Some(
@@ -556,7 +544,6 @@ impl Workspace {
                 };
                 form = form.child(message);
             }
-            Action::Today => {}
             _ => {
                 form = form
                     .child(
@@ -630,7 +617,6 @@ impl Workspace {
             Action::Delete(_) => "Delete",
             Action::Move(..) => "Move",
             Action::Rename(_) => "Rename",
-            Action::Today => "Retry",
             Action::Capture => "Capture",
             _ => "Create",
         };
