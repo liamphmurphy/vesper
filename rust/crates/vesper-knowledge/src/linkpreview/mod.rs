@@ -21,7 +21,6 @@ use scraper::{ElementRef, Html};
 use serde::Deserialize;
 use url::Url;
 
-pub mod commons;
 pub mod pagetext;
 
 pub use pagetext::PageTextError;
@@ -410,12 +409,10 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         .filter(|(w, h)| *w > 0 && *h > 0)
 }
 
-/// Reads previews. `oembed_base` and `commons_api` are overridable for tests.
+/// Reads previews. `oembed_base` is overridable for tests.
 pub struct Fetcher {
     client: reqwest::Client,
     pub oembed_base: String,
-    /// The Wikimedia Commons `api.php` endpoint used for photo search.
-    pub commons_api: String,
     guard: bool,
 }
 
@@ -426,11 +423,6 @@ impl Fetcher {
     }
 
     fn build(guard: bool, oembed_base: String) -> Result<Self, reqwest::Error> {
-        let commons_api = if guard {
-            commons::COMMONS_API.to_string()
-        } else {
-            format!("{oembed_base}/w/api.php")
-        };
         let mut b = reqwest::Client::builder()
             // No proxy: it would make the address guard check the proxy, not the target.
             .no_proxy()
@@ -444,7 +436,6 @@ impl Fetcher {
         Ok(Self {
             client: b.build()?,
             oembed_base,
-            commons_api,
             guard,
         })
     }

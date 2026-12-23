@@ -413,7 +413,8 @@ async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
         let frame = json!({"type":"chat.delta","chat_id":"chat","run_id":"run","turn_id":"turn","seq":2,"delta":"!"});
         let event = se_parse_sse_line(format!("data: {frame}")).unwrap();
         let _ = sse_tx_server.send(SseEvent::Server(Box::new(event)));
-        // The photo pass finishes just after the messages snapshot.
+        // A later write to the chat (an edit, a bookmark) lands just after
+        // the messages snapshot.
         let event =
             se_parse_sse_line(r#"data: {"type":"chat.updated","ids":["chat"]}"#.into()).unwrap();
         sse_tx_server

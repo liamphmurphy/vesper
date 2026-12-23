@@ -8101,7 +8101,6 @@ dependencies = [
  "uuid",
  "vesper-client-rich-blocks",
  "vesper-client-store",
- "vesper-proto",
  "vesper-transport",
 ]
 

@@ -1642,39 +1642,34 @@ exit 0
 }
 
 #[tokio::test]
-async fn golden_spine_photo_pass_marks_a_settled_reply() {
+async fn golden_spine_settled_replies_get_no_server_chosen_photos() {
     let Some(spine) = Spine::start().await else {
         return;
     };
+    // Photos come only from blocks the model writes. The retired settlement
+    // photo pass chose pictures from the question and stored them on the
+    // reply (`{"v":1,"items":[]}` even when it chose none, within a second
+    // for a factual follow-up). Nothing may write that column any more.
     let chat = spine.new_chat("Photos").await;
-    spine.post(chat, "Tell me about Alex Rivera").await;
+    spine.post(chat, "Tell me about Florence Pugh").await;
     let run_id = spine.run_id(chat).await;
     spine.settled_turn(run_id, 1).await;
-    // A chat has web access by default, so the pass applies. A factual
-    // follow-up wants no photo, which keeps this fixture off the network.
     spine.post(chat, "How old is she?").await;
-    let turn = spine.settled_turn(run_id, 2).await;
-    // The pass runs once the settlement commits, off its path, and records
-    // that it ran even when it chose nothing.
-    let payload = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let photos: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-                "SELECT photos FROM chat_messages WHERE run_turn_id=$1 AND role='assistant'",
-            )
-            .bind(turn.id)
-            .fetch_optional(&spine.pool)
-            .await
-            .unwrap();
-            if let Some(Some(p)) = photos {
-                break p;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
+    spine.settled_turn(run_id, 2).await;
+    // Give an off-path writer the time the old pass needed.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows: Vec<(String, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT body_md, photos FROM chat_messages WHERE session_id=$1 AND role='assistant' ORDER BY seq",
+    )
+    .bind(chat)
+    .fetch_all(&spine.pool)
     .await
-    .expect("the photo pass stored a payload on the settled reply");
-    assert_eq!(payload["v"], 1);
-    assert_eq!(payload["items"], serde_json::json!([]));
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (body, photos) in rows {
+        assert!(!body.trim().is_empty());
+        assert_eq!(photos, None, "{body}");
+    }
     spine.stop().await;
 }
 

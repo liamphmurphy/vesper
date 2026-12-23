@@ -41,7 +41,6 @@ use vesper_knowledge::wiki::{
 };
 use vesper_proto::error::ErrorCode;
 
-mod subject;
 use super::knowledge_wiki as kw;
 use super::multipart_form::read_form;
 
@@ -107,7 +106,6 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/docs/{canvasId}/wiki"),
     // Highlights & Link Previews
     ("GET", "/highlights"),
-    ("GET", "/chat-messages/{messageId}/subject-photo"),
     ("GET", "/chat-messages/{messageId}/link-previews"),
     ("GET", "/chats/{id}/turns/{turnId}/link-previews"),
     ("GET", "/link-previews/{id}/image"),
@@ -257,10 +255,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/docs", post(create_doc))
         // Highlights & Link Previews (OpenAPI)
         .route("/api/v1/highlights", get(list_highlights))
-        .route(
-            "/api/v1/chat-messages/{messageId}/subject-photo",
-            get(subject::photo),
-        )
         .route(
             "/api/v1/chat-messages/{messageId}/link-previews",
             get(list_message_link_previews),
@@ -2517,7 +2511,7 @@ async fn list_highlights(
 }
 
 /// The stored preview, fetched the first time (the photo service's cache,
-/// shared with the photo pass).
+/// shared with the composition binder).
 async fn link_preview(
     state: &AppState,
     ws: Uuid,

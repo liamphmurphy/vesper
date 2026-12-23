@@ -4,8 +4,6 @@
 //! word of the question is sent to a provider. Vesper never searches for
 //! photos. An Image shows its `url`, or the album cover of a named artist.
 mod catalog;
-mod estimate;
-pub use estimate::recover_estimate;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -15,15 +13,14 @@ mod weather;
 use crate::linkpreview::{each_fence, each_fence_with_open, public_image_url, valid};
 use crate::photos::Service;
 use futures_util::{StreamExt, stream};
-use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 use vesper_db::models::LinkPreview;
 use vesper_proto::composition::{self, DATA, Document, Resource, Resources};
-use vesper_proto::photos::{Intent, Plan, TopicImageCandidate};
+use vesper_proto::photos::{TopicImageCandidate, usable_image};
 
 /// The public providers. Tests point them at a local server.
 #[derive(Clone)]
@@ -440,7 +437,7 @@ fn url_path(raw: &str) -> String {
 }
 
 /// Whether a fetched preview may stand for a composed `<Image url query>`.
-/// The picture must pass the photo pass's safety rules (at least 320 pixels
+/// The picture must pass the shared image safety rules (at least 320 pixels
 /// on the short side, aspect at most 3, not a developer site's card, no
 /// logo, favicon, placeholder or watermark). A page must also name the
 /// subject: at least half (rounded up) of the query's significant words
@@ -461,15 +458,7 @@ pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
         height: preview.image_height.and_then(|h| u32::try_from(h).ok()),
     };
     // The image's own address counts as evidence for the logo words.
-    if preview.blob_key.is_empty()
-        || Plan::requested("", Intent::Photos, "", 1)
-            .score(
-                &candidate,
-                Some(&preview.image_source),
-                &preview.description,
-            )
-            .is_none()
-    {
+    if preview.blob_key.is_empty() || !usable_image(&candidate, &preview.image_source) {
         return false;
     }
     if preview.title.trim().is_empty() {

@@ -2084,44 +2084,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
-  /chat-messages/{messageId}/subject-photo:
-    parameters:
-      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      operationId: getSubjectPhoto
-      summary: Resolve a free Commons photograph for an owned personal chat question
-      description: Only the extracted subject is sent to Wikimedia. Returns a null photo for unavailable or ineligible subjects.
-      tags: [chats]
-      responses:
-        "200":
-          description: Authenticated preview path and Commons attribution when available
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  photo:
-                    type: object
-                    nullable: true
-                    properties:
-                      title: { type: string }
-                      image_url: { type: string }
-                      credit:
-                        type: object
-                        properties:
-                          entity: { type: string }
-                          author: { type: string }
-                          source: { type: string, format: uri }
-                          license: { type: string }
-                          license_url: { type: string, format: uri }
-                          dimensions:
-                            type: array
-                            minItems: 2
-                            maxItems: 2
-                            description: JPEG pixel width and height
-                            items: { type: integer }
-        default: { $ref: "#/components/responses/Error" }
-
   /chat-messages/{messageId}/link-previews:
     parameters:
       - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -11339,7 +11301,7 @@ components:
         created_at: { type: string, format: date-time }
     ChatPhotoSet:
       type: object
-      description: "The photos the server chose for an assistant reply once it settled: the subject's portrait and verified, credited photos from the pages it cites and Wikimedia Commons. Present with empty items when the pass ran and chose none; absent when it did not run (a Space, a coding chat, a chat without web access), in which case clients may fall back to their own selection."
+      description: "Photos stored on an older assistant reply by the retired server photo pass (a portrait or credited photos chosen when the reply settled; empty items when it chose none). Present only on such replies; nothing writes it any more, and new replies show only the images the model authored in the reply itself. Clients render it when present and make no selection of their own."
       required: [v, items]
       properties:
         v: { type: integer, description: "Payload version, currently 1" }
@@ -11349,7 +11311,7 @@ components:
           items: { $ref: "#/components/schemas/ChatPhoto" }
         unavailable:
           type: boolean
-          description: "Present and true when the Wikimedia Commons search could not answer (for example its too-busy rejection), so items may be missing photos that exist."
+          description: "Present and true when the retired pass's Wikimedia Commons search could not answer, so items may be missing photos that existed."
     ChatPhoto:
       type: object
       required: [preview_id, image_url, page_url, caption, source, width, height, seen]

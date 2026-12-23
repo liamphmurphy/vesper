@@ -3037,9 +3037,6 @@ async fn persist_turn_completion(
         // reply; the failure shows as a notice after it.
         let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
         let skill_usage = crate::runs_seams::SkillUsageAdapter::new(pool.clone());
-        let photo_pass = photos
-            .clone()
-            .map(|service| crate::photo_pass::PhotoPass::new(pool.clone(), service));
         // Complete public visuals before storage so replay, previews and
         // every client see the same result. No network under a DB lock.
         let mut final_text = vesper_knowledge::composition::without_snapshots(&settled.final_text);
@@ -3054,12 +3051,7 @@ async fn persist_turn_completion(
                 tid,
             )
             .await
-        {
-            if let Some(estimate) =
-                vesper_knowledge::composition::recover_estimate(&turn.question, &final_text)
-            {
-                final_text = estimate;
-            } else if let Some(rich) = turn
+            && let Some(rich) = turn
                 .enrich(
                     pool,
                     photos
@@ -3068,9 +3060,8 @@ async fn persist_turn_completion(
                     &final_text,
                 )
                 .await
-            {
-                final_text = rich;
-            }
+        {
+            final_text = rich;
         }
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
             pool,
@@ -3099,9 +3090,6 @@ async fn persist_turn_completion(
                     bucket: CHAT_ATTACHMENT_BUCKET,
                 }),
                 skill_usage: Some(&skill_usage),
-                photos: photo_pass
-                    .as_ref()
-                    .map(|p| p as &dyn vesper_runner::engine::chat::ReplyPhotos),
             },
         )
         .await;
