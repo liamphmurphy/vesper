@@ -24,7 +24,8 @@ impl RbCalloutKind {
         }
     }
 
-    fn default_title(self) -> &'static str {
+    /// The title a callout shows when its header line names none.
+    pub fn default_title(self) -> &'static str {
         match self {
             Self::Note => "Note",
             Self::Tip => "Tip",
