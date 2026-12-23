@@ -1588,3 +1588,74 @@ fn partial_preview_batch_keeps_unfetched_siblings_in_loading_state(cx: &mut Test
     assert!(ui.debug_bounds("photo-loading").is_none());
     assert!(ui.debug_bounds("photo-unavailable").is_some());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn callouts_render_as_panels_and_collapsible_headers_toggle(cx: &mut TestAppContext) {
+    struct Fixture;
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = "Intro.\n\n> [!warning] A correction\n> Only `find_photos` checks.\n\n\
+                        > [!caveat]- Assumptions\n> Hidden detail\n\n> Plain quote";
+            div()
+                .size_full()
+                .child(markdown_view("message", text.into(), CHAT.clone()))
+        }
+    }
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(640.), px(600.)), |w, cx| {
+        let view = cx.new(|_| Fixture);
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    // The marker becomes a panel with its body, not a literal `[!warning]`.
+    let warning = ui.debug_bounds("callout-warning").expect("warning panel");
+    let body = ui
+        .debug_bounds("callout-warning-body")
+        .expect("warning body");
+    assert!(warning.contains(&body.center()));
+    assert!(ui.debug_bounds("callout-warning-toggle").is_none());
+    // A plain blockquote stays a blockquote.
+    assert!(ui.debug_bounds("callout-note").is_none());
+
+    // `[!caveat]-` starts collapsed; the header row toggles by click and key.
+    assert!(ui.debug_bounds("callout-caveat").is_some());
+    assert!(ui.debug_bounds("callout-caveat-body").is_none());
+    let toggle = ui
+        .debug_bounds("callout-caveat-toggle")
+        .expect("caveat toggle");
+    ui.simulate_click(toggle.center(), Default::default());
+    ui.run_until_parked();
+    let body = ui
+        .debug_bounds("callout-caveat-body")
+        .expect("expanded body");
+    assert!(body.top() >= toggle.bottom());
+    // GPUI fires a keyboard click on key-up, which `simulate_keystrokes`
+    // never sends.
+    let press = |ui: &mut VisualTestContext, key: &'static str| {
+        use gpui::InputEvent as _;
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        ui.update(|w, cx| {
+            w.dispatch_event(
+                gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.dispatch_event(gpui::KeyUpEvent { keystroke }.to_platform_input(), cx);
+        });
+        ui.run_until_parked();
+    };
+    // Tab reaches the header; Return and Space then toggle it.
+    ui.update(|w, cx| w.focus_next(cx));
+    ui.run_until_parked();
+    press(&mut ui, "enter");
+    assert!(ui.debug_bounds("callout-caveat-body").is_none());
+    press(&mut ui, "space");
+    assert!(ui.debug_bounds("callout-caveat-body").is_some());
+}
