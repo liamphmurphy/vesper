@@ -659,7 +659,7 @@ pub fn execution_note(
     } else {
         let name = host_names.join(" or ");
         format!(
-            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain; there it installs tools with the machine's own package manager, each install approved by the person. If the task truly needs that, call the Vesper MCP tool `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn. If it only needs that machine's toolchains (Xcode, a local SDK) and not the person's files, Keychain or unrestricted network, propose backend `contained` instead: the same machine inside a sandbox. Never claim you switched: the person approves it on a card."
+            "This turn runs in an isolated microVM. The person can let this chat run on their own machine ({name}), which reaches their files, apps and Keychain. If the task truly needs that, call `propose_execution_backend` with backend `host` and a one-sentence reason, then end your turn; if it only needs that machine's toolchains (Xcode, a local SDK), propose backend `contained`, the same machine in a sandbox. Never claim you switched: the person approves it on a card."
         )
     };
     format!("\n\n## Where you run\n\n{body}\n")

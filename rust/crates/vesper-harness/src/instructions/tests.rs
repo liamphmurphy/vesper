@@ -633,3 +633,67 @@ fn web_guide_routes_unconfigured_cloud_harnesses_to_native_search() {
         "local has no native web search"
     );
 }
+
+// The core names a reference exactly when the turn is offered it, on every
+// harness, so a pointer never leads to a missing skill and no skill is
+// offered that nothing points at.
+#[test]
+fn chat_core_points_at_exactly_the_reference_skills_offered() {
+    const REFERENCES: [&str; 4] = [
+        "vesper-subagents",
+        "vesper-scripts",
+        "vesper-goals",
+        "vesper-wisps",
+    ];
+    for harness in crate::agentdef::HARNESSES {
+        for (opts, scopes) in [
+            (&[][..], &[][..]),
+            (
+                &[("code_mode", "true")][..],
+                &[("repo:write", "allowed")][..],
+            ),
+            (
+                &[("subagents", "false")][..],
+                &[("repo:write", "denied")][..],
+            ),
+        ] {
+            let s = spec(harness, opts, scopes);
+            let md = chat_agents_md(&s, &[], "", "", None);
+            let offered = chat_reference_skills(&s);
+            for name in REFERENCES {
+                let pointed = md.contains(&format!("`{name}`"));
+                let has = offered.iter().any(|k| k.name == name);
+                assert_eq!(pointed, has, "{harness} {opts:?} {scopes:?}: {name}");
+            }
+            for k in &offered {
+                assert!(REFERENCES.contains(&k.name.as_str()), "{}", k.name);
+                assert!(k.body.starts_with("## "), "{}", k.name);
+                assert!(!md.contains(k.body.as_str()), "{} is also inline", k.name);
+            }
+            // Every reference passes agentdef's own skill validation.
+            let mut saved = crate::agentdef::Spec {
+                model: "opus-5.5".into(),
+                skills: offered,
+                ..Default::default()
+            };
+            saved.normalize().unwrap();
+        }
+    }
+}
+
+// The reference carries the harness-specific detail a ticket run gets
+// inline, and agy's core keeps the one "don't" it needs before reading it.
+#[test]
+fn agy_subagent_reference_names_its_declared_tools() {
+    let s = spec("antigravity", &[], &[("repo:write", "allowed")]);
+    let skill = chat_reference_skills(&s)
+        .into_iter()
+        .find(|k| k.name == "vesper-subagents")
+        .unwrap();
+    assert!(skill.body.contains("`mcp_vesper_run_subagents`"));
+    assert!(skill.body.contains("tier"));
+    let md = chat_agents_md(&s, &[], "", "", None);
+    assert!(md.contains("never use Antigravity's built-in `invoke_subagent`"));
+    let claude = chat_agents_md(&spec("claude-code", &[], &[]), &[], "", "", None);
+    assert!(!claude.contains("invoke_subagent"));
+}

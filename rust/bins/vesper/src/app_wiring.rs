@@ -245,13 +245,16 @@ impl TurnRecall for RecallAdapter {
         Box::pin(async move {
             let mem = vesper_knowledge::memory::Service::new(self.pool.clone());
             let (entries, _) = mem
-                .index(&vesper_knowledge::memory::Owner {
-                    workspace_id: owner.workspace_id,
-                    user_id: owner.user_id,
-                    persona_id: None,
-                    scope: vesper_knowledge::memory::Scope::Own,
-                    space_id: owner.space_id,
-                })
+                .index(
+                    &vesper_knowledge::memory::Owner {
+                        workspace_id: owner.workspace_id,
+                        user_id: owner.user_id,
+                        persona_id: None,
+                        scope: vesper_knowledge::memory::Scope::Own,
+                        space_id: owner.space_id,
+                    },
+                    &owner.opening,
+                )
                 .await?;
             Ok(entries.into_iter().map(|e| e.id).collect())
         })
@@ -307,17 +310,21 @@ impl ChatContextSources for ChatSourcesAdapter {
         ws: Uuid,
         user: Uuid,
         space: Option<Uuid>,
+        opening: &'a str,
     ) -> BoxFuture<'a, Result<String, AppError>> {
         Box::pin(async move {
             let mem = vesper_knowledge::memory::Service::new(self.pool.clone());
             let (entries, total) = mem
-                .index(&vesper_knowledge::memory::Owner {
-                    workspace_id: ws,
-                    user_id: user,
-                    persona_id: None,
-                    scope: vesper_knowledge::memory::Scope::Own,
-                    space_id: space,
-                })
+                .index(
+                    &vesper_knowledge::memory::Owner {
+                        workspace_id: ws,
+                        user_id: user,
+                        persona_id: None,
+                        scope: vesper_knowledge::memory::Scope::Own,
+                        space_id: space,
+                    },
+                    opening,
+                )
                 .await?;
             Ok(vesper_knowledge::memory::index_markdown(&entries, total))
         })

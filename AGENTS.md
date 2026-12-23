@@ -30,8 +30,23 @@ show a visual by matching words or regexes in the person's message; phrase lists
 may only suppress (opt-outs, privacy). Vesper never searches for images: photos
 come from the harness's web search through <Image url>, and Vesper only fetches,
 checks and caches them. When a prompt that should get a visual gets none, fix
-the standing guidance or a harness capability and add held-out paraphrases to
-the `chat-visuals-paraphrase` eval. Don't add a keyword.
+the standing guidance or a harness capability, and add the real conversation as
+a fixture graded on the reply (did it need a visual, and did it get one), per
+"Decisions/2026-12-23 — Grade replies, not paraphrases". Don't add a keyword or
+a paraphrase list: how one person phrases a request says nothing about the next.
+
+## Chat instructions are layered
+
+Read "Decisions/2026-12-23 — Layered agent instructions: core, conditional,
+references" before adding to a chat's prompt. The always-on core says *when* a
+feature applies, in a line or two with a pointer; the *how* (procedures,
+schemas, catalogs) goes in a reference skill (`assistant_skills`,
+`chat_reference_skills`) the harness loads on demand. A section that can't
+apply to a turn is left out by turn config, never by the person's message.
+Don't restate what MCP tool schemas already carry. Budgets are enforced on
+fully rendered prompts per harness by
+`rendered_chat_prompts_stay_within_their_budgets` (`vesper-runner`); when it
+fails, move how-to into a reference rather than raising the budget.
 
 ## Trying Vesper in a playground
 

@@ -1,9 +1,10 @@
-//! The generated grammar card for harnesses that compose well. Display
-//! guidance is standing (see the rich-replies section of the assistant
-//! prompt); nothing here reads the person's message.
+//! The generated grammar card for harnesses that compose well, delivered at
+//! the head of the `vesper-ui-composition` reference. Display guidance is
+//! standing (see the rich-replies section of the assistant prompt); nothing
+//! here reads the person's message.
 
 /// The generated grammar card, for harnesses whose capabilities say they
-/// compose well. Others keep the one-line hint in the rich-replies section.
+/// compose well. Others get the worked examples alone.
 pub fn schema_card(harness: &str) -> Option<String> {
     vesper_harness::agentdef::caps_of(harness)
         .ui_schema_card

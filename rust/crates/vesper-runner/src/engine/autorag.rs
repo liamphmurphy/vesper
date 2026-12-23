@@ -15,6 +15,7 @@ use vesper_core::error::AppError;
 use vesper_harness::agentdef::HARNESS_LOCAL;
 
 use super::execution::db;
+use super::prepare::chat_memory_opening;
 use super::runner_lifecycle::Runner;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::{chat_request_text, chat_speaker_id};
@@ -28,11 +29,14 @@ use crate::store::chat as qc;
 pub const AUTO_RAG_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Whose memories are indexed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryOwner {
     pub workspace_id: Uuid,
     pub user_id: Uuid,
     pub space_id: Option<Uuid>,
+    /// The chat's first message, which picks the index's entries beyond the
+    /// person's preferences ([`super::prepare::chat_memory_opening`]).
+    pub opening: String,
 }
 
 /// What to recall for a turn.
@@ -123,12 +127,18 @@ pub async fn auto_rag_for_turn(
         Ok(Ok(s)) => s,
         _ => None,
     };
-    // Collect IDs already present in the 50-item always-loaded index so
-    // Auto-RAG prioritizes long-tail memories beyond the static cap.
+    // Collect IDs already present in the always-loaded index so Auto-RAG
+    // prioritizes long-tail memories beyond it. The index keys on the chat's
+    // opening message, so pass the same one the instructions used.
+    let opening = match timeout_at(deadline, chat_memory_opening(&mut conn, &chat)).await {
+        Ok(Ok(s)) => s,
+        _ => String::new(),
+    };
     let owner = MemoryOwner {
         workspace_id: chat.workspace_id,
         user_id: chat.created_by,
         space_id: space,
+        opening,
     };
     let indexed_ids = match timeout_at(deadline, recall.indexed_memory_ids(owner)).await {
         Ok(Ok(ids)) if !ids.is_empty() => Some(ids.into_iter().collect::<HashSet<_>>()),

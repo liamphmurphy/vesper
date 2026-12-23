@@ -75,6 +75,12 @@ mod tests {
         let unset = std_pol.prompt_markdown("Judy", None, STORAGE_UNSET);
         assert!(unset.contains("First-time gate setup"));
         assert!(unset.contains("Automatic remediation"));
+        // The policy's own gates stay inline; how to run, skip and fix any
+        // gate is the vesper-pr-gates reference's, not repeated per chat.
+        assert!(unset.contains("`vesper-pr-gates` skill"));
+        for moved in ["Merge first", "Draft-first", "skip_gates_reason"] {
+            assert!(!unset.contains(moved), "{moved}");
+        }
 
         let internal_cfg = RepoConfig {
             version: 1,

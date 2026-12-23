@@ -51,16 +51,32 @@ const MAX_TAGS: usize = 12;
 const MAX_TAG: usize = 40;
 pub(crate) const MAX_REASON: usize = 300;
 
-/// Caps the always-loaded index: enough to recognise what's remembered (with
-/// Space entries prioritized first) while keeping the base chat prompt compact;
-/// Auto-RAG and `search_memory` cover the long tail.
+/// Caps the candidate pool of recent entries the always-loaded index fills
+/// from (Space entries first); `search_memory` covers the long tail.
 pub const INDEX_SIZE: usize = 20;
 
-/// Caps how many project entries occupy the always-loaded index when
-/// non-project entries also exist, so project churn cannot evict personal
-/// facts, preferences, or life context. Unused slots in either bucket spill
-/// over to the other up to [`INDEX_SIZE`].
-pub const INDEX_PROJECT_CAP: usize = 8;
+/// The most preferences the index lists. Preferences change how every reply
+/// is written, so they come first, whatever the chat is about.
+pub const INDEX_PREFERENCES: usize = 12;
+
+/// The most non-preference entries the index lists: those the chat's opening
+/// message matches, then the newest.
+pub const INDEX_OTHERS: usize = 8;
+
+/// How many of [`INDEX_OTHERS`] the opening message's matches may take.
+pub const INDEX_RELEVANT: usize = 6;
+
+/// The rendered index's entry lines stop before passing this many bytes. It
+/// is loaded into every turn's instructions, on every harness.
+pub const INDEX_BYTE_BUDGET: usize = 1_536;
+
+/// A summary longer than this is cut (on a character boundary) in the index;
+/// read_memory has the whole entry.
+pub const INDEX_SUMMARY_CHARS: usize = 110;
+
+/// How much of the opening message ranks entries; enough to say what the
+/// chat is about.
+const INDEX_QUERY_CHARS: usize = 400;
 
 /// Near-duplicate thresholds (`pg_trgm` similarity, 0–1).
 const DUP_TITLE: f64 = 0.6;
@@ -644,6 +660,42 @@ impl Service {
         row.ok_or_else(AppError::not_found)
     }
 
+    /// The newest live entry `owner` reaches whose title is `title`, ignoring
+    /// case and surrounding space. The always-loaded index lists titles, not
+    /// ids, so this is how a model opens an entry it read there.
+    pub async fn get_by_title(&self, owner: &Owner, title: &str) -> Result<Memory, AppError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(AppError::not_found());
+        }
+        let row: Option<Memory> = sqlx::query_as(
+            "SELECT * FROM memories
+             WHERE lower(title) = lower($1) AND workspace_id = $2 AND user_id = $3
+               AND superseded_by IS NULL
+               AND CASE $4::text
+                     WHEN 'all' THEN true
+                     WHEN 'personas' THEN persona_id IS NOT NULL
+                     WHEN 'run' THEN (persona_id IS NULL AND type IN ('project', 'work')) OR persona_id = $5
+                     WHEN 'chat' THEN persona_id IS NULL OR persona_id = $5
+                     ELSE persona_id IS NOT DISTINCT FROM $5
+                   END
+               AND ($4::text = 'all' OR space_id IS NULL OR space_id = $6)
+             ORDER BY (space_id IS NOT NULL) DESC, updated_at DESC, id DESC
+             LIMIT 1",
+        )
+        .bind(title)
+        .bind(owner.workspace_id)
+        .bind(owner.user_id)
+        .bind(owner.scope.as_str())
+        .bind(owner.persona_id)
+        .bind(owner.space_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(AppError::internal)?;
+
+        row.ok_or_else(AppError::not_found)
+    }
+
     /// Searches (ranked) when `q.text` is set, and lists otherwise.
     pub async fn find(&self, owner: &Owner, q: &Query) -> Result<Vec<Hit>, AppError> {
         let limit = if q.limit <= 0 || q.limit > 200 {
@@ -803,13 +855,93 @@ impl Service {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    /// Lists up to [`INDEX_SIZE`] of the person's live entries (titles and
-    /// summaries only) and the total number of live entries. Personas' own
-    /// memories are never in it. At most [`INDEX_PROJECT_CAP`] slots are
-    /// reserved for project entries when non-project entries also exist;
-    /// unused slots spill over up to [`INDEX_SIZE`].
-    pub async fn index(&self, owner: &Owner) -> Result<(Vec<IndexEntry>, usize), AppError> {
+    /// The entries the always-loaded index lists, in order, and the total
+    /// number of live entries. Personas' own memories are never in it.
+    ///
+    /// First up to [`INDEX_PREFERENCES`] preferences, then up to
+    /// [`INDEX_OTHERS`] other entries: those `opening` (the chat's first
+    /// message) matches best, up to [`INDEX_RELEVANT`], then the newest
+    /// (Space entries first; project entries take at most half of those
+    /// slots while others remain, so project churn can't evict personal
+    /// facts). Everything is cut to [`INDEX_BYTE_BUDGET`]. Keying on the
+    /// opening message rather than the latest one keeps a chat's index the
+    /// same from turn to turn, so the cached instruction prefix after it
+    /// survives; Auto-RAG covers what each turn's own message needs.
+    pub async fn index(
+        &self,
+        owner: &Owner,
+        opening: &str,
+    ) -> Result<(Vec<IndexEntry>, usize), AppError> {
         let o = owner.person();
+        let preferences = self
+            .find(
+                &o,
+                &Query {
+                    r#type: "preference".into(),
+                    limit: i64::try_from(INDEX_SIZE).unwrap_or(20),
+                    ..Query::default()
+                },
+            )
+            .await?;
+        let mut preferences: Vec<Memory> = preferences.into_iter().map(|h| h.memory).collect();
+        preferences.sort_by(compare_memories_for_index);
+        preferences.truncate(INDEX_PREFERENCES);
+
+        let query = opening_query(opening);
+        let relevant: Vec<Memory> = if query.is_empty() {
+            Vec::new()
+        } else {
+            self.find(
+                &o,
+                &Query {
+                    text: query,
+                    limit: i64::try_from(INDEX_SIZE).unwrap_or(20),
+                    ..Query::default()
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|h| h.memory)
+            .filter(|m| m.r#type != "preference")
+            .take(INDEX_RELEVANT)
+            .collect()
+        };
+
+        let recent = self.recent_index_candidates(&o).await?;
+        let total = self.count(&o, &Query::default()).await?;
+
+        let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+        let mut out: Vec<IndexEntry> = Vec::new();
+        let mut others = 0usize;
+        let entry = |m: Memory| IndexEntry {
+            id: m.id,
+            title: m.title,
+            summary: m.summary,
+            r#type: m.r#type,
+            space: m.space_id.is_some(),
+        };
+        for m in preferences {
+            if seen.insert(m.id) {
+                out.push(entry(m));
+            }
+        }
+        let recent_slots = INDEX_OTHERS - relevant.len();
+        let recent = select_index_memories(recent, recent_slots, recent_slots.div_ceil(2));
+        for m in relevant.into_iter().chain(recent) {
+            if others == INDEX_OTHERS {
+                break;
+            }
+            if seen.insert(m.id) {
+                others += 1;
+                out.push(entry(m));
+            }
+        }
+        Ok((fit_index_budget(out), total))
+    }
+
+    /// Up to [`INDEX_SIZE`] newest live entries per bucket (project or not),
+    /// Space entries first: what [`select_index_memories`] picks from.
+    async fn recent_index_candidates(&self, o: &Owner) -> Result<Vec<Memory>, AppError> {
         let rows: Vec<Memory> = sqlx::query_as(
             "SELECT m.* FROM memories m
              WHERE m.workspace_id = $1 AND m.user_id = $2
@@ -824,6 +956,7 @@ impl Service {
                      AND m2.persona_id IS NULL
                      AND (m2.space_id IS NULL OR m2.space_id = $3)
                      AND m2.superseded_by IS NULL
+                     AND m2.type <> 'preference'
                  ) ranked
                  WHERE ranked.rn <= $4::bigint
                )
@@ -836,20 +969,7 @@ impl Service {
         .fetch_all(&self.pool)
         .await
         .map_err(AppError::internal)?;
-
-        let total = self.count(&o, &Query::default()).await?;
-        let selected = select_index_memories(rows);
-        let out = selected
-            .into_iter()
-            .map(|m| IndexEntry {
-                id: m.id,
-                title: m.title,
-                summary: m.summary,
-                r#type: m.r#type,
-                space: m.space_id.is_some(),
-            })
-            .collect();
-        Ok((out, total))
+        Ok(rows)
     }
 
     async fn clear_suggestions(&self, owner: &Owner) -> Result<(), AppError> {
@@ -948,7 +1068,11 @@ fn compare_memories_for_index(a: &Memory, b: &Memory) -> Ordering {
         .then_with(|| compare_memories_newest_first(a, b))
 }
 
-fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
+/// Picks up to `slots` of `rows`, at most `project_cap` of them project
+/// entries while other entries remain, so project churn can't evict personal
+/// facts; unused slots in either bucket spill over to the other. Space
+/// entries first, then newest.
+fn select_index_memories(rows: Vec<Memory>, slots: usize, project_cap: usize) -> Vec<Memory> {
     let mut personal = Vec::new();
     let mut project = Vec::new();
     for m in rows {
@@ -961,10 +1085,11 @@ fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
     personal.sort_by(compare_memories_for_index);
     project.sort_by(compare_memories_for_index);
 
-    let personal_quota = INDEX_SIZE - INDEX_PROJECT_CAP;
+    let project_cap = project_cap.min(slots);
+    let personal_quota = slots - project_cap;
     let mut take_personal = personal.len().min(personal_quota);
-    let mut take_project = project.len().min(INDEX_PROJECT_CAP);
-    let mut rem = INDEX_SIZE.saturating_sub(take_personal + take_project);
+    let mut take_project = project.len().min(project_cap);
+    let mut rem = slots.saturating_sub(take_personal + take_project);
     if rem > 0 {
         let extra = (personal.len() - take_personal).min(rem);
         take_personal += extra;
@@ -980,7 +1105,57 @@ fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
     selected
 }
 
-/// Renders the index for an assistant's context.
+/// Words too common to say what a chat is about.
+const OPENING_STOPWORDS: &[&str] = &[
+    "about", "after", "also", "and", "any", "are", "but", "can", "could", "does", "for", "from",
+    "get", "had", "has", "have", "help", "her", "his", "how", "into", "its", "just", "like",
+    "make", "may", "more", "need", "not", "now", "one", "our", "out", "please", "should", "some",
+    "tell", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+    "want", "was", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would",
+    "you", "your",
+];
+
+/// The most words of the opening message the index search uses.
+const OPENING_QUERY_WORDS: usize = 16;
+
+/// The search for entries the chat's opening message is about: its distinct
+/// meaningful words as alternatives (`a OR b OR …`). The search engine wants
+/// every plain word to match, which a whole sentence never does; as
+/// alternatives, an entry matching more of them ranks higher. Only letters
+/// and digits pass through, so the message can't inject query syntax.
+fn opening_query(opening: &str) -> String {
+    let text: String = opening.chars().take(INDEX_QUERY_CHARS).collect();
+    let mut words: Vec<String> = Vec::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()) {
+        let w = w.to_lowercase();
+        if w.chars().count() < 3 || OPENING_STOPWORDS.contains(&w.as_str()) || words.contains(&w) {
+            continue;
+        }
+        words.push(w);
+        if words.len() == OPENING_QUERY_WORDS {
+            break;
+        }
+    }
+    words.join(" OR ")
+}
+
+/// The leading `entries` whose index lines fit in [`INDEX_BYTE_BUDGET`].
+/// [`Service::index`] applies it, so the ids it returns are exactly the ones
+/// the rendered index shows (Auto-RAG skips those as already listed).
+fn fit_index_budget(entries: Vec<IndexEntry>) -> Vec<IndexEntry> {
+    let mut used = 0usize;
+    entries
+        .into_iter()
+        .take_while(|e| {
+            used += index_line(e).len();
+            used <= INDEX_BYTE_BUDGET
+        })
+        .collect()
+}
+
+/// Renders the index for an assistant's context, entries in the order
+/// [`Service::index`] returns them. Lines carry titles rather than ids, which
+/// read_memory also accepts, and summaries are cut to [`INDEX_SUMMARY_CHARS`].
 pub fn index_markdown(entries: &[IndexEntry], total: usize) -> String {
     let mut out = String::from("### Memory index\n\n");
     if total == 0 {
@@ -988,23 +1163,33 @@ pub fn index_markdown(entries: &[IndexEntry], total: usize) -> String {
         return out;
     }
     out.push_str(
-        "Titles and summaries only. Use read_memory(id) for the full entry, search_memory to find more.\n\n",
+        "Preferences first, then entries this chat may need. read_memory(title) opens one in full; search_memory finds the rest.\n\n",
     );
     for e in entries {
-        let _ = write!(out, "- `{}` [{}", e.id, e.r#type);
-        if e.space {
-            out.push_str(", this space");
-        }
-        let _ = write!(out, "] {}", e.title);
-        if !e.summary.is_empty() {
-            let _ = write!(out, ": {}", e.summary);
-        }
-        out.push('\n');
+        out.push_str(&index_line(e));
     }
     if total > entries.len() {
         out.push_str("\n…and more not listed here; search_memory finds them.\n");
     }
     out
+}
+
+fn index_line(e: &IndexEntry) -> String {
+    let mut line = format!("- [{}", e.r#type);
+    if e.space {
+        line.push_str(", this space");
+    }
+    let _ = write!(line, "] {}", e.title);
+    if !e.summary.is_empty() {
+        let mut summary: String = e.summary.chars().take(INDEX_SUMMARY_CHARS).collect();
+        if summary.len() < e.summary.len() {
+            summary = summary.trim_end().to_string();
+            summary.push('…');
+        }
+        let _ = write!(line, ": {summary}");
+    }
+    line.push('\n');
+    line
 }
 
 fn normalize_input(mut input: Input) -> Result<Input, AppError> {
@@ -1352,66 +1537,153 @@ mod tests {
                 }
             }
         };
-        let count_buckets = |idx: &[IndexEntry]| -> (usize, usize) {
+        // (preferences, other personal, project), in index order.
+        let count_buckets = |idx: &[IndexEntry]| -> (usize, usize, usize) {
+            let pref_prefix = idx.iter().take_while(|e| e.r#type == "preference").count();
             let mut personal = 0;
             let mut project = 0;
-            for e in idx {
+            for e in &idx[pref_prefix..] {
+                assert_ne!(e.r#type, "preference", "preferences come first");
                 if e.r#type == "project" {
                     project += 1;
                 } else {
                     personal += 1;
                 }
             }
-            (personal, project)
+            (pref_prefix, personal, project)
         };
+        let half = INDEX_OTHERS.div_ceil(2);
 
-        // 1. 10 personal + 55 project
+        // 1. Preferences first; project churn takes at most half the rest.
         save_unique("pref", "preference", 5).await;
         save_unique("life", "life", 3).await;
         save_unique("work", "work", 2).await;
         save_unique("proj", "project", 55).await;
-        let (idx, total) = svc.index(&person).await.unwrap();
-        let (personal, project) = count_buckets(&idx);
-        assert_eq!(
-            (total, idx.len(), personal, project),
-            (65, INDEX_SIZE, 10, INDEX_SIZE - 10)
-        );
+        let (idx, total) = svc.index(&person, "").await.unwrap();
+        assert_eq!(total, 65);
+        assert_eq!(count_buckets(&idx), (5, INDEX_OTHERS - half, half));
 
-        // 2. 40 personal + 40 project
+        // 2. Plenty of both: an even split.
         svc.delete_all(&person).await.unwrap();
         save_unique("fact", "fact", 40).await;
         save_unique("proj", "project", 40).await;
-        let (idx, total) = svc.index(&person).await.unwrap();
-        let (personal, project) = count_buckets(&idx);
-        assert_eq!(
-            (total, idx.len(), personal, project),
-            (
-                80,
-                INDEX_SIZE,
-                INDEX_SIZE - INDEX_PROJECT_CAP,
-                INDEX_PROJECT_CAP
-            )
-        );
+        let (idx, total) = svc.index(&person, "").await.unwrap();
+        assert_eq!(total, 80);
+        assert_eq!(count_buckets(&idx), (0, INDEX_OTHERS - half, half));
 
-        // 3. 60 personal + 5 project
+        // 3. Many preferences can't crowd out the other entries, and unused
+        //    personal slots spill over to projects.
         svc.delete_all(&person).await.unwrap();
         save_unique("proj", "project", 5).await;
         save_unique("pref", "preference", 60).await;
-        let (idx, total) = svc.index(&person).await.unwrap();
-        let (personal, project) = count_buckets(&idx);
-        assert_eq!(
-            (total, idx.len(), personal, project),
-            (65, INDEX_SIZE, INDEX_SIZE - 5, 5)
-        );
+        let (idx, total) = svc.index(&person, "").await.unwrap();
+        assert_eq!(total, 65);
+        assert_eq!(count_buckets(&idx), (INDEX_PREFERENCES, 0, 5));
 
-        // 4. 0 personal + 60 project
+        // 4. Only projects: they take every slot.
         svc.delete_all(&person).await.unwrap();
         save_unique("proj", "project", 60).await;
-        let (idx, total) = svc.index(&person).await.unwrap();
-        let (personal, project) = count_buckets(&idx);
-        assert_eq!(
-            (total, idx.len(), personal, project),
-            (60, INDEX_SIZE, 0, INDEX_SIZE)
+        let (idx, total) = svc.index(&person, "").await.unwrap();
+        assert_eq!(total, 60);
+        assert_eq!(count_buckets(&idx), (0, 0, INDEX_OTHERS));
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn index_lists_entries_the_opening_message_matches() {
+        let Some((db, person)) = setup_db().await else {
+            return;
+        };
+        let svc = Service::new(db.pool.clone());
+        let src = Source {
+            label: "manual".into(),
+            ..Source::default()
+        };
+        let save = |title: String, typ: &'static str| {
+            let svc = svc.clone();
+            let src = src.clone();
+            async move {
+                svc.save(
+                    &person,
+                    Input {
+                        title,
+                        r#type: typ.into(),
+                        ..Input::default()
+                    },
+                    &src,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        // The oldest entry: recency alone would never list it.
+        save("Drives a 2015 Honda Fit".into(), "fact").await;
+        for i in 0..30 {
+            save(
+                format!("Unrelated project note {i} {}", Uuid::new_v4()),
+                "project",
+            )
+            .await;
+            save(
+                format!("Unrelated life detail {i} {}", Uuid::new_v4()),
+                "life",
+            )
+            .await;
+        }
+
+        let (plain, _) = svc.index(&person, "").await.unwrap();
+        assert!(!plain.iter().any(|e| e.title.contains("Honda")));
+
+        let (idx, _) = svc
+            .index(&person, "What should I replace my Honda Fit with?")
+            .await
+            .unwrap();
+        assert!(
+            idx.iter().any(|e| e.title == "Drives a 2015 Honda Fit"),
+            "{idx:?}"
+        );
+        assert!(idx.len() <= INDEX_PREFERENCES + INDEX_OTHERS);
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn get_by_title_opens_the_live_entry_the_index_names() {
+        let Some((db, person)) = setup_db().await else {
+            return;
+        };
+        let svc = Service::new(db.pool.clone());
+        let src = Source {
+            label: "manual".into(),
+            ..Source::default()
+        };
+        let saved = svc
+            .save(
+                &person,
+                Input {
+                    title: "Prefers metric units".into(),
+                    summary: "Kilometres and kilograms".into(),
+                    r#type: "preference".into(),
+                    ..Input::default()
+                },
+                &src,
+            )
+            .await
+            .unwrap();
+        let got = svc
+            .get_by_title(&person, "  prefers METRIC units ")
+            .await
+            .unwrap();
+        assert_eq!(got.id, saved.memory.id);
+        assert!(svc.get_by_title(&person, "No such entry").await.is_err());
+        assert!(svc.get_by_title(&person, "   ").await.is_err());
+        // Another persona's own memory is out of the person's reach.
+        let gwen = person.persona(Uuid::new_v4());
+        assert!(
+            svc.get_by_title(&gwen, "Prefers metric units")
+                .await
+                .is_err()
         );
 
         db.close().await;
@@ -1542,7 +1814,7 @@ mod tests {
             .unwrap_err()
         ));
 
-        let (idx, total) = svc.index(&person).await.unwrap();
+        let (idx, total) = svc.index(&person, "").await.unwrap();
         assert_eq!(total, 1);
         assert_eq!(idx.len(), 1);
         assert_eq!(idx[0].title, "Has two cats");
@@ -1647,7 +1919,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(moved.persona_id, Some(gwen_id));
-        let (_, total) = svc.index(&person).await.unwrap();
+        let (_, total) = svc.index(&person, "").await.unwrap();
         assert_eq!(total, 0);
 
         let back = svc
@@ -1856,7 +2128,7 @@ mod tests {
         assert!(svc.get(&in_health, general.memory.id).await.is_ok());
         assert!(svc.forget(&in_novel, protein.memory.id).await.is_err());
 
-        let (idx, _) = svc.index(&in_health).await.unwrap();
+        let (idx, _) = svc.index(&in_health, "").await.unwrap();
         let marked: Vec<_> = idx.iter().filter(|e| e.space).collect();
         assert_eq!(marked.len(), 1);
         assert_eq!(marked[0].title, "Protein target");
@@ -1965,7 +2237,7 @@ mod tests {
         for i in 10..40 {
             rows.push(make(i, None, "fact"));
         }
-        let selected = select_index_memories(rows);
+        let selected = select_index_memories(rows, INDEX_SIZE, INDEX_SIZE / 2);
         assert_eq!(selected.len(), INDEX_SIZE);
         let space_count = selected.iter().filter(|m| m.space_id.is_some()).count();
         assert_eq!(
@@ -1976,5 +2248,89 @@ mod tests {
             selected[..3].iter().all(|m| m.space_id.is_some()),
             "space memories should appear first in the index"
         );
+    }
+
+    fn entry(title: &str, summary: &str, typ: &str) -> IndexEntry {
+        IndexEntry {
+            id: Uuid::now_v7(),
+            title: title.into(),
+            summary: summary.into(),
+            r#type: typ.into(),
+            space: false,
+        }
+    }
+
+    #[test]
+    fn index_lines_name_entries_by_title_not_id() {
+        let e = entry(
+            "Prefers metric units",
+            "Kilometres and kilograms",
+            "preference",
+        );
+        let md = index_markdown(std::slice::from_ref(&e), 1);
+        assert!(md.contains("- [preference] Prefers metric units: Kilometres and kilograms\n"));
+        assert!(!md.contains(&e.id.to_string()), "{md}");
+        assert!(md.contains("read_memory(title)"));
+    }
+
+    #[test]
+    fn index_cuts_long_summaries_on_a_character_boundary() {
+        let long = "é".repeat(INDEX_SUMMARY_CHARS + 40);
+        let line = index_line(&entry("T", &long, "fact"));
+        let summary = line
+            .trim_end()
+            .split_once(": ")
+            .map(|(_, s)| s)
+            .unwrap_or("");
+        assert!(summary.ends_with('…'), "{line}");
+        assert_eq!(summary.chars().count(), INDEX_SUMMARY_CHARS + 1);
+        // Exactly at the limit: left whole.
+        let exact = "a".repeat(INDEX_SUMMARY_CHARS);
+        assert!(!index_line(&entry("T", &exact, "fact")).contains('…'));
+    }
+
+    #[test]
+    fn opening_query_keeps_meaningful_words_as_alternatives() {
+        assert_eq!(
+            opening_query("What should I replace my Honda Fit with?"),
+            "replace OR honda OR fit"
+        );
+        // Query syntax in the message is only text: no quotes, exclusions or
+        // operators survive, and repeats collapse.
+        assert_eq!(
+            opening_query(r#""Honda" -fit OR honda AND (civic)"#),
+            "honda OR fit OR civic"
+        );
+        assert_eq!(opening_query("hi, can you help?"), "");
+        assert_eq!(opening_query(""), "");
+        let long = (0..40)
+            .map(|i| format!("word{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            opening_query(&long).split(" OR ").count(),
+            OPENING_QUERY_WORDS
+        );
+    }
+
+    #[test]
+    fn index_stays_within_its_byte_budget() {
+        let many: Vec<IndexEntry> = (0..200)
+            .map(|i| {
+                entry(
+                    &format!("Entry number {i} with a longish title"),
+                    &"x".repeat(300),
+                    "fact",
+                )
+            })
+            .collect();
+        let fitted = fit_index_budget(many);
+        assert!(!fitted.is_empty());
+        let lines: usize = fitted.iter().map(|e| index_line(e).len()).sum();
+        assert!(lines <= INDEX_BYTE_BUDGET, "{lines}");
+        // Order is kept: the budget drops from the end, never the front.
+        assert_eq!(fitted[0].title, "Entry number 0 with a longish title");
+        let md = index_markdown(&fitted, 200);
+        assert!(md.contains("…and more not listed here"));
     }
 }

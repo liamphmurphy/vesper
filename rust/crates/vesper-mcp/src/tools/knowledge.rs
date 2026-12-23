@@ -1927,7 +1927,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "properties": {
                 "id": {
                     "type": "string",
-                    "description": "Memory id from the index, your own memory, search_memory or save_memory"
+                    "description": "Memory id (from search_memory, save_memory or your own memory), or an entry's exact title as the memory index lists it"
                 }
             },
             "required": ["id"]
@@ -2019,7 +2019,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "properties": {
                 "id": {
                     "type": "string",
-                    "description": "Memory id from the index, your own memory, search_memory or save_memory"
+                    "description": "Memory id from search_memory, save_memory or your own memory (the person's memory index lists titles; search_memory finds an entry's id)"
                 }
             },
             "required": ["id"]
@@ -6985,12 +6985,22 @@ struct MemoryIdIn {
     id: String,
 }
 
+/// Opens an entry by id, or by its exact title: the always-loaded memory
+/// index lists titles, not ids.
 async fn read_memory(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: MemoryIdIn = parse_args(args)?;
-    let id = parse_uuid("id", &input.id)?;
     let cm = memory_owner(&ctx.deps, &ctx.caller).await?;
     let svc = memory_service(&ctx.deps);
-    let m = svc.get(&cm.reach(), id).await?;
+    let key = input.id.trim();
+    let m = if key.is_empty() {
+        // Not an id or a title: the usual invalid-id error.
+        let id = parse_uuid("id", key)?;
+        svc.get(&cm.reach(), id).await?
+    } else if let Ok(id) = Uuid::parse_str(key) {
+        svc.get(&cm.reach(), id).await?
+    } else {
+        svc.get_by_title(&cm.reach(), key).await?
+    };
     Ok(to_memory_entry(&m, true))
 }
 

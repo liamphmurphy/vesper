@@ -396,16 +396,11 @@ impl Policy {
             self.enabled_count(),
             total_gates()
         ));
-        b.push_str("Vesper enforces these checked gates automatically on request_push and independently in a credential-free workspace when staging your branch. ");
-        let run_verb = if self.asks_before_running() {
-            b.push_str("**Ask first:** before running `run_pr_gates`, ask the person whether to run the gates or skip them for this push (a choices block), unless they already said which in this chat. If they choose to run them, ");
-            "run"
-        } else {
-            "Run"
-        };
-        b.push_str(run_verb);
-        b.push_str(" `run_pr_gates` before `request_push`; if any gate fails, fix the root cause, commit, and re-run `run_pr_gates` until all checks pass before calling `request_push`. ");
-        b.push_str("**When the person tells you to skip the gates**, don't run `run_pr_gates`: call `request_push` with `skip_gates: true` and `skip_gates_reason` quoting what they said. Vesper then skips every gate except the secrets scan and the push always waits for their approval on the card. Never skip the gates unless the person asked:\n");
+        b.push_str("Vesper checks these on `request_push` and again when it stages your branch. ");
+        if self.asks_before_running() {
+            b.push_str("**Ask first:** before running `run_pr_gates`, ask the person whether to run the gates or skip them for this push (a choices block), unless they already said which in this chat. ");
+        }
+        b.push_str("Run `run_pr_gates` before `request_push` and fix every failure; skip the gates only when the person asks. Read the `vesper-pr-gates` skill for how to run, skip and fix them:\n");
 
         if self.pr_contract {
             let secs: Vec<&str> = if self.required_sections.is_empty() {
@@ -514,10 +509,8 @@ impl Policy {
                 ""
             };
             b.push_str(&format!(
-                "- **Avoid duplicate runs:** While iterating, use `codegraph_blast_radius` (`suggested_test_commands`) and run only the narrowest affected tests for the exact code you changed. **Never** manually run full build, lint, test, or codegen suites (such as `go test ./...`, `make test-server`, `swift test` without `--filter`, or full `npm test`) when already covered by your active gates{hint} — commit cleanly and run `run_pr_gates` once before `request_push` (Tier 2 gates run in parallel across lanes, staging reuses passing clean-worktree gate results for the same commit, and remediation turns reuse passing commands whose `when_changed` inputs did not change).\n"
+                "- **Command gates:** `run_pr_gates` runs the full suites{hint}; while iterating, run only the narrowest tests for what you changed.\n"
             ));
-            b.push_str("- **Merge first, then gate:** Merge the target branch (`git merge origin/HEAD`) and make every other commit *before* `run_pr_gates`, and don't move HEAD after it passes. Staging reuses slow gate results only on the exact commit `run_pr_gates` verified, so a later merge or commit re-runs every gate (the push card shows why).\n");
-            b.push_str("- **Draft-first backup & ready promotion:** Pass `branch`, `title`, and `body` to `run_pr_gates` once committed. On auto-push repositories, Vesper backs up the committed branch as a draft PR before slow build/lint/test gates start (once fast secret/pattern checks pass) so no work is lost if checks fail or stall; once `run_pr_gates` passes, call `request_push` (`draft: false` unless the person asked for a draft) to mark the PR ready for review.\n");
         }
 
         match storage {

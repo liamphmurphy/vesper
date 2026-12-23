@@ -248,7 +248,6 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
         .unwrap_or_default();
     let body = config_json(
         ws.container_sandbox,
-        !t.config_tag.is_empty(),
         &token_env,
         &hook_command,
         &Value::Object(settings),
@@ -272,9 +271,13 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
 }
 
 /// `.vesper-run/agy-config.json` document consumed by `agy-launch` / `agy_launch.py`.
+///
+/// An installing turn always gets an isolated home. Host nodes run turns as
+/// the person, so installing into `$HOME` there wrote Vesper's run-scoped
+/// policy hook into their real `~/.gemini`, where it outlived the turn and
+/// denied every tool call in their own agy sessions.
 fn config_json(
     install: bool,
-    isolated_home: bool,
     token_env: &str,
     hook_command: &str,
     settings: &Value,
@@ -282,7 +285,7 @@ fn config_json(
 ) -> Result<Vec<u8>, HarnessError> {
     let mut obj = Map::new();
     obj.insert("install".into(), Value::Bool(install));
-    if isolated_home {
+    if install {
         obj.insert("isolated_home".into(), Value::Bool(true));
     }
     obj.insert("token_env".into(), Value::from(token_env));
