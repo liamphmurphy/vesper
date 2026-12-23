@@ -1,6 +1,8 @@
-//! Bind public resources once, before the assistant message is stored.
-//! Search for short user-named terms only. A follow-up can reuse a single
-//! subject, never the full prompt, earlier messages or Space context.
+//! Bind public resources for the components the model wrote, once, before
+//! the assistant message is stored. The model decides what to show: phrases
+//! in the question can only veto (`allowed`), never add a visual, and no
+//! word of the question is sent to a provider. Vesper never searches for
+//! photos. An Image shows its `url`, or the album cover of a named artist.
 mod catalog;
 mod estimate;
 pub use estimate::recover_estimate;
@@ -10,8 +12,8 @@ mod turn;
 pub use turn::VisualTurn;
 mod weather;
 
-use crate::linkpreview::{each_fence, each_fence_with_open, valid};
-use crate::photos::{Request, Service};
+use crate::linkpreview::{each_fence, each_fence_with_open, public_image_url, valid};
+use crate::photos::Service;
 use futures_util::{StreamExt, stream};
 use regex::Regex;
 use reqwest::Client;
@@ -19,12 +21,38 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
-use vesper_proto::composition::{self, DATA, Document, Resources};
-use vesper_proto::photos::{Intent, Plan};
-use vesper_proto::subject::Subject;
+use vesper_db::models::LinkPreview;
+use vesper_proto::composition::{self, DATA, Document, Resource, Resources};
+use vesper_proto::photos::{Intent, Plan, TopicImageCandidate};
 
-async fn get(client: &Client, url: &'static str, args: &[(&str, &str)]) -> Option<Value> {
-    let mut response = client
+/// The public providers. Tests point them at a local server.
+#[derive(Clone)]
+struct Endpoints {
+    geocode: String,
+    forecast: String,
+    search: String,
+    lookup: String,
+}
+
+impl Endpoints {
+    fn public() -> Self {
+        Self {
+            geocode: "https://geocoding-api.open-meteo.com/v1/search".into(),
+            forecast: "https://api.open-meteo.com/v1/forecast".into(),
+            search: "https://itunes.apple.com/search".into(),
+            lookup: "https://itunes.apple.com/lookup".into(),
+        }
+    }
+}
+
+struct Net {
+    client: Client,
+    at: Endpoints,
+}
+
+async fn get(net: &Net, url: &str, args: &[(&str, &str)]) -> Option<Value> {
+    let mut response = net
+        .client
         .get(url)
         .query(args)
         .send()
@@ -50,31 +78,19 @@ fn key(s: &str) -> String {
         .join(" ")
 }
 
-fn public_term(question: &str, term: &str) -> bool {
-    (2..=84).contains(&term.len())
-        && term.split_whitespace().count() <= 9
-        && term
-            .chars()
-            .all(|c| c.is_alphanumeric() || " -'’&.,".contains(c))
+/// A name short enough to send to a provider. The model declared it, so it
+/// need not appear in the question; this only keeps sentences, addresses and
+/// markup out of the request.
+fn searchable(term: &str) -> bool {
+    (2..=120).contains(&term.trim().len())
+        && term.split_whitespace().count() <= 12
+        && !term.contains(char::is_control)
+        && !term.contains(['<', '>', '`', '@'])
+        && !term.contains("://")
         && !key(term).is_empty()
-        && format!(" {} ", key(question)).contains(&format!(" {} ", key(term)))
 }
 
-#[derive(Clone, Copy)]
-struct Terms<'a> {
-    question: &'a str,
-    previous: Option<&'a str>,
-}
-
-impl Terms<'_> {
-    fn permits(self, term: &str) -> bool {
-        public_term(self.question, term)
-            || self
-                .previous
-                .is_some_and(|name| key(term) == key(name) && public_term(name, term))
-    }
-}
-
+/// Phrases that turn lookups off for the turn. They can only veto.
 fn allowed(q: &str) -> bool {
     let q = format!(" {} ", key(q));
     ![
@@ -122,29 +138,6 @@ fn allowed(q: &str) -> bool {
     .any(|w| q.contains(&format!(" {w}")))
 }
 
-fn location(q: &str) -> Option<&str> {
-    static LOCATION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:what(?:'s| is) (?:the )?)?(?:current |today.s )?(?:weather|forecast|temperature)(?: (?:in|for|at))? ([\pL .,'’-]{2,65}?)(?: (?:right now|today|now))?[?.!]*$").ok()
-    });
-    let clean = Subject::strip_leading_mentions(q).trim();
-    let loc = LOCATION.as_ref()?.captures(clean)?.get(1)?.as_str();
-    (loc.split_whitespace().count() <= 5
-        && !["tomorrow", "next ", "week", "yesterday", "this ", " or "]
-            .iter()
-            .any(|w| loc.to_lowercase().contains(w)))
-    .then_some(loc)
-}
-
-fn performer(q: &str) -> Option<&str> {
-    static ARTIST: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:please )?(?:compare|describe|rank|show me|tell me about|list|what are|how do|what do you think of) (?:the )?)?(?:albums (?:by|of) )?([\pL. -]{2,46}?)(?:['’]s (?:.*)| (?:studio )?albums[.?!]*$)").ok()
-    });
-    let clean = Subject::strip_leading_mentions(q).trim();
-    let name = ARTIST.as_ref()?.captures(clean)?.get(1)?.as_str();
-    (artist_name(name) && name.split_whitespace().count() <= 4 && public_term(q, name))
-        .then_some(name)
-}
-
 fn artist_name(name: &str) -> bool {
     name.split_whitespace().next().is_some_and(|first| {
         !matches!(
@@ -154,15 +147,6 @@ fn artist_name(name: &str) -> bool {
     })
 }
 
-fn album_request(q: &str) -> bool {
-    let normalized = key(q);
-    normalized
-        .split_whitespace()
-        .any(|w| matches!(w, "album" | "albums" | "discography" | "records"))
-        || (normalized.starts_with("compare ")
-            && (normalized.contains(" and ") || normalized.contains(" vs ")))
-}
-
 fn escaped(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;")
 }
@@ -170,7 +154,7 @@ fn escaped(value: &str) -> String {
 /// Return a ready-to-place element for a verified photo. Use the public
 /// page as the cache key, keeping provider thumbnail URLs out of the prompt.
 pub fn image_element(page: &str, subject: &str) -> Option<String> {
-    if !crate::linkpreview::public_image_url(page)
+    if !public_image_url(page)
         || subject.contains(['`', '<', '>'])
         || subject.contains(char::is_control)
     {
@@ -187,41 +171,6 @@ pub fn image_element(page: &str, subject: &str) -> Option<String> {
 
 type Archive<'a> = Option<(&'a Service, Uuid)>;
 
-async fn photograph(
-    archive: Archive<'_>,
-    terms: Terms<'_>,
-    title: &str,
-) -> Option<composition::Resource> {
-    let (photos, workspace_id) = archive?;
-    if !terms.permits(title) {
-        return None;
-    }
-    let plan = Plan::requested(title, Intent::Photos, "", 1);
-    let resolved = photos
-        .resolve(Request {
-            workspace_id,
-            search: plan.search_query(),
-            plan,
-            subject: None,
-            candidates: vec![],
-            history: vec![],
-            keep_order: false,
-            budget: Duration::from_secs(3),
-        })
-        .await
-        .ok()?;
-    let item = resolved.items.into_iter().next()?;
-    // The existing photo service has already checked and cached this
-    // Commons file, including the author and license in the credit.
-    Some(composition::Resource::Artwork {
-        title: title.into(),
-        artist: item.source,
-        url: item.page_url.clone(),
-        source: item.page_url,
-        tracks: vec![],
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TargetSpec {
     title: String,
@@ -232,33 +181,31 @@ struct TargetSpec {
     tracks: bool,
 }
 
-fn collect_targets(doc: &Document, q: &str, artist: &str) -> (Vec<TargetSpec>, Vec<String>) {
+/// What the layout itself asks for: forecasts for its Weather locations,
+/// covers and track lists for albums whose node names the artist, and the
+/// direct Image URLs to warm. An Image with neither resolves nothing.
+fn collect_targets(doc: &Document) -> (Vec<TargetSpec>, Vec<String>) {
     let mut grouped: BTreeMap<(String, String, String, String), TargetSpec> = BTreeMap::new();
     let mut direct_urls = Vec::new();
     doc.root.walk(&mut |n| {
         if n.tag == "Image" && !n.get("url").is_empty() {
             let url = n.get("url");
-            if crate::linkpreview::public_image_url(url) && !direct_urls.iter().any(|u| u == url) {
+            if public_image_url(url) && !direct_urls.iter().any(|u| u == url) {
                 direct_urls.push(url.to_owned());
             }
             return;
         }
-        let (title, kind, want_tracks) = match n.tag.as_str() {
-            "Weather" => (n.get("location"), "weather", false),
-            "Image" if n.get("url").is_empty() => (n.get("query"), n.get("kind"), false),
-            "Tracks" => (n.get("album"), "album", true),
+        let (title, kind, who, want_tracks) = match n.tag.as_str() {
+            "Weather" => (n.get("location"), "weather", "", false),
+            "Image" if matches!(n.get("kind"), "" | "album") => {
+                (n.get("query"), "album", n.get("artist"), false)
+            }
+            "Tracks" => (n.get("album"), "album", n.get("artist"), true),
             _ => return,
         };
-        let kind = match kind {
-            "" if artist.is_empty() && n.get("artist").is_empty() && !music(q) => "photo",
-            "" => "album",
-            _ => kind,
-        };
-        let who = if !artist_name(n.get("artist")) {
-            artist
-        } else {
-            n.get("artist")
-        };
+        if !searchable(title) || (kind == "album" && !(artist_name(who) && searchable(who))) {
+            return;
+        }
         let entry = grouped
             .entry((
                 key(title),
@@ -280,6 +227,19 @@ fn collect_targets(doc: &Document, q: &str, artist: &str) -> (Vec<TargetSpec>, V
     (grouped.into_values().take(6).collect(), direct_urls)
 }
 
+/// The artist with the most albums in the layout. Their catalog is fetched
+/// once; any other artist's albums use a title search.
+fn main_artist(targets: &[TargetSpec]) -> Option<String> {
+    let mut counts: BTreeMap<String, (usize, &str)> = BTreeMap::new();
+    for t in targets.iter().filter(|t| t.kind == "album") {
+        counts.entry(key(&t.who)).or_insert((0, &t.who)).0 += 1;
+    }
+    counts
+        .into_values()
+        .max_by_key(|(count, _)| *count)
+        .map(|(_, who)| who.to_owned())
+}
+
 async fn bind_with<F, Fut>(
     targets: Vec<TargetSpec>,
     deadline: Instant,
@@ -287,7 +247,7 @@ async fn bind_with<F, Fut>(
 ) -> Resources
 where
     F: FnMut(TargetSpec) -> Fut,
-    Fut: std::future::Future<Output = Option<composition::Resource>>,
+    Fut: std::future::Future<Output = Option<Resource>>,
 {
     let requests = targets.into_iter().map(|spec| {
         let ids = spec.ids.clone();
@@ -309,17 +269,19 @@ where
     resources
 }
 
-async fn bind(
-    archive: Archive<'_>,
-    client: &Client,
-    terms: Terms<'_>,
-    doc: &Document,
-    artist: &str,
-    catalog: Option<&Value>,
-    deadline: Instant,
-) -> Resources {
-    let q = terms.question;
-    let (targets, direct_urls) = collect_targets(doc, q, artist);
+async fn bind(archive: Archive<'_>, net: &Net, doc: &Document, deadline: Instant) -> Resources {
+    let (targets, direct_urls) = collect_targets(doc);
+    let artist = main_artist(&targets);
+    let catalog = match &artist {
+        Some(artist) => {
+            let catalog_deadline = (Instant::now() + Duration::from_secs(3)).min(deadline);
+            tokio::time::timeout_at(catalog_deadline, catalog::catalog(net, artist))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
     let warm_direct = async {
         if let Some((photos, ws)) = archive {
             let budget = deadline
@@ -333,24 +295,17 @@ async fn bind(
             }
         }
     };
+    let (artist, catalog) = (artist.as_deref(), catalog.as_ref());
     let resolve_targets = bind_with(targets, deadline, |spec| async move {
         if spec.kind == "weather" {
-            weather::forecast(client, q, &spec.title, &spec.unit).await
-        } else if spec.kind == "photo" {
-            photograph(archive, terms, &spec.title).await
+            weather::forecast(net, &spec.title, &spec.unit).await
         } else {
-            let data = if key(&spec.who) == key(artist) {
-                catalog
-            } else {
-                None
-            };
+            let data = catalog.filter(|_| artist.is_some_and(|a| key(a) == key(&spec.who)));
             catalog::lookup(
                 archive,
-                client,
-                terms,
+                net,
                 &spec.title,
                 &spec.who,
-                &spec.kind,
                 data,
                 spec.tracks,
                 deadline,
@@ -360,46 +315,6 @@ async fn bind(
     });
     let (_, resources) = tokio::join!(warm_direct, resolve_targets);
     resources
-}
-
-fn default_albums(data: &Value, artist: &str, q: &str, answer: &str) -> Option<String> {
-    let prompt = format!(" {} ", key(q));
-    let body = format!(" {} ", key(answer));
-    let mut names: Vec<_> = catalog::albums(data, artist)
-        .filter_map(|(title, record)| {
-            let k = key(title);
-            let term = format!(" {k} ");
-            if (k == key(artist)
-                && prompt.matches(&term).count() < 2
-                && !answer.contains(&format!("*{title}*")))
-                || k.len() < 2
-                || title.contains(['<', '>', '`', '\n', '\r'])
-                || record["trackCount"].as_u64()? < 5
-            {
-                return None;
-            }
-            let order = prompt
-                .find(&term)
-                .map(|i| (0, i))
-                .or_else(|| body.find(&term).map(|i| (1, i)))?;
-            Some((order, title))
-        })
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    if names.is_empty() {
-        return None;
-    }
-    let mut layout = String::from("<Grid columns={2}>\n");
-    for (_, title) in names.into_iter().take(4) {
-        layout.push_str(&format!(
-            "<Column><Image artist=\"{}\" query=\"{}\"/><Caption>{title}</Caption></Column>\n",
-            escaped(artist),
-            escaped(title)
-        ));
-    }
-    layout.push_str("</Grid>");
-    Some(layout)
 }
 
 fn attach(source: &str, data: &Resources) -> Option<String> {
@@ -414,132 +329,37 @@ fn attach(source: &str, data: &Resources) -> Option<String> {
     (result.len() <= 128 * 1024).then_some(result)
 }
 
-fn music(text: &str) -> bool {
-    key(text).split_whitespace().any(|s| {
-        matches!(
-            s,
-            "album" | "albums" | "record" | "tracks" | "discography" | "music" | "songs"
-        )
-    })
-}
-
+/// Bind the reply's own `ui` blocks. A reply without one stays as written.
 async fn resolve(
     archive: Archive<'_>,
-    client: &Client,
-    terms: Terms<'_>,
+    net: &Net,
     reply: &str,
     deadline: Instant,
 ) -> Option<String> {
-    let q = terms.question;
     let lines: Vec<_> = reply.lines().collect();
     let mut blocks = vec![];
-    let mut other = false;
     each_fence(&lines, |info, start, end| {
         if info[0].eq_ignore_ascii_case("ui") {
             blocks.push((start, end));
-        } else {
-            other = true;
         }
     });
-    let mut artist = performer(q)
-        .or_else(|| {
-            terms.previous.filter(|_| {
-                music(q)
-                    && key(q)
-                        .split_whitespace()
-                        .any(|w| matches!(w, "her" | "his" | "their" | "its"))
-            })
-        })
-        .filter(|_| album_request(q) && (music(q) || music(reply) || !blocks.is_empty()))
-        .unwrap_or_default()
-        .to_string();
-    let fetch_catalog = |artist: String| async move {
-        let catalog_deadline = (Instant::now() + Duration::from_secs(3)).min(deadline);
-        tokio::time::timeout_at(catalog_deadline, catalog::catalog(client, terms, &artist))
-            .await
-            .ok()
-            .flatten()
-    };
-    if !blocks.is_empty() {
-        let mut result = reply.split('\n').map(String::from).collect::<Vec<_>>();
-        for (start, end) in blocks.into_iter().take(3).rev() {
-            let source = lines[start + 1..end].join("\n");
-            let source = source
-                .split_once(DATA)
-                .map_or(source.as_str(), |(raw, _)| raw);
-            let Ok(doc) = composition::parse(source, false) else {
-                continue;
-            };
-            let mut needs_catalog = false;
-            doc.root.walk(&mut |n| {
-                if (n.tag == "Tracks"
-                    || (n.tag == "Image" && matches!(n.get("kind"), "" | "album")))
-                    && n.get("url").is_empty()
-                {
-                    needs_catalog = true;
-                    if artist.is_empty()
-                        && artist_name(n.get("artist"))
-                        && terms.permits(n.get("artist"))
-                    {
-                        artist = n.get("artist").into();
-                    }
-                }
-            });
-            let data = if needs_catalog {
-                fetch_catalog(artist.clone()).await
-            } else {
-                None
-            };
-            let resources = bind(
-                archive,
-                client,
-                terms,
-                &doc,
-                &artist,
-                data.as_ref(),
-                deadline,
-            )
-            .await;
-            let body = attach(source, &resources).unwrap_or_else(|| source.to_owned());
+    let mut result = reply.split('\n').map(String::from).collect::<Vec<_>>();
+    let mut changed = false;
+    for (start, end) in blocks.into_iter().take(3).rev() {
+        let source = lines[start + 1..end].join("\n");
+        let source = source
+            .split_once(DATA)
+            .map_or(source.as_str(), |(raw, _)| raw);
+        let Ok(doc) = composition::parse(source, false) else {
+            continue;
+        };
+        let resources = bind(archive, net, &doc, deadline).await;
+        if let Some(body) = attach(source, &resources) {
             result.splice(start + 1..end, [body]);
+            changed = true;
         }
-        return Some(result.join("\n"));
     }
-    if other || reply.contains("```") || reply.contains("![") {
-        return None;
-    }
-    let mut catalog = None;
-    let raw = reply.trim();
-    let bare =
-        (raw.starts_with("<Weather ") || raw.starts_with("<Image ") || raw.starts_with("<Row>"))
-            && composition::parse(raw, false)
-                .is_ok_and(|doc| doc.root.children.iter().all(|n| n.tag != "#"));
-    let source = if let Some(place) = location(q) {
-        format!("<Weather location=\"{}\" />", escaped(place))
-    } else if !artist.is_empty() {
-        catalog = fetch_catalog(artist.clone()).await;
-        default_albums(catalog.as_ref()?, &artist, q, reply)?
-    } else {
-        return None;
-    };
-    let doc = composition::parse(&source, false).ok()?;
-    let resources = bind(
-        archive,
-        client,
-        terms,
-        &doc,
-        &artist,
-        catalog.as_ref(),
-        deadline,
-    )
-    .await;
-    let body = attach(&source, &resources)?;
-    let block = format!("```ui\n{body}\n```");
-    Some(if bare {
-        block
-    } else {
-        format!("{block}\n\n{reply}")
-    })
+    changed.then(|| result.join("\n"))
 }
 
 /// Recognize actual composition fences (including an in-flight streaming `ui`
@@ -557,6 +377,114 @@ pub fn has_images(text: &str) -> bool {
                 .any(|line| line.contains("<Image"));
     });
     found
+}
+
+/// Each composed `<Image url=… query=…>` in the reply's `ui` blocks, as
+/// (url, query), keyed by the URL the preview route fetches for it (see
+/// `linkpreview::previewable`). Bound album covers are not included.
+pub fn image_queries(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if !text.contains("<Image") {
+        return out;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    each_fence_with_open(&lines, true, |info, start, end, closed| {
+        if !info[0].eq_ignore_ascii_case("ui") {
+            return;
+        }
+        let Ok(doc) = composition::parse(&lines[start + 1..end].join("\n"), !closed) else {
+            return;
+        };
+        doc.root.walk(&mut |n| {
+            let bound =
+                closed && matches!(doc.resources.get(&n.id), Some(Resource::Artwork { .. }));
+            let url = n.get("url");
+            if n.tag == "Image" && !bound && public_image_url(url) {
+                let url = url.trim();
+                if !out.iter().any(|(u, _)| u == url) {
+                    out.push((url.to_owned(), n.get("query").to_owned()));
+                }
+            }
+        });
+    });
+    out
+}
+
+/// Words that say how a subject is pictured, not what it is.
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "of", "and", "in", "on", "at", "for", "with", "to", "by", "from", "photo",
+    "image", "picture", "exterior", "interior", "front", "side", "view", "shot",
+];
+
+/// Lowercase alphanumeric words without stopwords, with a plural `s` dropped.
+fn significant(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| !w.is_empty() && !STOPWORDS.contains(&w.as_str()))
+        .map(|w| match w.strip_suffix('s') {
+            Some(stem) if stem.len() > 2 => stem.to_owned(),
+            _ => w,
+        })
+        .collect()
+}
+
+fn url_path(raw: &str) -> String {
+    url::Url::parse(raw).map_or_else(
+        |_| String::new(),
+        |u| {
+            percent_encoding::percent_decode_str(u.path())
+                .decode_utf8_lossy()
+                .into_owned()
+        },
+    )
+}
+
+/// Whether a fetched preview may stand for a composed `<Image url query>`.
+/// The picture must pass the photo pass's safety rules (at least 320 pixels
+/// on the short side, aspect at most 3, not a developer site's card, no
+/// logo, favicon, placeholder or watermark). A page must also name the
+/// subject: at least half (rounded up) of the query's significant words
+/// appear in its title, address or description. A bare image has no page
+/// to check, so safety alone decides.
+pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
+    let page = if preview.final_url.is_empty() {
+        &preview.url
+    } else {
+        &preview.final_url
+    };
+    let candidate = TopicImageCandidate {
+        source_url: page.clone(),
+        image_path: String::new(),
+        title: preview.title.clone(),
+        site: preview.site.clone(),
+        width: preview.image_width.and_then(|w| u32::try_from(w).ok()),
+        height: preview.image_height.and_then(|h| u32::try_from(h).ok()),
+    };
+    // The image's own address counts as evidence for the logo words.
+    if preview.blob_key.is_empty()
+        || Plan::requested("", Intent::Photos, "", 1)
+            .score(
+                &candidate,
+                Some(&preview.image_source),
+                &preview.description,
+            )
+            .is_none()
+    {
+        return false;
+    }
+    if preview.title.trim().is_empty() {
+        return true;
+    }
+    let wanted = significant(query);
+    if wanted.is_empty() {
+        return true;
+    }
+    let mut evidence = significant(&preview.title);
+    evidence.extend(significant(&url_path(&preview.url)));
+    evidence.extend(significant(&url_path(&preview.final_url)));
+    evidence.extend(significant(&preview.description));
+    let found = wanted.iter().filter(|w| evidence.contains(w)).count();
+    found * 2 >= wanted.len()
 }
 
 /// Provider output cannot supply resource snapshots. Only strip reserved
@@ -584,21 +512,20 @@ pub fn without_snapshots(reply: &str) -> String {
 
 /// Resolve outside the settlement transaction. Network errors and timeouts
 /// always preserve the original answer. No arbitrary URL fetching here.
-async fn enrich(
-    archive: Option<(&Service, Uuid)>,
+async fn enrich(archive: Archive<'_>, question: &str, reply: &str) -> Option<String> {
+    enrich_at(archive, question, reply, Endpoints::public()).await
+}
+
+async fn enrich_at(
+    archive: Archive<'_>,
     question: &str,
     reply: &str,
-    previous: Option<&str>,
+    at: Endpoints,
 ) -> Option<String> {
-    if !turn::eligible(question) || reply.len() > 128 * 1024 || reply.trim().is_empty() {
+    if !allowed(question) || reply.len() > 128 * 1024 || reply.trim().is_empty() {
         return None;
     }
-    if !reply.contains("<Weather")
-        && !reply.contains("<Image")
-        && !reply.contains("<Tracks")
-        && location(question).is_none()
-        && !album_request(question)
-    {
+    if !reply.contains("<Weather") && !reply.contains("<Image") && !reply.contains("<Tracks") {
         return None;
     }
     let client = Client::builder()
@@ -607,12 +534,5 @@ async fn enrich(
         .build()
         .ok()?;
     let deadline = Instant::now() + Duration::from_secs(6);
-    resolve(
-        archive,
-        &client,
-        Terms { question, previous },
-        reply,
-        deadline,
-    )
-    .await
+    resolve(archive, &Net { client, at }, reply, deadline).await
 }

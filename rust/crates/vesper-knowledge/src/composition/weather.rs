@@ -1,5 +1,4 @@
-use super::{get, key, public_term};
-use reqwest::Client;
+use super::{Net, get, key, searchable};
 use serde_json::Value;
 use vesper_proto::composition::{Hour, Resource};
 
@@ -48,19 +47,16 @@ fn choose<'a>(data: &'a Value, city: &str, state: &str) -> Option<&'a Value> {
     })
 }
 
-pub(super) async fn forecast(
-    client: &Client,
-    question: &str,
-    location: &str,
-    unit: &str,
-) -> Option<Resource> {
+/// The forecast for the location the layout names, whether or not the
+/// question did.
+pub(super) async fn forecast(net: &Net, location: &str, unit: &str) -> Option<Resource> {
     let (city, state) = address(location.trim());
-    if !public_term(question, city) {
+    if !searchable(city) {
         return None;
     }
     let data = get(
-        client,
-        "https://geocoding-api.open-meteo.com/v1/search",
+        net,
+        &net.at.geocode,
         &[("name", city), ("count", "20"), ("language", "en")],
     )
     .await?;
@@ -68,8 +64,8 @@ pub(super) async fn forecast(
     let lat = r["latitude"].as_f64()?.to_string();
     let lon = r["longitude"].as_f64()?.to_string();
     let weather = get(
-        client,
-        "https://api.open-meteo.com/v1/forecast",
+        net,
+        &net.at.forecast,
         &[
             ("latitude", &lat),
             ("longitude", &lon),
