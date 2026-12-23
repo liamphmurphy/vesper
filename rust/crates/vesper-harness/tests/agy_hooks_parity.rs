@@ -740,6 +740,10 @@ fn base_home() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Where an installing launcher writes agy's hooks and MCP servers.
+const ISO_HOOKS: &str = "tmp/vesper-agy-home-XXXXXXXX/.gemini/config/hooks.json";
+const ISO_MCP: &str = "tmp/vesper-agy-home-XXXXXXXX/.gemini/config/mcp_config.json";
+
 fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
@@ -764,7 +768,8 @@ async fn launcher_matches_python() {
     let cfg_rel = leak(cfg_path.clone());
     let tag_rel = leak(tag_path.clone());
 
-    // Installs into the real home, then execs agy with its arguments.
+    // Installs into an isolated home even without a tag (a host node's HOME
+    // is the person's), then execs agy with its arguments.
     for acp in [false, true] {
         let l = same_launch(&sc(
             vec![(cfg_rel, cfg.clone())],
@@ -775,12 +780,41 @@ async fn launcher_matches_python() {
         .await;
         assert_eq!(l.out.code, 0, "{}", l.out.stderr);
         assert!(l.out.stdout.contains("arg=hi there\n"), "{}", l.out.stdout);
+        assert!(
+            l.out
+                .stdout
+                .contains("home=<ROOT>/tmp/vesper-agy-home-XXXXXXXX\n"),
+            "{}",
+            l.out.stdout
+        );
         // agy inherits the signal dispositions a Python parent left.
         assert!(l.out.stdout.contains("SigIgn:"), "{}", l.out.stdout);
-        let hooks = &l.tree["home/.gemini/config/hooks.json"];
+        let hooks = &l.tree[ISO_HOOKS];
         assert_eq!(hooks.contains("\"Stop\""), acp);
-        assert!(l.tree["home/.gemini/config/mcp_config.json"].contains("Bearer vsp_secret"));
+        assert!(l.tree[ISO_MCP].contains("Bearer vsp_secret"));
+        // The real home keeps the person's own hooks and MCP servers, and
+        // loses the policy hook an older launcher leaked into it.
+        let real_hooks = &l.tree["home/.gemini/config/hooks.json"];
+        assert!(!real_hooks.contains("vesper-policy"), "{real_hooks}");
+        assert!(real_hooks.contains("\"other\""), "{real_hooks}");
+        assert!(!l.tree["home/.gemini/config/mcp_config.json"].contains("vsp_secret"));
     }
+    // A real home without a leaked hook is left byte-for-byte alone.
+    let clean_home: Vec<(&'static str, String)> = base_home()
+        .into_iter()
+        .map(|(rel, body)| {
+            if rel == ".gemini/config/hooks.json" {
+                (rel, r#"{"other": {"enabled": false}}"#.to_string())
+            } else {
+                (rel, body)
+            }
+        })
+        .collect();
+    let l = same_launch(&sc(vec![(cfg_rel, cfg.clone())], clean_home, &["agy"], false)).await;
+    assert_eq!(
+        l.tree["home/.gemini/config/hooks.json"],
+        "file 644\n{\"other\":{\"enabled\":false}}"
+    );
     // An isolated home for a tagged config; the real home's other files are
     // linked into it, and HOME points there.
     let l = same_launch(&sc(
@@ -798,10 +832,7 @@ async fn launcher_matches_python() {
         "{}",
         l.out.stdout
     );
-    assert!(
-        l.tree
-            .contains_key("tmp/vesper-agy-home-XXXXXXXX/.gemini/config/hooks.json")
-    );
+    assert!(l.tree.contains_key(ISO_HOOKS));
     // --config fallbacks: a missing relative path resolves next to the
     // launcher; an absolute one is used as is.
     same_launch(&sc(
@@ -992,7 +1023,7 @@ async fn launcher_honors_policy_timeout_env() {
         };
         let l = same_launch(&sc).await;
         assert_eq!(l.out.code, 0, "raw={raw:?}: {}", l.out.stderr);
-        let hooks_entry = &l.tree["home/.gemini/config/hooks.json"];
+        let hooks_entry = &l.tree[ISO_HOOKS];
         let hooks_json = hooks_entry
             .split_once('\n')
             .map(|(_, body)| body)

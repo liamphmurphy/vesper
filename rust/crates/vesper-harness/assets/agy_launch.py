@@ -1,11 +1,13 @@
 """Install this turn's agy configuration, then run agy. Fail closed.
 
 agy reads its permission rules, MCP servers and hooks from files under $HOME,
-so a turn container (fresh, one per turn) gets them written here from
-.vesper-run/agy-config.json just before agy starts. The MCP bearer token is
+so an installing turn gets them written from .vesper-run/agy-config.json into
+a fresh home that links everything else from the real one (isolated_home,
+set on every installing config: host nodes run as the person, and writing
+into their real ~/.gemini leaked the run-scoped policy hook). A policy hook an
+older launcher leaked into the real home is removed. The MCP bearer token is
 substituted from the environment so it is never written into the workspace.
-Outside a container (the fake backend's stand-in) nothing is installed: that
-would write into a real person's home.
+Outside a container (the fake backend's stand-in) nothing is installed.
 """
 import json
 import os
@@ -104,6 +106,15 @@ def install(cfg, home, base_home):
     write(hooks_path, hooks)
 
 
+def scrub_leaked_policy_hook(real_home):
+    path = os.path.join(real_home, ".gemini", "config", "hooks.json")
+    hooks = load(path)
+    if "vesper-policy" not in hooks:
+        return
+    del hooks["vesper-policy"]
+    write(path, hooks)
+
+
 def main():
     args = sys.argv[1:]
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agy-config.json")
@@ -120,6 +131,7 @@ def main():
         target_home = isolate_home(real_home) if cfg.get("isolated_home") else real_home
         install(cfg, target_home, real_home)
         if cfg.get("isolated_home"):
+            scrub_leaked_policy_hook(real_home)
             os.environ["HOME"] = target_home
     # execvp's own error for a missing program names no file, which reads as a
     # problem with the configuration above.

@@ -1,15 +1,16 @@
 //! `vesper-harness agy-launch [--config PATH] PROGRAM ARGS…`: the native
 //! replacement for `agy_launch.py`. It installs the turn's agy configuration
-//! into `$HOME` (only in a turn container, whose home is the turn's own),
-//! then execs the program; on any failure it prints the same
+//! into a fresh home that links the real one (`isolated_home`, which every
+//! installing config sets), clears a policy hook an older launcher leaked
+//! into the real home, then execs the program; on any failure it prints the same
 //! `{"event": "result", "result": {"status": "ERROR", …}}` line, writes the
 //! message to stderr and exits 1, so the turn fails closed with a reason.
 //!
 //! agy reads its permission rules, MCP servers and hooks from files under
 //! `$HOME`; the MCP bearer token is substituted from the environment so it
-//! is never written into the workspace. With `isolated_home` (turns sharing
-//! a workspace) the files go into a fresh home that links everything else
-//! from the real one.
+//! is never written into the workspace. The fresh home links everything
+//! else from the real one, so sign-in, conversations and the person's own
+//! hooks and settings carry over.
 //!
 //! Differences from the Python, all deliberate:
 //! - The default config is `<cwd>/.vesper-run/agy-config.json` and a
@@ -361,6 +362,19 @@ fn install(cfg: &Map<String, Value>, home: &Path, base_home: &Path) -> Result<()
     write(&join(&config(home), "hooks.json"), &Value::Object(hooks))
 }
 
+/// Removes a `vesper-policy` hook that an earlier, non-isolated turn left in
+/// the real home. The hook belongs to one turn's policy endpoint; left behind
+/// it denies every tool call agy makes outside Vesper. Only that key is
+/// touched, and the file is rewritten only when it is there.
+fn scrub_leaked_policy_hook(real_home: &Path) -> Result<(), LaunchError> {
+    let path = join(&join(&join(real_home, ".gemini"), "config"), "hooks.json");
+    let mut hooks = load(&path);
+    if hooks.remove("vesper-policy").is_none() {
+        return Ok(());
+    }
+    write(&path, &Value::Object(hooks))
+}
+
 /// The PreToolUse hook's timeout: 20 s, or the approval wait (the raw
 /// `VESPER_POLICY_TIMEOUT_SECS`) plus 15 s when that is a positive integer.
 fn policy_hook_timeout(raw: Option<String>) -> u32 {
@@ -450,6 +464,7 @@ pub fn prepare_launch(args: &[String], cwd: &Path) -> Result<Launch, LaunchError
         };
         install(&cfg, &target, &real_home)?;
         if isolated {
+            scrub_leaked_policy_hook(&real_home)?;
             home = Some(target);
         }
     }
