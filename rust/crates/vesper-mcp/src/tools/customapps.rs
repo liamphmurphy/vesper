@@ -106,7 +106,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "manifest": {
                     "type": "object",
-                    "description": "App manifest (entry, mcp_entry e.g. server.ts, headless true|false, tool_scope chats|app_only, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                    "description": "App manifest (entry, mcp_entry e.g. server.ts, headless true|false, tool_scope chats|app_only, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts). A self-contained *.bundle.js entry mounts itself into #root with no manifest dependencies."
                 },
                 "headless": {
                     "type": "boolean",
@@ -143,7 +143,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 "icon": { "type": "string" },
                 "manifest": {
                     "type": "object",
-                    "description": "Updated manifest (entry, mcp_entry, headless, tool_scope, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts)"
+                    "description": "Updated manifest (entry, mcp_entry, headless, tool_scope, instructions, nav, dependencies, nix_packages, requested_capabilities, requested_mounts). A self-contained *.bundle.js entry mounts itself into #root with no manifest dependencies."
                 },
                 "headless": {
                     "type": "boolean",

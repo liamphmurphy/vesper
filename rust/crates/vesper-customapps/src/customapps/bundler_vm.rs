@@ -262,6 +262,35 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn standalone_bundle_mounts_itself_without_a_build_vm() {
+        let entry = "dist/app.bundle.js";
+        let script = "document.getElementById('root').textContent = 'Ready';";
+        let files = HashMap::from([
+            (entry.to_owned(), script.to_owned()),
+            (
+                "app.tsx".to_owned(),
+                "export default () => <main/>".to_owned(),
+            ),
+            (
+                "server.ts".to_owned(),
+                "export const server = {};".to_owned(),
+            ),
+            ("styles.css".to_owned(), "main {}".to_owned()),
+        ]);
+        let opts = BundleUiOptions::default();
+        let deps = BTreeMap::from([("d3".to_owned(), "^7.9.0".to_owned())]);
+        assert!(matches!(
+            bundle_ui(&opts, entry, &deps, &files).await,
+            Err(AppError::Conflict { .. })
+        ));
+        let (js, css) = bundle_ui(&opts, entry, &BTreeMap::new(), &files)
+            .await
+            .unwrap();
+        assert_eq!(js, script);
+        assert_eq!(css, "main {}");
+    }
+
+    #[tokio::test]
     async fn external_deps_fail_closed_without_vm() {
         let mut deps = BTreeMap::new();
         deps.insert("d3".to_string(), "^7.9.0".to_string());
