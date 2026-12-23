@@ -1,4 +1,5 @@
-//! Card & callout rich-block parsers: `choices`, `recommend`, `workflow-run`, `research-plan`,
+//! Card & callout rich-block parsers: `choices`, `recommend`, `workflow-run`, `space-move`,
+//! `research-plan`,
 //! `gallery`, `product`, callout headers / blockquote stripping, and GFM checklist task lines.
 //!
 //! Mirrors the Swift adapters in `ChatCardsLogic.swift`, `ChatMediaCardsLogic.swift`, and
@@ -12,6 +13,7 @@ mod fence;
 mod media;
 mod recommend;
 mod research_plan;
+mod space_move;
 mod workflow_run;
 
 pub use callout_checklist::{
@@ -27,4 +29,5 @@ pub use research_plan::{
     RbResearchPlanCard, RbResearchPlanLength, RbResearchPlanQuestion, RbResearchPlanTone,
     parse_rb_research_plan,
 };
+pub use space_move::{RbSpaceMoveCard, parse_rb_space_move};
 pub use workflow_run::{RbWorkflowRunCard, parse_rb_workflow_run};

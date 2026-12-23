@@ -8,7 +8,7 @@ use vesper_client_foundation::embedded_block::{EmBlockKind, em_block_classify};
 use vesper_client_rich_blocks::cards::{
     RbCalloutKind, parse_rb_callout_header, parse_rb_checklist_task_line, parse_rb_choices,
     parse_rb_gallery, parse_rb_product, parse_rb_recommend, parse_rb_research_plan,
-    parse_rb_workflow_run, rb_strip_blockquote_prefix,
+    parse_rb_space_move, parse_rb_workflow_run, rb_strip_blockquote_prefix,
 };
 use vesper_client_rich_blocks::charts::parse_rb_map_canvas_overlay;
 
@@ -85,8 +85,8 @@ pub enum CsSegment {
         source: String,
     },
     /// A recognized special fence (`chart`, `stats`, `diff`, `choices`, `gallery`, etc.).
-    /// Optional-fallback fences (`choices`, `gallery`, `product`, `workflow-run`, `research-plan`)
-    /// have already been validated against the Rust card parsers; invalid ones stay in markdown.
+    /// Optional-fallback fences (`choices`, `gallery`, `product`, `workflow-run`, `space-move`,
+    /// `research-plan`) have already been validated against the Rust card parsers; invalid ones stay in markdown.
     SpecialFence {
         kind: String,
         source: String,
@@ -771,6 +771,17 @@ fn parse_segments_ref(
                 flush_markdown(&mut md_buffer, &mut segments);
                 segments.push(CsSegment::SpecialFence {
                     kind: "workflow-run".to_string(),
+                    source: code,
+                    info: info_opt,
+                });
+                i = next_index;
+                continue;
+            }
+
+            if tag == "space-move" && parse_rb_space_move(code.clone()).is_some() {
+                flush_markdown(&mut md_buffer, &mut segments);
+                segments.push(CsSegment::SpecialFence {
+                    kind: "space-move".to_string(),
                     source: code,
                     info: info_opt,
                 });
@@ -1753,6 +1764,22 @@ Sources:
         );
         assert_eq!(cs_scroll_jump_pill_label(3, true), "3 new replies");
         assert_eq!(cs_scroll_jump_pill_label(0, true), "Follow reply");
+    }
+
+    #[test]
+    fn valid_space_move_fences_become_cards_and_invalid_ones_stay_markdown() {
+        let md = "Intro\n\n```space-move\nnew: Car shopping\nKeep it together.\n```\n\n```space-move\nnew:\n```";
+        let parsed = cs_parse_transcript_segments(md.into(), vec![], false, false);
+        assert_eq!(parsed.segments.len(), 3);
+        assert!(matches!(
+            &parsed.segments[1],
+            CsSegment::SpecialFence { kind, source, .. }
+                if kind == "space-move" && source.starts_with("new: Car shopping")
+        ));
+        assert!(matches!(
+            &parsed.segments[2],
+            CsSegment::Markdown { text } if text.contains("```space-move")
+        ));
     }
 
     #[test]

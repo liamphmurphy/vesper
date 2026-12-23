@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use vesper_client_rich_blocks::cards::{
     parse_rb_choices, parse_rb_gallery, parse_rb_product, parse_rb_recommend,
-    parse_rb_research_plan, parse_rb_workflow_run,
+    parse_rb_research_plan, parse_rb_space_move, parse_rb_workflow_run,
 };
 use vesper_client_rich_blocks::comparisons::parse_rb_diff;
 use vesper_client_rich_blocks::data::parse_rb_code_group;
@@ -108,6 +108,7 @@ const BASE_RICH_NON_CODE_FENCES: &[&str] = &[
     "choices",
     "dispatch",
     "workflow-run",
+    "space-move",
     "research-plan",
     "chart",
     "stats",
@@ -674,6 +675,7 @@ fn special_fence_is_drawn(kind: &str, source: &str) -> bool {
         "gallery" => parse_rb_gallery(source.to_string()).is_some(),
         "product" => parse_rb_product(source.to_string()).is_some(),
         "workflow-run" => parse_rb_workflow_run(source.to_string()).is_some(),
+        "space-move" => parse_rb_space_move(source.to_string()).is_some(),
         "research-plan" => parse_rb_research_plan(source.to_string()).is_some(),
         _ => false,
     }
