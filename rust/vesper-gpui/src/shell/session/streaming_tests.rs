@@ -336,15 +336,15 @@ fn live_media_and_mixed_fences_mount_before_settlement_on_every_harness(cx: &mut
 }
 
 #[gpui::test]
-fn subject_photo_warms_on_acceptance_and_survives_settlement_for_every_harness(
+fn biography_replies_never_fetch_or_show_an_automatic_photo_for_every_harness(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_component::init);
     for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
         let harness = group["harness"].as_str().unwrap();
         let mut workspace = None;
-        let gets = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = gets.clone();
+        let paths = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = paths.clone();
         let handle=cx.open_window(size(px(1280.),px(920.)),|w,cx|{
             let view=cx.new(|cx|{
                 let mut ws=Workspace::new(w,cx);
@@ -357,12 +357,15 @@ fn subject_photo_warms_on_acceptance_and_survives_settlement_for_every_harness(
                 d.space_id=None;
                 d.options.harness=Some(harness.into());
                 d.session=Some(Session{busy:true,..Session::fixture()});
+                // Cited pages have preview images: the retired topic strip
+                // would have shown them above the reply.
                 let (client,_)=crate::live::review_fixture_with_image_size(cx,640,960,move|path|{
-                    if !path.contains("subject-photo"){return json!({});}
-                    assert_eq!(path,"/api/v1/chat-messages/question/subject-photo");
-                    count.set(count.get()+1);
-                    json!({"photo":{"title":"Florence Pugh","image_url":"/api/v1/link-previews/portrait/image",
-                        "credit":{"author":"Test","license":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Portrait.jpg","license_url":"https://creativecommons.org/licenses/by/4.0/"}}})
+                    seen.borrow_mut().push(path.to_owned());
+                    if path.contains("subject-photo") {
+                        return json!({"photo":{"title":"Florence Pugh","image_url":"/api/v1/link-previews/portrait/image",
+                            "credit":{"author":"Test","license":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Portrait.jpg","license_url":"https://creativecommons.org/licenses/by/4.0/"}}});
+                    }
+                    json!({"previews":[{"url":"https://en.wikipedia.org/wiki/Florence_Pugh","title":"Florence Pugh","site":"Wikipedia","image_url":"/api/v1/link-previews/wiki/image"}]})
                 });
                 ws.client=Some(client);
                 ws
@@ -376,6 +379,16 @@ fn subject_photo_warms_on_acceptance_and_survives_settlement_for_every_harness(
             ui.update(|w, cx| view.update(cx, |ws, cx| ws.receive(0, update, w, cx)));
             ui.run_until_parked();
         };
+        let automatic = |ui: &mut VisualTestContext| {
+            [
+                "subject-profile",
+                "topic-images-strip",
+                "topic-image-tile-0",
+                "media-photo-0",
+            ]
+            .into_iter()
+            .find(|key| ui.debug_bounds(key).is_some())
+        };
         let q = "Tell me about Florence Pugh";
         let receipt = json!({"role":"user","id":"question","body_md":q,"run_id":"run"});
         deliver(
@@ -386,31 +399,41 @@ fn subject_photo_warms_on_acceptance_and_survives_settlement_for_every_harness(
                 vesper_app_core::api::parse_chat_message(&receipt),
             ),
         );
-        assert_eq!(gets.get(), 1, "{harness}");
-        assert!(ui.debug_bounds("subject-profile").is_none());
+        assert_eq!(automatic(&mut ui), None, "{harness}");
         let body = "**Florence Pugh** is an English actress.";
-        deliver(
-            &mut ui,
-            Update::Text(CsDeltaInput {
-                chat_id: "chat".into(),
-                run_id: "run".into(),
-                turn_id: "turn".into(),
-                seq: 1,
-                delta: body.into(),
-                reset: true,
-                done: false,
-            }),
-        );
-        let tile = ui.debug_bounds("topic-image-tile-0").unwrap();
-        ui.simulate_click(tile.center(), Default::default());
-        ui.run_until_parked();
-        assert!(ui.debug_bounds("viewer-zoom").is_some());
-        ui.simulate_keystrokes("escape");
-        ui.run_until_parked();
-        let saved=Transcript::parse(&json!({"messages":[receipt,{"role":"assistant","id":"reply","body_md":format!("{body}\n\nMore text."),"run_id":"run"}]})).unwrap();
+        for (seq, delta) in [
+            (1, body),
+            (
+                2,
+                "\n\nSee [Wikipedia](https://en.wikipedia.org/wiki/Florence_Pugh).",
+            ),
+        ] {
+            deliver(
+                &mut ui,
+                Update::Text(CsDeltaInput {
+                    chat_id: "chat".into(),
+                    run_id: "run".into(),
+                    turn_id: "turn".into(),
+                    seq,
+                    delta: delta.into(),
+                    reset: seq == 1,
+                    done: false,
+                }),
+            );
+            assert_eq!(automatic(&mut ui), None, "{harness}");
+        }
+        let saved=Transcript::parse(&json!({"messages":[receipt,{"role":"assistant","id":"reply","body_md":format!("{body}\n\nSee [Wikipedia](https://en.wikipedia.org/wiki/Florence_Pugh)."),"run_id":"run"}]})).unwrap();
         deliver(&mut ui, Update::Settled(saved, None));
-        assert!(ui.debug_bounds("media-photo-0").is_some());
-        assert_eq!(gets.get(), 1);
+        assert!(
+            ui.read(|cx| view.read(cx).pages[0].page.messages.len()) == 2,
+            "{harness}"
+        );
+        assert_eq!(automatic(&mut ui), None, "{harness}");
+        let paths = paths.borrow();
+        assert!(
+            paths.iter().all(|p| !p.contains("subject-photo")),
+            "{harness}: {paths:?}"
+        );
     }
 }
 

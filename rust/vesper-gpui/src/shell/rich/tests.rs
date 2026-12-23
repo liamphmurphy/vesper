@@ -588,8 +588,8 @@ fn split_sync_markdown_chunks_keeps_fences_footnotes_and_offsets_intact() {
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn topic_images_open_fit_zoom_pan_and_restore_the_inline_gallery(cx: &mut TestAppContext) {
-    let mut visual = topic_images_in_window(cx, 950.);
+fn stored_photos_open_fit_zoom_pan_and_restore_the_inline_strip(cx: &mut TestAppContext) {
+    let mut visual = stored_photos_in_window(cx, 950.);
     let tile = visual.debug_bounds("topic-image-tile-0").unwrap();
     assert!(visual.debug_bounds("gallery-count-4").is_some());
     visual.simulate_click(tile.center(), Default::default());
@@ -633,9 +633,9 @@ fn topic_images_open_fit_zoom_pan_and_restore_the_inline_gallery(cx: &mut TestAp
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn topic_images_keep_outer_edges_aligned_in_compact_and_desktop_panes(cx: &mut TestAppContext) {
+fn stored_photos_keep_outer_edges_aligned_in_compact_and_desktop_panes(cx: &mut TestAppContext) {
     for width in [480., 1280.] {
-        let mut visual = topic_images_in_window(cx, width);
+        let mut visual = stored_photos_in_window(cx, width);
         let lead = visual.debug_bounds("topic-image-tile-0").unwrap();
         let top = visual.debug_bounds("topic-image-tile-1").unwrap();
         let bottom = visual.debug_bounds("topic-image-tile-2").unwrap();
@@ -659,7 +659,7 @@ fn topic_images_keep_outer_edges_aligned_in_compact_and_desktop_panes(cx: &mut T
 }
 
 #[cfg(feature = "snapshots")]
-fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestContext {
+fn stored_photos_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestContext {
     cx.update(gpui_component::init);
     let body = "Dua Lipa is a singer and songwriter.\n\nSources:\n1. [Wikipedia](https://en.wikipedia.org/wiki/Dua_Lipa)\n2. [Rolling Stone](https://rollingstone.com/dua)\n3. [Spotify](https://spotify.com/artist/dua)\n4. [Billboard](https://billboard.com/dua)";
     let handle = cx.open_window(size(px(width), px(930.)), |w, cx| {
@@ -670,34 +670,10 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
             doc.page.messages[1].body = body.into();
             doc.items[1].body_md = body.into();
             doc.meta[1]["body_md"] = body.into();
+            doc.meta[1]["photos"] = stored_photos(&["wiki", "rs", "sp", "bb"], 640, 480);
             let (client, _) = crate::live::review_fixture_with_image_size(cx, 640, 480, |path| {
-                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews?plan=true");
-                serde_json::json!({"previews": [
-                    {
-                        "url": "https://en.wikipedia.org/wiki/Dua_Lipa",
-                        "title": "Dua Lipa",
-                        "site": "Wikipedia",
-                        "image_url": "/api/v1/link-previews/wiki/image"
-                    },
-                    {
-                        "url": "https://rollingstone.com/dua",
-                        "title": "Dua Lipa Live",
-                        "site": "Rolling Stone",
-                        "image_url": "/api/v1/link-previews/rs/image"
-                    },
-                    {
-                        "url": "https://spotify.com/artist/dua",
-                        "title": "Dua Lipa on Spotify",
-                        "site": "Spotify",
-                        "image_url": "/api/v1/link-previews/sp/image"
-                    },
-                    {
-                        "url": "https://billboard.com/dua",
-                        "title": "Dua Lipa Chart History",
-                        "site": "Billboard",
-                        "image_url": "/api/v1/link-previews/bb/image"
-                    }
-                ]})
+                assert!(!path.contains("subject-photo"), "{path}");
+                serde_json::json!({"previews": []})
             });
             ws.client = Some(client);
             ws
@@ -708,6 +684,16 @@ fn topic_images_in_window(cx: &mut TestAppContext, width: f32) -> VisualTestCont
     visual.run_until_parked();
     assert!(visual.debug_bounds("topic-images-strip").is_some());
     visual
+}
+
+/// A `chat_messages.photos` payload as the retired server pass stored it.
+#[cfg(feature = "snapshots")]
+fn stored_photos(keys: &[&str], width: u32, height: u32) -> Value {
+    serde_json::json!({"v":1,"items":keys.iter().map(|key| serde_json::json!({
+        "image_url":format!("/api/v1/link-previews/{key}/image"),
+        "page_url":format!("https://example.org/{key}"),
+        "width":width,"height":height,"source":"News"
+    })).collect::<Vec<_>>()})
 }
 
 #[test]
@@ -794,59 +780,7 @@ More text here",
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn personal_facts_collapse_authored_photos_until_requested(cx: &mut TestAppContext) {
-    use serde_json::json;
-    cx.update(gpui_component::init);
-    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
-        let harness = group["harness"].as_str().unwrap();
-        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counter = calls.clone();
-        let handle=cx.open_window(size(px(960.),px(920.)),|w,cx|{
-            let view=cx.new(|cx|{
-                let mut ws=Workspace::new(w,cx);
-                ws.reference(false,w,cx);
-                ws.area=sidebar::Area::Chats;
-                let doc=&mut ws.pages[0];
-                doc.options.harness=Some(harness.into());
-                doc.space_id=None;
-                doc.pushes.clear();
-                for (i,body) in ["What was her first movie?", "In interviews she discusses her debut.\n\n~~~gallery\n{\"items\":[{\"url\":\"https://example.org/story\",\"source\":\"News\"}]}\n~~~"].iter().enumerate() {
-                    doc.items[i].run_id=Some("run".into());
-                    doc.items[i].body_md=body.to_string();
-                    doc.page.messages[i].body=body.to_string();
-                    doc.meta[i]["body_md"]=json!(body);
-                }
-                let (client,_)=crate::live::review_fixture_with_image_size(cx,640,480,move|_|{
-                    counter.set(counter.get()+1);
-                    json!({"previews":[{"url":"https://example.org/story","image_url":"/api/v1/link-previews/story/image"}]})
-                });
-                ws.client=Some(client);
-                ws
-            });
-            gpui_component::Root::new(view,w,cx)
-        });
-        let mut ui = VisualTestContext::from_window(handle.into(), cx);
-        ui.run_until_parked();
-        assert_eq!(calls.get(), 0, "{harness}");
-        for (action, shown) in [("view-photos", true), ("hide-photos", false)] {
-            let button = ui.debug_bounds(action).unwrap();
-            ui.simulate_click(button.center(), Default::default());
-            ui.run_until_parked();
-            assert_eq!(
-                ui.debug_bounds("media-photo-0").is_some(),
-                shown,
-                "{harness}"
-            );
-        }
-        assert_eq!(calls.get(), 1, "{harness}");
-    }
-}
-
-#[cfg(feature = "snapshots")]
-#[gpui::test]
-fn explicit_look_and_contextual_gallery_requests_render_inline_unless_vetoed(
-    cx: &mut TestAppContext,
-) {
+fn authored_galleries_render_as_written_whatever_the_question_says(cx: &mut TestAppContext) {
     use serde_json::json;
     cx.update(gpui_component::init);
     let url = "https://www.wmagazine.com/fashion/florence-pugh-dune-part-3-red-carpet-looks-photos";
@@ -855,13 +789,13 @@ fn explicit_look_and_contextual_gallery_requests_render_inline_unless_vetoed(
     );
     for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
         let harness = group["harness"].as_str().unwrap();
-        for (question, inline) in [
-            ("Show me the two looks", true),
-            ("Show me both", true),
-            ("Text only, show me the two looks", false),
+        // The model decides when a visual helps: a question without visual
+        // words never collapses the gallery it chose to author.
+        for question in [
+            "What was her first movie?",
+            "Tell me about Florence Pugh",
+            "Show me both",
         ] {
-            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
-            let counter = calls.clone();
             let answer_body = answer.clone();
             let url_copy = url.to_owned();
             let handle = cx.open_window(size(px(960.), px(920.)), |w, cx| {
@@ -880,8 +814,8 @@ fn explicit_look_and_contextual_gallery_requests_render_inline_unless_vetoed(
                         doc.meta[i]["body_md"] = json!(body);
                     }
                     let (client, _) =
-                        crate::live::review_fixture_with_image_size(cx, 480, 720, move |_| {
-                            counter.set(counter.get() + 1);
+                        crate::live::review_fixture_with_image_size(cx, 480, 720, move |path| {
+                            assert!(!path.contains("subject-photo"), "{path}");
                             json!({"previews":[
                                 {"url":"https://cdn.example.com/look1.jpg","image_url":"/api/v1/link-previews/look1/image"},
                                 {"url":"https://cdn.example.com/look2.jpg","image_url":"/api/v1/link-previews/look2/image"},
@@ -895,26 +829,37 @@ fn explicit_look_and_contextual_gallery_requests_render_inline_unless_vetoed(
             });
             let mut ui = VisualTestContext::from_window(handle.into(), cx);
             ui.run_until_parked();
-            assert_eq!(
+            assert!(
                 ui.debug_bounds("gallery-count-2").is_some(),
-                inline,
                 "{harness}: {question}"
             );
-            assert_eq!(
+            assert!(
+                ui.debug_bounds("media-photo-0").is_some(),
+                "{harness}: {question}"
+            );
+            assert!(
+                ui.debug_bounds("media-photo-1").is_some(),
+                "{harness}: {question}"
+            );
+            assert!(
                 ui.debug_bounds("view-photos").is_none(),
-                inline,
                 "{harness}: {question}"
             );
-            if !inline {
-                assert_eq!(calls.get(), 0, "{harness}: {question}");
-            }
+            assert!(
+                ui.debug_bounds("subject-profile").is_none(),
+                "{harness}: {question}"
+            );
+            assert!(
+                ui.debug_bounds("topic-images-strip").is_none(),
+                "{harness}: {question}"
+            );
         }
     }
 }
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut TestAppContext) {
+fn stored_portrait_photos_use_full_height_columns(cx: &mut TestAppContext) {
     use serde_json::json;
     cx.update(gpui_component::init);
     let handle = cx.open_window(size(px(1020.), px(900.)), |w, cx| {
@@ -929,39 +874,10 @@ fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut
             doc.page.messages[1].body = body.into();
             doc.items[1].body_md = body.into();
             doc.meta[1]["body_md"] = json!(body);
-            doc.page.messages[0].body = "Show me more photos of her".into();
-            doc.items[0].body_md = doc.page.messages[0].body.clone();
-            for m in &mut doc.items {
-                m.run_id = Some("run".into());
-            }
-            let mut first = doc.items[0].clone();
-            first.id = "first".into();
-            first.body_md = "Who is Alex Rivera?".into();
-            let intro = crate::model::Message {
-                author: "You".into(),
-                body: first.body_md.clone(),
-            };
-            doc.page.messages.insert(0, intro);
-            doc.meta.insert(
-                0,
-                json!({"id":"first","role":"user","body_md":first.body_md}),
-            );
-            doc.items.insert(0, first);
-            doc.card_states.photos.borrow_mut().insert(
-                "first".into(),
-                vec![vesper_client_chat::chat::photos::Seen {
-                    source: "https://example.org/a".into(),
-                    pixels: 0,
-                    hashes: vec![],
-                }],
-            );
+            doc.meta[1]["photos"] = stored_photos(&["b", "c", "d"], 480, 780);
             let (client, _) = crate::live::review_fixture_with_image_size(cx, 480, 780, |path| {
                 assert!(path.contains("link-previews"));
-                json!({"previews":(["a","b","c","d","other"]).map(|key|json!({
-                    "url":format!("https://example.org/{key}"),
-                    "title":if key=="other" {"Other Person"} else {"Alex Rivera"},
-                    "image_url":format!("/api/v1/link-previews/{key}/image")
-                }))})
+                json!({"previews": []})
             });
             ws.client = Some(client);
             ws
@@ -983,6 +899,61 @@ fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut
         assert!(ui.debug_bounds("gallery-photo-2").is_some());
         ui.simulate_keystrokes("escape");
         ui.run_until_parked();
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn older_replies_keep_their_stored_profile_and_strip(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let handle = cx.open_window(size(px(1020.), px(900.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                ws.area = sidebar::Area::Chats;
+                let doc = &mut ws.pages[0];
+                doc.options.harness = Some(harness.into());
+                doc.space_id = None;
+                doc.pushes.clear();
+                for (i, body) in [
+                    "Tell me about Florence Pugh",
+                    "**Florence Pugh** is an English actress.\n\nShe rose to fame in *Lady Macbeth*.",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    doc.items[i].run_id = Some("run".into());
+                    doc.items[i].body_md = (*body).into();
+                    doc.page.messages[i].body = (*body).into();
+                    doc.meta[i]["body_md"] = json!(body);
+                }
+                let mut photos = stored_photos(&["a", "b"], 640, 480);
+                photos["items"].as_array_mut().unwrap().insert(0, json!({
+                    "image_url":"/api/v1/link-previews/portrait/image",
+                    "page_url":"https://commons.wikimedia.org/wiki/File:Portrait.jpg",
+                    "caption":"Florence Pugh","width":640,"height":960,"profile":true,
+                    "credit":{"author":"Test","license":"CC BY 4.0",
+                        "source":"https://commons.wikimedia.org/wiki/File:Portrait.jpg",
+                        "license_url":"https://creativecommons.org/licenses/by/4.0/",
+                        "dimensions":[640,960]}
+                }));
+                doc.meta[1]["photos"] = photos;
+                let (client, _) = crate::live::review_fixture_with_image_size(cx, 640, 960, |path| {
+                    panic!("stored photos need no lookup: {path}")
+                });
+                ws.client = Some(client);
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("subject-profile").is_some(), "{harness}");
+        assert!(ui.debug_bounds("topic-images-strip").is_some(), "{harness}");
+        assert!(ui.debug_bounds("gallery-count-2").is_some(), "{harness}");
     }
 }
 

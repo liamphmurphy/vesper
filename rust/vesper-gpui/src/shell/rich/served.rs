@@ -1,12 +1,10 @@
-//! Photos the control plane chose for a settled reply
-//! (`chat_messages.photos`). When a message carries the payload it is the
-//! whole answer: the client shows exactly those pictures and runs none of
-//! its own selection. Without one (an older message, a Space, a chat without
-//! web access, a reply the pass has not reached yet) `subject` and
-//! `topic_images` still decide locally.
+//! Photos the control plane stored for an older settled reply
+//! (`chat_messages.photos`). New replies carry no payload: pictures appear
+//! only where the model authored them. A stored payload is shown exactly as
+//! saved so existing chats keep what they showed; the client never selects
+//! or searches for pictures of its own.
 use super::*;
 use briefing::PreviewImageLoad;
-use vesper_client_chat::chat::photos::Seen;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub(super) struct ServedPhoto {
@@ -23,8 +21,6 @@ pub(super) struct ServedPhoto {
     pub profile: bool,
     #[serde(default)]
     pub credit: Value,
-    #[serde(default)]
-    pub seen: Seen,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -52,8 +48,6 @@ pub(super) fn parse(payload: &Value) -> Option<Served> {
 }
 
 /// The payload of the stored reply at `row`, when the row shows that reply.
-/// Loading it also tells the local fallback what this reply shows, so a
-/// later reply without a payload won't repeat these photos.
 pub(super) fn load(
     row: usize,
     text: &str,
@@ -80,14 +74,7 @@ pub(super) fn load(
     if item.role != "assistant" {
         return None;
     }
-    let served = parse(doc.meta.get(row)?.get("photos")?)?;
-    if let Some(question) = doc.items[..row].iter().rev().find(|m| m.role == "user") {
-        doc.card_states.photos.borrow_mut().insert(
-            question.id.clone(),
-            served.items.iter().map(|p| p.seen.clone()).collect(),
-        );
-    }
-    Some(served)
+    parse(doc.meta.get(row)?.get("photos")?)
 }
 
 fn picture(path: &str, w: &mut Window, cx: &mut App) -> PreviewImageLoad {
@@ -113,10 +100,10 @@ pub(super) fn profile(
     row: usize,
     w: &mut Window,
     cx: &mut App,
-) -> Option<subject::Profile> {
+) -> Option<Profile> {
     let photo = served.items.iter().find(|p| p.profile)?;
     let image = picture(&photo.image_url, w, cx);
-    subject::profile(
+    portrait(
         row,
         photo.caption.clone(),
         &photo.credit,
@@ -125,6 +112,12 @@ pub(super) fn profile(
         w,
         cx,
     )
+}
+
+pub(super) struct Profile {
+    pub photo: Div,
+    pub credit: Div,
+    pub wide: bool,
 }
 
 /// Use the chosen dimensions throughout loading so a later preview cannot
@@ -170,4 +163,97 @@ pub(super) fn strip(
     Some(w.with_id(format!("served-photos-{key}-{row}"), |w| {
         media_cards::served_gallery(reply, images, None, w, cx).into_any_element()
     }))
+}
+
+/// The stored portrait with its source and licence controls, loading
+/// placeholder and fullscreen viewer.
+fn portrait(
+    row: usize,
+    title: String,
+    credit: &Value,
+    image: PreviewImageLoad,
+    key: String,
+    w: &mut Window,
+    cx: &mut App,
+) -> Option<Profile> {
+    let dimensions = match &image {
+        PreviewImageLoad::Ready(_, dims) => *dims,
+        PreviewImageLoad::Loading => {
+            let pair = &credit["dimensions"];
+            Some((
+                u32::try_from(pair[0].as_u64()?).ok()?,
+                u32::try_from(pair[1].as_u64()?).ok()?,
+            ))
+        }
+        PreviewImageLoad::Failed => return None,
+    };
+    let wide = dimensions.is_some_and(|(x, y)| x > y);
+    let author = credit["author"].as_str()?;
+    let license = credit["license"].as_str()?;
+    let source = credit["source"]
+        .as_str()?
+        .strip_prefix("https://commons.wikimedia.org/wiki/File:")?;
+    let source = format!("https://commons.wikimedia.org/wiki/File:{source}");
+    let terms = credit["license_url"]
+        .as_str()?
+        .strip_prefix("https://creativecommons.org/")?;
+    let terms = format!("https://creativecommons.org/{terms}");
+    let link = |id: &'static str, label: String, url: String| {
+        Button::new((id, row))
+            .ghost()
+            .small()
+            .px_1()
+            .max_w_full()
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .tooltip(url.clone())
+            .label(label)
+            .on_click(move |_, _, cx| cx.open_url(&url))
+    };
+    let credit_line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .min_w_0()
+        .child(link(
+            "commons-source",
+            format!("Photo · {author}"),
+            source.clone(),
+        ))
+        .child(link("commons-license", license.to_string(), terms));
+    let item = cards::RbGalleryItem {
+        url: Some(source),
+        caption: Some(title),
+        source: Some(format!("{author} · Wikimedia Commons · {license}")),
+        image: None,
+    };
+    let photo = w.with_id(key, |w| {
+        if matches!(image, PreviewImageLoad::Loading) {
+            let (x, y) = dimensions.unwrap_or((1, 1));
+            let ratio = (x as f32 / y.max(1) as f32).clamp(0.6, 2.6);
+            return div()
+                .w_full()
+                .max_w(px(400. * ratio))
+                .aspect_ratio(ratio)
+                .min_h(px(96.))
+                .max_h(px(400.))
+                .rounded(px(16.))
+                .bg(rgb(hig::RAISED));
+        }
+        let reply = w
+            .root::<gpui_component::Root>()
+            .flatten()
+            .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok())
+            .and_then(|view| {
+                let ws = view.read(cx);
+                let page = ws.visible_chat();
+                Reply::new(view.downgrade(), page, ws.pages.get(page)?, row)
+            });
+        media_cards::profile_photo(reply.as_ref(), item, image, w, cx)
+    });
+    Some(Profile {
+        photo,
+        credit: credit_line,
+        wide,
+    })
 }
