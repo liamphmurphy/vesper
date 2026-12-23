@@ -245,8 +245,9 @@ fn permits(parent: &str, tag: &str) -> bool {
     }
 }
 
-/// The grammar as a compact card, one line per component, for the
-/// instructions of harnesses that compose well (`ui_schema_card`).
+/// The grammar as a compact card, one line per component, heading the
+/// `vesper-ui-composition` reference of harnesses that compose well
+/// (`ui_schema_card`).
 pub fn schema_card() -> String {
     let mut out = String::from(
         "## Composing `ui` replies\nA fenced `ui` block is a tree of the components below; text between tags is Markdown. Attribute values are \"text\" or {expression}. Expressions use + - * / ( ), numbers and State names. Lay a reply out however best explains it: mix prose, Box, Card, Section and Text freely, nest up to 12 deep, at most 160 components. Unknown tags, attributes or misplaced children are dropped with a note, not fatal. Call `check_ui` to validate a layout before sending it when you are unsure; the `vesper-ui-composition` skill has worked examples. tone is neutral|accent|info|success|warning|danger.\n",

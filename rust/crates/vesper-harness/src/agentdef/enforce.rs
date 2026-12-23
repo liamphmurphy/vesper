@@ -45,7 +45,7 @@ pub struct Caps {
     )]
     pub collects_generated_images: bool,
     /// Composes rich `ui` replies well enough to earn the generated grammar
-    /// card in every turn's instructions.
+    /// card at the head of its `vesper-ui-composition` reference.
     #[serde(
         default,
         skip_serializing_if = "is_false",

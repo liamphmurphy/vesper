@@ -19,7 +19,9 @@ use vesper_harness::agentdef::{
     is_eval_spec, mode_for,
 };
 use vesper_harness::gocompat::go_quote;
-use vesper_harness::instructions::{Persona as HarnessPersona, chat_agents_md_in_space};
+use vesper_harness::instructions::{
+    Persona as HarnessPersona, chat_agents_md_in_space, chat_reference_skills,
+};
 use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_harness::skills::merge_skills;
 
@@ -34,7 +36,7 @@ use crate::agents::assistant::{
     ASSISTANT_FOLLOWUPS_SECTION, ASSISTANT_KNOWLEDGE_SECTION, ASSISTANT_RECOMMEND_SECTION,
     ASSISTANT_RICH_REPLIES_SECTION, ASSISTANT_WORKFLOW_SECTION,
 };
-use crate::agents::assistant_skills::assistant_skills;
+use crate::agents::assistant_skills::{SKILL_UI_COMPOSITION, assistant_skills};
 use crate::chatmodels::{
     claude_oauth_token, key_secret, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
 };
@@ -676,12 +678,14 @@ impl Runner {
 /// instructions.
 pub trait ChatContextSources: Send + Sync {
     /// The always-loaded index of the memory of the person the chat belongs to: titles and
-    /// summaries only.
+    /// summaries only. `opening` is the chat's first message ([`chat_memory_opening`]), which
+    /// picks the entries beyond the person's preferences.
     fn memory_index<'a>(
         &'a self,
         ws: Uuid,
         user: Uuid,
         space: Option<Uuid>,
+        opening: &'a str,
     ) -> BoxFuture<'a, Result<String, AppError>>;
 
     /// A persona's own memory, loaded in full within a budget.
@@ -1208,20 +1212,20 @@ pub(crate) async fn chat_instructions(
     // Canvases, Custom Apps, PDFs, workflow editing and SVG are skills.
     spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
     spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
-    if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness) {
-        spec.instructions.push_str(&card);
-    }
     spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
-    spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
+    let workflows = workflow_note(conn, chat)
+        .await
+        .map_err(fail("Could not load the person's workflows."))?;
+    // Offering a workflow only applies when the person has published one.
+    if !workflows.is_empty() {
+        spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
+    }
     if suggest_followups {
         spec.instructions.push_str(ASSISTANT_FOLLOWUPS_SECTION);
     }
     let build_workflows = speaker_can_create_workflows(conn, chat)
         .await
         .map_err(fail("Could not load the conversation's persona."))?;
-    let workflows = workflow_note(conn, chat)
-        .await
-        .map_err(fail("Could not load the person's workflows."))?;
     if purpose != PURPOSE_SPACE_COORDINATOR {
         let note = chat_repository_note(conn, sources, chat)
             .await
@@ -1233,7 +1237,7 @@ pub(crate) async fn chat_instructions(
         .await
         .map_err(fail("Could not load the course."))?;
     spec.instructions.push_str(&tutor);
-    let mut skills = assistant_skills(allowed_scope(&spec, "repo:write"), build_workflows, svg);
+    let mut skills = chat_skills(&spec, build_workflows, svg);
     if let Some(sources) = sources {
         let mut targets = Vec::new();
         if let Some(id) = chat_speaker_id(chat).filter(|id| !id.is_nil()) {
@@ -1264,6 +1268,23 @@ pub(crate) async fn chat_instructions(
     Ok((md, skills))
 }
 
+/// The references a chat turn reads on demand: the assistant playbooks, and
+/// the how-to of each feature whose "when" its instructions carry
+/// (`chat_reference_skills`). On harnesses that compose `ui` replies well,
+/// the generated grammar card heads `vesper-ui-composition` rather than
+/// riding in every turn's instructions.
+pub(crate) fn chat_skills(spec: &Resolved, workflows: bool, svg: bool) -> Vec<Skill> {
+    let mut skills = assistant_skills(allowed_scope(spec, "repo:write"), workflows, svg);
+    if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness)
+        && let Some(ui) = skills
+            .iter_mut()
+            .find(|s| s.name == SKILL_UI_COMPOSITION.name)
+    {
+        ui.body = format!("{}\n\n{}", card.trim(), ui.body);
+    }
+    merge_skills(&[&skills, &chat_reference_skills(spec)])
+}
+
 /// The memory index of the person the chat belongs to: titles and summaries
 /// only, never another person's, and nothing in a temporary chat.
 async fn chat_memory_index(
@@ -1275,9 +1296,26 @@ async fn chat_memory_index(
         return Ok(String::new());
     };
     let space = chat_memory_space(conn, chat).await?;
+    let opening = chat_memory_opening(conn, chat).await?;
     sources
-        .memory_index(chat.workspace_id, chat.created_by, space)
+        .memory_index(chat.workspace_id, chat.created_by, space, &opening)
         .await
+}
+
+/// The person's words in the chat's first message (Vesper's context markers
+/// cut off), or "" when it has none yet. The memory index keys on it rather
+/// than on each turn's message, so it stays the same for the whole chat.
+pub(crate) async fn chat_memory_opening(
+    conn: &mut PgConnection,
+    chat: &ChatSession,
+) -> Result<String, AppError> {
+    let body = crate::store::chat::chat_opening_message(&mut *conn, chat.id)
+        .await
+        .map_err(db)?
+        .unwrap_or_default();
+    Ok(crate::runs::chat_personas::chat_request_text(&body)
+        .trim()
+        .to_string())
 }
 
 /// Loads the persona answering this turn (the chat's speaker, else its host)

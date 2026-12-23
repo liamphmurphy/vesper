@@ -847,6 +847,20 @@ pub async fn chat_message_for_turn<'e>(
     .await
 }
 
+/// The body of the chat's first message from the person, if it has one:
+/// what the chat is about, which keys its always-loaded memory index.
+pub async fn chat_opening_message<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT body_md FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+}
+
 /// `ChatSessionForEndedRun` (`chat.sql`): A segment no longer current is found through the messages it answered.
 pub async fn chat_session_for_ended_run<'e>(
     db: impl PgExecutor<'e>,
