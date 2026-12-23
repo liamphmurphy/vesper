@@ -18,7 +18,6 @@ pub(super) struct Reply {
     editor: EntityId,
     row: usize,
     pub(super) offset: usize,
-    pub(super) photos: Option<subject::Context>,
     pub(super) message: Option<String>,
     pub(super) live: Option<(String, i64)>,
 }
@@ -47,7 +46,6 @@ impl Reply {
             editor: d.editor.entity_id(),
             row,
             offset: 0,
-            photos: None,
             message,
             live: None,
         })
@@ -76,7 +74,6 @@ impl Reply {
             editor: d.editor.entity_id(),
             row,
             offset: 0,
-            photos: None,
             message: None,
             live: Some(session.partial_turn.clone()?),
         })

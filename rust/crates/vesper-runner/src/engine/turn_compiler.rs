@@ -1224,19 +1224,6 @@ impl TurnCompiler {
                 .resolve_turn_attachments(msg.id, seq, &mut paths)
                 .await?;
             attachment_digests = digests;
-            // Only the question selects the display example. Keep names
-            // and content from references and uploads out of that decision.
-            if run_purpose == PURPOSE_CHAT
-                && let Some(chat) = chat_session.as_ref()
-            {
-                let public = resolved_spec.option("web_search") == "true"
-                    && !is_local_only
-                    && !chat.temporary
-                    && !chat.hidden
-                    && msg.context_refs.as_array().is_some_and(Vec::is_empty)
-                    && attachment_digests.is_empty();
-                composition::guide_turn(&mut input.prompt, public);
-            }
             input.prompt.push_str(&context_note);
             input.prompt.push_str(&note);
         }

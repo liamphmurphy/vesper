@@ -191,14 +191,13 @@ impl Trial {
                 .insert("local_base_url".into(), url.clone());
         }
         let mut system_append = String::new();
-        let mut prompt = body.to_owned();
+        let prompt = body.to_owned();
         if (self.cases == &COMPOSITIONS || self.cases == &VISUALS || self.cases == &IMAGES)
             && !body.is_empty()
         {
             system_append.push_str("Answer briefly in Vesper. Use the native display even when tools are disabled. Never invent live facts.\n");
             system_append
                 .push_str(vesper_runner::agents::assistant::ASSISTANT_RICH_REPLIES_SECTION);
-            vesper_runner::engine::turn_compiler::composition::guide_turn(&mut prompt, true);
         }
         Prompt {
             spec,
@@ -586,16 +585,10 @@ async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) 
                 );
             }
         }
-        let recovered = if trial.cases == &COMPOSITIONS {
-            vesper_knowledge::composition::recover_estimate(body, &seen.text)
-        } else {
-            None
-        };
-        if recovered.is_some() {
-            println!("Vesper supplied the requested controls on turn {seq}");
-        }
+        // The model writes any controls itself: Vesper adds no block from
+        // the question's wording, so the stored reply is what streamed.
         ensure!(
-            recovered.as_deref().unwrap_or(&seen.text).trim() == reply.trim(),
+            seen.text.trim() == reply.trim(),
             "turn {seq} missing, truncated or duplicated stream"
         );
         let first = seen.word_ms.context("no complete word on stream")?;

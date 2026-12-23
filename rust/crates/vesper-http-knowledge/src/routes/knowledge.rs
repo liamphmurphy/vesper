@@ -41,7 +41,6 @@ use vesper_knowledge::wiki::{
 };
 use vesper_proto::error::ErrorCode;
 
-mod subject;
 use super::knowledge_wiki as kw;
 use super::multipart_form::read_form;
 
@@ -107,7 +106,6 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/docs/{canvasId}/wiki"),
     // Highlights & Link Previews
     ("GET", "/highlights"),
-    ("GET", "/chat-messages/{messageId}/subject-photo"),
     ("GET", "/chat-messages/{messageId}/link-previews"),
     ("GET", "/chats/{id}/turns/{turnId}/link-previews"),
     ("GET", "/link-previews/{id}/image"),
@@ -257,10 +255,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/docs", post(create_doc))
         // Highlights & Link Previews (OpenAPI)
         .route("/api/v1/highlights", get(list_highlights))
-        .route(
-            "/api/v1/chat-messages/{messageId}/subject-photo",
-            get(subject::photo),
-        )
         .route(
             "/api/v1/chat-messages/{messageId}/link-previews",
             get(list_message_link_previews),
@@ -2517,7 +2511,7 @@ async fn list_highlights(
 }
 
 /// The stored preview, fetched the first time (the photo service's cache,
-/// shared with the photo pass and the `find_photos` tool).
+/// shared with the composition binder).
 async fn link_preview(
     state: &AppState,
     ws: Uuid,
@@ -2696,6 +2690,24 @@ async fn reply_previews(
             .map(|r| link_preview(state, user.workspace_id, &r.url)),
     )
     .await?;
+    // A composed Image names its subject. A picture that fails the photo
+    // safety rules, or a page that doesn't name the subject, keeps its row
+    // (indexes stay stable) without an image, like a page that had none.
+    let subjects = if composed_images {
+        vesper_knowledge::composition::image_queries(text)
+    } else {
+        vec![]
+    };
+    let shown: Vec<bool> = recs
+        .iter()
+        .zip(&rows)
+        .map(|(rec, row)| {
+            subjects
+                .iter()
+                .find(|(url, _)| *url == rec.url)
+                .is_none_or(|(_, query)| vesper_knowledge::composition::depicts(query, row))
+        })
+        .collect();
     let urls: Vec<String> = recs.iter().map(|r| r.url.clone()).collect();
     let saved: Vec<(String, Uuid)> = sqlx::query_as(
         "SELECT url, id FROM library_items WHERE workspace_id = $1 AND user_id = $2 \
@@ -2709,7 +2721,8 @@ async fn reply_previews(
     .map_err(|e| ApiError::internal("saved library links", e))?;
     let previews: Vec<Value> = rows
         .iter()
-        .map(|r| {
+        .zip(shown)
+        .map(|(r, shown)| {
             let saved_id = saved
                 .iter()
                 .find(|(url, _)| *url == r.url)
@@ -2729,7 +2742,7 @@ async fn reply_previews(
             if !r.final_url.is_empty() && r.final_url != r.url {
                 p["final_url"] = json!(r.final_url);
             }
-            if !r.blob_key.is_empty() {
+            if shown && !r.blob_key.is_empty() {
                 p["image_url"] = json!(format!("/api/v1/link-previews/{}/image", r.id));
                 if let (Some(w), Some(h)) = (r.image_width, r.image_height) {
                     p["width"] = json!(w);

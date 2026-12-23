@@ -1,14 +1,11 @@
 //! Match the requested edition in the artist's catalog. A title search
 //! alone often ranks singles, covers and tribute albums ahead of the album.
-use super::{Archive, Terms, get, key};
-use reqwest::Client;
+//! Only album covers: Vesper never searches for posters or book covers.
+use super::{Archive, Net, get, key};
 use serde_json::Value;
 use std::time::Duration;
 use tokio::time::Instant;
 use vesper_proto::composition::Resource;
-
-const SEARCH: &str = "https://itunes.apple.com/search";
-const LOOKUP: &str = "https://itunes.apple.com/lookup";
 
 fn records(data: &Value) -> impl Iterator<Item = &Value> {
     data["results"].as_array().into_iter().flatten()
@@ -38,13 +35,10 @@ fn art(item: &Value, title: &str, tracks: Vec<String>) -> Option<Resource> {
     })
 }
 
-pub(super) async fn catalog(client: &Client, terms: Terms<'_>, artist: &str) -> Option<Value> {
-    if !terms.permits(artist) {
-        return None;
-    }
+pub(super) async fn catalog(net: &Net, artist: &str) -> Option<Value> {
     let search = get(
-        client,
-        SEARCH,
+        net,
+        &net.at.search,
         &[("term", artist), ("entity", "musicArtist"), ("limit", "5")],
     )
     .await?;
@@ -55,8 +49,8 @@ pub(super) async fn catalog(client: &Client, terms: Terms<'_>, artist: &str) -> 
     })?["artistId"]
         .as_u64()?;
     let data = get(
-        client,
-        LOOKUP,
+        net,
+        &net.at.lookup,
         &[
             ("id", &id.to_string()),
             ("entity", "album"),
@@ -96,50 +90,22 @@ async fn warm_artwork(archive: Archive<'_>, url: &str, deadline: Instant) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn lookup(
     archive: Archive<'_>,
-    client: &Client,
-    terms: Terms<'_>,
+    net: &Net,
     title: &str,
     artist: &str,
-    kind: &str,
     catalog: Option<&Value>,
     tracks: bool,
     deadline: Instant,
 ) -> Option<Resource> {
-    if matches!(kind, "movie" | "ebook") && terms.permits(title) {
-        let data = get(
-            client,
-            SEARCH,
-            &[("term", title), ("entity", kind), ("limit", "10")],
-        )
-        .await?;
-        let item = records(&data).find(|r| {
-            r["trackName"]
-                .as_str()
-                .is_some_and(|v| key(v) == key(title))
-                && (artist.is_empty()
-                    || r["artistName"]
-                        .as_str()
-                        .is_some_and(|v| key(v) == key(artist)))
-        })?;
-        let result = art(item, title, vec![])?;
-        if let Resource::Artwork { url, .. } = &result {
-            warm_artwork(archive, url, deadline).await;
-        }
-        return Some(result);
-    }
     let data;
     let catalog = if let Some(c) = catalog {
         c
     } else {
-        if !terms.permits(title) {
-            return None;
-        }
         data = get(
-            client,
-            SEARCH,
+            net,
+            &net.at.search,
             &[("term", title), ("entity", "album"), ("limit", "50")],
         )
         .await?;
@@ -160,8 +126,8 @@ pub(super) async fn lookup(
             tokio::time::timeout(
                 song_budget,
                 get(
-                    client,
-                    LOOKUP,
+                    net,
+                    &net.at.lookup,
                     &[
                         ("id", &id.to_string()),
                         ("entity", "song"),

@@ -145,7 +145,7 @@ const TAGS: &[Tag] = &[
         "Image",
         "query aspect artist kind url fit",
         Leaf,
-        "url https only; aspect like 16:9; fit cover|contain",
+        "url is an https page, image or search link it shows, query names the subject; album cover: query + artist, kind album; aspect like 16:9; fit cover|contain",
     ),
     tag("Tracks", "album artist", Leaf, "album track list"),
     tag(
@@ -433,6 +433,15 @@ impl Parser<'_> {
                         ));
                         continue;
                     }
+                    // Album covers are the only catalog lookup left. Vesper
+                    // never searches for photos, posters or book covers.
+                    if (name, key) == ("Image", "kind") && value != "album" {
+                        self.note(format!(
+                            "Ignored kind '{}' on <Image>; allowed: album",
+                            clean(value)
+                        ));
+                        continue;
+                    }
                     if node.props.contains_key(key) || value.len() > 2048 {
                         self.note(format!("Ignored repeated or oversized '{key}' on <{name}>"));
                         continue;
@@ -582,6 +591,18 @@ mod tests {
             ("<Image onclick=\"x\"/>", "allowed: query aspect"),
             ("<Image url=\"x\" url=\"y\"/>", "repeated"),
             (
+                "<Image query=\"Midsommar\" kind=\"movie\"/>",
+                "Ignored kind 'movie' on <Image>; allowed: album",
+            ),
+            (
+                "<Image query=\"Dune\" kind=\"ebook\"/>",
+                "Ignored kind 'ebook'",
+            ),
+            (
+                "<Image query=\"Lake\" kind=\"photo\"/>",
+                "Ignored kind 'photo'",
+            ),
+            (
                 "<Row><Sparkle size=\"2\">Hi</Sparkle></Row>",
                 "Unknown <Sparkle>",
             ),
@@ -601,6 +622,19 @@ mod tests {
                 doc.notes
             );
         }
+        let movie = parse(r#"<Image query="Midsommar" kind="movie"/>"#, false).unwrap();
+        assert_eq!(
+            movie.root.children[0].get("kind"),
+            "",
+            "retired kinds are dropped"
+        );
+        let album = parse(
+            r#"<Image query="Future Nostalgia" artist="Dua Lipa" kind="album"/>"#,
+            false,
+        )
+        .unwrap();
+        assert!(album.notes.is_empty(), "{:?}", album.notes);
+        assert_eq!(album.root.children[0].get("kind"), "album");
         let doc = parse(r#"<Row><Sparkle x="1"><Image url="https://a.b/c.png" url="https://evil"/></Sparkle><script>alert(1)</script></Row>"#, false).unwrap();
         let row = &doc.root.children[0];
         assert_eq!(row.children.len(), 1, "HTML never renders");

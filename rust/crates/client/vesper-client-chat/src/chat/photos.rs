@@ -1,3 +1,3 @@
-//! The chat photo plan. The decisions live in `vesper_proto::photos` so the
-//! server's photo pass and this client fallback can never disagree.
-pub use vesper_proto::photos::{Plan, Seen, visual_fence};
+//! Visual fences a reply authored. Pictures appear only where the model put
+//! them; the client never plans or selects photos of its own.
+pub use vesper_proto::photos::visual_fence;

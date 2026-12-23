@@ -661,10 +661,14 @@ async fn messages() {
     let c2 = get_chat_session(p, c.id, e.ws).await.unwrap().unwrap();
     assert_eq!(c2.last_read_seq, 4);
 
-    // Forking copies messages up to a seq, including the chosen photos.
+    // Forking copies messages up to a seq, including photos an older reply
+    // stored (the retired server photo pass wrote them; nothing does now).
     let payload = serde_json::json!({"v":1,"items":[]});
     let reply = list_chat_messages_up_to_seq(p, c.id, 2).await.unwrap();
-    set_chat_message_photos(p, reply[1].id, &payload)
+    sqlx::query("UPDATE chat_messages SET photos = $2 WHERE id = $1")
+        .bind(reply[1].id)
+        .bind(&payload)
+        .execute(p)
         .await
         .unwrap();
     let upto = list_chat_messages_up_to_seq(p, c.id, 2).await.unwrap();

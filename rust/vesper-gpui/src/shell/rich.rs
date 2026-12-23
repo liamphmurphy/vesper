@@ -20,9 +20,6 @@ pub(super) struct CardStates {
     // Owned by the live segment, surviving virtualization and tab changes.
     reveal: std::cell::RefCell<vesper_client_chat::chat::reveal::Reveal>,
     records: std::cell::RefCell<progressive::RecordFades>,
-    photos: std::cell::RefCell<
-        std::collections::HashMap<String, Vec<vesper_client_chat::chat::photos::Seen>>,
-    >,
 }
 impl CardStates {
     pub(super) fn adopt(&mut self, live: &Self, id: &str) {
@@ -34,9 +31,6 @@ impl CardStates {
     }
 
     pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
-        self.photos
-            .get_mut()
-            .retain(|id, _| ids.contains(id.as_str()));
         self.controls
             .get_mut()
             .retain(|(msg, _, _), _| ids.contains(msg.as_str()));
@@ -73,8 +67,6 @@ mod served;
 mod source_editor;
 mod special;
 mod story;
-mod subject;
-mod topic_images;
 mod visual;
 use replies::Reply;
 #[cfg(test)]
@@ -685,10 +677,11 @@ impl RenderOnce for Body {
             writing,
             still,
         } = self;
-        // A stored reply the server already chose photos for shows exactly
-        // those; everything else is decided here.
+        // Vesper never picks pictures for a reply. Only an older reply that
+        // the server stored photos for shows them; everything else shows
+        // exactly the visuals the model authored.
         let served = served::load(id, &text, streaming, window, cx);
-        let mut reply = if streaming
+        let reply = if streaming
             || (served.is_none()
                 && !(text.contains("~~~")
                     || text.contains("```")
@@ -700,49 +693,19 @@ impl RenderOnce for Body {
         } else {
             Reply::for_body(id, &text, window, cx)
         };
-        let mut live = streaming
+        let live = streaming
             .then(|| Reply::for_stream(id, window, cx))
             .flatten();
-        let automatic = pending.as_ref().is_none_or(|p| {
-            !matches!(
-                p.kind.as_str(),
-                "ui" | "gallery" | "hero" | "briefing" | "recommend"
-            )
-        });
-        let (profile, topic_strip) = if let Some(served) = &served {
-            let profile = served::profile(served, id, window, cx);
-            let strip = reply
-                .as_ref()
-                .filter(|_| vesper_client_chat::chat::photos::visual_fence(&text).is_none())
-                .and_then(|r| served::strip(served, id, r, window, cx));
-            (profile, strip)
-        } else {
-            let mut photos = None;
-            let profile =
-                subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
-            if let Some(context) = &mut photos {
-                if profile.is_some() {
-                    context.plan.suppress();
-                }
-                if context.plan.gallery_limit() == 0
-                    && pending.as_ref().is_some_and(|p| p.kind == "gallery")
-                {
-                    pending = None;
-                }
+        let (profile, topic_strip) = match &served {
+            Some(served) => {
+                let profile = served::profile(served, id, window, cx);
+                let strip = reply
+                    .as_ref()
+                    .filter(|_| vesper_client_chat::chat::photos::visual_fence(&text).is_none())
+                    .and_then(|r| served::strip(served, id, r, window, cx));
+                (profile, strip)
             }
-            if let Some(target) = reply.as_mut().or(live.as_mut()) {
-                target.photos = photos;
-            }
-            let strip = reply
-                .as_ref()
-                .or(live.as_ref())
-                .filter(|r| {
-                    automatic
-                        && profile.is_none()
-                        && r.photos.as_ref().is_none_or(|c| c.plan.limit > 0)
-                })
-                .and_then(|r| topic_images::render(&text, id, r, window, cx));
-            (profile, strip)
+            None => (None, None),
         };
         let references = references::strip(&mut text, id, streaming, window, cx);
         // Parse and resolve against the real stream. Only pace the visible
@@ -918,17 +881,12 @@ impl RenderOnce for Body {
                     body_offset = (end + 2).min(text.len());
                     let lead = text[..end].to_string();
                     text.drain(..body_offset);
-                    let state =
-                        streaming.then(|| stream_text("live-intro", id, &lead, motion, window, cx));
-                    let view = if let Some(state) = &state {
-                        TextView::new(state)
-                    } else {
-                        TextView::markdown(("subject-intro", id), lead)
-                    };
-                    let view = linked_view(view, make_extensions(0), preview.clone());
-                    let cursor = state
-                        .filter(|_| writing && text.is_empty() && pending.is_none())
-                        .map(|state| stream_cursor(state, timing.clone(), motion));
+                    // Stored photos only exist on settled replies.
+                    let view = linked_view(
+                        TextView::markdown(("subject-intro", id), lead),
+                        make_extensions(0),
+                        preview.clone(),
+                    );
                     row = row.child(
                         div()
                             .flex_1()
@@ -936,7 +894,7 @@ impl RenderOnce for Body {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().relative().child(view).children(cursor))
+                            .child(view)
                             .children(credit.take()),
                     );
                 }

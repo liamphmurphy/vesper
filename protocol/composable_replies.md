@@ -13,7 +13,7 @@ For local weather, include the public city and region the person named. The firs
 <Callout icon="umbrella">Check the rain chances before leaving.</Callout>
 ```
 
-For album comparisons, pair covers with short explanations and put longer details behind tabs. Use the exact album title and full artist name even on follow-ups. Prefer the catalog for named artists. For new recommendations or other editions, use a verified public HTTPS image or publisher page as Image url when available. For a single album use one Column. A movie or book can use Image with kind="movie" or kind="ebook" and its title as query.
+For album comparisons, pair covers with short explanations and put longer details behind tabs. Use the exact album title and full artist name even on follow-ups. Album artwork and track lists resolve from the catalog with Image query="Album" artist="Artist" or Tracks album="Album" artist="Artist"; no url is needed. For a single album use one Column. Movie posters and book covers are ordinary images: find a page for the title with your web search and put it in Image url with the title as query.
 
 ```ui
 <Row>
@@ -132,33 +132,33 @@ For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled
 <Reset label="Reset estimate" />
 ```
 
-For illustrated answers, use your permitted native web search or browsing tools to choose relevant public photos. For photos supplied by the person, put their exact public HTTPS URLs in Image url, even when browsing is unavailable. For research, use a verified direct image or the original publisher page. Vesper checks and caches the picture. Image shows the full uncropped frame by default (fit="contain"); add fit="cover" with an explicit aspect such as aspect="16:9" only when matching tile heights matters more than edge framing. Use query as a short description and cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, use search redirects (such as grounding-api-redirect), or send private context, repository data, attachments or credentials. Respect web and image opt-outs.
+For illustrated answers, you decide when a picture helps: named people, places, products, works such as films and books, trip conditions and quantities worth charting. Skip pictures for code, simple facts, and text-only, no-web or private requests. Use your harness's web search to find a page for each subject, then write <Image url="…" query="Subject" /> with that page, a direct image URL, or the search result link exactly as given (redirect links such as grounding-api-redirect are fine). Photos the person supplied go in Image url as their exact public HTTPS URLs. Vesper only fetches, checks and caches the picture; it never searches for images, and an Image without url shows nothing (except album artwork). `query` must name the subject, for example "Sony WH-1000XM6", not describe the shot, because Vesper checks that the picture shows it. Image shows the full uncropped frame by default (fit="contain"); add fit="cover" with an explicit aspect such as aspect="16:9" only when matching tile heights matters more than edge framing. Cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, or put names that come only from memory, attachments, private notes, Knowledge or repositories into a lookup, and never send private context, repository data or credentials. Respect web and image opt-outs.
 
-When native web search only returns redirect links or lacks a verified photo page, call find_photos for each key public subject and optional publisher pages. Place each returned ui_image inside the layout, credit its source and cite page_url. Image kind="photo" only resolves subjects named in the person's message; for subjects or recommendations you introduce yourself, use a verified URL or find_photos. If nothing qualifies, keep the prose and omit the picture.
+If search finds no page that shows a subject, keep the prose and omit the picture. Without a web search tool (the Local harness) answer in text only.
 
 ```ui
 <Grid columns={2}>
   <Column>
-    <Image url="https://example.org/roadster.jpg" query="Roadster exterior" aspect="16:9" />
+    <Image url="https://example.org/roadster.jpg" query="Mazda MX-5 Miata" aspect="16:9" />
     <Caption>Roadster</Caption>
   </Column>
   <Column>
-    <Image url="https://example.org/coupe" query="Coupe exterior" aspect="16:9" />
+    <Image url="https://example.org/coupe" query="Toyota GR86" aspect="16:9" />
     <Caption>Coupe</Caption>
   </Column>
 </Grid>
 ```
 
-For places and travel, pair verified landmark photos with an Itinerary (for day-by-day trip plans) or a Map (for sightseeing guides with known coordinates) inside one ui block. Because landmarks and attractions are usually chosen by you rather than named in the prompt, do not rely on Image kind="photo" for them: use a verified direct image or original publisher page from search, or call find_photos per landmark when search returns redirect wrappers (such as grounding-api-redirect) or lacks photo pages, and place the returned ui_image tags with source credits and trailing Sources citations. Itinerary takes Day children with date or label, and Stop children with title and optional time, kind (flight, train, car, stay, food, sight, meeting, other), place, numeric lat and lon, confirmation and note.
+For places and travel, pair landmark photos with an Itinerary (for day-by-day trip plans) or a Map (for sightseeing guides with known coordinates) inside one ui block. Find a page for each landmark with your web search and use it as Image url, with the landmark's name as query, and add trailing Sources citations. Itinerary takes Day children with date or label, and Stop children with title and optional time, kind (flight, train, car, stay, food, sight, meeting, other), place, numeric lat and lon, confirmation and note.
 
 ```ui
 <Grid columns={2}>
   <Column>
-    <Image url="https://example.org/festival-stage" query="Elizabethan Stage" />
+    <Image url="https://example.org/festival-stage" query="Oregon Shakespeare Festival Elizabethan Theatre" />
     <Caption>Oregon Shakespeare Festival</Caption>
   </Column>
   <Column>
-    <Image url="https://example.org/lithia-creek.jpg" query="Ashland Creek trail" />
+    <Image url="https://example.org/lithia-creek.jpg" query="Lithia Park Ashland" />
     <Caption>Lithia Park</Caption>
   </Column>
 </Grid>

@@ -1,29 +1,8 @@
 use super::*;
+use crate::linkpreview::tests::{Resp, serve};
 
 #[test]
-fn only_public_subjects_and_current_turn_visual_requests() {
-    assert_eq!(
-        location("Weather in Portland oregon"),
-        Some("Portland oregon")
-    );
-    assert_eq!(
-        location("@Iris Weather in Portland oregon"),
-        Some("Portland oregon")
-    );
-    assert_eq!(location("Weather in Portland tomorrow"), None);
-    assert_eq!(
-        performer("Compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
-        Some("Dua Lipa")
-    );
-    assert_eq!(
-        performer("@Judy, compare Dua Lipa’s Future Nostalgia and Radical Optimism."),
-        Some("Dua Lipa")
-    );
-    assert_eq!(
-        performer("Tell me about Dua Lipa's albums"),
-        Some("Dua Lipa")
-    );
-    assert!(!public_term("What is the weather?", "Private Project"));
+fn opt_out_phrases_veto() {
     for q in [
         "Text-only weather",
         "No graphics",
@@ -31,7 +10,13 @@ fn only_public_subjects_and_current_turn_visual_requests() {
         "no web please",
         "Just text",
     ] {
-        assert!(!allowed(q));
+        assert!(!allowed(q), "{q}");
+    }
+    for q in [
+        "Will there be snow/ice on the pass?",
+        "What's the weather in Ashland?",
+    ] {
+        assert!(allowed(q), "{q}");
     }
 }
 
@@ -67,38 +52,35 @@ fn previews_respect_fences_and_urls() {
 #[ignore = "live Open-Meteo and Apple catalog"]
 async fn public_sources() {
     let cases = [
-        ("Weather in Portland oregon", "It looks chilly.", "Oregon"),
         (
-            "Compare Dua Lipa’s Future Nostalgia and Radical Optimism.",
-            "The two albums differ.",
-            "Radical Optimism",
+            "What should I pack?",
+            "```ui\n<Weather location=\"Portland, Oregon\" />\n```",
+            "Oregon",
         ),
         (
-            "Compare Dua Lipa’s Future Nostalgia and Radical Optimism.",
-            "```ui\n<Row><Image query=\"Future Nostalgia\"/><Image query=\"Radical Optimism\"/></Row><Tracks album=\"Future Nostalgia\"/>\n```",
+            "Which should I play first?",
+            "```ui\n<Row><Image artist=\"Dua Lipa\" query=\"Future Nostalgia\"/><Image artist=\"Dua Lipa\" query=\"Radical Optimism\"/></Row><Tracks artist=\"Dua Lipa\" album=\"Future Nostalgia\"/>\n```",
             "Physical",
         ),
     ];
     for (q, reply, needle) in cases {
-        let body = enrich(None, q, reply, None)
+        let body = enrich(None, q, reply)
             .await
-            .unwrap_or_else(|| panic!("no resolution for {q}"));
+            .unwrap_or_else(|| panic!("no resolution for {reply}"));
         assert!(
             body.contains(DATA) && body.contains(needle),
             "missing {needle}"
         );
-        if q.starts_with("Compare") {
+        if reply.contains("<Tracks") {
             let previews = crate::linkpreview::previewable(&body);
             assert_eq!(previews.len(), 2);
-            if reply.starts_with("```ui") {
-                let fetcher = crate::linkpreview::Fetcher::new().unwrap();
-                for preview in previews {
-                    let fetched = fetcher.fetch(&preview.url).await;
-                    let bytes = fetched
-                        .image
-                        .expect("public artwork passed the image guard");
-                    assert!(crate::linkpreview::image_dimensions(&bytes).is_some());
-                }
+            let fetcher = crate::linkpreview::Fetcher::new().unwrap();
+            for preview in previews {
+                let fetched = fetcher.fetch(&preview.url).await;
+                let bytes = fetched
+                    .image
+                    .expect("public artwork passed the image guard");
+                assert!(crate::linkpreview::image_dimensions(&bytes).is_some());
             }
         }
     }
@@ -121,20 +103,106 @@ fn the_model_cant_supply_or_inject_a_snapshot() {
     );
 }
 
+/// Open-Meteo and the Apple catalog, standing in on a local server.
+async fn providers() -> (
+    Endpoints,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (base, hits, task) = serve(|req| {
+        let body = match req.path.as_str() {
+            "/geo" => serde_json::json!({"results":[{"name":"Ashland","admin1":"Oregon","country":"United States","country_code":"US","latitude":42.19,"longitude":-122.71}]}),
+            "/forecast" => serde_json::json!({"timezone":"America/Los_Angeles","hourly":{"time":["2026-12-22T10:00"],"temperature_2m":[3.0],"precipitation_probability":[20],"weather_code":[71]}}),
+            "/search" if req.query.contains("entity=musicArtist") => {
+                serde_json::json!({"results":[{"artistName":"Dua Lipa","artistId":1}]})
+            }
+            "/lookup" => serde_json::json!({"results":[{"collectionName":"Future Nostalgia","artistName":"Dua Lipa","collectionType":"Album","collectionId":5,"artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/fn/100x100bb.jpg","collectionViewUrl":"https://music.apple.com/us/album/future-nostalgia/5"}]}),
+            _ => return Resp::status(404),
+        };
+        Resp::ok("application/json", body.to_string().as_bytes())
+    })
+    .await;
+    let at = Endpoints {
+        geocode: format!("{base}/geo"),
+        forecast: format!("{base}/forecast"),
+        search: format!("{base}/search"),
+        lookup: format!("{base}/lookup"),
+    };
+    (at, hits, task)
+}
+
+const ASHLAND: &str = "```ui\n<Weather location=\"Ashland, Oregon\" />\n```";
+
 #[tokio::test]
-async fn respect_opt_out_and_unrelated_turns() {
+async fn the_layout_names_the_subject_not_the_question() {
+    let (at, hits, task) = providers().await;
+    let body = enrich_at(
+        None,
+        "What should I pack for the weekend?",
+        ASHLAND,
+        at.clone(),
+    )
+    .await
+    .expect("a declared Weather binds without the question naming the place");
+    assert!(
+        body.contains(DATA) && body.contains("\"place\":\"Ashland, Oregon\""),
+        "{body}"
+    );
+    assert!(
+        hits.lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.contains("name=Ashland")),
+        "only the layout's location goes to the geocoder"
+    );
+    // These used to block every lookup; nothing is taken from the question now.
     for q in [
-        "No images. Compare her albums.",
-        "What does this function do?",
-        "Weather in Portland, no web",
-        "Compare Sue’s projects and deadlines",
+        "Will there be snow/ice on the pass?",
+        "Plan a weekend for @Iris at https://example.org/cabin",
+        "Plan the drive in `maps`",
+        "Plan a long weekend in the mountains. ".repeat(40).as_str(),
     ] {
-        assert_eq!(enrich(None, q, "Here's a text answer.", None).await, None);
+        assert!(
+            enrich_at(None, q, ASHLAND, at.clone()).await.is_some(),
+            "{q}"
+        );
     }
-    for q in ["Weather in Portland", "Compare Dua Lipa’s albums"] {
-        let input = "````markdown\n```ui\n<Weather location=\"Portland\" />\n```\n````";
-        assert_eq!(enrich(None, q, input, None).await, None);
+    let cover = "```ui\n<Image query=\"Future Nostalgia\" artist=\"Dua Lipa\" />\n```";
+    let body = enrich_at(None, "Which record should I start with?", cover, at)
+        .await
+        .expect("the node's artist names the album");
+    assert!(
+        body.contains("600x600bb") && body.contains("music.apple.com"),
+        "{body}"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn vesper_never_searches_for_a_picture_or_overrides_a_veto() {
+    let (at, hits, task) = providers().await;
+    let reply = "```ui\n<Row><Image query=\"Midsommar\" /><Image query=\"Midsommar\" kind=\"movie\" /><Image query=\"Future Nostalgia\" artist=\"her\" /></Row>\n```";
+    let doc = composition::parse(reply.split('\n').nth(1).unwrap(), false).unwrap();
+    assert!(collect_targets(&doc).0.is_empty());
+    let cover = "```ui\n<Image query=\"Future Nostalgia\" artist=\"Dua Lipa\" />\n```";
+    for (q, reply) in [
+        ("What should I watch tonight?", reply),
+        ("Weather for the trip, text only", ASHLAND),
+        ("No images. Which album first?", cover),
+        ("Weather in Ashland", "Here's a text answer."),
+        (
+            "Weather in Ashland",
+            "````markdown\n```ui\n<Weather location=\"Ashland\" />\n```\n````",
+        ),
+    ] {
+        assert_eq!(enrich_at(None, q, reply, at.clone()).await, None, "{q}");
     }
+    assert!(
+        hits.lock().unwrap().is_empty(),
+        "{:?}",
+        hits.lock().unwrap()
+    );
+    task.abort();
 }
 
 #[test]
@@ -142,25 +210,6 @@ fn never_look_up_a_pronoun_as_an_artist() {
     assert!(artist_name("H.E.R."));
     for pronoun in ["her", "his", "their"] {
         assert!(!artist_name(pronoun));
-        assert_eq!(performer(&format!("compare {pronoun} albums")), None);
-    }
-}
-
-#[test]
-fn only_the_full_previous_name_can_be_reused() {
-    let terms = Terms {
-        question: "compare her albums",
-        previous: Some("Dua Lipa"),
-    };
-    assert!(terms.permits("Dua Lipa"));
-    for other in [
-        "Dua",
-        "Lipa",
-        "Dua Lipa project",
-        "Future Nostalgia",
-        "Secret Project",
-    ] {
-        assert!(!terms.permits(other));
     }
 }
 
@@ -184,9 +233,10 @@ async fn tracks_scope_to_requested_albums_and_partial_deadlines_preserve_resolve
         false,
     )
     .unwrap();
-    let (targets, direct) = collect_targets(&doc, "Compare Dua Lipa's albums", "Dua Lipa");
+    let (targets, direct) = collect_targets(&doc);
     assert_eq!(direct, vec!["https://example.org/stage.jpg".to_string()]);
     assert_eq!(targets.len(), 2);
+    assert_eq!(main_artist(&targets).as_deref(), Some("Dua Lipa"));
     let fn_spec = targets
         .iter()
         .find(|t| t.title == "Future Nostalgia")
@@ -216,7 +266,7 @@ async fn tracks_scope_to_requested_albums_and_partial_deadlines_preserve_resolve
         if spec.title == "Radical Optimism" {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        Some(composition::Resource::Artwork {
+        Some(Resource::Artwork {
             title: spec.title,
             artist: spec.who,
             url: "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg".into(),
@@ -236,5 +286,117 @@ async fn tracks_scope_to_requested_albums_and_partial_deadlines_preserve_resolve
     }
     for id in &ro_ids {
         assert!(!resources.contains_key(id));
+    }
+}
+
+#[test]
+fn image_queries_pair_each_composed_url_with_its_subject() {
+    let reply = "Intro\n```ui\n<Row><Image url=\"https://example.org/gt3\" query=\"Porsche 911 GT3\" /><Image url=\" https://example.org/gt3\" query=\"Other\" /><Image query=\"Midsommar\" /><Image url=\"http://example.org/plain.jpg\" query=\"Plain\" /></Row>\n```\n````md\n```ui\n<Image url=\"https://example.org/quoted.jpg\" query=\"Quoted\" />\n```\n````\n```ui\n<Image url=\"https://example.org/lake.jpg\" query=\"Crater Lake\" />\n";
+    assert_eq!(
+        image_queries(reply),
+        vec![
+            ("https://example.org/gt3".into(), "Porsche 911 GT3".into()),
+            ("https://example.org/lake.jpg".into(), "Crater Lake".into()),
+        ]
+    );
+    assert!(image_queries("No layout").is_empty());
+}
+
+fn fetched(url: &str, title: &str, image: &str, width: i32, height: i32) -> LinkPreview {
+    LinkPreview {
+        id: Uuid::nil(),
+        workspace_id: Uuid::nil(),
+        url: url.into(),
+        kind: if title.is_empty() { "image" } else { "site" }.into(),
+        title: title.into(),
+        description: String::new(),
+        site: String::new(),
+        video_id: String::new(),
+        blob_key: "link-previews/x".into(),
+        image_type: "image/jpeg".into(),
+        fetched_at: chrono::Utc::now(),
+        final_url: String::new(),
+        image_source: image.into(),
+        image_width: Some(width),
+        image_height: Some(height),
+        image_hashes: vec![],
+    }
+}
+
+#[test]
+fn a_composed_image_must_be_safe_and_show_its_subject() {
+    let photo = "https://cdn.example.org/media/4f1c2b.jpg";
+    let product = fetched(
+        "https://www.example.com/models/911/",
+        "911 GT3 | Porsche USA",
+        photo,
+        1600,
+        900,
+    );
+    assert!(depicts("Porsche 911 GT3 exterior", &product));
+    let unrelated = fetched(
+        "https://www.example.com/blog/1234",
+        "Ten best road trips in Europe",
+        photo,
+        1600,
+        900,
+    );
+    assert!(!depicts("Porsche 911 GT3", &unrelated));
+    // Half the words, rounded up: two of four pass, one of four fails.
+    let park = fetched("https://example.org/p/1", "Lithia Park", photo, 1200, 800);
+    assert!(depicts("Lithia Park, Ashland Oregon", &park));
+    let guide = fetched(
+        "https://example.org/p/1",
+        "Oregon travel guide",
+        photo,
+        1200,
+        800,
+    );
+    assert!(!depicts("Lithia Park, Ashland Oregon", &guide));
+    // A search redirect is judged by the page it landed on.
+    let mut redirected = fetched(
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AbC123",
+        "The new model | Porsche",
+        photo,
+        1600,
+        900,
+    );
+    redirected.final_url = "https://www.example.com/models/911-gt3".into();
+    assert!(depicts("Porsche 911 GT3", &redirected));
+    // A direct image has no page to check: safety alone decides.
+    let direct = fetched(photo, "", "", 1600, 900);
+    assert!(depicts("Porsche 911 GT3", &direct));
+    for (preview, why) in [
+        (fetched(photo, "", "", 200, 150), "tiny"),
+        (fetched(photo, "", "", 2000, 400), "banner aspect"),
+        (
+            fetched(
+                "https://www.example.com/models/911-gt3",
+                "Porsche 911 GT3",
+                "https://www.example.com/assets/logo.png",
+                1200,
+                1200,
+            ),
+            "logo",
+        ),
+        (
+            fetched(
+                "https://github.com/porsche/911-gt3",
+                "Porsche 911 GT3",
+                photo,
+                1200,
+                630,
+            ),
+            "developer site card",
+        ),
+        (
+            LinkPreview {
+                blob_key: String::new(),
+                ..fetched(photo, "", "", 1600, 900)
+            },
+            "no image",
+        ),
+    ] {
+        assert!(!depicts("Porsche 911 GT3", &preview), "{why}");
     }
 }

@@ -1517,37 +1517,51 @@ async fn golden_spine_honors_session_rollover_once() {
     assert_eq!(events, 1);
 }
 
+// Display guidance is standing: nothing about the person's words may add,
+// drop or change it. Two unrelated chats must reach the harness with
+// byte-identical instructions and a prompt that is the user's own text and
+// nothing else (the fake chat harness echoes the prompt it receives).
 #[tokio::test]
-async fn golden_spine_turn_examples_refresh_without_leaking_into_followups() {
+async fn golden_spine_display_guidance_is_prompt_independent() {
     let Some(spine) = Spine::start().await else {
         return;
     };
-    let chat = spine.new_chat("Interactive example").await;
-    // The fake chat harness echoes its actual turn input. Check delivery on
-    // the wire, a change of subject on resume, and the unmodified stored text.
-    let question = "Show a timeline of Apollo 11";
-    spine.post(chat, question).await;
-    let run = spine.run_id(chat).await;
-    let first = spine.settled_turn(run, 1).await;
-    let answer = spine.reply(first.id).await;
-    assert_eq!(answer.matches("## Vesper display reference").count(), 1);
-    assert!(answer.contains("<Timeline") && answer.contains(question));
-    let saved: String = sqlx::query_scalar(
-        "SELECT body_md FROM chat_messages WHERE run_turn_id=$1 AND role='user'",
-    )
-    .bind(first.id)
-    .fetch_one(&spine.pool)
-    .await
-    .unwrap();
-    assert_eq!(saved, question);
-    spine.post(chat, "Draw a diagram of the crew roles").await;
-    let second = spine.settled_turn(run, 2).await;
-    let answer = spine.reply(second.id).await;
-    assert!(answer.contains("<Diagram") && !answer.contains("<Timeline"));
-    spine.post(chat, "Just text. What was the timeline?").await;
-    let third = spine.settled_turn(run, 3).await;
-    let answer = spine.reply(third.id).await;
-    assert!(answer.contains("Just text") && !answer.contains("## Vesper display reference"));
+    let questions = [
+        "Compare the Sony WH-1000XM6 and Bose QC Ultra",
+        "Write a haiku about rain",
+    ];
+    let mut replies = Vec::new();
+    let mut instructions = Vec::new();
+    for question in questions {
+        let chat = spine.new_chat("Display guidance").await;
+        spine.post(chat, question).await;
+        let run = spine.run_id(chat).await;
+        let turn = spine.settled_turn(run, 1).await;
+        assert_eq!(turn.exit_code, Some(0), "{turn:?}");
+        let reply = spine.reply(turn.id).await;
+        assert!(reply.contains(question), "{reply}");
+        assert!(!reply.contains("## Vesper display reference"), "{reply}");
+        // Mask the question and the per-chat session id.
+        let masked = reply.replace(question, "<question>");
+        let (head, tail) = masked.split_once("session=").expect("a session id");
+        let tail = tail.split_once(',').expect("a session id end").1;
+        replies.push(format!("{head}{tail}"));
+        let ws = spine.workspace(run);
+        let read = |rel: &str| std::fs::read_to_string(ws.join(rel)).unwrap_or_default();
+        let rules = read(".agents/rules/vesper-01.md");
+        let section = read(".vesper-run/agents-section.md");
+        assert!(!rules.is_empty() && !section.is_empty(), "{}", ws.display());
+        assert!(!rules.contains("display reference for this turn"));
+        instructions.push((rules, section));
+    }
+    assert_eq!(
+        replies[0], replies[1],
+        "the prompt differs beyond the question"
+    );
+    assert_eq!(
+        instructions[0], instructions[1],
+        "standing instructions changed with the prompt"
+    );
     spine.stop().await;
 }
 
@@ -1628,39 +1642,34 @@ exit 0
 }
 
 #[tokio::test]
-async fn golden_spine_photo_pass_marks_a_settled_reply() {
+async fn golden_spine_settled_replies_get_no_server_chosen_photos() {
     let Some(spine) = Spine::start().await else {
         return;
     };
+    // Photos come only from blocks the model writes. The retired settlement
+    // photo pass chose pictures from the question and stored them on the
+    // reply (`{"v":1,"items":[]}` even when it chose none, within a second
+    // for a factual follow-up). Nothing may write that column any more.
     let chat = spine.new_chat("Photos").await;
-    spine.post(chat, "Tell me about Alex Rivera").await;
+    spine.post(chat, "Tell me about Florence Pugh").await;
     let run_id = spine.run_id(chat).await;
     spine.settled_turn(run_id, 1).await;
-    // A chat has web access by default, so the pass applies. A factual
-    // follow-up wants no photo, which keeps this fixture off the network.
     spine.post(chat, "How old is she?").await;
-    let turn = spine.settled_turn(run_id, 2).await;
-    // The pass runs once the settlement commits, off its path, and records
-    // that it ran even when it chose nothing.
-    let payload = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let photos: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-                "SELECT photos FROM chat_messages WHERE run_turn_id=$1 AND role='assistant'",
-            )
-            .bind(turn.id)
-            .fetch_optional(&spine.pool)
-            .await
-            .unwrap();
-            if let Some(Some(p)) = photos {
-                break p;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
+    spine.settled_turn(run_id, 2).await;
+    // Give an off-path writer the time the old pass needed.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows: Vec<(String, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT body_md, photos FROM chat_messages WHERE session_id=$1 AND role='assistant' ORDER BY seq",
+    )
+    .bind(chat)
+    .fetch_all(&spine.pool)
     .await
-    .expect("the photo pass stored a payload on the settled reply");
-    assert_eq!(payload["v"], 1);
-    assert_eq!(payload["items"], serde_json::json!([]));
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (body, photos) in rows {
+        assert!(!body.trim().is_empty());
+        assert_eq!(photos, None, "{body}");
+    }
     spine.stop().await;
 }
 

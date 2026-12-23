@@ -1196,65 +1196,6 @@ async fn artifact_add_version_is_scoped_to_the_workspace() {
 }
 
 #[tokio::test]
-async fn subject_photo_checks_chat_and_web_access_before_cache_hits() {
-    let Some(f) = fixture().await else { return };
-    let app = router(f.state.clone());
-    let cookie = sign_in(&app, &f).await;
-    let (chat, msg) = assistant_reply(&f, "Tell me about Florence Pugh").await;
-    let path = format!("/api/v1/chat-messages/{msg}/subject-photo");
-    let read = || call(&app, Method::GET, &path, &cookie, None);
-    let credit = json!({"entity":"Q22277803","source":"https://commons.wikimedia.org/wiki/File:Portrait.jpg","author":"Test","license":"CC0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"});
-    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title,description,blob_key,image_type) VALUES ($1,'commons:v1:Florence Pugh','image','Florence Pugh',$2,'photo','image/jpeg')")
-        .bind(f.ws).bind(credit.to_string()).execute(&f.db.pool).await.unwrap();
-    assert_eq!(read().await.1, json!({"photo":null}));
-    sqlx::query("UPDATE chat_messages SET role='user' WHERE id=$1")
-        .bind(msg)
-        .execute(&f.db.pool)
-        .await
-        .unwrap();
-    assert_eq!(read().await.1, json!({"photo":null}));
-    sqlx::query(
-        "UPDATE runs SET resolved_spec=$1 WHERE id=(SELECT run_id FROM chat_messages WHERE id=$2)",
-    )
-    .bind(json!({"harness_options":{"web_search":"true"}}))
-    .bind(msg)
-    .execute(&f.db.pool)
-    .await
-    .unwrap();
-    // This legacy preview has no dimensions and its blob is gone. An
-    // optional metadata upgrade must still serve the original attribution.
-    let (status, body) = read().await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["photo"]["credit"], credit);
-    // The unqualified cache hit must never satisfy a different identity.
-    sqlx::query(
-        "UPDATE chat_messages SET body_md='Tell me about Florence Pugh from Smosh' WHERE id=$1",
-    )
-    .bind(msg)
-    .execute(&f.db.pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind) VALUES ($1,'commons:v1:Florence Pugh:Smosh','image')")
-        .bind(f.ws).execute(&f.db.pool).await.unwrap();
-    assert_eq!(read().await.1, json!({"photo":null}));
-    sqlx::query("UPDATE chat_messages SET body_md='Tell me about Florence Pugh' WHERE id=$1")
-        .bind(msg)
-        .execute(&f.db.pool)
-        .await
-        .unwrap();
-    for (temp, local) in [(true, false), (false, true), (false, false)] {
-        sqlx::query("UPDATE chat_sessions SET temporary=$1,local_only=$2 WHERE id=$3")
-            .bind(temp)
-            .bind(local)
-            .bind(chat)
-            .execute(&f.db.pool)
-            .await
-            .unwrap();
-        assert_eq!(read().await.1["photo"].is_null(), temp || local);
-    }
-}
-
-#[tokio::test]
 async fn markdown_link_previews_require_web_access_and_skip_examples() {
     let Some(f) = fixture().await else { return };
     let app = router(f.state.clone());
@@ -1272,4 +1213,134 @@ async fn markdown_link_previews_require_web_access_and_skip_examples() {
     .await
     .unwrap();
     assert_eq!(count().await.1["count"], 1);
+}
+
+#[tokio::test]
+async fn composed_images_that_do_not_show_their_subject_keep_their_index_without_a_picture() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let (good, wrong, direct, logo) = (
+        "https://shop.example.org/models/911-gt3",
+        "https://news.example.org/story/42",
+        "https://cdn.example.org/a8f3.jpg",
+        "https://cdn.example.org/brand.png",
+    );
+    let q = "Porsche 911 GT3";
+    let body = format!(
+        "```ui\n<Row><Image url=\"{good}\" query=\"{q}\" /><Image url=\"{wrong}\" query=\"{q}\" /><Image url=\"{direct}\" query=\"{q}\" /><Image url=\"{logo}\" query=\"{q}\" /></Row>\n```"
+    );
+    let (chat, msg) = assistant_reply(&f, &body).await;
+    // A web-enabled turn whose question names neither the car nor any page.
+    let run: Uuid = sqlx::query_scalar(
+        "UPDATE runs SET resolved_spec='{\"harness_options\":{\"web_search\":true}}' \
+         WHERE id=(SELECT run_id FROM chat_messages WHERE id=$1) RETURNING id",
+    )
+    .bind(msg)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let turn: Uuid = sqlx::query_scalar(
+        "INSERT INTO run_turns (run_id, seq, trigger, status) VALUES ($1, 1, 'start', 'running') RETURNING id",
+    )
+    .bind(run)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE chat_messages SET run_turn_id=$2 WHERE id=$1")
+        .bind(msg)
+        .bind(turn)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id) \
+         VALUES ($1, 100, 'user', 'Which track car with snow/ice tires should I buy?', 'claude', 'opus', $2, $3)",
+    )
+    .bind(chat)
+    .bind(run)
+    .bind(turn)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    for (url, kind, title, source, width) in [
+        (
+            good,
+            "site",
+            "911 GT3 | Porsche",
+            "https://cdn.example.org/p.jpg",
+            1600,
+        ),
+        (
+            wrong,
+            "site",
+            "Ten road trips in Europe",
+            "https://cdn.example.org/r.jpg",
+            1600,
+        ),
+        (direct, "image", "", direct, 1600),
+        (logo, "image", "", logo, 200),
+    ] {
+        sqlx::query(
+            "INSERT INTO link_previews (workspace_id, url, kind, title, site, blob_key, image_type, image_source, image_width, image_height) \
+             VALUES ($1, $2, $3, $4, 'Example', 'link-previews/x', 'image/jpeg', $5, $6, 900)",
+        )
+        .bind(f.ws)
+        .bind(url)
+        .bind(kind)
+        .bind(title)
+        .bind(source)
+        .bind(width)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    }
+    let path = format!("/api/v1/chat-messages/{msg}/link-previews");
+    let (st, plan) = call(
+        &app,
+        Method::GET,
+        &format!("{path}?plan=true"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(plan["count"], 4, "a rejected picture keeps its slot");
+    let mut pictured = vec![];
+    for (i, url) in [good, wrong, direct, logo].into_iter().enumerate() {
+        let (st, one) = call(
+            &app,
+            Method::GET,
+            &format!("{path}?index={i}"),
+            &cookie,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{one}");
+        let row = &one["previews"][0];
+        assert_eq!(row["url"], url, "index {i} still names the same URL");
+        assert!(
+            row["image_url"].is_null() || row["width"].is_number(),
+            "{row}"
+        );
+        pictured.push(!row["image_url"].is_null());
+    }
+    assert_eq!(pictured, [true, false, true, false]);
+    // A veto phrase in the question still hides every composed picture.
+    sqlx::query(
+        "UPDATE chat_messages SET body_md='Text only please' WHERE run_turn_id=$1 AND role='user'",
+    )
+    .bind(turn)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let (_, plan) = call(
+        &app,
+        Method::GET,
+        &format!("{path}?plan=true"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(plan, json!({"count":0,"previews":[]}));
 }

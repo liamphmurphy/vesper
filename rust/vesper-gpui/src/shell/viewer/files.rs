@@ -349,7 +349,7 @@ impl RenderOnce for Files {
         let inline = match self.inline {
             Some(Inline::Photo { image, sent, hide }) if !viewer.full => {
                 let (width, height) =
-                    vesper_client_chat::chat::topic_images::png_dimensions(image.bytes())
+                    vesper_client_chat::chat::images::png_dimensions(image.bytes())
                         .unwrap_or((320, 240));
                 let aspect = width as f32 / height as f32;
                 let limit = (width as f32).min(420.).min(280. * aspect).max(44.);

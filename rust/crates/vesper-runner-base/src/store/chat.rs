@@ -467,38 +467,6 @@ pub async fn set_chat_message_code_changes<'e>(
     Ok(())
 }
 
-/// `SetChatMessagePhotos`: the photos the server's photo pass chose for a
-/// reply (or `[]` items when it ran and chose none).
-pub async fn set_chat_message_photos<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    photos: &serde_json::Value,
-) -> sqlx::Result<()> {
-    sqlx::query(r#"UPDATE chat_messages SET photos = $2 WHERE id = $1 AND photos IS NULL"#)
-        .bind(id)
-        .bind(photos)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-/// `ChatPhotoHistory`: the photo payloads of a chat's replies before
-/// `before_seq` (all of them when `None`), oldest first, so a new reply can
-/// skip what the conversation already showed.
-pub async fn chat_photo_history<'e>(
-    db: impl PgExecutor<'e>,
-    session_id: Uuid,
-    before_seq: Option<i64>,
-) -> sqlx::Result<Vec<serde_json::Value>> {
-    sqlx::query_scalar(
-        r#"SELECT photos FROM chat_messages WHERE session_id = $1 AND photos IS NOT NULL AND ($2::bigint IS NULL OR seq < $2::bigint) ORDER BY seq"#,
-    )
-    .bind(session_id)
-    .bind(before_seq)
-    .fetch_all(db)
-    .await
-}
-
 /// `SetChatMessageSuggestedPrompts` (`chat.sql`).
 pub async fn set_chat_message_suggested_prompts<'e>(
     db: impl PgExecutor<'e>,

@@ -597,17 +597,9 @@ pub(super) fn gallery(
             }
             return base.child(gallery_links(v, state));
         }
-        if let Some(context) = &reply.photos {
-            if context.plan.gallery_limit() > 0 {
-                let previews = reply.previews(w, cx);
-                let images = topic_images::select(reply, "", Some(v), &previews, w, cx);
-                if !images.is_empty() {
-                    return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
-                }
-            }
-            return base.child(gallery_links(v, state));
-        }
     }
+    // The model authored this gallery, so it renders as written, whatever
+    // the question said.
     let media = Media::new(reply, w, cx);
     let photos = v
         .items
@@ -676,7 +668,7 @@ fn gallery_links(v: &cards::RbGallerySpec, state: &Entity<State>) -> Div {
         }))
 }
 
-pub(super) fn subject_photo(
+pub(super) fn profile_photo(
     reply: Option<&Reply>,
     item: cards::RbGalleryItem,
     picture: PictureState,
@@ -719,52 +711,6 @@ pub(super) fn served_gallery(
         layout: album.and_then(|a| a.layout),
         title: album.and_then(|a| a.title.clone()),
         subtitle: album.and_then(|a| a.subtitle.clone()),
-        automatic: album.is_none(),
-    }
-    .render(&media, w, cx)
-}
-
-pub(super) fn topic_gallery(
-    reply: &Reply,
-    previews: Value,
-    images: Vec<topic_images::Selected>,
-    album: Option<&cards::RbGallerySpec>,
-    w: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let media = Media {
-        reply: Some(reply),
-        previews,
-    };
-    let photos = images
-        .into_iter()
-        .map(
-            |topic_images::Selected {
-                 candidate,
-                 image,
-                 item,
-             }| {
-                let source = candidate.domain();
-                gallery::Photo {
-                    reserved: None,
-                    fit: None,
-                    key: candidate.image_path,
-                    picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
-                    item: item.unwrap_or_else(|| cards::RbGalleryItem {
-                        url: Some(candidate.source_url),
-                        image: None,
-                        caption: Some(candidate.title).filter(|t| !t.trim().is_empty()),
-                        source: Some(source),
-                    }),
-                }
-            },
-        )
-        .collect();
-    gallery::Album {
-        layout: album.and_then(|v| v.layout),
-        photos,
-        title: album.and_then(|v| v.title.clone()),
-        subtitle: album.and_then(|v| v.subtitle.clone()),
         automatic: album.is_none(),
     }
     .render(&media, w, cx)
