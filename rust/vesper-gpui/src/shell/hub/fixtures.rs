@@ -84,7 +84,9 @@ impl Workspace {
                            "waiting_items":[{"title":"Run Linux trace","subtitle":"Judy · Vesper / desktop","kind":"approval","href":"/mission"},{"title":"Move design review","subtitle":"Maya · 10:30 – 11:30 AM","kind":"event","href":"/calendar"}],
                            "today_events":[{"title":"Design review","location":"Maya Chen · 30 min","start_at":"2026-12-15T18:30:00Z"},{"title":"Beta planning","location":"Engineering · 45 min","start_at":"2026-12-15T21:00:00Z"}],
                            "cards":[{"title":"Cold launch · macOS","source_label":"Performance · 7 days","metric_value":"1.20 s","metric_delta":"↓ 40%","sparkline":[2.0,1.88,1.6,1.75,1.43,1.33,1.20],"href":"/reports"}],
-                           "recent_coding_chats":[{"title":"Release health","repo_label":"Judy · Vesper","chat_id":"demo"},{"title":"Design tokens","repo_label":"Iris · Vesper","chat_id":"demo2"}]})
+                           "recent_coding_chats":[{"title":"Release health","repo_label":"Judy · Vesper","chat_id":"demo"},{"title":"Design tokens","repo_label":"Iris · Vesper","chat_id":"demo2"}],
+                           "active_runs":[{"chat_id":"demo","title":"Find harness web-search bug","persona_name":"Judy","state":"running","updated_at":"2026-12-15T17:00:00Z"},{"chat_id":"demo2","title":"Instant first persona response","persona_name":"Judy","branch":"perf/warm-chat","state":"running","updated_at":"2026-12-15T16:00:00Z"}],
+                           "pending_pushes":[{"id":"p1","chat_id":"demo","chat_title":"Improving Vesper Chat UX","title":"Improving Vesper Chat UX","branch":"fix/visual-reply-previews","draft":false,"created_at":"2026-12-15T15:00:00Z"}]})
                     }else{json!({"waiting_items":rows,"counts":{"approvals":count}})},
                 );
                 if std::env::var_os("VESPER_GPUI_DAY").is_some() {

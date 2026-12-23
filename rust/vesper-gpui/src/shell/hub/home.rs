@@ -95,6 +95,18 @@ fn space_color(id: &str) -> u32 {
     });
     COLORS[hash as usize % COLORS.len()]
 }
+/// "Judy · fix/branch · PR #12", skipping whatever a run or push lacks.
+fn run_detail(r: &Value) -> String {
+    let pr = r["pr_number"].as_i64().map(|n| format!("PR #{n}"));
+    [field(r, "persona_name"), field(r, "branch")]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(pr)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn group_with_add(title: &'static str, add: Button) -> Div {
     row()
         .pr_1()
@@ -478,6 +490,55 @@ impl Workspace {
             )
             .child(self.composer_bar(index, self.pane_width < 660., cx))
     }
+    /// A Right now row: title over its detail, status and chevron on the right.
+    fn home_run_row(
+        &self,
+        key: impl Into<ElementId>,
+        title: String,
+        detail: String,
+        (status, color): (&'static str, u32),
+        href: String,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        row()
+            .id(key)
+            .w_full()
+            .gap_3()
+            .px_2()
+            .py_2()
+            .rounded_lg()
+            .border_t_1()
+            .border_color(rgb(hig::LINE))
+            .text_size(rems(13. / 16.))
+            .cursor_pointer()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(format!("{title}, {status}"))
+            .focus_visible(row_focus)
+            .hover(|v| v.bg(rgb(hig::HOVER)))
+            .child(
+                stack()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(label(title).truncate())
+                    .when(!detail.is_empty(), |v| v.child(muted(detail).truncate())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(color).opacity(0.11))
+                    .text_color(rgb(color))
+                    .child(status),
+            )
+            .child(hig::icon(Glyph::ChevronRight, MUTED, 15.))
+            .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx)))
+    }
     fn home_link(
         &self,
         key: impl Into<ElementId>,
@@ -657,16 +718,38 @@ impl Workspace {
                 !runs.is_empty(),
                 !pushes.is_empty(),
             ) {
-                let mut live = card().child(label(format!(
-                    "Right now    {} running    {} pending pushes",
-                    runs.len(),
-                    pushes.len()
-                )));
-                for (i, r) in runs.iter().chain(pushes).enumerate() {
-                    live = live.child(self.home_link(
+                let pill = |text: String, color: u32| {
+                    div()
+                        .px(px(8.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(rgb(color).opacity(0.14))
+                        .text_color(rgb(color))
+                        .child(text)
+                };
+                let mut header = row().gap_2().child(label("Right now"));
+                if !runs.is_empty() {
+                    header = header.child(pill(hig::count(runs.len() as i64, "running", "running"), GREEN));
+                }
+                if !pushes.is_empty() {
+                    header = header.child(pill(
+                        hig::count(pushes.len() as i64, "pending push", "pending pushes"),
+                        hig::VIOLET,
+                    ));
+                }
+                let mut live = card().gap_0().child(header.pb_2());
+                let rows = runs
+                    .iter()
+                    .map(|r| (r, "Running", GREEN))
+                    .chain(pushes.iter().map(|r| (r, "Push", hig::VIOLET)));
+                for (i, (r, status, color)) in rows.enumerate() {
+                    live = live.child(self.home_run_row(
                         ("active", i),
                         string(r, "title"),
-                        format!("{}  {}", field(r, "persona_name"), field(r, "branch")),
+                        run_detail(r),
+                        (status, color),
                         format!("/chat/{}", field(r, "chat_id")),
                         cx,
                     ))
@@ -1021,6 +1104,20 @@ impl Workspace {
 #[cfg(test)]
 mod sidebar_tests {
     use super::*;
+
+    #[test]
+    fn right_now_details_join_only_what_a_row_has() {
+        assert_eq!(run_detail(&json!({"persona_name":"Judy"})), "Judy");
+        assert_eq!(
+            run_detail(&json!({"persona_name":"Judy","branch":"fix/a"})),
+            "Judy · fix/a"
+        );
+        assert_eq!(
+            run_detail(&json!({"branch":"fix/a","pr_number":12})),
+            "fix/a · PR #12"
+        );
+        assert_eq!(run_detail(&json!({})), "");
+    }
 
     #[test]
     fn sidebar_shows_pinned_tools_and_all_tools_keeps_every_one() {
