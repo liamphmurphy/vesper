@@ -3,6 +3,18 @@ pub(in crate::shell) fn fixture(name: &str) -> String {
     if name == "ui-before-fares" {
         return "At $3 per ride, 12 single tickets cost $36. A monthly pass costs $60.\n\n- 12 rides cost $36.\n- 20 rides cost $60.\n- 24 rides cost $72.\n\nAt 20 rides the costs are equal. After that, the pass saves money.".into();
     }
+    if name == "callouts" {
+        return "Without one of those the request is rejected.\n\n\
+> [!warning] A correction to what I told you earlier\n\
+> I said Vesper checks that an image shows the right subject. Only `find_photos` does that. \
+`<Image url>` fetches without checking (`photos.rs:343`).\n\n\
+> [!note]\n> Context worth keeping in mind while you read.\n\n\
+> [!tip]+ Faster way to check this\n> Run `golden_spine` with `TEST_DATABASE_URL` set.\n\n\
+> [!caveat]- Assumptions behind this estimate\n> Hidden until opened.\n\n\
+> [!conflict]\n> Two sources disagree; here is which one wins and why.\n\n\
+> An ordinary quote stays a quote."
+            .into();
+    }
     if name == "ui-layout" {
         // The free-form example closes the guide.
         let guide = include_str!("../../../../../protocol/composable_replies.md");

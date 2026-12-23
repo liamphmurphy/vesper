@@ -38,6 +38,7 @@ impl CardStates {
 }
 mod actions;
 mod briefing;
+mod callouts;
 mod card;
 mod checks;
 mod composed;
@@ -90,6 +91,16 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
                     MarkdownNode::new("chat-tasks", Arc::new(tasks)).markdown(source.to_owned()),
                 );
             }
+            if let Some(source) = context.node_source(node)
+                && let Some(callout) = callouts::parse(node, source)
+            {
+                let text = format!("{}\n{}", callout.title, callout.body);
+                return Some(
+                    MarkdownNode::new("callout", Arc::new(callout))
+                        .text(text)
+                        .markdown(source.to_owned()),
+                );
+            }
             if let Some(checks) = checks::parse(node) {
                 return Some(
                     MarkdownNode::new("checks", Arc::new(checks))
@@ -116,6 +127,24 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
             )
         })
         .block_renderer("silent", |_, _, _| div())
+        .block_renderer("callout", |node, _, _| {
+            let mut key = DefaultHasher::new();
+            (
+                node.source_range().map(|r| r.start),
+                node.as_markdown().lines().next(),
+            )
+                .hash(&mut key);
+            div()
+                .min_w_0()
+                .children(
+                    node.data::<Arc<callouts::Callout>>()
+                        .cloned()
+                        .map(|callout| callouts::View {
+                            callout,
+                            key: key.finish(),
+                        }),
+                )
+        })
 });
 
 // Let the Markdown parser distinguish real code blocks from literal nested
