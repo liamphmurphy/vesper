@@ -92,6 +92,20 @@ impl TestEnv {
             .await
             .unwrap();
 
+        // Coding happens in a Space: without one, file the chat in a plain
+        // Space with no settings of its own.
+        let space_id = match space_id {
+            Some(id) => id,
+            None => sqlx::query_scalar(
+                "INSERT INTO chat_spaces (workspace_id, user_id, name) \
+                 VALUES ($1, $2, 'Code ' || gen_random_uuid()::text) RETURNING id",
+            )
+            .bind(self.ws)
+            .bind(self.user)
+            .fetch_one(&self.deps.pool)
+            .await
+            .unwrap(),
+        };
         let mut msg = ChatMessageInput::default();
         msg.body = "work on acme/alpha".into();
         let chat = self
@@ -103,7 +117,7 @@ impl TestEnv {
                 ChatInput {
                     title: "Dev Tools Test".into(),
                     persona_id: Some(persona.id),
-                    space_id,
+                    space_id: Some(space_id),
                     message: Some(msg),
                     ..ChatInput::default()
                 },

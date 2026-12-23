@@ -33,8 +33,8 @@ use crate::proxy;
 use crate::tools::codemode::is_allowed_script_tool;
 use crate::tools::{
     ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PROFILE_FULL, RESEARCH_TOOLS,
-    allowed_tools_for_run, is_aside_run, is_eager_tool, profile_eager_code, profile_for,
-    profile_instructions, workflow_tools_for,
+    allowed_tools_for_run, is_aside_run, is_eager_tool, is_outside_space_run, profile_eager_code,
+    profile_for, profile_instructions, workflow_tools_for,
 };
 use crate::{Deps, ToolContext};
 
@@ -119,6 +119,16 @@ pub async fn dispatch_tool(
                     return Err(McpError::conflict(format!(
                         "{name} isn't available in chats"
                     )));
+                }
+                let outside_space = is_outside_space_run(&run);
+                if !runs::chat_tools::chat_tool_in_place(name, outside_space) {
+                    return Err(McpError::conflict(if outside_space {
+                        format!(
+                            "{name} is for chats in a Space. Say this is Space work and offer to move the chat with propose_chat_move."
+                        )
+                    } else {
+                        format!("{name} is only for chats outside a Space")
+                    }));
                 }
                 if runs::chat_tools::HOST_HIDDEN_CHAT_TOOLS.contains(&name)
                     && runs::chat_tools::runs_on_host(&run.resolved_spec)

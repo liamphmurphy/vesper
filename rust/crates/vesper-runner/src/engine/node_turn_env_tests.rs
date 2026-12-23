@@ -47,8 +47,18 @@ impl ServiceBackend for SvcBackend {
 
 /// A chat run, optionally on [`REPO`], whose workspace has a known recipe.
 async fn chat(e: &Env, with_repo: bool) -> Uuid {
+    // Chats work in repositories only inside a Space.
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Code') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
     let input = ChatInput {
         title: "Code".into(),
+        space_id: Some(space),
         message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };

@@ -1,6 +1,6 @@
 //! The chat MCP surface.
 
-use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on};
+use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space};
 
 /// The whole MCP surface of a chat run: workspace context, Knowledge,
 /// memory, canvases, designs, custom apps, and wiki notes (`write_note`,
@@ -69,7 +69,48 @@ pub const CHAT_TOOLS: &[&str] = &[
     "k8s_snapshot",
     "propose_goal", "get_goal", "report_progress", "declare_blocked", "submit_goal_verdict",
     "list_wisps", "sleep_wisp", "wake_wisp", "update_wisp_contract",
+    "propose_chat_move",
 ];
+
+/// Chat tools only a chat in a Space gets: repositories and code, pull
+/// requests and gates, delegation and scripts, building tools (designs,
+/// custom apps, HTTP workbench, evals, skills, packages) and runner admin.
+/// A chat outside every Space keeps the personal-assistant rest, plus
+/// [`CHAT_ONLY_TOOLS`] to hand work to a Space.
+#[rustfmt::skip]
+pub const SPACE_ONLY_CHAT_TOOLS: &[&str] = &[
+    "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers",
+    "code_grep", "code_search", "list_turn_timings", "search_repositories", "use_repository",
+    "request_push", "create_mockup", "start_playground", "playground_status",
+    "stop_playground", "set_playground_openapi", "design_list", "design_outline", "design_read",
+    "design_render", "design_patch", "design_import", "design_comments", "design_comment",
+    "design_reply", "design_create", "design_flows", "design_components", "design_tokens",
+    "design_inspect", "propose_workflow_edit", "propose_mcp_service", "create_custom_app",
+    "update_custom_app", "delete_custom_app", "custom_app_sql", "sync_custom_app_nix_profile",
+    "http_list_workspaces", "http_get_workspace", "http_save_request", "http_run_request",
+    "list_eval_suites", "create_eval_suite", "run_eval", "compare_eval_runs", "get_pr_diff",
+    "get_pr_review_guide", "list_pr_checks", "propose_pr_review", "draft_pr_thread_reply",
+    "start_war_room", "get_war_room_synthesis", "codegraph_blast_radius",
+    "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "propose_skill",
+    "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
+    "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
+    "propose_pr_gate_settings", "run_script", "search_tools", "request_packages",
+    "list_installed_packages", "propose_space_packages", "get_runner_storage",
+    "prune_runner_storage", "k8s_snapshot",
+];
+
+/// Chat tools only a chat outside every Space gets: a chat in a Space
+/// already has its home.
+pub const CHAT_ONLY_TOOLS: &[&str] = &["propose_chat_move"];
+
+/// Whether a chat with `outside_space` set may see `name`.
+pub fn chat_tool_in_place(name: &str, outside_space: bool) -> bool {
+    if outside_space {
+        !SPACE_ONLY_CHAT_TOOLS.contains(&name)
+    } else {
+        !CHAT_ONLY_TOOLS.contains(&name)
+    }
+}
 
 /// Chat tools a turn on the person's own machine doesn't get: Vesper's
 /// package installs only reach microVMs. On host the persona installs with
@@ -82,16 +123,19 @@ pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
     crate::execution::is_host_class(crate::execution::run_isolation(resolved_spec))
 }
 
-/// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`], less Code
-/// Mode's tools when its persona turned Code Mode off, less
-/// [`HOST_HIDDEN_CHAT_TOOLS`] on host or contained, and less `web_search` on
-/// harnesses with native web search when no Vesper search backend is configured.
+/// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`] for where the
+/// chat is ([`chat_tool_in_place`]), less Code Mode's tools when its persona
+/// turned Code Mode off, less [`HOST_HIDDEN_CHAT_TOOLS`] on host or
+/// contained, and less `web_search` on harnesses with native web search when
+/// no Vesper search backend is configured.
 pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
     let host = crate::execution::is_host_class(spec.option(crate::execution::OPTION_ISOLATION));
     let hide_vesper_web_search = vesper_harness::agentdef::caps_of(&spec.harness).native_web_search
         && spec.option(vesper_harness::agentdef::OPTION_VESPER_WEB_SEARCH) != "true";
+    let outside_space = outside_space(spec);
     without_code_mode_tools(CHAT_TOOLS, spec)
         .into_iter()
+        .filter(|name| chat_tool_in_place(name, outside_space))
         .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
         .filter(|name| !hide_vesper_web_search || name != "web_search")
         .collect()

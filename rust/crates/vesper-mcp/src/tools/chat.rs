@@ -204,6 +204,30 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
 
     reg.register(ToolDef::new(
+        "propose_chat_move",
+        "Offer to move this chat into a Space, for work that belongs there: code and repositories, pull requests, delegation, longer projects. Pass an existing `space_id` from list_spaces, or `new_space_name` when none fits. It creates and moves nothing: include the returned chat_block verbatim in your reply, and the person moves the chat (with its conversation) by clicking it.",
+        json!({
+            "type": "object",
+            "properties": {
+                "space_id": {
+                    "type": "string",
+                    "description": "An existing Space's id from list_spaces"
+                },
+                "new_space_name": {
+                    "type": "string",
+                    "description": "A name for a new Space, 1–80 characters, when no existing one fits"
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "One short sentence on why, shown on the card (at most 300 characters)"
+                }
+            }
+        }),
+        true,
+        propose_chat_move,
+    ));
+
+    reg.register(ToolDef::new(
         "create_space",
         "Create a space for the person: a home for their chats on one topic, with instructions every chat there gets. New chats in it start with you. Use it when the person asks for one; tell them you made it and link it.",
         json!({
@@ -1212,6 +1236,112 @@ async fn list_spaces(ctx: ToolContext, _args: Value) -> Result<Value, McpError> 
         })
         .collect();
     Ok(json!({ "spaces": out }))
+}
+
+#[derive(Deserialize)]
+struct ProposeChatMoveIn {
+    #[serde(default)]
+    space_id: String,
+    #[serde(default)]
+    new_space_name: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// The longest reason a move card shows.
+const MOVE_REASON_MAX: usize = 300;
+
+async fn propose_chat_move(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: ProposeChatMoveIn = parse_args(args)?;
+    let s = require_chat(&ctx.deps, &ctx.caller).await?;
+    if s.space_id.is_some() {
+        return Err(McpError::conflict("this chat is already in a Space"));
+    }
+    let spaces = list_chat_spaces(&ctx.deps.pool, ctx.caller.agent.workspace_id, s.user_id).await?;
+    let target = match (input.space_id.trim(), input.new_space_name.trim()) {
+        (id, "") if !id.is_empty() => {
+            let id = Uuid::parse_str(id)
+                .map_err(|_| McpError::invalid("space_id must be a Space id from list_spaces"))?;
+            let space = spaces
+                .iter()
+                .find(|sp| sp.id == id)
+                .ok_or_else(|| McpError::not_found("no Space with that id; call list_spaces"))?;
+            MoveTarget::Existing {
+                id: space.id,
+                name: space.name.clone(),
+            }
+        }
+        ("", name) if !name.is_empty() => {
+            let name = card_line(name);
+            if name.chars().count() > 80 {
+                return Err(McpError::invalid("new_space_name is at most 80 characters"));
+            }
+            if let Some(same) = spaces.iter().find(|sp| sp.name.eq_ignore_ascii_case(&name)) {
+                return Err(McpError::conflict(format!(
+                    "a Space named {} already exists; propose it with space_id {}",
+                    same.name, same.id
+                )));
+            }
+            if spaces.len() >= vesper_runner::runs::spaces::MAX_SPACES {
+                return Err(McpError::conflict(
+                    "the person has as many Spaces as Vesper keeps; suggest an existing one",
+                ));
+            }
+            MoveTarget::New { name }
+        }
+        _ => {
+            return Err(McpError::invalid(
+                "pass exactly one of space_id or new_space_name",
+            ));
+        }
+    };
+    let reason: String = card_line(&input.reason)
+        .chars()
+        .take(MOVE_REASON_MAX)
+        .collect();
+    Ok(json!({
+        "chat_block": space_move_block(&target, &reason),
+        "space": target.name(),
+        "tell_the_person": "Include chat_block verbatim in your reply. Nothing moves until the person clicks it, and the conversation comes along.",
+    }))
+}
+
+/// Where a move card would take the chat.
+enum MoveTarget {
+    Existing { id: Uuid, name: String },
+    New { name: String },
+}
+
+impl MoveTarget {
+    fn name(&self) -> &str {
+        match self {
+            Self::Existing { name, .. } | Self::New { name } => name,
+        }
+    }
+}
+
+/// One line of card text: no line breaks, control characters or backticks,
+/// so it can't end the fence or forge another block.
+fn card_line(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() || c == '`' { ' ' } else { c })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The `space-move` fence the chat renders as a move card
+/// (`parse_rb_space_move` in vesper-client-rich-blocks).
+fn space_move_block(target: &MoveTarget, reason: &str) -> String {
+    let first = match target {
+        MoveTarget::Existing { id, .. } => id.to_string(),
+        MoveTarget::New { name } => format!("new: {name}"),
+    };
+    if reason.is_empty() {
+        format!("```space-move\n{first}\n```")
+    } else {
+        format!("```space-move\n{first}\n{reason}\n```")
+    }
 }
 
 #[derive(Deserialize)]

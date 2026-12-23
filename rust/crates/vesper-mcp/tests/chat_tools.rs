@@ -207,6 +207,7 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
         ("list_connectors", true),
         ("list_secret_names", true),
         ("list_spaces", true),
+        ("propose_chat_move", true),
         ("create_space", false),
         ("create_scheduled_task", false),
         ("create_learning_module", false),
@@ -668,6 +669,84 @@ async fn list_spaces_and_create_space_round_trip() {
         list.iter()
             .any(|s| s["name"] == "Health" && s.get("current").is_none())
     );
+}
+
+#[tokio::test]
+async fn propose_chat_move_offers_an_existing_or_new_space_and_never_moves() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    // The harness chat is in Engineering: it has nowhere to move to.
+    let err = h
+        .call("propose_chat_move", json!({"space_id": h.space}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpError::Conflict(_)), "{err:?}");
+
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'running', 'chat', 'claude', 'sonnet', '{}'::jsonb) \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let chat: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions \
+         (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id) \
+         VALUES ($1, 'Quick one', $2, $3, 'claude', 'sonnet', $4, 'running', $5) \
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(run)
+    .bind(h.persona)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let call = |args: Value| h.call_with_deps(h.deps.clone(), Some(run), "propose_chat_move", args);
+
+    let existing = call(json!({"space_id": h.space, "reason": "Fix\nthe build"}))
+        .await
+        .unwrap();
+    assert_eq!(existing["space"], "Engineering");
+    assert_eq!(
+        existing["chat_block"],
+        format!("```space-move\n{}\nFix the build\n```", h.space)
+    );
+
+    let fresh = call(json!({"new_space_name": "  Garden  "})).await.unwrap();
+    assert_eq!(fresh["space"], "Garden");
+    assert_eq!(fresh["chat_block"], "```space-move\nnew: Garden\n```");
+
+    let dup = call(json!({"new_space_name": "engineering"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&dup, McpError::Conflict(m) if m.contains(&h.space.to_string())),
+        "{dup:?}"
+    );
+    let unknown = call(json!({"space_id": Uuid::new_v4()})).await.unwrap_err();
+    assert!(matches!(unknown, McpError::NotFound(_)), "{unknown:?}");
+    let both = call(json!({"space_id": h.space, "new_space_name": "Garden"}))
+        .await
+        .unwrap_err();
+    assert!(matches!(both, McpError::InvalidArgument(_)), "{both:?}");
+
+    let (space_id, spaces): (Option<Uuid>, i64) = sqlx::query_as(
+        "SELECT (SELECT space_id FROM chat_sessions WHERE id = $1), \
+                (SELECT count(*) FROM chat_spaces WHERE workspace_id = $2)",
+    )
+    .bind(chat)
+    .bind(h.ws)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(space_id.is_none(), "proposing must not move the chat");
+    assert_eq!(spaces, 1, "proposing must not create a Space");
 }
 
 #[tokio::test]

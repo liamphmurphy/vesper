@@ -23,8 +23,26 @@ use crate::store::runner as qr;
 /// A started chat whose run and turn are running, as when the harness
 /// returns.
 pub(crate) async fn running_chat(e: &Env, harness: &str) -> (RunCtx, RunTurn, Uuid) {
+    running_chat_in(e, harness, None).await
+}
+
+/// [`running_chat`] filed in a new Space, where chats work in repositories.
+pub(crate) async fn running_space_chat(e: &Env, harness: &str) -> (RunCtx, RunTurn, Uuid) {
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Code') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    running_chat_in(e, harness, Some(space)).await
+}
+
+async fn running_chat_in(e: &Env, harness: &str, space: Option<Uuid>) -> (RunCtx, RunTurn, Uuid) {
     let input = ChatInput {
         title: "Images".into(),
+        space_id: space,
         message: Some(ChatMessageInput::with_body("hello".into())),
         ..Default::default()
     };

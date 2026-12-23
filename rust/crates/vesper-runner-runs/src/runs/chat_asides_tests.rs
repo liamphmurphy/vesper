@@ -775,6 +775,18 @@ async fn fork_thread_into_new_chat() {
     let Some(e) = env().await else { return };
     let parent = e.start(Some("compare kokoro and piper")).await;
     e.end_turn(parent.id, "idle").await;
+    // The fork keeps the parent's Space, where coding happens.
+    sqlx::query(
+        "WITH sp AS (INSERT INTO chat_spaces (workspace_id, user_id, name) \
+         VALUES ($1, $2, 'TTS') RETURNING id) \
+         UPDATE chat_sessions SET space_id = (SELECT id FROM sp) WHERE id = $3",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .bind(parent.id)
+    .execute(&e.svc.pool)
+    .await
+    .unwrap();
     let reply = append(&e, parent.id, "assistant", "Kokoro is smaller.").await;
     let sha = "abcdef0123456789";
     qc::set_chat_message_git_ref(&e.svc.pool, reply.id, Some("feat/tts"), Some(sha))

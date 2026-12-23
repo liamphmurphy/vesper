@@ -868,7 +868,7 @@ async fn node_failover_clears_session_and_renders_cold_handoff_across_all_harnes
 
 #[tokio::test]
 async fn node_failover_clears_session_for_automatic_followups_and_non_chat_runs() {
-    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::chat_images::tests::{running_chat, running_space_chat};
     use crate::engine::test_support::setup;
     use crate::engine::turn_compiler::CompileTurnInput;
     use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
@@ -974,7 +974,7 @@ async fn node_failover_clears_session_for_automatic_followups_and_non_chat_runs(
 
     // 3. Initial writable-repo chat turn mints a hidden checkpoint ref without
     //    setting `hydrate_from_checkpoint = true`.
-    let (rc, rt1, rchat) = running_chat(&e, "claude-code").await;
+    let (rc, rt1, rchat) = running_space_chat(&e, "claude-code").await;
     sqlx::query(
         "INSERT INTO chat_repositories (chat_id, repo_url, directory) \
          VALUES ($1, 'https://github.com/acme/vesper.git', '.')",

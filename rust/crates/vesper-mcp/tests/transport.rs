@@ -655,6 +655,136 @@ async fn aside_gating_rejects_write_tools_on_mcp_and_rest() {
     );
 }
 
+fn listed_tools(body: &Value) -> Vec<String> {
+    body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
+    let Some(env) = TestEnv::new().await else {
+        return;
+    };
+    let app = router(env.deps());
+    // start_chat files the chat under Chat (no Space), so the spec it
+    // freezes is the outside-Space one: no rewriting here.
+    let (chat, run_id, tok) = env.start_running_chat().await;
+    assert!(chat.space_id.is_none());
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+
+    let (status, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok),
+        Some(list.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let names = listed_tools(&body);
+    for kept in ["whoami", "list_spaces", "propose_chat_move", "save_memory"] {
+        assert!(names.iter().any(|n| n == kept), "{kept} missing: {names:?}");
+    }
+    for gone in [
+        "use_repository",
+        "request_push",
+        "run_subagent",
+        "run_script",
+        "code_grep",
+    ] {
+        assert!(!names.iter().any(|n| n == gone), "{gone} listed in Chat");
+    }
+
+    // A Space-only tool named directly is refused on both transports, with
+    // the steer toward moving the chat.
+    let call = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "use_repository", "arguments": { "repository": "o/r" } }
+    });
+    let (_, body, _) = send_req(&app, Method::POST, "/mcp", Some(&tok), Some(call), &[]).await;
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("propose_chat_move"), "{text}");
+    let (status, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/agent/tools/use_repository",
+        Some(&tok),
+        Some(json!({ "repository": "o/r" })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Proposing a move to a new Space returns the card; nothing moves.
+    let (status, body, text) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/agent/tools/propose_chat_move",
+        Some(&tok),
+        Some(json!({ "new_space_name": "Vesper `dev`", "reason": "Code work on Vesper" })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        body["chat_block"],
+        "```space-move\nnew: Vesper dev\nCode work on Vesper\n```"
+    );
+    let space_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT space_id FROM chat_sessions WHERE id = $1")
+            .bind(chat.id)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert!(space_id.is_none(), "proposing must not move the chat");
+
+    // In a Space the profile is unchanged: the move tool is gone, code
+    // tools stay in Code Mode chats as before.
+    let space: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Vesper') \
+         RETURNING id",
+    )
+    .bind(env.ws)
+    .bind(env.user)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE chat_sessions SET space_id = $1 WHERE id = $2")
+        .bind(space)
+        .bind(chat.id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    env.set_run_spec(
+        run_id,
+        &spec_with_opts(
+            &[(OPTION_CODE_MODE, "true")],
+            &[("repo:read", Mode::Allowed)],
+        ),
+    )
+    .await;
+    let (_, body, _) = send_req(&app, Method::POST, "/mcp", Some(&tok), Some(list), &[]).await;
+    let names = listed_tools(&body);
+    assert!(!names.iter().any(|n| n == "propose_chat_move"));
+    assert!(names.iter().any(|n| n == "run_script"), "{names:?}");
+    let (status, _, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/agent/tools/propose_chat_move",
+        Some(&tok),
+        Some(json!({ "space_id": space })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn rest_tools_steers_claim_and_tool_policy() {
     let Some(env) = TestEnv::new().await else {
