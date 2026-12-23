@@ -1213,16 +1213,19 @@ pub(crate) async fn chat_instructions(
     spec.instructions.push_str(ASSISTANT_RECOMMEND_SECTION);
     spec.instructions.push_str(ASSISTANT_RICH_REPLIES_SECTION);
     spec.instructions.push_str(ASSISTANT_KNOWLEDGE_SECTION);
-    spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
+    let workflows = workflow_note(conn, chat)
+        .await
+        .map_err(fail("Could not load the person's workflows."))?;
+    // Offering a workflow only applies when the person has published one.
+    if !workflows.is_empty() {
+        spec.instructions.push_str(ASSISTANT_WORKFLOW_SECTION);
+    }
     if suggest_followups {
         spec.instructions.push_str(ASSISTANT_FOLLOWUPS_SECTION);
     }
     let build_workflows = speaker_can_create_workflows(conn, chat)
         .await
         .map_err(fail("Could not load the conversation's persona."))?;
-    let workflows = workflow_note(conn, chat)
-        .await
-        .map_err(fail("Could not load the person's workflows."))?;
     if purpose != PURPOSE_SPACE_COORDINATOR {
         let note = chat_repository_note(conn, sources, chat)
             .await

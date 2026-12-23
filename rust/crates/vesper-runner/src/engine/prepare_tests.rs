@@ -658,3 +658,131 @@ fn chat_skills_carry_the_ui_card_and_every_core_reference() {
         }
     }
 }
+
+/// Bytes per `## ` section of a rendered prompt, largest first, so a budget
+/// failure names the section that grew.
+fn section_report(md: &str) -> String {
+    let mut sections: Vec<(usize, String)> = Vec::new();
+    let mut rest = md;
+    let mut title = "(header)".to_owned();
+    while let Some(i) = rest.find("\n## ") {
+        sections.push((i + 1, title));
+        rest = &rest[i + 1..];
+        title = rest.lines().next().unwrap_or("").to_owned();
+    }
+    sections.push((rest.len(), title));
+    sections.sort_by_key(|a| std::cmp::Reverse(a.0));
+    sections
+        .iter()
+        .map(|(n, t)| format!("{n:>6}  {t}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A chat prompt rendered the way `chat_instructions` builds it: web
+/// search, scripts, images and a published workflow, and for a coding chat a
+/// repository with active PR gates on a host runner. With `person`, it also
+/// carries what the person wrote, sized like Judy's and Iris's prompts on
+/// 2026-12-23: persona style text and memory, a memory index at its byte
+/// budget, space instructions and other personas.
+fn rendered_chat(harness: &str, coding: bool, person: bool) -> String {
+    use super::super::turn_compiler::execution_note;
+    use crate::agents::assistant::assistant_instructions_for;
+    use vesper_harness::agentdef::{OPTION_CODE_MODE, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH};
+
+    let scopes: &[(&str, Mode)] = if coding {
+        &[("repo:read", Mode::Allowed), ("repo:write", Mode::Allowed)]
+    } else {
+        &[("repo:write", Mode::Denied)]
+    };
+    let mut s = spec(harness, scopes);
+    for (k, v) in [
+        (OPTION_WEB_SEARCH, "true"),
+        (OPTION_CODE_MODE, "true"),
+        (OPTION_IMAGE_GENERATION, "true"),
+    ] {
+        s.harness_options.insert(k.into(), v.into());
+    }
+    let line =
+        |n: usize, what: &str| format!("- {what} {n}: {}\n", "a detail worth keeping ".repeat(4));
+    s.instructions = assistant_instructions_for(coding, true, harness == HARNESS_CODEX);
+    for section in [
+        ASSISTANT_RECOMMEND_SECTION,
+        ASSISTANT_RICH_REPLIES_SECTION,
+        ASSISTANT_KNOWLEDGE_SECTION,
+        ASSISTANT_WORKFLOW_SECTION,
+        ASSISTANT_FOLLOWUPS_SECTION,
+    ] {
+        s.instructions.push_str(section);
+    }
+    if coding {
+        s.instructions.push_str("\n## Repositories\nGitHub credential access determines which repositories you can work on. Use search_repositories to find names, and use_repository to attach another repository. Run its setup_command before working there.\n- https://github.com/o/vesper.git at . (active for this turn)\nPushing waits for the person: commit on a work branch, then call request_push.\n");
+        s.instructions.push_str("\n### PR Quality Gates (Judy + Space Vesper — custom, 7/10 active)\nVesper checks these on `request_push` and again when it stages your branch. Run `run_pr_gates` before `request_push` and fix every failure; skip the gates only when the person asks. Read the `vesper-pr-gates` skill for how to run, skip and fix them:\n- **PR contract (synchronous on request_push):** Imperative title ≤ 72 chars and body containing sections: Problem, Change, Verification, Risk.\n- **Clean worktree:** Commit or remove all changes before calling request_push.\n- **Test-paired changes:** Production source changes must include matching test updates.\n- **No secrets or forbidden diff patterns:** Added lines are scanned for credentials, injection tokens, and repo-specific deny rules.\n- **Independent runner checks:** build/typecheck, lint/format, tests.\n- **Command gates:** `run_pr_gates` runs the full suites; while iterating, run only the narrowest tests for what you changed.\n- **Gate storage:** In-repo (`.vesper/gates.yaml`).\n- Failing any gate blocks auto-push and requires explicit human approval.\n- **Automatic remediation:** If staging still catches a failed gate after `request_push`, Vesper starts up to 2 follow-up remediation turn(s).\n");
+    }
+    s.instructions.push_str("\n### Published workflows\n- `01a21db5` Battlemap generator: Generate top-down battlemaps for a 16x24 poster, ending in an approval gate.\n");
+    let skills = chat_skills(&s, true, true);
+    s.skills = skills;
+    // The index at its full byte budget (vesper-knowledge's INDEX_BYTE_BUDGET).
+    let index: String = (0..20)
+        .map(|n| {
+            format!(
+                "- [preference, this space] Preference {n}: {}\n",
+                "x".repeat(90)
+            )
+        })
+        .collect();
+    let index = format!(
+        "### Memory index\n\nPreferences first, then entries this chat may need.\n\n{}",
+        &index[..1_450]
+    );
+    let persona = HarnessPersona {
+        name: "Judy".into(),
+        tone: "playful".into(),
+        instructions: (0..10).map(|n| line(n, "Style")).collect(),
+        memory: (0..9).map(|n| line(n, "Memory")).collect(),
+    };
+    let space = format!(
+        "## Space: Vesper\n\nThis conversation is in one of the person's spaces.\n\n### Space instructions\n\n{}",
+        (0..6).map(|n| line(n, "Space")).collect::<String>()
+    );
+    let group = "- You are answering this turn as Judy.\n- The person's other personas: Iris, Elminster, Laura.\n- To bring a persona in, write @ and their name in your reply, only when the person asks for them or their view would clearly help.\n";
+    let mut md = if person {
+        chat_agents_md_in_space(&s, &[], "", &index, Some(&persona), group, &space, false)
+    } else {
+        chat_agents_md_in_space(&s, &[], "", "", None, "", "", false)
+    };
+    let note = execution_note(
+        if coding { "host" } else { "microvm" },
+        false,
+        &["Liam's MacBook Pro".to_owned()],
+        Some("Liam's MacBook Pro"),
+    );
+    md += &note;
+    md
+}
+
+// Chat prompts stay inside the layered-instructions budgets (Decisions/
+// 2026-12-23 — Layered agent instructions) on every cloud harness: Vesper's
+// own text at 12 KB for a plain chat and 17 KB for a coding one, and the
+// whole prompt with realistic person-authored fixtures at 19 KB and 24.5 KB.
+// Local inlines its skills index and is left out for now. On failure the
+// report names the section that grew.
+#[test]
+fn rendered_chat_prompts_stay_within_their_budgets() {
+    for harness in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
+        for (coding, person, budget) in [
+            (false, false, 12_000),
+            (true, false, 17_000),
+            (false, true, 19_000),
+            (true, true, 24_500),
+        ] {
+            let md = rendered_chat(harness, coding, person);
+            assert!(
+                md.len() <= budget,
+                "{harness} coding={coding} person={person}: {} bytes (budget {budget})\n{}",
+                md.len(),
+                section_report(&md)
+            );
+        }
+    }
+}

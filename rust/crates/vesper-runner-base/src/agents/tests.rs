@@ -295,14 +295,8 @@ fn agents_assistant_instructions_memory_vs_knowledge() {
         "rendered chat instructions should contain ## Memory exactly once"
     );
     assert!(rendered.contains("Keep Memory for the person, not project logs"));
-    // The full baseline coding chat prompt (before user memory/persona/space)
-    // must stay comfortably under Antigravity's 22 KB per-rule-file budget so
-    // vesper-02.md is never silently dropped.
-    assert!(
-        rendered.len() <= 19_000,
-        "baseline coding chat prompt is too large: {} bytes (budget <= 19000)",
-        rendered.len()
-    );
+    // Prompt size budgets are checked on fully rendered prompts, per harness:
+    // vesper-runner's rendered_chat_prompts_stay_within_their_budgets.
 }
 
 // A coding chat's core says when to reach for the push playbook and the one

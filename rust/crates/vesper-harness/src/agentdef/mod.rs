@@ -520,7 +520,7 @@ pub fn plan_guide(spec: &Resolved) -> String {
     {
         return String::new();
     }
-    "When a turn's work takes several steps, keep its checklist with `set_plan`: send the whole list when you start, then again as each step starts, finishes or fails (add optional `detail` on an active step when waiting on a long build or test run). The person sees it above the message box while you work. Skip it for quick answers.".to_string()
+    "When a turn's work takes several steps, keep its checklist with `set_plan`: send the whole list when you start, then again as each step starts, finishes or fails. Skip it for quick answers.".to_string()
 }
 
 /// Whether tier routing instructions and tier resolution are enabled.
