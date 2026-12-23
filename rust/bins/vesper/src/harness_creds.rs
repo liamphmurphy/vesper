@@ -17,10 +17,7 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_db::secrets::{Service as SecretsService, SetInput};
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
-use vesper_runner::chatmodels::{
-    QueuedListings, SecretReader, antigravity_auth_refreshed, claude_auth_refreshed,
-    codex_auth_refreshed, key_secret,
-};
+use vesper_runner::chatmodels::{QueuedListings, SecretReader, save_refreshed_login};
 use vesper_runner::engine::microvm_backend::{MicroVmConfig, SaveAuthFn};
 use vesper_runner::engine::prepare::parse_codex_auth_scope;
 use vesper_runner::engine::runner_lifecycle::Runner;
@@ -90,37 +87,20 @@ pub(crate) fn configure_runner(runner: &mut Runner, secrets: &Arc<WorkspaceSecre
 /// A refresh token is single-use, so an unsaved rotation signs the harness
 /// out on the next run.
 pub(crate) fn configure_auth_savers(cfg: &mut MicroVmConfig, secrets: &Arc<WorkspaceSecrets>) {
-    cfg.save_claude_auth = Some(auth_saver(
-        secrets,
-        HARNESS_CLAUDE_CODE,
-        claude_auth_refreshed,
-    ));
-    cfg.save_codex_auth = Some(auth_saver(secrets, HARNESS_CODEX, codex_auth_refreshed));
-    cfg.save_antigravity_auth = Some(auth_saver(
-        secrets,
-        HARNESS_ANTIGRAVITY,
-        antigravity_auth_refreshed,
-    ));
+    cfg.save_claude_auth = Some(auth_saver(secrets, HARNESS_CLAUDE_CODE));
+    cfg.save_codex_auth = Some(auth_saver(secrets, HARNESS_CODEX));
+    cfg.save_antigravity_auth = Some(auth_saver(secrets, HARNESS_ANTIGRAVITY));
 }
 
-/// Replaces `harness`'s login in the workspace the scope names, only when
-/// `refreshed(current, next)` accepts it: `next` comes from a VM an agent
-/// could write to.
-fn auth_saver(
-    secrets: &Arc<WorkspaceSecrets>,
-    harness: &'static str,
-    refreshed: fn(&str, &str) -> bool,
-) -> SaveAuthFn {
+/// Replaces `harness`'s login in the workspace the scope names, when it is a
+/// valid refresh of the stored one (`save_refreshed_login`).
+fn auth_saver(secrets: &Arc<WorkspaceSecrets>, harness: &'static str) -> SaveAuthFn {
     let secrets = Arc::clone(secrets);
     Arc::new(move |scope: String, auth: String| {
         let secrets = Arc::clone(&secrets);
         Box::pin(async move {
             let (ws, _) = parse_codex_auth_scope(&scope).map_err(io::Error::other)?;
-            secrets
-                .0
-                .replace(ws, key_secret(harness), |current| {
-                    refreshed(current, &auth).then(|| auth.clone())
-                })
+            save_refreshed_login(&secrets.0, ws, harness, &auth)
                 .await
                 .map_err(|e| io::Error::other(e.to_string()))
         })
@@ -132,6 +112,7 @@ mod tests {
     use super::*;
     use vesper_core::auth::hash_password;
     use vesper_db::testdb;
+    use vesper_runner::chatmodels::key_secret;
 
     /// 32 zero bytes, base64.
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
