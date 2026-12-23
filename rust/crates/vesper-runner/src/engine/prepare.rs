@@ -676,12 +676,14 @@ impl Runner {
 /// instructions.
 pub trait ChatContextSources: Send + Sync {
     /// The always-loaded index of the memory of the person the chat belongs to: titles and
-    /// summaries only.
+    /// summaries only. `opening` is the chat's first message ([`chat_memory_opening`]), which
+    /// picks the entries beyond the person's preferences.
     fn memory_index<'a>(
         &'a self,
         ws: Uuid,
         user: Uuid,
         space: Option<Uuid>,
+        opening: &'a str,
     ) -> BoxFuture<'a, Result<String, AppError>>;
 
     /// A persona's own memory, loaded in full within a budget.
@@ -1275,9 +1277,26 @@ async fn chat_memory_index(
         return Ok(String::new());
     };
     let space = chat_memory_space(conn, chat).await?;
+    let opening = chat_memory_opening(conn, chat).await?;
     sources
-        .memory_index(chat.workspace_id, chat.created_by, space)
+        .memory_index(chat.workspace_id, chat.created_by, space, &opening)
         .await
+}
+
+/// The person's words in the chat's first message (Vesper's context markers
+/// cut off), or "" when it has none yet. The memory index keys on it rather
+/// than on each turn's message, so it stays the same for the whole chat.
+pub(crate) async fn chat_memory_opening(
+    conn: &mut PgConnection,
+    chat: &ChatSession,
+) -> Result<String, AppError> {
+    let body = crate::store::chat::chat_opening_message(&mut *conn, chat.id)
+        .await
+        .map_err(db)?
+        .unwrap_or_default();
+    Ok(crate::runs::chat_personas::chat_request_text(&body)
+        .trim()
+        .to_string())
 }
 
 /// Loads the persona answering this turn (the chat's speaker, else its host)
