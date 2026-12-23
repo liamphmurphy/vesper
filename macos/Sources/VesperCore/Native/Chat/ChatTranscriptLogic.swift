@@ -252,6 +252,13 @@ public enum ChatTranscriptLogic {
         }
     }
 
+    static func spaceMoveNotice(_ card: RbSpaceMoveCard) -> String {
+        let headline = card.newSpaceName.map { "**Suggested: create the \($0) space and move this chat there.**" }
+            ?? "**Suggested: move this chat to a Space.**"
+        let reason = card.reason.isEmpty ? "" : " \(card.reason)"
+        return "\(headline)\(reason)\n\n_Open this chat on your Mac to move it._"
+    }
+
     private static func mapSpecialFence(kind: String, source: String, info: String?) -> ChatMessageSegment? {
         switch kind {
         case "chart": wrap(kind, source, ChatChartSpec.parse(source), ChatMessageSegment.chart)
@@ -276,6 +283,8 @@ public enum ChatTranscriptLogic {
         case "product": parseRbProduct(source: source).map(ChatMessageSegment.product)
         case "workflow-run": parseRbWorkflowRun(source: source).map(ChatMessageSegment.workflowRun)
         case "research-plan": parseRbResearchPlan(source: source).map(ChatMessageSegment.researchPlan)
+        // The move card is desktop-only for now; say what was suggested instead of dropping it.
+        case "space-move": parseRbSpaceMove(source: source).map { ChatMessageSegment.markdown(spaceMoveNotice($0)) }
         default: nil
         }
     }
