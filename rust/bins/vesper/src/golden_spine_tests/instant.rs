@@ -191,14 +191,13 @@ impl Trial {
                 .insert("local_base_url".into(), url.clone());
         }
         let mut system_append = String::new();
-        let mut prompt = body.to_owned();
+        let prompt = body.to_owned();
         if (self.cases == &COMPOSITIONS || self.cases == &VISUALS || self.cases == &IMAGES)
             && !body.is_empty()
         {
             system_append.push_str("Answer briefly in Vesper. Use the native display even when tools are disabled. Never invent live facts.\n");
             system_append
                 .push_str(vesper_runner::agents::assistant::ASSISTANT_RICH_REPLIES_SECTION);
-            vesper_runner::engine::turn_compiler::composition::guide_turn(&mut prompt, true);
         }
         Prompt {
             spec,

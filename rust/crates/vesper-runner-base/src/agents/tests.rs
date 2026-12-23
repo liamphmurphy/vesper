@@ -159,27 +159,19 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 assert!(visual.body.contains("trailing `Sources:` numbered list"));
             }
             let md = vesper_harness::instructions::chat_agents_md(&spec, &[], "", "", None);
-            assert!(
-                md.contains("display existing web photos inline"),
-                "{harness}"
-            );
-            assert!(md.contains("fenced `gallery`"), "{harness}");
-            assert!(
-                md.contains("cite gallery publisher URLs in the trailing `Sources:` numbered list"),
-                "{harness}"
-            );
             for hint in [
-                "native search",
+                "web search",
                 "<Image url=",
-                "publisher page",
-                "grounding-api-redirect",
-                "find_photos",
-                "ui_image",
+                "query=\"Sony WH-1000XM6\"",
+                "search result link as given",
+                "<Tracks",
                 "Itinerary",
-                "web opt-outs",
+                "no-web",
+                "memory, attachments, private notes or repos",
             ] {
                 assert!(md.contains(hint), "{harness}: {hint}");
             }
+            assert!(!md.contains("find_photos"), "{harness}");
             for term in ["forecast", "scoreboard", "gallery layouts"] {
                 assert!(md.contains(term), "{harness} {term}");
             }
@@ -187,7 +179,7 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 md.contains("fenced `ui`")
                     && md.contains("<Weather")
                     && md.contains("<Image")
-                    && md.contains("Respect text-only")
+                    && md.contains("text-only")
                     && [
                         "Chart", "Timeline", "Diagram", "Map", "Stepper", "Choice", "Toggle"
                     ]
@@ -195,10 +187,8 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                     .all(|tag| md.contains(tag)),
                 "{harness}"
             );
-            assert!(md.contains("Avoid repeating earlier photos"), "{harness}");
-            // Without a keyword-matched example the model only has this line,
-            // so it must say to show weather and product photos unprompted.
-            for hint in ["Unasked", "(trips too)", "photos of things you recommend"] {
+            // Standing, category-based guidance is all the model gets.
+            for hint in ["Unasked", "trip conditions", "by category", "products"] {
                 assert!(md.contains(hint), "{harness}: {hint}");
             }
         }

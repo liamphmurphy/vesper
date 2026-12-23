@@ -22,6 +22,17 @@ interaction tests. Include before and after captures with sample data for
 meaningful visual changes. Describe deviations and checks still open.
 Automated tests complement visual review.
 
+## Chat visuals
+
+Read the Knowledge decision "Decisions/2026-12-22 — Chat visuals: the model decides, phrases only veto"
+before touching chat composition, photos or display guidance. Never decide to
+show a visual by matching words or regexes in the person's message; phrase lists
+may only suppress (opt-outs, privacy). Vesper never searches for images: photos
+come from the harness's web search through <Image url>, and Vesper only fetches,
+checks and caches them. When a prompt that should get a visual gets none, fix
+the standing guidance or a harness capability and add held-out paraphrases to
+the `chat-visuals-paraphrase` eval. Don't add a keyword.
+
 ## Trying Vesper in a playground
 
 To let the person click through a change (UI or API), start a playground with
