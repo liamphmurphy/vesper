@@ -291,3 +291,56 @@ fn settings_manage_opens_only_the_requested_space_after_loading(cx: &mut TestApp
         assert_eq!(v.get("space")["id"], "work");
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn in_progress_rows_keep_one_height_and_open_their_chat(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let chat = |id: &str, title: &str, preview: &str| {
+        serde_json::json!({
+            "id": id, "title": title, "state": "running", "preview": preview,
+            "persona": {"id": "judy", "name": "Judy"}, "space": {"id": "work"},
+            "last_message_at": "2026-12-22T00:00:00Z"
+        })
+    };
+    let long = "I've updated the doc as one suggestion and withdrawn the earlier one so they don't conflict. ".repeat(6);
+    let chats = vec![
+        chat("long", "Find harness web-search bug chat", &long),
+        chat("short", "Improving Vesper Chat UX", "Done."),
+    ];
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(900.)), |w, cx| {
+        let rows = chats.clone();
+        let (client, _) = crate::live::space_fixture_with(cx, move |path| match path {
+            "/api/v1/chat-spaces/work" => serde_json::json!({"id":"work","name":"Work"}),
+            _ => serde_json::json!({
+                "spaces": [{"id":"work","name":"Work"}],
+                "chats": rows.clone(),
+                "items": [], "branches": [], "tasks": [], "proposals": [], "result-pins": []
+            }),
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.register_row(chats[1].clone(), false, w, cx);
+            ws.show_spaces(Some("work".into()), w, cx);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let long = ui.debug_bounds("progress-row-long").expect("long row");
+    let short = ui.debug_bounds("progress-row-short").expect("short row");
+    // A long preview truncates instead of wrapping the row onto extra lines.
+    assert!((long.size.height - short.size.height).abs() <= px(1.));
+    assert_eq!(long.size.width, short.size.width);
+    ui.simulate_click(short.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert_eq!(s.pages[s.nav.current()].existing.as_deref(), Some("short"));
+    });
+}
