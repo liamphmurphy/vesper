@@ -127,6 +127,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Research and temporary modes as removable chips above the draft, so an
+    /// active mode is visible and one click turns it off.
+    fn mode_chips(&self, i: usize, cx: &Context<Self>) -> Div {
+        let d = &self.pages[i];
+        let modes = [
+            (d.options.research, true, "Research", Glyph::Globe, Choice::Research),
+            (
+                d.options.temporary,
+                // A sent chat can't stop being temporary; show it, without ×.
+                d.existing.is_none(),
+                "Temporary chat",
+                Glyph::Clock,
+                Choice::Temporary,
+            ),
+        ];
+        div().flex().flex_wrap().gap_1().pb_1().children(
+            modes
+                .into_iter()
+                .filter(|(on, ..)| *on)
+                .map(|(_, removable, label, glyph, choice)| {
+                    let research = matches!(choice, Choice::Research);
+                    let tint = if research { hig::BLUE } else { MUTED };
+                    Button::new(("composer-mode", research as usize))
+                        .debug_selector(move || format!("composer-mode-{label}"))
+                        .small()
+                        .ghost()
+                        .rounded_full()
+                        .h(px(24.))
+                        .px_2()
+                        .gap_1()
+                        .bg(rgb(if research { hig::SELECTED } else { hig::HOVER }))
+                        .text_color(rgb(tint))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(hig::icon(glyph, tint, 13.))
+                        .child(label)
+                        .when(removable, |b| {
+                            b.child(hig::icon(Glyph::X, MUTED, 12.))
+                                .accessibility_label(format!("Turn off {label}"))
+                                .tooltip(format!("Turn off {label}"))
+                                .on_click(cx.listener(move |ws, _, w, cx| {
+                                    ws.pick(i, &choice, w, cx)
+                                }))
+                        })
+                        .when(!removable, |b| b.accessibility_label(label))
+                }),
+        )
+    }
+
     fn picker(
         &self,
         i: usize,
@@ -595,8 +643,9 @@ impl Workspace {
                         || doc.pasting > 0,
                     |v| v.child(self.attachments(i, cx)),
                 )
-                .when(doc.options.research, |v| v.child("Research"))
-                .when(doc.options.temporary, |v| v.child("Temporary chat"))
+                .when(doc.options.research || doc.options.temporary, |v| {
+                    v.child(self.mode_chips(i, cx))
+                })
                 .when(doc.editing_unsent(), |v| {
                     v.child(
                         Button::new("cancel-unsent-edit")
@@ -775,6 +824,16 @@ fn composer_bubbles_apply_choices_and_keep_the_draft(cx: &mut TestAppContext) {
     ui.read(|cx| {
         let d = &view.read(cx).pages[0];
         assert!(d.options.research);
+        assert_eq!(d.editor.read(cx).value(), "Draft");
+    });
+    // Research shows as a chip, and clicking it turns research off again.
+    let chip = ui.debug_bounds("composer-mode-Research").expect("research chip");
+    ui.simulate_click(chip.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("composer-mode-Research").is_none());
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert!(!d.options.research);
         assert_eq!(d.editor.read(cx).value(), "Draft");
     });
     // A long draft gets no expand toggle: it auto-grows and scrolls.
