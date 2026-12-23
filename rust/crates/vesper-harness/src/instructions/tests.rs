@@ -293,6 +293,122 @@ fn chats_match_go() {
     );
 }
 
+/// The spec `chat_spec` freezes for a coding persona's chat outside every
+/// Space: code denied, scripts and sub agents off, and the Chat marker.
+fn chat_outside_space_spec(harness: &str) -> Resolved {
+    spec(
+        harness,
+        &[
+            ("readonly", "true"),
+            ("web_search", "true"),
+            ("outside_space", "true"),
+            ("subagents", "false"),
+        ],
+        &[
+            ("repo:read", "denied"),
+            ("repo:write", "denied"),
+            ("wiki:write", "requires_approval"),
+        ],
+    )
+}
+
+/// The same persona's chat in a Space, as before Chat was slimmed.
+fn chat_in_space_spec(harness: &str) -> Resolved {
+    spec(
+        harness,
+        &[
+            ("sandbox", "workspace-write"),
+            ("web_search", "true"),
+            ("code_mode", "true"),
+        ],
+        &[
+            ("repo:read", "allowed"),
+            ("repo:write", "allowed"),
+            ("wiki:write", "requires_approval"),
+        ],
+    )
+}
+
+#[test]
+fn chats_outside_spaces_leave_space_work_out_on_every_harness() {
+    let gwen = Persona {
+        name: "Gwen".into(),
+        ..Persona::default()
+    };
+    for harness in crate::agentdef::HARNESSES {
+        let chat = chat_agents_md_in_space(
+            &chat_outside_space_spec(harness),
+            &[],
+            "",
+            "- Drives a hatchback",
+            Some(&gwen),
+            "",
+            "",
+            false,
+        );
+        for gone in [
+            "## Subagents",
+            "## Scripts",
+            "## Creating skills",
+            "## Goal mode",
+            "run_subagents",
+            "propose_skill",
+        ] {
+            assert!(!chat.contains(gone), "{harness}: Chat still has {gone:?}");
+        }
+        for kept in [
+            "## Chat and Spaces",
+            "propose_chat_move",
+            "list_spaces",
+            "## Wisps",
+            "A Wisp started here runs with this chat's tools.",
+            "## Memory",
+            "Do not delegate work.",
+        ] {
+            assert!(chat.contains(kept), "{harness}: Chat lost {kept:?}");
+        }
+
+        // Spaces are unchanged: the same persona there keeps its Space work
+        // and never hears about moving.
+        let space = chat_agents_md_in_space(
+            &chat_in_space_spec(harness),
+            &[],
+            "",
+            "- Drives a hatchback",
+            Some(&gwen),
+            "",
+            "## Space: Vesper\n\nstuff\n",
+            false,
+        );
+        assert!(space.contains("## Creating skills"), "{harness}");
+        assert!(space.contains("## Goal mode"), "{harness}");
+        assert!(!space.contains("## Chat and Spaces"), "{harness}");
+        assert!(!space.contains("propose_chat_move"), "{harness}");
+        assert!(chat.len() < space.len(), "{harness}: Chat isn't smaller");
+    }
+}
+
+#[test]
+fn chat_outside_space_matches_golden() {
+    let gwen = Persona {
+        name: "Gwen".into(),
+        ..Persona::default()
+    };
+    golden(
+        &chat_agents_md_in_space(
+            &chat_outside_space_spec("claude-code"),
+            &[],
+            "",
+            "- Drives a hatchback",
+            Some(&gwen),
+            "",
+            "",
+            false,
+        ),
+        include_str!("../../testdata/golden/chat_outside_space_claude.md"),
+    );
+}
+
 #[test]
 fn agy_instruction_files_match_go() {
     let InstructionFiles {
