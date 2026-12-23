@@ -218,6 +218,10 @@ fn extract(message: &str, body: &str, meta: &Value) -> Vec<Output> {
             match block {
                 MdBlock::Code { info, code } => {
                     let tag = info.split_whitespace().next().unwrap_or("").to_lowercase();
+                    // A proposal to move the chat is an action, not an output.
+                    if tag == "space-move" {
+                        continue;
+                    }
                     if !languages.contains(&tag)
                         && !matches!(
                             tag.as_str(),

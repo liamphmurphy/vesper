@@ -113,6 +113,23 @@ fn upsert(spaces: &mut Vec<SpaceSummary>, space: SpaceSummary) {
     }
 }
 
+impl Workspace {
+    /// Adds a space the server just returned to the cached list, then reloads
+    /// the list. Returns its id, or `None` if the response isn't a space.
+    pub(super) fn adopt_created_space(
+        &mut self,
+        data: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<String> {
+        let space = summary(data)?;
+        let id = space.id.clone();
+        upsert(&mut self.spaces, space);
+        self.read_spaces("spaces", false, w, cx);
+        Some(id)
+    }
+}
+
 impl Spaces {
     pub(super) fn update_pins(&mut self, id: &str, data: &Value) {
         if self.id.as_deref() == Some(id) {

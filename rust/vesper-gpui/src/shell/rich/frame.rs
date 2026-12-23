@@ -90,8 +90,8 @@ pub(super) fn presentation(kind: &str) -> Option<Presentation> {
         | "tree" | "json-tree" | "http" | "code-group" | "tabs" | "details" | "diff"
         | "changeset" | "stacktrace" | "flame" | "logs" | "run" | "code-tour" | "annotate"
         | "statblock" => Lightweight,
-        "choices" | "ask" | "quiz" | "initiative" | "workflow-run" | "research-plan" | "mockup"
-        | "app" | "canvas" | "pdf" => Contained,
+        "choices" | "ask" | "quiz" | "initiative" | "workflow-run" | "space-move"
+        | "research-plan" | "mockup" | "app" | "canvas" | "pdf" => Contained,
         _ => return None,
     })
 }
@@ -166,12 +166,13 @@ mod tests {
             assert!(presentation(&kind).is_some(), "{kind}");
             kinds.insert(kind);
         }
-        assert_eq!(kinds.len(), 61);
+        assert_eq!(kinds.len(), 62);
         for kind in ["forecast", "scoreboard"] {
             assert_eq!(presentation(kind), Some(Presentation::Integrated));
         }
         assert_eq!(presentation("gallery"), Some(Presentation::Integrated));
         assert_eq!(presentation("chart"), Some(Presentation::Lightweight));
         assert_eq!(presentation("workflow-run"), Some(Presentation::Contained));
+        assert_eq!(presentation("space-move"), Some(Presentation::Contained));
     }
 }

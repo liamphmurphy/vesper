@@ -87,6 +87,7 @@ enum Content {
     Pictures(comparisons::RbCompareImagesSpec),
     Research(cards::RbResearchPlanCard),
     Workflow(cards::RbWorkflowRunCard),
+    SpaceMove(cards::RbSpaceMoveCard),
 }
 
 pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<Card> {
@@ -142,6 +143,9 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
             .ok_or_else(invalid),
         "workflow-run" => cards::parse_rb_workflow_run(raw())
             .map(Workflow)
+            .ok_or_else(invalid),
+        "space-move" => cards::parse_rb_space_move(raw())
+            .map(SpaceMove)
             .ok_or_else(invalid),
         "product" => cards::parse_rb_product(raw())
             .map(Products)
@@ -524,6 +528,7 @@ impl RenderOnce for View {
             Gallery(v) => media_cards::gallery(base, v, &state, media_reply, window, cx, width),
             Pictures(v) => plans::pictures(base, v, reply, window, cx),
             Workflow(v) => actions::workflow(base, v, reply, window, cx),
+            SpaceMove(v) => actions::space_move(base, v, reply, window, cx),
             Research(v) => actions::research(base, v, &state, &s, reply, cx),
         };
         let result = if s.source {
