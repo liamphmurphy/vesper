@@ -682,10 +682,7 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(
-                Button::new("pdf-prev")
-                    .ghost()
-                    .small()
-                    .label("‹")
+                hig::chevron("pdf-prev", false, "Previous page")
                     .disabled(v.page <= 1)
                     .on_click(cx.listener(|ws, _, w, cx| {
                         if ws.knowledge.pdf.page > 1 {
@@ -702,10 +699,7 @@ impl Workspace {
                     .child(format!("Page {} of {}", v.page, v.page_count)),
             )
             .child(
-                Button::new("pdf-next")
-                    .ghost()
-                    .small()
-                    .label("›")
+                hig::chevron("pdf-next", true, "Next page")
                     .disabled(v.page >= v.page_count)
                     .on_click(cx.listener(|ws, _, w, cx| {
                         if ws.knowledge.pdf.page < ws.knowledge.pdf.page_count {

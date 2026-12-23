@@ -604,24 +604,33 @@ impl Workspace {
                 .when(compact, |v| v.w_full())
                 .when(!compact, |v| v.flex_1()),
         );
-        for (delta, name) in [(-7, "‹"), (0, "Today"), (7, "›")] {
-            header = header.child(
-                link(format!("week-{delta}"), name, cx, move |ws, w, cx| {
-                    ws.hub.tools.pages.week = Week {
-                        start: (delta != 0).then(|| first + Span::new().days(delta)),
-                        weekend: ws.hub.tools.pages.week.weekend,
-                        agenda: ws.hub.tools.pages.week.agenda,
-                        receipt: ws.hub.tools.pages.week.receipt.take(),
-                        ..Default::default()
-                    };
-                    ws.choose_tool(Route::Page(Calendar), w, cx)
-                })
-                .tooltip(match delta {
-                    -7 => "Previous week",
-                    7 => "Next week",
-                    _ => "This week",
-                }),
-            );
+        for delta in [-7, 0, 7] {
+            let go = move |ws: &mut Workspace, w: &mut Window, cx: &mut Cx| {
+                ws.hub.tools.pages.week = Week {
+                    start: (delta != 0).then(|| first + Span::new().days(delta)),
+                    weekend: ws.hub.tools.pages.week.weekend,
+                    agenda: ws.hub.tools.pages.week.agenda,
+                    receipt: ws.hub.tools.pages.week.receipt.take(),
+                    ..Default::default()
+                };
+                ws.choose_tool(Route::Page(Calendar), w, cx)
+            };
+            header = header.child(match delta {
+                0 => link("week-0", "Today", cx, go).tooltip("This week"),
+                _ => crate::shell::style::chevron(
+                    format!("week-{delta}"),
+                    delta > 0,
+                    if delta > 0 {
+                        "Next week"
+                    } else {
+                        "Previous week"
+                    },
+                )
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    go(ws, w, cx);
+                    cx.notify()
+                })),
+            });
         }
         header = header
             .child(
@@ -1165,7 +1174,7 @@ fn agenda_survives_next_week(cx: &mut gpui::TestAppContext) {
     let view = view.unwrap();
     let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
-    let b = ui.debug_bounds("hub-›").expect("next week");
+    let b = ui.debug_bounds("chevron-Next week").expect("next week");
     ui.simulate_click(b.center(), Default::default());
     ui.run_until_parked();
     ui.update(|_, cx| {

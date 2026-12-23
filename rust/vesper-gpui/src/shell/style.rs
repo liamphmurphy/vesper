@@ -79,6 +79,26 @@ pub(super) fn tile(g: Glyph, color: u32, size: f32) -> Div {
         .bg(rgb(color).opacity(0.12))
         .child(icon(g, color, 16.))
 }
+/// An icon-only previous/next button. `name` is its tooltip, accessible
+/// name and test selector, since a bare "‹"/"›" label reads as punctuation.
+pub(super) fn chevron(
+    id: impl Into<gpui::ElementId>,
+    next: bool,
+    name: &'static str,
+) -> gpui_component::button::Button {
+    gpui_component::button::Button::new(id)
+        .small()
+        .ghost()
+        .icon(if next {
+            Glyph::ChevronRight
+        } else {
+            Glyph::ChevronLeft
+        })
+        .accessibility_label(name)
+        .tooltip(name)
+        .debug_selector(move || format!("chevron-{name}"))
+}
+
 /// "1 run", "3 runs": a count with the noun that matches it.
 pub(super) fn count(n: impl Into<i64>, one: &str, many: &str) -> String {
     let n = n.into();
@@ -436,7 +456,10 @@ mod count_tests {
     #[test]
     fn count_matches_the_noun_to_the_number() {
         assert_eq!(super::count(0, "push", "pushes"), "0 pushes");
-        assert_eq!(super::count(1, "pending push", "pending pushes"), "1 pending push");
+        assert_eq!(
+            super::count(1, "pending push", "pending pushes"),
+            "1 pending push"
+        );
         assert_eq!(super::count(4, "run", "runs"), "4 runs");
     }
 }

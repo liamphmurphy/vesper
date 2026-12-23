@@ -751,7 +751,7 @@ impl Workspace {
             .when(!field(g, "level").is_empty(), |r| {
                 r.child(meta(format!("{} risk", field(g, "level"))).text_color(rgb(GOLD)))
             });
-        for (delta, text) in [(-1, "‹"), (1, "›")] {
+        for delta in [-1, 1] {
             let next = rev
                 .order
                 .iter()
@@ -764,22 +764,22 @@ impl Workspace {
                 "Next file"
             };
             bar = bar.child(
-                link(text, text, cx, move |s, _, _| {
-                    let pr = &mut s.hub.tools.pr;
-                    if let Some(idx) = pr
-                        .order
-                        .iter()
-                        .position(|i| *i == pr.file)
-                        .and_then(|i| i.checked_add_signed(delta))
-                        .and_then(|i| pr.order.get(i))
-                        && let Some(data) = s.hub.data.get("PR detail")
-                    {
-                        pr.file_rows(data, *idx)
-                    }
-                })
-                .disabled(next.is_none())
-                .tooltip(hint)
-                .accessibility_label(hint),
+                hig::chevron(("pr-file", (delta + 1) as usize), delta > 0, hint)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let pr = &mut s.hub.tools.pr;
+                        if let Some(idx) = pr
+                            .order
+                            .iter()
+                            .position(|i| *i == pr.file)
+                            .and_then(|i| i.checked_add_signed(delta))
+                            .and_then(|i| pr.order.get(i))
+                            && let Some(data) = s.hub.data.get("PR detail")
+                        {
+                            pr.file_rows(data, *idx)
+                        }
+                        cx.notify()
+                    }))
+                    .disabled(next.is_none()),
             )
         }
         if compact {
