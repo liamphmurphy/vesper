@@ -1293,6 +1293,74 @@ async fn host_tool_policy_asks_the_person() {
     assert_eq!(asked, 0);
 }
 
+/// A read-only chat searches with its harness's own web tool. Codex in code
+/// mode calls it as `web.run` from inside `exec`, so its PreToolUse hook names
+/// it differently from Claude's `WebSearch`; both must pass, while other
+/// tools stay blocked.
+#[tokio::test]
+async fn read_only_chat_allows_every_harness_web_search() {
+    let Some(e) = env().await else { return };
+    let iris = crate::personas::service::Service {
+        pool: e.pool().clone(),
+    }
+    .create(
+        crate::personas::service::Owner {
+            workspace_id: e.ws,
+            user_id: e.user,
+        },
+        &crate::personas::service::NewInput {
+            name: "Iris".into(),
+            code: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let chat = e
+        .svc
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                persona_id: Some(iris.id),
+                message: Some(ChatMessageInput {
+                    body: "Tell me about Dua Lipa".into(),
+                    ..ChatMessageInput::default()
+                }),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    let run_id = e.running(chat.id).await;
+    let run = q::get_run(e.pool(), run_id, e.ws).await.unwrap().unwrap();
+    assert_eq!(
+        run.resolved_spec["harness_options"]["readonly"],
+        json!("true"),
+        "the chat is read-only"
+    );
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run.agent_id,
+        run_id: Some(run_id),
+    };
+    let policy = ToolPolicyService::new(e.pool().clone());
+    let check = |tool: &str| ToolCheck {
+        tool: tool.into(),
+        input: json!({"search_query": [{"q": "Dua Lipa"}]})
+            .as_object()
+            .cloned()
+            .unwrap(),
+        wait: Duration::ZERO,
+    };
+    for tool in ["WebSearch", "web_search", "web.run", "web__run", "webrun"] {
+        let d = policy.check_tool(&caller, &check(tool)).await.unwrap();
+        assert_eq!(d.decision, "allow", "{tool}: {}", d.reason);
+    }
+    let d = policy.check_tool(&caller, &check("Bash")).await.unwrap();
+    assert_eq!(d.decision, "deny", "a read-only chat still has no shell");
+}
+
 /// Decides the run's next pending approval and returns its summary.
 fn decide_next(
     e: &Env,
