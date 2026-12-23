@@ -517,7 +517,9 @@ impl Workspace {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(MUTED))
-                                .when(listing, |v| v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE)))
+                                .when(listing, |v| {
+                                    v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                                })
                                 .when(!listing, |v| {
                                     v.hover(|v| v.bg(rgb(hig::HOVER)).text_color(rgb(TEXT)))
                                 })
@@ -529,7 +531,9 @@ impl Workspace {
                                         .child(self.spaces.len().to_string()),
                                 )
                                 .child(hig::icon(Glyph::ChevronRight, MUTED, 13.))
-                                .on_click(cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx)),
+                                ),
                         )
                         .children(self.spaces.iter().enumerate().map(|(i, space)| {
                             let id = space.id.clone();
@@ -1130,7 +1134,10 @@ fn your_spaces_heading_opens_the_full_list(cx: &mut TestAppContext) {
         .unwrap();
     let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
-    assert!(ui.debug_bounds("all-spaces").is_none(), "the separate row is gone");
+    assert!(
+        ui.debug_bounds("all-spaces").is_none(),
+        "the separate row is gone"
+    );
     let heading = ui.debug_bounds("your-spaces").expect("heading renders");
     ui.simulate_click(heading.center(), Default::default());
     ui.run_until_parked();

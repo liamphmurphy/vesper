@@ -705,8 +705,7 @@ impl Workspace {
                 .when(!detail.is_empty(), |v| {
                     v.child(muted(detail).text_size(rems(14. / 16.)).max_w(px(520.)))
                 });
-            let starters =
-                self.starter_cards(self.nav.current(), width < 660. * scale, true, cx);
+            let starters = self.starter_cards(self.nav.current(), width < 660. * scale, true, cx);
             content = content
                 .child(top)
                 .child(self.home_prompt(cx))
@@ -731,7 +730,10 @@ impl Workspace {
                 };
                 let mut header = row().gap_2().child(label("Right now"));
                 if !runs.is_empty() {
-                    header = header.child(pill(hig::count(runs.len() as i64, "running", "running"), GREEN));
+                    header = header.child(pill(
+                        hig::count(runs.len() as i64, "running", "running"),
+                        GREEN,
+                    ));
                 }
                 if !pushes.is_empty() {
                     header = header.child(pill(

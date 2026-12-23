@@ -368,9 +368,10 @@ impl Workspace {
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
             .child(self.composer(index, small, cx))
-            .when_some(self.starter_cards(index, narrow, false, cx), |v, prompts| {
-                v.child(div().w_full().px_6().flex().justify_center().child(prompts))
-            });
+            .when_some(
+                self.starter_cards(index, narrow, false, cx),
+                |v, prompts| v.child(div().w_full().px_6().flex().justify_center().child(prompts)),
+            );
         div().flex().flex_col().flex_1().min_h_0().child(
             div()
                 .id(("start-chat", index))

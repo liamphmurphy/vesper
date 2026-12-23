@@ -211,13 +211,11 @@ impl Workspace {
                                         .child(hint(byline).flex_1().min_w_0().truncate()),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .w(px(120.))
-                                .child(hig::badge(r.status_label, color, glyph)),
-                        )
+                        .child(div().flex_none().flex().w(px(120.)).child(hig::badge(
+                            r.status_label,
+                            color,
+                            glyph,
+                        )))
                         .child(hint(age).flex_none().w(px(64.)).text_right())
                         .child(hig::icon(Glyph::ChevronRight, MUTED, 15.))
                         .into_any_element(),
@@ -249,22 +247,21 @@ impl Workspace {
                     .child(
                         line()
                             .justify_between()
-                            .child(
-                                line()
-                                    .child(heading("In progress").text_lg())
-                                    .when(chats > 0, |v| {
-                                        v.child(
-                                            div()
-                                                .px(px(7.))
-                                                .rounded_full()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .bg(rgb(hig::SELECTED))
-                                                .text_color(rgb(hig::BLUE))
-                                                .child(chats.to_string()),
-                                        )
-                                    }),
-                            )
+                            .child(line().child(heading("In progress").text_lg()).when(
+                                chats > 0,
+                                |v| {
+                                    v.child(
+                                        div()
+                                            .px(px(7.))
+                                            .rounded_full()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(hig::SELECTED))
+                                            .text_color(rgb(hig::BLUE))
+                                            .child(chats.to_string()),
+                                    )
+                                },
+                            ))
                             .children(v.last_update.map(|at| {
                                 let minutes = at.elapsed().as_secs() / 60;
                                 hint(if minutes == 0 {
