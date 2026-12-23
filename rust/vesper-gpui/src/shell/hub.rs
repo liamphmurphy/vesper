@@ -462,6 +462,9 @@ impl Workspace {
         if r == Route::Mission {
             self.rebuild_mission(cx)
         }
+        if r == Route::Home {
+            self.refresh_starters(self.nav.current(), w, cx);
+        }
         w.focus(&self.focus, cx);
         self.refresh_hub(w, cx);
         cx.notify()

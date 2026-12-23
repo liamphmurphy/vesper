@@ -87,6 +87,9 @@ impl Workspace {
                            "recent_coding_chats":[{"title":"Release health","repo_label":"Judy · Vesper","chat_id":"demo"},{"title":"Design tokens","repo_label":"Iris · Vesper","chat_id":"demo2"}]})
                     }else{json!({"waiting_items":rows,"counts":{"approvals":count}})},
                 );
+                if std::env::var_os("VESPER_GPUI_DAY").is_some() {
+                    self.starters_fixture(self.nav.current());
+                }
             }
             Route::Library => {
                 let l = &mut self.hub.library;

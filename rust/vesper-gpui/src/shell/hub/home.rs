@@ -444,6 +444,7 @@ impl Workspace {
         let doc = &self.pages[index];
         stack()
             .id(("home-composer", index))
+            .debug_selector(|| "home-composer".into())
             .gap_1()
             .bg(rgb(SURFACE))
             .border_1()
@@ -643,7 +644,12 @@ impl Workspace {
                 .when(!detail.is_empty(), |v| {
                     v.child(muted(detail).text_size(rems(14. / 16.)).max_w(px(520.)))
                 });
-            content = content.child(top).child(self.home_prompt(cx));
+            let starters =
+                self.starter_cards(self.nav.current(), width < 660. * scale, true, cx);
+            content = content
+                .child(top)
+                .child(self.home_prompt(cx))
+                .children(starters.map(|cards| cards.mt_1()));
             let runs = array(summary, "active_runs");
             let pushes = array(summary, "pending_pushes");
             if sh_ws_home_shows_engineering_hero(
