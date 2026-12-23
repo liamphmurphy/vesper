@@ -190,7 +190,8 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn mission_cleared(&mut self, res: Value) {
-        self.hub.notice = Some(format!("Cleared {} items", n(&res, "cleared_total")));
+        let cleared = crate::shell::style::count(n(&res, "cleared_total"), "item", "items");
+        self.hub.notice = Some(format!("Cleared {cleared}"));
         self.hub.mission.cleared = res;
     }
     pub(super) fn mission_side(&self, cx: &mut Cx) -> Div {

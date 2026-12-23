@@ -117,10 +117,8 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
             })
         });
         ui.run_until_parked();
-        let short = ui.debug_bounds("composer").unwrap();
-        click(&mut ui, "expand-draft");
-        assert!(ui.debug_bounds("composer").unwrap().size.height > short.size.height);
-        click(&mut ui, "expand-draft");
+        // Long drafts auto-grow without a separate expand toggle.
+        assert!(ui.debug_bounds("expand-draft").is_none());
         ui.read(|cx| {
             assert_eq!(
                 editor.read(cx).value().as_ref(),

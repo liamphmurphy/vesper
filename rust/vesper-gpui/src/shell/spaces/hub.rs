@@ -97,43 +97,48 @@ impl Spaces {
 impl Workspace {
     pub(super) fn chat_link(&self, key: String, id: String, cx: &mut Cx) -> Button {
         button(key, "Open chat", cx, move |this, w, cx| {
-            if let Some(index) = this
-                .pages
-                .iter()
-                .position(|p| p.existing.as_ref() == Some(&id))
-            {
-                this.navigate(index, w, cx);
-                return;
-            }
-            if this.client.is_none() {
-                return;
-            }
-            let generation = this.space_view.generation;
-            this.request(
-                Method::GET,
-                format!("{API}/chats/{id}"),
-                None,
-                w,
-                cx,
-                move |this, result, w, cx| {
-                    if this.space_view.generation != generation
-                        || this.client.is_none()
-                        || this.nav.current() != super::super::SPACES
-                    {
-                        return;
-                    }
-                    match result.and_then(|data| {
-                        chat_summary(data.get("chat").unwrap_or(&data)).ok_or("Couldn’t read chat")
-                    }) {
-                        Ok(chat) => this.open_server_chat(chat, w, cx),
-                        Err(e) => {
-                            this.space_view.error = Some(e);
-                            cx.notify()
-                        }
-                    }
-                },
-            )
+            this.open_space_chat(id.clone(), w, cx)
         })
+    }
+
+    /// Opens a Space chat, loading it from the server when it isn't open yet.
+    pub(super) fn open_space_chat(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        if let Some(index) = self
+            .pages
+            .iter()
+            .position(|p| p.existing.as_ref() == Some(&id))
+        {
+            self.navigate(index, w, cx);
+            return;
+        }
+        if self.client.is_none() {
+            return;
+        }
+        let generation = self.space_view.generation;
+        self.request(
+            Method::GET,
+            format!("{API}/chats/{id}"),
+            None,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                if this.space_view.generation != generation
+                    || this.client.is_none()
+                    || this.nav.current() != super::super::SPACES
+                {
+                    return;
+                }
+                match result.and_then(|data| {
+                    chat_summary(data.get("chat").unwrap_or(&data)).ok_or("Couldn’t read chat")
+                }) {
+                    Ok(chat) => this.open_server_chat(chat, w, cx),
+                    Err(e) => {
+                        this.space_view.error = Some(e);
+                        cx.notify()
+                    }
+                }
+            },
+        )
     }
 
     pub(super) fn space_directory(&self, cx: &mut Cx) -> Div {
@@ -223,17 +228,17 @@ impl Workspace {
             }
             let dest = id.to_owned();
             let mut stats = vec![
-                format!("{} chats", num(r, "chat_count")),
-                format!("{} sources", num(r, "source_count")),
+                crate::shell::style::count(num(r, "chat_count"), "chat", "chats"),
+                crate::shell::style::count(num(r, "source_count"), "source", "sources"),
             ];
-            for (n, label) in [
-                (tasks, "open tasks"),
-                (running as i64, "running"),
-                (unread, "unread"),
-                (branches as i64, "active branches"),
+            for (n, one, many) in [
+                (tasks, "open task", "open tasks"),
+                (running as i64, "running", "running"),
+                (unread, "unread", "unread"),
+                (branches as i64, "active branch", "active branches"),
             ] {
                 if n > 0 {
-                    stats.push(format!("{n} {label}"))
+                    stats.push(crate::shell::style::count(n, one, many))
                 }
             }
             let mut card = panel()

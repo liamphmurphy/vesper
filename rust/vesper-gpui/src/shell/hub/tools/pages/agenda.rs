@@ -399,12 +399,16 @@ impl Workspace {
                 stack()
                     .gap_1()
                     .child(
-                        meta(format!("⚠  {missing} runs have missing or partial prices"))
-                            .text_color(rgb(GOLD)),
+                        meta(if missing == 1 {
+                            "⚠  1 run has missing or partial prices".to_owned()
+                        } else {
+                            format!("⚠  {missing} runs have missing or partial prices")
+                        })
+                        .text_color(rgb(GOLD)),
                     )
                     .child(meta("Spend is a lower bound."))
                     .child(
-                        link("inspect-unpriced", "Inspect  ›", cx, |s, w, cx| {
+                        link("inspect-unpriced", "Inspect ›", cx, |s, w, cx| {
                             s.inspect_costs(None, w, cx)
                         })
                         .text_color(rgb(BLUE)),
@@ -441,7 +445,11 @@ impl Workspace {
                                     .w(relative(n(v, "cost_micros") as f32 / max)),
                             ),
                         )
-                        .child(muted(format!("{} runs", n(v, "runs"))))
+                        .child(muted(crate::shell::style::count(
+                            n(v, "runs"),
+                            "run",
+                            "runs",
+                        )))
                         .child(label(money(v)).w(px(78.)).text_right()),
                 )
             }
@@ -737,7 +745,7 @@ impl Workspace {
                 })
                 .when(!href.is_empty() || valid(&chat_id), |d| {
                     d.child(
-                        link(("run-chat", i), "Open run  ›", cx, move |s, w, cx| {
+                        link(("run-chat", i), "Open run ›", cx, move |s, w, cx| {
                             if href.is_empty() {
                                 s.hub_open(&format!("/chat/{chat_id}"), w, cx)
                             } else {
@@ -1490,13 +1498,20 @@ impl Workspace {
         let detail = inspector()
             .child(controls)
             .child(title_text(sh_ws_reports_usd(day.total_micros.0)))
-            .child(meta(format!("{} runs  ·  UTC", day.runs.0)))
+            .child(meta(format!(
+                "{} · UTC",
+                crate::shell::style::count(day.runs.0, "run", "runs")
+            )))
             .child(rule())
             .child(legend)
             .child(
                 link(
                     "inspect-spend-day",
-                    format!("View all {} runs  ›", day.runs.0),
+                    if day.runs.0 == 1 {
+                        "View the run ›".to_owned()
+                    } else {
+                        format!("View all {} runs ›", day.runs.0)
+                    },
                     cx,
                     move |s, w, cx| s.inspect_costs(Some(date.clone()), w, cx),
                 )

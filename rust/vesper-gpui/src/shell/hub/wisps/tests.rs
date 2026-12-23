@@ -181,4 +181,12 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
     assert!(ui.debug_bounds("wisp-row-watch").is_some());
     click(&mut ui, "hub-All chats");
     ui.read(|cx| assert!(!ws.read(cx).wisp_chat_filter()));
+    // The filter spans the sidebar as one segmented control with equal halves.
+    let sidebar = ui.debug_bounds("area-sidebar").unwrap();
+    let filter = ui.debug_bounds("chat-wisps-filter").unwrap();
+    let all = ui.debug_bounds("hub-All chats").unwrap();
+    let wisps = ui.debug_bounds("hub-Wisps").unwrap();
+    assert!(filter.size.width >= sidebar.size.width - px(32.));
+    assert!((all.size.width - wisps.size.width).abs() <= px(1.));
+    assert!(wisps.right() >= filter.right() - px(6.));
 }

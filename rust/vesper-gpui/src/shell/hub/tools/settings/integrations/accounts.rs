@@ -659,7 +659,7 @@ impl Workspace {
                         ),
                     ))
                     .child(
-                        link("review-rules", "Review rules   ›", cx, |s, _, cx| {
+                        link("review-rules", "Review rules ›", cx, |s, _, cx| {
                             s.set_pref_tab(1, cx)
                         })
                         .text_color(rgb(BLUE)),

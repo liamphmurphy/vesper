@@ -491,17 +491,50 @@ impl Workspace {
                         )
                     })
                     .when(spaces, |v| {
+                        // The heading doubles as the way back to the full list,
+                        // so the list needs no separate "All spaces" row.
+                        let listing = self.nav.current() == SPACES && self.space_view.id.is_none();
                         v.child(
-                            hub::side_item(
-                                "all-spaces",
-                                "All spaces",
-                                self.nav.current() == SPACES && self.space_view.id.is_none(),
-                            )
-                            .mt_1()
-                            .icon(hig::icon(Glyph::LayoutGrid, MUTED, 15.))
-                            .on_click(cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx))),
+                            div()
+                                .id("your-spaces")
+                                .debug_selector(|| "your-spaces".into())
+                                .mt_1()
+                                .mb_1()
+                                .px_1()
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .role(Role::Button)
+                                .aria_label(if listing {
+                                    "Your spaces, selected"
+                                } else {
+                                    "Your spaces"
+                                })
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .when(listing, |v| {
+                                    v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                                })
+                                .when(!listing, |v| {
+                                    v.hover(|v| v.bg(rgb(hig::HOVER)).text_color(rgb(TEXT)))
+                                })
+                                .child(div().flex_1().child("Your spaces"))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(rgb(style::SOFT))
+                                        .child(self.spaces.len().to_string()),
+                                )
+                                .child(hig::icon(Glyph::ChevronRight, MUTED, 13.))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx)),
+                                ),
                         )
-                        .child(section("Your spaces"))
                         .children(self.spaces.iter().enumerate().map(|(i, space)| {
                             let id = space.id.clone();
                             let count = self
@@ -1061,4 +1094,60 @@ fn space_sidebar_scopes_chat_list_to_selected_space(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert_eq!(ids(cx), vec!["main-1"]);
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn your_spaces_heading_opens_the_full_list(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+        let (client, _) = crate::live::space_fixture_with(cx, |path| match path {
+            "/api/v1/chat-spaces/work" => serde_json::json!({"id":"work","name":"Work"}),
+            _ => serde_json::json!({
+                "spaces": [{"id":"work","name":"Work"}],
+                "chats": [],
+                "items": [],
+                "branches": [],
+                "tasks": [],
+                "proposals": [],
+                "result-pins": []
+            }),
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.spaces = vec![vesper_app_core::SpaceSummary {
+                id: "work".into(),
+                name: "Work".into(),
+            }];
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    handle
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| s.show_spaces(Some("work".into()), w, cx))
+        })
+        .unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(
+        ui.debug_bounds("all-spaces").is_none(),
+        "the separate row is gone"
+    );
+    let heading = ui.debug_bounds("your-spaces").expect("heading renders");
+    ui.simulate_click(heading.center(), Default::default());
+    ui.run_until_parked();
+    handle
+        .update(&mut ui, |_, _, cx| {
+            view.read_with(cx, |s, _| {
+                assert!(s.area == Area::Spaces);
+                assert_eq!(s.nav.current(), SPACES);
+                assert!(s.space_view.id.is_none());
+            })
+        })
+        .unwrap();
 }

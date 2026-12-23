@@ -21,6 +21,7 @@ fn icon_button(title: &'static str, icon: Glyph) -> Button {
 fn link(title: &'static str, icon: Glyph) -> Stateful<Div> {
     bar()
         .id(title)
+        .debug_selector(move || format!("kn-nav-{title}"))
         .w_full()
         .px(px(6.))
         .gap(px(6.))
@@ -213,8 +214,6 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
             })
         };
-        let inbox = k.home.inbox_count();
-        let today = jiff::Zoned::now().date().to_string();
         let shortcuts = div()
             .id("kn-shortcuts")
             .overflow_y_scroll()
@@ -232,25 +231,8 @@ impl Workspace {
                     .child(self.explorer_tools(cx)),
             )
             .when(!filtering && !tree.agent, |v| {
+                // Today and Inbox live on Knowledge Home (Daily note, Inbox tab).
                 v.child(
-                    nav(
-                        "Today",
-                        Glyph::CalendarDays,
-                        k.page["path"] == format!("Daily/{today}") && !k.graph_open,
-                    )
-                    .on_click(cx.listener(|ws, _, w, cx| ws.explorer_prompt(Action::Today, w, cx))),
-                )
-                .child(
-                    nav("Inbox", Glyph::Inbox, home && k.home.showing(Pane::Inbox))
-                        .when(inbox > 0, |v| {
-                            v.child(div().flex_1())
-                                .child(div().text_xs().child(inbox.to_string()))
-                        })
-                        .on_click(cx.listener(|ws, _, w, cx| {
-                            ws.go_note(Destination::Browse(Pane::Inbox), w, cx)
-                        })),
-                )
-                .child(
                     nav("Graph", Glyph::Network, k.graph_open)
                         .on_click(cx.listener(|ws, _, w, cx| ws.show_graph(w, cx))),
                 )

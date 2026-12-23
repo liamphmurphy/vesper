@@ -193,6 +193,11 @@ fn home_controls_preserve_drafts_and_reflow_pages(cx: &mut TestAppContext) {
     };
     assert!(ui.debug_bounds("continue-item0").is_some());
     assert!(ui.debug_bounds("recent-item0").is_none());
+    // The sidebar keeps Home and Graph; Today and Inbox live on Home itself.
+    assert!(ui.debug_bounds("kn-nav-Home").is_some());
+    assert!(ui.debug_bounds("kn-nav-Graph").is_some());
+    assert!(ui.debug_bounds("kn-nav-Today").is_none());
+    assert!(ui.debug_bounds("kn-nav-Inbox").is_none());
     let original = ui.debug_bounds("recent-item3").unwrap().size.height;
     click(&mut ui, "kn-filter");
     ui.simulate_keystrokes("down down enter");

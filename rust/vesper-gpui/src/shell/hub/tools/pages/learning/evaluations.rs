@@ -433,7 +433,7 @@ impl Workspace {
                 detail = detail.child(
                     link(
                         ("inspect-case", i),
-                        "Inspect case  ›",
+                        "Inspect case ›",
                         cx,
                         move |s, w, cx| {
                             let v = s.hub.data("Evaluation");

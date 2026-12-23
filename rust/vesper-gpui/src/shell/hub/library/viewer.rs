@@ -373,8 +373,7 @@ impl Workspace {
             let page = m.page;
             controls = controls
                 .child(
-                    button("previous-page", "‹")
-                        .tooltip("Previous page")
+                    hig::chevron("previous-page", false, "Previous page")
                         .disabled(page <= 1)
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.load_media(page - 1, false, w, cx)),
@@ -382,8 +381,7 @@ impl Workspace {
                 )
                 .child(muted(format!("{page} of {}", m.pages)))
                 .child(
-                    button("next-page", "›")
-                        .tooltip("Next page")
+                    hig::chevron("next-page", true, "Next page")
                         .disabled(page >= m.pages)
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.load_media(page + 1, false, w, cx)),

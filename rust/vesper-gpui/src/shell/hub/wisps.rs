@@ -181,13 +181,26 @@ impl Workspace {
     }
 
     pub(in crate::shell) fn wisp_chat_filter_control(&self, cx: &Cx) -> Div {
+        // A segmented control spanning the sidebar, like Settings' segments,
+        // so the two filters read as one choice instead of stray buttons.
         row()
-            .flex_wrap()
+            .debug_selector(|| "chat-wisps-filter".into())
+            .w_full()
+            .gap_1()
+            .p(px(3.))
+            .rounded_lg()
+            .bg(rgb(hig::SUNKEN))
+            .border_1()
+            .border_color(rgb(hig::LINE))
             .children(
                 [(false, "All chats"), (true, "Wisps")].map(|(selected, caption)| {
                     button(("chat-wisps", selected as usize), caption)
+                        .flex_1()
+                        .justify_center()
                         .when(selected == self.wisp_chat_filter(), |b| {
                             b.bg(rgb(hig::SELECTED))
+                                .text_color(rgb(hig::BLUE))
+                                .font_weight(FontWeight::SEMIBOLD)
                         })
                         .accessibility_label(if selected == self.wisp_chat_filter() {
                             format!("{caption}, selected")

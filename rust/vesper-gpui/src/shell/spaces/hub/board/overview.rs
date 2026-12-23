@@ -121,63 +121,108 @@ impl Workspace {
                     button("show-move", "View schedule", cx, Self::show_moved_meeting),
                 ));
         }
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         for (group, color, glyph) in [
             (b.working, hig::GREEN, Glyph::ChartLine),
             (b.ready_for_review, hig::VIOLET, Glyph::FileText),
         ] {
             for r in group {
-                let mut row = line()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(hig::LINE))
-                    .child(hig::icon(glyph, hig::SOFT, 18.));
+                let open = r.chat_id.clone();
                 if narrow {
-                    row = row.child(summary_row(&r.title, &r.meta).flex_1())
-                } else {
-                    row = row
-                        .child(heading(r.title).flex_1())
-                        .child(hint(r.meta).flex_1())
+                    rows.push(
+                        line()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(hig::LINE))
+                            .child(hig::icon(glyph, hig::SOFT, 18.))
+                            .child(summary_row(&r.title, &r.meta).flex_1())
+                            .child(hig::badge(r.status_label, color, glyph))
+                            .child(
+                                self.chat_link(format!("progress-{}", r.chat_id), open, cx)
+                                    .ghost()
+                                    .label("")
+                                    .icon(Glyph::ChevronRight)
+                                    .accessibility_label("Open chat")
+                                    .tooltip("Open chat"),
+                            )
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                // Two fixed lines with fixed right-hand columns, so long
+                // previews truncate instead of wrapping the row, and status,
+                // age and chevron line up from row to row.
+                let byline = [r.persona_name.as_str(), r.meta.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let initial = r.persona_name.chars().next().unwrap_or('•').to_string();
+                let age = sh_nav_parse_rfc3339(r.timestamp)
+                    .map(|at| sh_nav_waited(at, now))
+                    .unwrap_or_default();
+                let key = r.chat_id.clone();
+                rows.push(
+                    div()
+                        .id(SharedString::from(format!("progress-row-{key}")))
+                        .debug_selector(move || format!("progress-row-{key}"))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_2()
+                        .px_1()
+                        .border_b_1()
+                        .border_color(rgb(hig::LINE))
+                        .cursor_pointer()
+                        .hover(|v| v.bg(rgb(hig::HOVER)))
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(format!("Open {}", r.title))
+                        .on_click(cx.listener({
+                            let open = open.clone();
+                            move |ws, _, w, cx| ws.open_space_chat(open.clone(), w, cx)
+                        }))
+                        .child(hig::icon(glyph, hig::SOFT, 18.))
                         .child(
-                            line()
-                                .w_24()
+                            stack()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(heading(r.title).truncate())
                                 .child(
                                     div()
-                                        .rounded_full()
-                                        .bg(rgb(color))
-                                        .text_color(rgb(0x212130))
-                                        .size_5()
                                         .flex()
-                                        .justify_center()
                                         .items_center()
+                                        .gap_2()
+                                        .min_w_0()
                                         .child(
-                                            r.persona_name
-                                                .chars()
-                                                .next()
-                                                .unwrap_or('•')
-                                                .to_string(),
-                                        ),
-                                )
-                                .child(hint(r.persona_name)),
-                        );
-                }
-                row = row.child(hig::badge(r.status_label, color, glyph));
-                if !narrow {
-                    row = row.children(
-                        sh_nav_parse_rfc3339(r.timestamp)
-                            .map(|at| hint(sh_nav_waited(at, now)).w_24().text_right()),
-                    )
-                }
-                rows.push(
-                    row.child(
-                        self.chat_link(format!("progress-{}", r.chat_id), r.chat_id, cx)
-                            .ghost()
-                            .label("›")
-                            .tooltip("Open chat"),
-                    ),
+                                            div()
+                                                .flex_none()
+                                                .size(px(18.))
+                                                .rounded_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(12.))
+                                                .bg(rgb(hig::SELECTED))
+                                                .text_color(rgb(hig::BLUE))
+                                                .child(initial),
+                                        )
+                                        .child(hint(byline).flex_1().min_w_0().truncate()),
+                                ),
+                        )
+                        .child(div().flex_none().flex().w(px(120.)).child(hig::badge(
+                            r.status_label,
+                            color,
+                            glyph,
+                        )))
+                        .child(hint(age).flex_none().w(px(64.)).text_right())
+                        .child(hig::icon(Glyph::ChevronRight, MUTED, 15.))
+                        .into_any_element(),
                 );
             }
         }
+        let chats = rows.len();
         let tasks = v.rows("tasks");
         let done = tasks.iter().filter(|t| t["done"] == true).count();
         if done < tasks.len() {
@@ -189,9 +234,10 @@ impl Workspace {
                     .child(hig::icon(Glyph::ListChecks, hig::SOFT, 18.))
                     .child(heading("Space tasks").flex_1())
                     .child(hint(format!("{done} of {} complete", tasks.len())).flex_1())
-                    .child(button("overview-tasks", "Tasks  ›", cx, |ws, w, cx| {
+                    .child(button("overview-tasks", "Tasks ›", cx, |ws, w, cx| {
                         ws.load_space_tab(ws.space_view.id.clone(), Tasks, w, cx)
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
         if !rows.is_empty() {
@@ -201,7 +247,21 @@ impl Workspace {
                     .child(
                         line()
                             .justify_between()
-                            .child(heading("In progress").text_lg())
+                            .child(line().child(heading("In progress").text_lg()).when(
+                                chats > 0,
+                                |v| {
+                                    v.child(
+                                        div()
+                                            .px(px(7.))
+                                            .rounded_full()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(hig::SELECTED))
+                                            .text_color(rgb(hig::BLUE))
+                                            .child(chats.to_string()),
+                                    )
+                                },
+                            ))
                             .children(v.last_update.map(|at| {
                                 let minutes = at.elapsed().as_secs() / 60;
                                 hint(if minutes == 0 {

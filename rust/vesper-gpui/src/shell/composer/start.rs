@@ -47,6 +47,12 @@ impl Document {
         &self.starters.items
     }
 
+    /// Personalized starters show on a new chat's start screen and under
+    /// the Home composer.
+    fn offers_starters(&self) -> bool {
+        self.start_screen() || (self.route == Some(Route::Home) && self.existing.is_none())
+    }
+
     pub(in crate::shell) fn start_screen(&self) -> bool {
         self.route.is_none()
             && self.existing.is_none()
@@ -72,7 +78,7 @@ impl Workspace {
     ) {
         let d = &mut self.pages[index];
         if self.client.is_none()
-            || !d.start_screen()
+            || !d.offers_starters()
             || d.options.temporary
             || d.extra["temporary"] == true
         {
@@ -102,7 +108,7 @@ impl Workspace {
                 if d.editor.entity_id() != editor
                     || d.starters.request != request
                     || d.space_id != space
-                    || !d.start_screen()
+                    || !d.offers_starters()
                 {
                     return;
                 }
@@ -129,6 +135,148 @@ impl Workspace {
         );
     }
 
+    /// Sample starters for offline design captures.
+    pub(in crate::shell) fn starters_fixture(&mut self, index: usize) {
+        let items = serde_json::from_value(serde_json::json!([
+            {"title":"Triage the pending push","detail":"Vesper · fix/visual-reply-previews","prompt":"Review the pending push.","icon":"branch"},
+            {"title":"Pick up chapter two","detail":"Book · Draft","prompt":"Let's continue chapter two.","icon":"edit"},
+            {"title":"Review 2 Knowledge suggestions","detail":"Decisions · Waiting on you","prompt":"Walk me through the pending suggestions.","icon":"wiki"}
+        ]))
+        .unwrap_or_default();
+        let d = &mut self.pages[index];
+        d.starters = Starters {
+            epoch: self.account.epoch,
+            space: d.space_id.clone(),
+            request: 0,
+            items,
+        };
+    }
+
+    /// The personalized prompt cards. `fill` stretches them across the
+    /// parent (Home) instead of the chat column; clicking one fills the
+    /// composer of page `index` and never sends.
+    pub(in crate::shell) fn starter_cards(
+        &self,
+        index: usize,
+        narrow: bool,
+        fill: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let starters = self.pages[index].starters(self.account.epoch);
+        if starters.is_empty() {
+            return None;
+        }
+        let scale = self.interface_scale;
+        let prompts = div()
+            .flex()
+            .w_full()
+            .when(!fill, |v| v.max_w(px(COLUMN)))
+            .gap(px(10.))
+            .when(narrow, |v| v.flex_col())
+            .children(starters.iter().enumerate().map(|(n, s)| {
+                let title = s.title.clone();
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(rems(13. / 16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_normal()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(12. / 16.))
+                            .text_color(rgb(if self.hub.appearance.contrast {
+                                TEXT
+                            } else {
+                                hig::SOFT
+                            }))
+                            .whitespace_normal()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(s.detail.clone()),
+                    );
+                let arrow = style::icon(Glyph::ArrowUpRight, style::SOFT, 15.);
+                let (icon, color) = glyph(&s.icon);
+                let glyph = style::tile(icon, color, 29.);
+                let prompt = s.prompt.clone();
+                Button::new(("starter", n))
+                    .ghost()
+                    .min_w_0()
+                    .debug_selector(move || format!("starter-{n}"))
+                    .accessibility_label(format!("{title}. {}", s.detail))
+                    .tab_stop(true)
+                    .tooltip(format!("{title} · {}\n{prompt}", s.detail))
+                    .rounded(px(13.))
+                    .border_1()
+                    .border_color(rgb(if self.hub.appearance.contrast {
+                        MUTED
+                    } else {
+                        BORDER
+                    }))
+                    .p(px(13.))
+                    .h_auto()
+                    .when(narrow, |v| v.w_full().min_h(px(68. * scale.max(1.))))
+                    .when(!narrow, |v| {
+                        v.flex_1()
+                            .min_w_0()
+                            .min_h(px(119. * scale.max(1.)))
+                            .when(!fill, |v| {
+                                v.max_w(px(if starters.len() == 1 {
+                                    320.
+                                } else {
+                                    (COLUMN - 20.) / 3.
+                                }))
+                            })
+                    })
+                    .child(if narrow {
+                        div()
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .gap_3()
+                            .child(glyph)
+                            .child(body.flex_1())
+                            .child(arrow)
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(glyph)
+                                    .child(arrow),
+                            )
+                            .child(body)
+                    })
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.pages[index].editor.update(cx, |state, cx| {
+                            // Keep the existing draft, even if text is selected.
+                            let old = state.value();
+                            let value = if old.trim().is_empty() {
+                                prompt.clone()
+                            } else {
+                                format!("{old}\n\n{prompt}")
+                            };
+                            state.set_value(value, w, cx);
+                            state.focus(w, cx);
+                        });
+                    }))
+            }));
+        Some(prompts)
+    }
+
     pub(in crate::shell) fn chat_start(
         &self,
         index: usize,
@@ -148,7 +296,6 @@ impl Workspace {
             .unwrap_or_else(|| "What’s on your mind?".into());
         let scale = self.interface_scale;
         let narrow = small || self.pane_width <= 620. * scale || scale > 1.25;
-        let starters = d.starters(self.account.epoch);
         let intro = div()
             .flex()
             .flex_col()
@@ -209,110 +356,6 @@ impl Workspace {
                     )
                 },
             );
-        let prompts = div()
-            .flex()
-            .w_full()
-            .max_w(px(COLUMN))
-            .gap(px(10.))
-            .when(narrow, |v| v.flex_col())
-            .children(starters.iter().enumerate().map(|(n, s)| {
-                let title = s.title.clone();
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(rems(13. / 16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_normal()
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(12. / 16.))
-                            .text_color(rgb(if self.hub.appearance.contrast {
-                                TEXT
-                            } else {
-                                hig::SOFT
-                            }))
-                            .whitespace_normal()
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(s.detail.clone()),
-                    );
-                let arrow = style::icon(Glyph::ArrowUpRight, style::SOFT, 15.);
-                let (icon, color) = glyph(&s.icon);
-                let glyph = style::tile(icon, color, 29.);
-                let prompt = s.prompt.clone();
-                Button::new(("starter", n))
-                    .ghost()
-                    .min_w_0()
-                    .debug_selector(move || format!("starter-{n}"))
-                    .accessibility_label(format!("{title}. {}", s.detail))
-                    .tab_stop(true)
-                    .tooltip(format!("{title} · {}\n{prompt}", s.detail))
-                    .rounded(px(13.))
-                    .border_1()
-                    .border_color(rgb(if self.hub.appearance.contrast {
-                        MUTED
-                    } else {
-                        BORDER
-                    }))
-                    .p(px(13.))
-                    .h_auto()
-                    .when(narrow, |v| v.w_full().min_h(px(68. * scale.max(1.))))
-                    .when(!narrow, |v| {
-                        v.flex_1().min_h(px(119. * scale.max(1.))).max_w(px(
-                            if starters.len() == 1 {
-                                320.
-                            } else {
-                                (COLUMN - 20.) / 3.
-                            },
-                        ))
-                    })
-                    .child(if narrow {
-                        div()
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .gap_3()
-                            .child(glyph)
-                            .child(body.flex_1())
-                            .child(arrow)
-                    } else {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(glyph)
-                                    .child(arrow),
-                            )
-                            .child(body)
-                    })
-                    .on_click(cx.listener(move |ws, _, w, cx| {
-                        ws.pages[index].editor.update(cx, |state, cx| {
-                            // Keep the existing draft, even if text is selected.
-                            let old = state.value();
-                            let value = if old.trim().is_empty() {
-                                prompt.clone()
-                            } else {
-                                format!("{old}\n\n{prompt}")
-                            };
-                            state.set_value(value, w, cx);
-                            state.focus(w, cx);
-                        });
-                    }))
-            }));
         let content = div()
             .w_full()
             .min_h(relative(1.))
@@ -325,9 +368,10 @@ impl Workspace {
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
             .child(self.composer(index, small, cx))
-            .when(!starters.is_empty(), |v| {
-                v.child(div().w_full().px_6().flex().justify_center().child(prompts))
-            });
+            .when_some(
+                self.starter_cards(index, narrow, false, cx),
+                |v, prompts| v.child(div().w_full().px_6().flex().justify_center().child(prompts)),
+            );
         div().flex().flex_col().flex_1().min_h_0().child(
             div()
                 .id(("start-chat", index))
@@ -461,5 +505,53 @@ mod tests {
         });
         ui.run_until_parked();
         assert!(ui.debug_bounds("starter-0").is_none());
+    }
+
+    #[gpui::test]
+    fn home_offers_the_same_starters_under_its_composer(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            let client = crate::live::documents_fixture_result(
+                cx,
+                |_, path, _| {
+                    if path == "/api/v1/chat-suggestions" {
+                        return Ok(json!({"suggestions":[
+                            {"title":"Triage the pending push","detail":"Vesper · fix/reader","prompt":"Review the push.","icon":"branch"},
+                            {"title":"Pick up chapter two","detail":"Book · Draft","prompt":"Continue chapter two.","icon":"edit"},
+                            {"title":"Review suggestions","detail":"Decisions","prompt":"Review my suggestions.","icon":"wiki"}]}));
+                    }
+                    Ok(json!({}))
+                },
+                |_| vec![],
+            );
+            ws.update(cx, |s, cx| {
+                s.client = Some(client);
+                s.show_route(Route::Home, w, cx);
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let first = ui.debug_bounds("starter-0").expect("home starters");
+        let last = ui.debug_bounds("starter-2").unwrap();
+        let composer = ui.debug_bounds("home-composer").unwrap();
+        // One row directly under the composer, spanning its width.
+        assert_eq!(first.origin.y, last.origin.y);
+        assert!(first.top() > composer.bottom());
+        assert!(first.left() - composer.left() <= px(1.));
+        assert!(composer.right() - last.right() <= px(1.));
+        ui.simulate_click(first.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let ws = view.read(cx);
+            let d = &ws.pages[ws.nav.current()];
+            assert_eq!(d.route, Some(Route::Home));
+            assert_eq!(d.editor.read(cx).value(), "Review the push.");
+            assert!(d.page.messages.is_empty() && d.outgoing.is_none());
+        });
     }
 }

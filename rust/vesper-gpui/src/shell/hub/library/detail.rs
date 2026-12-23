@@ -737,7 +737,7 @@ impl Workspace {
                                 if seen.insert(folder) {
                                     let next = format!("{prefix}{folder}/");
                                     content = content.child(
-                                        button(("archive-folder", i), format!("{folder}/  ›"))
+                                        button(("archive-folder", i), format!("{folder}/ ›"))
                                             .on_click(cx.listener(move |s, _, _, cx| {
                                                 s.hub.library.archive_folder = next.clone();
                                                 cx.notify()

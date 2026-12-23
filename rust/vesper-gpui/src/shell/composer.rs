@@ -127,6 +127,60 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Research and temporary modes as removable chips above the draft, so an
+    /// active mode is visible and one click turns it off.
+    fn mode_chips(&self, i: usize, cx: &Context<Self>) -> Div {
+        let d = &self.pages[i];
+        let modes = [
+            (
+                d.options.research,
+                true,
+                "Research",
+                Glyph::Globe,
+                Choice::Research,
+            ),
+            (
+                d.options.temporary,
+                // A sent chat can't stop being temporary; show it, without ×.
+                d.existing.is_none(),
+                "Temporary chat",
+                Glyph::Clock,
+                Choice::Temporary,
+            ),
+        ];
+        div().flex().flex_wrap().gap_1().pb_1().children(
+            modes
+                .into_iter()
+                .filter(|(on, ..)| *on)
+                .map(|(_, removable, label, glyph, choice)| {
+                    let research = matches!(choice, Choice::Research);
+                    let tint = if research { hig::BLUE } else { MUTED };
+                    Button::new(("composer-mode", research as usize))
+                        .debug_selector(move || format!("composer-mode-{label}"))
+                        .small()
+                        .ghost()
+                        .rounded_full()
+                        .h(px(24.))
+                        .px_2()
+                        .gap_1()
+                        .bg(rgb(if research { hig::SELECTED } else { hig::HOVER }))
+                        .text_color(rgb(tint))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(hig::icon(glyph, tint, 13.))
+                        .child(label)
+                        .when(removable, |b| {
+                            b.child(hig::icon(Glyph::X, MUTED, 12.))
+                                .accessibility_label(format!("Turn off {label}"))
+                                .tooltip(format!("Turn off {label}"))
+                                .on_click(
+                                    cx.listener(move |ws, _, w, cx| ws.pick(i, &choice, w, cx)),
+                                )
+                        })
+                        .when(!removable, |b| b.accessibility_label(label))
+                }),
+        )
+    }
+
     fn picker(
         &self,
         i: usize,
@@ -544,186 +598,145 @@ impl Workspace {
         } else {
             38.
         };
-        let draft = doc.editor.read(cx).value();
-        let long = !draft.is_empty()
-            && (doc.expanded_draft || draft.lines().take(4).count() >= 4 || draft.len() > 220);
-        let expanded = long && doc.expanded_draft;
-        let panel =
-            div()
-                .debug_selector(|| "composer".into())
-                .w_full()
-                .when(!inline, |v| v.max_w(px(column)).mb(px(16.)))
-                .px_3()
-                .py(px(if personal { 12. } else { 8. }))
-                .rounded(px(if start {
-                    19.
-                } else if personal {
-                    18.
-                } else {
-                    16.
-                }))
-                .shadow_sm()
-                .bg(rgb(crate::shell::SURFACE))
-                .border_1()
-                .border_color(rgb(if personal && !self.hub.appearance.contrast {
-                    hig::LINE
-                } else {
-                    BORDER
-                }))
-                .id(("composer-panel", i))
-                .when(self.model_picker == Some(i), |v| {
-                    v.border_color(rgb(hig::BLUE))
-                })
-                .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
-                    let doc = &mut this.pages[i];
-                    if doc.session.is_some() {
-                        if !locked && !doc.editing {
-                            doc.add_files(paths.paths().to_vec());
-                        }
-                    } else {
-                        let names = paths
-                            .paths()
-                            .iter()
-                            .filter_map(|p| p.file_name())
-                            .map(|n| n.to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        editor.update(cx, |s, cx| s.insert(names, w, cx));
+        let panel = div()
+            .debug_selector(|| "composer".into())
+            .w_full()
+            .when(!inline, |v| v.max_w(px(column)).mb(px(16.)))
+            .px_3()
+            .py(px(if personal { 12. } else { 8. }))
+            .rounded(px(if start {
+                19.
+            } else if personal {
+                18.
+            } else {
+                16.
+            }))
+            .shadow_sm()
+            .bg(rgb(crate::shell::SURFACE))
+            .border_1()
+            .border_color(rgb(if personal && !self.hub.appearance.contrast {
+                hig::LINE
+            } else {
+                BORDER
+            }))
+            .id(("composer-panel", i))
+            .when(self.model_picker == Some(i), |v| {
+                v.border_color(rgb(hig::BLUE))
+            })
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
+                let doc = &mut this.pages[i];
+                if doc.session.is_some() {
+                    if !locked && !doc.editing {
+                        doc.add_files(paths.paths().to_vec());
                     }
-                    editor.update(cx, |s, cx| s.focus(w, cx));
-                    cx.notify();
-                }))
-                .when(
-                    !doc.options.files.is_empty()
-                        || !doc.options.context_refs.is_empty()
-                        || doc.pasting > 0,
-                    |v| v.child(self.attachments(i, cx)),
-                )
-                .when(doc.options.research, |v| v.child("Research"))
-                .when(doc.options.temporary, |v| v.child("Temporary chat"))
-                .when(doc.editing_unsent(), |v| {
-                    v.child(
-                        Button::new("cancel-unsent-edit")
-                            .small()
-                            .label("Editing unsent message · Cancel edit")
-                            .debug_selector(|| "cancel-unsent-edit".into())
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.pages[i].edit_unsent(w, cx)),
-                            ),
-                    )
-                })
-                .when(doc.editing_unsent(), |v| {
-                    v.child(
-                        Button::new("discard-unsent")
-                            .small()
-                            .ghost()
-                            .label("Discard unsent message…")
-                            .disabled(doc.pasting > 0)
-                            .on_click(cx.listener(move |ws, _, w, cx| ws.discard_unsent(i, w, cx))),
-                    )
-                })
-                .when(doc.editing, |v| {
-                    v.child(
-                        Button::new("cancel-edit")
-                            .small()
-                            .label("Replacing the last turn · Cancel edit")
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.pages[i].editing = false;
-                                this.pages[i]
-                                    .editor
-                                    .update(cx, |s, cx| s.set_value("", w, cx));
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(self.suggestions(i, cx))
-                .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
-                .when_some(self.mode_issue(i), |v, issue| {
-                    v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
-                })
-                .child(
-                    div()
-                        .capture_key_down(
-                            cx.listener(move |ws, e, w, cx| ws.mode_key(i, None, e, w, cx)),
-                        )
-                        .capture_action(cx.listener(move |this, _: &MoveUp, w, cx| {
-                            this.context_key(i, "up", w, cx)
-                        }))
-                        .capture_action(cx.listener(move |this, _: &MoveDown, w, cx| {
-                            this.context_key(i, "down", w, cx)
-                        }))
-                        .capture_action(cx.listener(move |this, _: &Escape, w, cx| {
-                            this.context_key(i, "escape", w, cx)
-                        }))
-                        .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
-                            this.context_key(i, "tab", w, cx)
-                        }))
-                        .capture_action(cx.listener(
-                            move |this, e: &gpui_component::input::Enter, w, cx| {
-                                if e.shift {
-                                    cx.propagate();
-                                    return;
-                                }
-                                this.context_key(i, "enter", w, cx);
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Textarea::new(&doc.editor)
-                                            .on_paste(self.paste_handler(i, cx))
-                                            .aria_label(format!(
-                                                "Message {}",
-                                                doc.speaker(self.account.demo)
-                                            ))
-                                            .appearance(false)
-                                            .min_h(px(if expanded {
-                                                (self.pane_height * 0.37).clamp(100., 400.)
-                                            } else {
-                                                editor_height
-                                            }))
-                                            .max_h(px(if expanded {
-                                                (self.pane_height * 0.45).clamp(100., 480.)
-                                            } else {
-                                                (self.pane_height * 0.17).clamp(
-                                                    editor_height,
-                                                    if small { 140. } else { 180. },
-                                                )
-                                            })),
-                                    ),
-                                )
-                                .when(long, |row| {
-                                    let label = if expanded {
-                                        "Collapse draft"
-                                    } else {
-                                        "Expand draft"
-                                    };
-                                    row.child(
-                                        Button::new(("expand-draft", i))
-                                            .ghost()
-                                            .small()
-                                            .debug_selector(|| "expand-draft".into())
-                                            .icon(if expanded {
-                                                Glyph::Minimize
-                                            } else {
-                                                Glyph::Maximize
-                                            })
-                                            .accessibility_label(label)
-                                            .tooltip(label)
-                                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                                let d = &mut ws.pages[i];
-                                                d.expanded_draft = !expanded;
-                                                d.editor.update(cx, |e, cx| e.focus(w, cx));
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
+                } else {
+                    let names = paths
+                        .paths()
+                        .iter()
+                        .filter_map(|p| p.file_name())
+                        .map(|n| n.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    editor.update(cx, |s, cx| s.insert(names, w, cx));
+                }
+                editor.update(cx, |s, cx| s.focus(w, cx));
+                cx.notify();
+            }))
+            .when(
+                !doc.options.files.is_empty()
+                    || !doc.options.context_refs.is_empty()
+                    || doc.pasting > 0,
+                |v| v.child(self.attachments(i, cx)),
+            )
+            .when(doc.options.research || doc.options.temporary, |v| {
+                v.child(self.mode_chips(i, cx))
+            })
+            .when(doc.editing_unsent(), |v| {
+                v.child(
+                    Button::new("cancel-unsent-edit")
+                        .small()
+                        .label("Editing unsent message · Cancel edit")
+                        .debug_selector(|| "cancel-unsent-edit".into())
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.pages[i].edit_unsent(w, cx)),
                         ),
                 )
-                .child(self.composer_bar(i, small, cx));
+            })
+            .when(doc.editing_unsent(), |v| {
+                v.child(
+                    Button::new("discard-unsent")
+                        .small()
+                        .ghost()
+                        .label("Discard unsent message…")
+                        .disabled(doc.pasting > 0)
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.discard_unsent(i, w, cx))),
+                )
+            })
+            .when(doc.editing, |v| {
+                v.child(
+                    Button::new("cancel-edit")
+                        .small()
+                        .label("Replacing the last turn · Cancel edit")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.pages[i].editing = false;
+                            this.pages[i]
+                                .editor
+                                .update(cx, |s, cx| s.set_value("", w, cx));
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(self.suggestions(i, cx))
+            .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
+            .when_some(self.mode_issue(i), |v, issue| {
+                v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
+            })
+            .child(
+                div()
+                    .capture_key_down(
+                        cx.listener(move |ws, e, w, cx| ws.mode_key(i, None, e, w, cx)),
+                    )
+                    .capture_action(
+                        cx.listener(move |this, _: &MoveUp, w, cx| {
+                            this.context_key(i, "up", w, cx)
+                        }),
+                    )
+                    .capture_action(cx.listener(move |this, _: &MoveDown, w, cx| {
+                        this.context_key(i, "down", w, cx)
+                    }))
+                    .capture_action(cx.listener(move |this, _: &Escape, w, cx| {
+                        this.context_key(i, "escape", w, cx)
+                    }))
+                    .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
+                        this.context_key(i, "tab", w, cx)
+                    }))
+                    .capture_action(cx.listener(
+                        move |this, e: &gpui_component::input::Enter, w, cx| {
+                            if e.shift {
+                                cx.propagate();
+                                return;
+                            }
+                            this.context_key(i, "enter", w, cx);
+                        },
+                    ))
+                    .child(
+                        div().flex().w_full().child(
+                            div().flex_1().min_w_0().child(
+                                Textarea::new(&doc.editor)
+                                    .on_paste(self.paste_handler(i, cx))
+                                    .aria_label(format!(
+                                        "Message {}",
+                                        doc.speaker(self.account.demo)
+                                    ))
+                                    .appearance(false)
+                                    .min_h(px(editor_height))
+                                    .max_h(px((self.pane_height * 0.17)
+                                        .clamp(editor_height, if small { 140. } else { 180. }))),
+                            ),
+                        ),
+                    ),
+            )
+            .child(self.composer_bar(i, small, cx));
         let status = if let Some(s) = session {
             if s.interrupted()
                 || (s.ready() && s.error.is_none() && !self.account.demo && s.proposal.is_none())
@@ -809,11 +822,36 @@ fn composer_bubbles_apply_choices_and_keep_the_draft(cx: &mut TestAppContext) {
         }
         assert!(ui.debug_bounds("bubble-close").is_none());
     }
+    let view = view.unwrap();
     ui.read(|cx| {
-        let d = &view.unwrap().read(cx).pages[0];
+        let d = &view.read(cx).pages[0];
         assert!(d.options.research);
         assert_eq!(d.editor.read(cx).value(), "Draft");
     });
+    // Research shows as a chip, and clicking it turns research off again.
+    let chip = ui
+        .debug_bounds("composer-mode-Research")
+        .expect("research chip");
+    ui.simulate_click(chip.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("composer-mode-Research").is_none());
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert!(!d.options.research);
+        assert_eq!(d.editor.read(cx).value(), "Draft");
+    });
+    // A long draft gets no expand toggle: it auto-grows and scrolls.
+    handle
+        .update(&mut ui, |_, w, cx| {
+            view.update(cx, |ws, cx| {
+                ws.pages[0]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("line\n".repeat(12), w, cx))
+            })
+        })
+        .unwrap();
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("expand-draft").is_none());
 }
 
 #[cfg(all(test, feature = "snapshots"))]

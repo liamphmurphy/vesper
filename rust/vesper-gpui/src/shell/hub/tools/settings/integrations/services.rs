@@ -203,7 +203,7 @@ impl Workspace {
             )
             .child(
                 row().justify_end().child(
-                    link("open-calendar", "Open Calendar   ›", cx, |s, w, cx| {
+                    link("open-calendar", "Open Calendar ›", cx, |s, w, cx| {
                         s.hub_open("/calendar", w, cx)
                     })
                     .text_color(rgb(BLUE)),
