@@ -203,7 +203,7 @@ impl Workspace {
                     if tab == 1 {
                         "Open Wisps feed"
                     } else {
-                        "Open Mission Control  →"
+                        "Open Mission Control →"
                     },
                 )
                 .text_color(rgb(BLUE))

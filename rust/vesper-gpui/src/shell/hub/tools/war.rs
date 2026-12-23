@@ -506,7 +506,7 @@ impl Workspace {
                         });
                 }
                 brief = brief.child(
-                    link("read-positions", "Read responses  ›", cx, |s, _, _| {
+                    link("read-positions", "Read responses ›", cx, |s, _, _| {
                         s.hub.tools.room.tab = 1
                     })
                     .text_color(rgb(BLUE)),
@@ -545,7 +545,7 @@ impl Workspace {
                 evidence = evidence.child(rule()).child(div().child(summary)).child(
                     link(
                         ("war-evidence", i),
-                        format!("Read red team review {}  ›", i + 1),
+                        format!("Read red team review {} ›", i + 1),
                         cx,
                         move |s, w, cx| s.result_sheet("Red team review", &text, w, cx),
                     )
@@ -568,7 +568,7 @@ impl Workspace {
                     ),
                 ))
                 .child(
-                    link("calibration", "View past forecasts  ›", cx, |s, w, cx| {
+                    link("calibration", "View past forecasts ›", cx, |s, w, cx| {
                         s.hub.tools.room.section = 3;
                         s.hub.tools.room.session.clear();
                         s.choose_tool(Route::War, w, cx)

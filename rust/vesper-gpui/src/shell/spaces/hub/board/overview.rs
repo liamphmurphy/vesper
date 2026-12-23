@@ -234,7 +234,7 @@ impl Workspace {
                     .child(hig::icon(Glyph::ListChecks, hig::SOFT, 18.))
                     .child(heading("Space tasks").flex_1())
                     .child(hint(format!("{done} of {} complete", tasks.len())).flex_1())
-                    .child(button("overview-tasks", "Tasks  ›", cx, |ws, w, cx| {
+                    .child(button("overview-tasks", "Tasks ›", cx, |ws, w, cx| {
                         ws.load_space_tab(ws.space_view.id.clone(), Tasks, w, cx)
                     }))
                     .into_any_element(),

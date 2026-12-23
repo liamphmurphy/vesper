@@ -228,17 +228,17 @@ impl Workspace {
             }
             let dest = id.to_owned();
             let mut stats = vec![
-                format!("{} chats", num(r, "chat_count")),
-                format!("{} sources", num(r, "source_count")),
+                crate::shell::style::count(num(r, "chat_count"), "chat", "chats"),
+                crate::shell::style::count(num(r, "source_count"), "source", "sources"),
             ];
-            for (n, label) in [
-                (tasks, "open tasks"),
-                (running as i64, "running"),
-                (unread, "unread"),
-                (branches as i64, "active branches"),
+            for (n, one, many) in [
+                (tasks, "open task", "open tasks"),
+                (running as i64, "running", "running"),
+                (unread, "unread", "unread"),
+                (branches as i64, "active branch", "active branches"),
             ] {
                 if n > 0 {
-                    stats.push(format!("{n} {label}"))
+                    stats.push(crate::shell::style::count(n, one, many))
                 }
             }
             let mut card = panel()
