@@ -1,9 +1,7 @@
 //! Custom App UI and MCP server bundler.
 //!
-//! Uses an optional `esbuild` CLI binary (`ESBUILD_BIN` or `esbuild` on `PATH`)
-//! when present, with a pluggable [`AppBundler`] trait seam and a lightweight
-//! in-process fallback so tests and environments without `esbuild` can still
-//! validate, collect CSS, and package bundles deterministically.
+//! Standalone UI bundles mount themselves. Other entries use the legacy source
+//! wrapper unless a compiler is supplied through the AppBundler trait.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -130,7 +128,7 @@ pub trait AppBundler: Send + Sync {
 }
 
 /// Default bundler: validates entry/files/size, collects CSS, and emits a
-/// deterministic bundle (using `esbuild` CLI if configured, else in-process).
+/// deterministic bundle in process.
 #[derive(Debug, Default, Clone)]
 pub struct DefaultBundler;
 
@@ -152,7 +150,10 @@ impl AppBundler for DefaultBundler {
     }
 }
 
-/// Compiles a custom app's fast-tier UI bundle (built-in packages only).
+pub(super) const LEGACY_PREFIX: &str = "(() => {\n// vesper-custom-app bundle\n";
+pub(super) const STANDALONE_SUFFIX: &str = ".bundle.js";
+
+/// Packages a custom app's fast-tier UI (built-in packages only).
 pub fn bundle(entry: &str, files: &HashMap<String, String>) -> Result<(String, String), AppError> {
     let entry = clean_posix_path(entry.trim().trim_start_matches('/'));
     let Some(entry_src) = files.get(&entry) else {
@@ -163,23 +164,12 @@ pub fn bundle(entry: &str, files: &HashMap<String, String>) -> Result<(String, S
     };
 
     let css_out = collect_app_css(files);
-    let mut js_out = String::new();
-    js_out.push_str("(() => {\n// vesper-custom-app bundle\n");
-    let mut sorted_names: Vec<&String> = files.keys().collect();
-    sorted_names.sort();
-    for name in sorted_names {
-        if name == &entry || name.ends_with(".css") || name.ends_with(".sql") {
-            continue;
-        }
-        if let Some(src) = files.get(name) {
-            js_out.push_str(&format!("// file: {name}\n{src}\n"));
-        }
-    }
-    js_out.push_str(&format!("// entry: {entry}\n{entry_src}\n"));
-    js_out.push_str(&format!(
-        "// wrapper\n{}\n}})();\n",
-        ui_entry_wrapper(&entry)
-    ));
+    let js_out = if entry.ends_with(STANDALONE_SUFFIX) {
+        // The authored sources can coexist with their build output for later edits.
+        entry_src.clone()
+    } else {
+        wrap_sources(&entry, entry_src, files)
+    };
 
     if js_out.len() + css_out.len() > MAX_BUNDLE_BYTES {
         return Err(AppError::invalid(
@@ -191,6 +181,27 @@ pub fn bundle(entry: &str, files: &HashMap<String, String>) -> Result<(String, S
         ));
     }
     Ok((js_out, css_out))
+}
+
+fn wrap_sources(entry: &str, entry_src: &str, files: &HashMap<String, String>) -> String {
+    let mut js_out = String::from(LEGACY_PREFIX);
+    let mut sorted_names: Vec<&String> = files.keys().collect();
+    sorted_names.sort();
+    for name in sorted_names {
+        if name == entry || name.ends_with(".css") || name.ends_with(".sql") {
+            continue;
+        }
+        if let Some(src) = files.get(name) {
+            js_out.push_str(&format!("// file: {name}\n{src}\n"));
+        }
+    }
+    js_out.push_str(&format!("// entry: {entry}\n{entry_src}\n"));
+    js_out.push_str(&format!(
+        "// wrapper\n{}\n}})();\n",
+        ui_entry_wrapper(entry)
+    ));
+
+    js_out
 }
 
 /// Compiles a custom app's server-side MCP entrypoint (`server.ts` / `server.js`).

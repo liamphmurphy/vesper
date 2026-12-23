@@ -12,7 +12,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::Mode;
 
-use crate::customapps::bundler::{AppBundler, DefaultBundler};
+use crate::customapps::bundler::{AppBundler, DefaultBundler, LEGACY_PREFIX, STANDALONE_SUFFIX};
 use crate::customapps::bundler_vm::{BundleUiOptions, bundle_ui};
 use crate::customapps::hls_relay::HlsRelay;
 use crate::customapps::manifest::{
@@ -194,6 +194,37 @@ struct VersionRow {
     created_at: DateTime<Utc>,
 }
 
+impl From<VersionRow> for Version {
+    fn from(row: VersionRow) -> Self {
+        let manifest = decode_manifest(&row.manifest);
+        let files: HashMap<String, String> = serde_json::from_value(row.files).unwrap_or_default();
+        // Old servers appended JSX and imports even to self-contained entries.
+        // Recover those versions on read without rewriting history or VM builds.
+        let mut bundle_js = row.bundle_js;
+        if !manifest.headless
+            && manifest.dependencies.is_empty()
+            && manifest.entry.ends_with(STANDALONE_SUFFIX)
+            && bundle_js.starts_with(LEGACY_PREFIX)
+            && let Some(script) = files.get(&manifest.entry)
+        {
+            bundle_js.clone_from(script);
+        }
+        Self {
+            summary: VersionSummary {
+                seq: row.seq,
+                note: row.note,
+                author_type: row.author_type,
+                agent_id: row.agent_id,
+                created_at: row.created_at,
+            },
+            manifest,
+            files,
+            bundle_js,
+            bundle_css: row.bundle_css,
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct VersionSummaryRow {
     seq: i32,
@@ -350,23 +381,9 @@ impl Service {
             _ => Vec::new(),
         };
 
-        let files: HashMap<String, String> = serde_json::from_value(ver.files).unwrap_or_default();
-
         Ok(AppDetail {
             summary: app_summary_from_row(app),
-            current: Version {
-                summary: VersionSummary {
-                    seq: ver.seq,
-                    note: ver.note,
-                    author_type: ver.author_type,
-                    agent_id: ver.agent_id,
-                    created_at: ver.created_at,
-                },
-                manifest: decode_manifest(&ver.manifest),
-                files,
-                bundle_js: ver.bundle_js,
-                bundle_css: ver.bundle_css,
-            },
+            current: ver.into(),
             versions,
             schema,
         })
@@ -402,20 +419,7 @@ impl Service {
         .map_err(AppError::internal)?
         .ok_or(AppError::NotFound)?;
 
-        let files: HashMap<String, String> = serde_json::from_value(ver.files).unwrap_or_default();
-        Ok(Version {
-            summary: VersionSummary {
-                seq: ver.seq,
-                note: ver.note,
-                author_type: ver.author_type,
-                agent_id: ver.agent_id,
-                created_at: ver.created_at,
-            },
-            manifest: decode_manifest(&ver.manifest),
-            files,
-            bundle_js: ver.bundle_js,
-            bundle_css: ver.bundle_css,
-        })
+        Ok(ver.into())
     }
 
     pub async fn create(
@@ -1297,6 +1301,32 @@ mod tests {
     use super::*;
     use serde_json::json;
     use vesper_db::testdb::{self, TestDb};
+
+    #[test]
+    fn standalone_bundle_recovers_only_legacy_wrapped_versions() {
+        let load = |entry: &str, stored: &str, deps: Value| {
+            Version::from(VersionRow {
+                seq: 1,
+                note: String::new(),
+                author_type: "persona".to_owned(),
+                agent_id: None,
+                manifest: json!({"entry":entry,"dependencies":deps}),
+                files: json!({(entry): "mount();"}),
+                bundle_js: stored.to_owned(),
+                bundle_css: String::new(),
+                created_at: Utc::now(),
+            })
+            .bundle_js
+        };
+        let old = "(() => {\n// vesper-custom-app bundle\n// entry: app.bundle.js\nmount();\n// wrapper\nimport * as React from 'react';\n})();";
+        assert_eq!(load("app.bundle.js", old, json!({})), "mount();");
+        assert_eq!(load("app.tsx", old, json!({})), old);
+        assert_eq!(
+            load("app.bundle.js", "compiled();", json!({})),
+            "compiled();"
+        );
+        assert_eq!(load("app.bundle.js", old, json!({"d3":"7"})), old);
+    }
 
     async fn seed_service() -> Option<(Service, TestDb, Uuid, Uuid)> {
         let db = match testdb::new().await {
