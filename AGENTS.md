@@ -48,6 +48,7 @@ fully rendered prompts per harness by
 `rendered_chat_prompts_stay_within_their_budgets` (`vesper-runner`); when it
 fails, move how-to into a reference rather than raising the budget.
 
+
 ## Trying Vesper in a playground
 
 To let the person click through a change (UI or API), start a playground with
