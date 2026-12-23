@@ -810,7 +810,13 @@ async fn launcher_matches_python() {
             }
         })
         .collect();
-    let l = same_launch(&sc(vec![(cfg_rel, cfg.clone())], clean_home, &["agy"], false)).await;
+    let l = same_launch(&sc(
+        vec![(cfg_rel, cfg.clone())],
+        clean_home,
+        &["agy"],
+        false,
+    ))
+    .await;
     assert_eq!(
         l.tree["home/.gemini/config/hooks.json"],
         "file 644\n{\"other\":{\"enabled\":false}}"
