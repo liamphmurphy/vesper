@@ -66,7 +66,6 @@
     "fetch_url",
     "file_capture",
     "find_free_slots",
-    "find_photos",
     "finish_audio",
     "finish_video",
     "forget_memory",

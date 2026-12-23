@@ -527,22 +527,6 @@ fn chat_spec_code_mode() {
 }
 
 #[test]
-fn find_photos_is_available_without_a_search_provider_on_every_harness() {
-    for harness in vesper_harness::agentdef::HARNESSES {
-        let mut spec = Resolved {
-            harness: harness.into(),
-            ..Default::default()
-        };
-        spec.harness_options
-            .insert(OPTION_WEB_SEARCH.into(), "true".into());
-        assert!(
-            chat_tools_for(&spec).iter().any(|t| t == "find_photos"),
-            "{harness}"
-        );
-    }
-}
-
-#[test]
 fn unconfigured_cloud_harnesses_hide_vesper_web_search_tool() {
     for harness in ["claude-code", "codex", "antigravity"] {
         let unconfigured = Resolved {
