@@ -544,10 +544,6 @@ impl Workspace {
         } else {
             38.
         };
-        let draft = doc.editor.read(cx).value();
-        let long = !draft.is_empty()
-            && (doc.expanded_draft || draft.lines().take(4).count() >= 4 || draft.len() > 220);
-        let expanded = long && doc.expanded_draft;
         let panel =
             div()
                 .debug_selector(|| "composer".into())
@@ -680,47 +676,13 @@ impl Workspace {
                                                 doc.speaker(self.account.demo)
                                             ))
                                             .appearance(false)
-                                            .min_h(px(if expanded {
-                                                (self.pane_height * 0.37).clamp(100., 400.)
-                                            } else {
-                                                editor_height
-                                            }))
-                                            .max_h(px(if expanded {
-                                                (self.pane_height * 0.45).clamp(100., 480.)
-                                            } else {
-                                                (self.pane_height * 0.17).clamp(
-                                                    editor_height,
-                                                    if small { 140. } else { 180. },
-                                                )
-                                            })),
+                                            .min_h(px(editor_height))
+                                            .max_h(px((self.pane_height * 0.17).clamp(
+                                                editor_height,
+                                                if small { 140. } else { 180. },
+                                            ))),
                                     ),
-                                )
-                                .when(long, |row| {
-                                    let label = if expanded {
-                                        "Collapse draft"
-                                    } else {
-                                        "Expand draft"
-                                    };
-                                    row.child(
-                                        Button::new(("expand-draft", i))
-                                            .ghost()
-                                            .small()
-                                            .debug_selector(|| "expand-draft".into())
-                                            .icon(if expanded {
-                                                Glyph::Minimize
-                                            } else {
-                                                Glyph::Maximize
-                                            })
-                                            .accessibility_label(label)
-                                            .tooltip(label)
-                                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                                let d = &mut ws.pages[i];
-                                                d.expanded_draft = !expanded;
-                                                d.editor.update(cx, |e, cx| e.focus(w, cx));
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
+                                ),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));
@@ -809,11 +771,24 @@ fn composer_bubbles_apply_choices_and_keep_the_draft(cx: &mut TestAppContext) {
         }
         assert!(ui.debug_bounds("bubble-close").is_none());
     }
+    let view = view.unwrap();
     ui.read(|cx| {
-        let d = &view.unwrap().read(cx).pages[0];
+        let d = &view.read(cx).pages[0];
         assert!(d.options.research);
         assert_eq!(d.editor.read(cx).value(), "Draft");
     });
+    // A long draft gets no expand toggle: it auto-grows and scrolls.
+    handle
+        .update(&mut ui, |_, w, cx| {
+            view.update(cx, |ws, cx| {
+                ws.pages[0]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("line\n".repeat(12), w, cx))
+            })
+        })
+        .unwrap();
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("expand-draft").is_none());
 }
 
 #[cfg(all(test, feature = "snapshots"))]
