@@ -121,9 +121,18 @@ impl Workspace {
             };
             fields.push(Field(name, initial, rows))
         }
+        let persona = (page == "personas").then(|| {
+            json!({
+                "id": old["id"], "character_svg": old["character_svg"]
+            })
+        });
         self.form(
             format!("{} {}", if create { "New" } else { "Edit" }, r.title),
-            "Save",
+            if persona.is_some() && !create {
+                "Save changes"
+            } else {
+                "Save"
+            },
             fields,
             w,
             cx,
@@ -174,7 +183,12 @@ impl Workspace {
                 );
                 Ok(())
             },
-        )
+        );
+        if let Some(portrait) = persona
+            && let Some(form) = &mut self.hub.tools.form
+        {
+            form.persona = Some(PersonaEditor::new(form, portrait, w, cx));
+        }
     }
     pub(super) fn resource_list(&self, page: &'static str, cx: &Cx) -> Div {
         let r = resource(page);

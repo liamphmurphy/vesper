@@ -191,3 +191,135 @@ fn library_query_opens_the_requested_item(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn persona_editor_keeps_one_draft_across_focus_and_disclosure(cx: &mut TestAppContext) {
+    let (ws, mut ui) = window(cx, |_, path| match path {
+        "/api/v1/personas" => json!({"personas":[{
+            "id":"robin","name":"Robin","tone":"playful","color":"#8b1e3f",
+            "revision":7,"repos":["studio/docs"],"custom_instructions":"Keep this."
+        }]}),
+        "/api/v1/chat-models" => json!([]),
+        _ => panic!("Unexpected {path}"),
+    });
+    open(&mut ui, &ws, "/settings/personas");
+    click(&mut ui, "hub-Edit persona…");
+    assert!(ui.debug_bounds("persona-repositories").is_none());
+    click(&mut ui, "persona-model-tools");
+    assert!(ui.debug_bounds("persona-repositories").is_some());
+    click(&mut ui, "persona-model-tools");
+    click(&mut ui, "persona-color-1");
+    click(&mut ui, "persona-expand");
+    assert!(ui.debug_bounds("persona-model-tools").is_none());
+    ui.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    ui.simulate_input("New instructions");
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("persona-model-tools").is_some());
+    ui.update(|_, cx| {
+        ws.update(cx, |s, cx| {
+            let form = s.hub.tools.form.as_ref().unwrap();
+            assert_eq!(form.line("Color", cx), "#ED8380");
+            for (name, editor) in &form.fields {
+                if let Editor::Area(input) = editor {
+                    let expected = if *name == "Instructions" {
+                        "New instructions"
+                    } else {
+                        "studio/docs"
+                    };
+                    assert_eq!(input.read(cx).value().as_str(), expected);
+                }
+            }
+        })
+    });
+    click(&mut ui, "hub-Cancel");
+    click(&mut ui, "hub-Edit persona…");
+    ui.update(|_, cx| {
+        ws.update(cx, |s, cx| {
+            assert_eq!(
+                s.hub.tools.form.as_ref().unwrap().line("Color", cx),
+                "#8b1e3f"
+            );
+        })
+    });
+}
+
+#[gpui::test]
+fn persona_editor_validates_before_saving_and_preserves_collapsed_defaults(
+    cx: &mut TestAppContext,
+) {
+    let (ws, mut ui) = window(cx, |_, _| json!({}));
+    let writes = Rc::new(std::cell::RefCell::new(vec![]));
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let recorded = writes.clone();
+            s.client = Some(crate::live::settings_fixture(
+                cx,
+                move |method, path, body| {
+                    if method != Method::GET {
+                        recorded.borrow_mut().push((method, path.to_owned(), body));
+                    }
+                    match path {
+                        "/api/v1/chat-models" => crate::live::chat_catalog_fixture(),
+                        "/api/v1/personas" => json!({"personas":[]}),
+                        _ => json!({}),
+                    }
+                },
+            ));
+            s.hub_open("/settings/personas", w, cx);
+        })
+    });
+    ui.run_until_parked();
+    for h in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let model = &h["models"][0];
+        let effort = model["efforts"][0].as_str().unwrap_or_default();
+        let saved = json!({"id":"robin","revision":9,"name":"Robin","tone":"formal","color":"#112233",
+            "custom_instructions":"Preserve this.\nAnd this.","repos":["studio/docs","studio/app"],
+            "default_harness":h["harness"],"default_model":model["id"],"default_effort":effort});
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.resource_form("personas", saved.clone(), w, cx);
+                let f = s.hub.tools.form.as_ref().unwrap();
+                f.persona_line("Color")
+                    .update(cx, |input, cx| input.set_value("#12", w, cx));
+            })
+        });
+        ui.run_until_parked();
+        click(&mut ui, "hub-Save changes");
+        assert!(writes.borrow().is_empty());
+        ui.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        ui.simulate_input("#ABCDEF");
+        ui.run_until_parked();
+        click(&mut ui, "hub-Save changes");
+        let mut expected = saved;
+        expected.as_object_mut().unwrap().remove("id");
+        expected["color"] = json!("#ABCDEF");
+        assert_eq!(
+            writes.borrow_mut().pop().unwrap(),
+            (Method::PATCH, "/api/v1/personas/robin".into(), expected)
+        );
+    }
+    ui.update(|w, cx| ws.update(cx, |s, cx| s.resource_form("personas", Value::Null, w, cx)));
+    ui.run_until_parked();
+    click(&mut ui, "hub-Save");
+    assert!(writes.borrow().is_empty());
+    ui.simulate_input("New name");
+    ui.run_until_parked();
+    click(&mut ui, "hub-Save");
+    assert_eq!(
+        writes.borrow_mut().pop().unwrap(),
+        (
+            Method::POST,
+            "/api/v1/personas".into(),
+            json!({"name":"New name","tone":"neutral","color":"#548bff","repos":[]})
+        )
+    );
+}
