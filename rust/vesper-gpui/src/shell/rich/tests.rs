@@ -1796,3 +1796,116 @@ fn objects_sit_whole_inside_their_frames(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// Review captures of picture replies, rendered off-screen with the real
+/// renderer: `VESPER_CAPTURE_DIR=/tmp/shots cargo test --features snapshots
+/// -- --ignored capture_picture_replies`.
+#[cfg(all(feature = "snapshots", target_os = "macos"))]
+#[test]
+#[ignore = "writes PNG captures for review"]
+fn capture_picture_replies() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("VESPER_CAPTURE_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    // Source shapes: portraits, squares, posters, and wide stills.
+    let scene = |path: &str| {
+        let slug = path.split('/').rev().nth(1).unwrap_or_default();
+        match slug.split('-').next().unwrap_or_default() {
+            "portrait" => (480, 720),
+            "square" => (600, 600),
+            "poster" => (600, 900),
+            "wide" => (1280, 720),
+            _ => (960, 640),
+        }
+    };
+    let replies = [
+        (
+            "artist-row",
+            "Tell me about Dua Lipa",
+            "Dua Lipa is an English pop singer.\n\n```ui\n<Row>\n<Column><Image url=\"https://example.org/portrait-dua\" query=\"Dua Lipa\" /><Caption>Dua Lipa</Caption></Column>\n<Column><Image url=\"https://example.org/square-fn\" query=\"Future Nostalgia\" /><Caption>Future Nostalgia (2020)</Caption></Column>\n<Column><Image url=\"https://example.org/square-ro\" query=\"Radical Optimism\" /><Caption>Radical Optimism (2024), her third studio album</Caption></Column>\n</Row>\n```\n\nShe broke out in 2017 with “New Rules.”",
+        ),
+        (
+            "single-photo",
+            "Who is Florence Pugh?",
+            "```ui\n<Image url=\"https://example.org/portrait-pugh\" query=\"Florence Pugh\" />\n```\n\nFlorence Pugh is an English actor known for Little Women, Midsommar and Oppenheimer.",
+        ),
+        (
+            "templates-person",
+            "Tell me about Dua Lipa",
+            "```ui\n<Subject title=\"Dua Lipa\" subtitle=\"Singer · Songwriter · Model\" badge=\"Grammy-winning artist\" kind=\"person\">\n<Image url=\"https://example.org/portrait-dua\" query=\"Dua Lipa\" />\n<Fact label=\"Born\" value=\"August 22, 1995 · London, England\" />\n<Fact label=\"Albums\" value=\"Dua Lipa · Future Nostalgia · Radical Optimism\" />\n<Fact label=\"Awards\" value=\"3 Grammys · 7 Brit Awards\" />\n</Subject>\n<Mention name=\"Future Nostalgia\" subtitle=\"2020 · Studio album · Dua Lipa\" kind=\"album\"><Image url=\"https://example.org/square-fn\" query=\"Future Nostalgia\" />Grammy, Best Pop Vocal Album</Mention>\nShe broke out in 2017 with “New Rules,” then turned to sleek, retro disco on Future Nostalgia, the record that made her one of the biggest pop stars of the decade.\n<Shelf title=\"Albums\" kind=\"album\">\n<Item title=\"Dua Lipa\" subtitle=\"2017\"><Image url=\"https://example.org/square-dl\" query=\"Dua Lipa\" /></Item>\n<Item title=\"Future Nostalgia\" subtitle=\"2020\"><Image url=\"https://example.org/square-fn\" query=\"Future Nostalgia\" /></Item>\n<Item title=\"Club Future Nostalgia\" subtitle=\"2020 · Remix album\"><Image url=\"https://example.org/square-cfn\" query=\"Club Future Nostalgia\" /></Item>\n<Item title=\"Radical Optimism\" subtitle=\"2024\"><Image url=\"https://example.org/square-ro\" query=\"Radical Optimism\" /></Item>\n<Item title=\"Live\" subtitle=\"2025\"><Image url=\"https://example.org/square-live\" query=\"Live\" /></Item>\n</Shelf>\n<List title=\"Biggest songs\" kind=\"song\">\n<Item title=\"1. New Rules\" subtitle=\"2017 · Dua Lipa\"><Image url=\"https://example.org/wide-nr\" query=\"New Rules\" />The breakout: a breakup checklist set to tropical house.</Item>\n<Item title=\"2. Levitating\" subtitle=\"2020 · Future Nostalgia\"><Image url=\"https://example.org/wide-lev\" query=\"Levitating\" />Her longest-charting hit in the US.</Item>\n<Item title=\"3. Houdini\" subtitle=\"2023 · Radical Optimism\">Lead single from the third album.</Item>\n</List>\n```",
+        ),
+        (
+            "templates-band",
+            "Tell me about Spiritbox",
+            "```ui\n<Gallery title=\"Spiritbox\" kind=\"group\">\n<Image url=\"https://example.org/wide-band\" query=\"Spiritbox\" />\n<Image url=\"https://example.org/portrait-singer\" query=\"Spiritbox\" />\n<Image url=\"https://example.org/wide-stage\" query=\"Spiritbox\" />\n<Image url=\"https://example.org/wide-bass\" query=\"Spiritbox\" />\n<Image url=\"https://example.org/wide-crowd\" query=\"Spiritbox\" />\n</Gallery>\nSpiritbox is a Canadian metal band from Victoria, British Columbia.\n<People title=\"The band\">\n<Item title=\"Courtney LaPlante\" subtitle=\"Vocals\"><Image url=\"https://example.org/portrait-cl\" query=\"Courtney LaPlante\" /></Item>\n<Item title=\"Mike Stringer\" subtitle=\"Guitar\"><Image url=\"https://example.org/portrait-ms\" query=\"Mike Stringer\" /></Item>\n<Item title=\"Josh Gilbert\" subtitle=\"Bass\"><Image url=\"https://example.org/wide-jg\" query=\"Josh Gilbert\" /></Item>\n<Item title=\"Zev Rose\" subtitle=\"Drums\"><Image url=\"https://example.org/portrait-zr\" query=\"Zev Rose\" /></Item>\n</People>\n<List title=\"Watch first\" kind=\"video\">\n<Item title=\"1. Circle With Me\" subtitle=\"2021 · Official video\"><Image url=\"https://example.org/wide-cwm\" query=\"Circle With Me\" />Huge chorus and a crushing heavy section.</Item>\n<Item title=\"2. Holy Roller\" subtitle=\"2020 · Official video\"><Image url=\"https://example.org/portrait-hr\" query=\"Holy Roller\" />The breakout.</Item>\n</List>\n```",
+        ),
+        (
+            "templates-objects",
+            "Florence Pugh films, earbuds and a painting",
+            "```ui\n<List title=\"Her best-known films\" kind=\"film\">\n<Item title=\"1. Little Women (2019)\" badge=\"Oscar nominated\"><Image url=\"https://example.org/poster-lw\" query=\"Little Women\" />As Amy March.</Item>\n<Item title=\"2. Oppenheimer (2023)\"><Image url=\"https://example.org/wide-op\" query=\"Oppenheimer\" />As Jean Tatlock. A wide still stays whole.</Item>\n</List>\n<Compare title=\"AirPods Pro 3 vs. Sony WF-1000XM5\" kind=\"product\">\n<Item title=\"AirPods Pro 3\" subtitle=\"$249\"><Image url=\"https://example.org/portrait-app\" query=\"AirPods Pro 3\" /><Fact label=\"Battery, ANC on\" value=\"Up to 8 h\" /><Fact label=\"Heart-rate sensor\" value=\"Yes\" /><Fact label=\"Best for\" value=\"iPhone owners\" /></Item>\n<Item title=\"Sony WF-1000XM5\" subtitle=\"$299 at launch\"><Image url=\"https://example.org/wide-sony\" query=\"Sony WF-1000XM5\" /><Fact label=\"Battery, ANC on\" value=\"Up to 8 h\" /><Fact label=\"Heart-rate sensor\" value=\"No\" /><Fact label=\"Best for\" value=\"Android\" /></Item>\n</Compare>\n<Subject title=\"Girl with a Pearl Earring\" subtitle=\"Johannes Vermeer · c. 1665\" kind=\"artwork\"><Image url=\"https://example.org/portrait-pearl\" query=\"Girl with a Pearl Earring\" /><Fact label=\"Medium\" value=\"Oil on canvas\" /><Fact label=\"Where\" value=\"Mauritshuis, The Hague\" /></Subject>\n```",
+        ),
+    ];
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, prompt, body) in replies {
+        let urls: Vec<String> = body
+            .split("url=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .map(str::to_owned)
+            .collect();
+        for light in [false, true] {
+            let mut app = gpui::HeadlessAppContext::with_platform(
+                Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+                Arc::new(gpui_kit_assets::AllAssets),
+                gpui_platform::current_headless_renderer,
+            );
+            app.update(|cx| {
+                gpui_component::init(cx);
+                crate::shell::init_theme(cx);
+            });
+            let urls = urls.clone();
+            let window = app
+                .open_window(size(px(1040.), px(1600.)), move |w, cx| {
+                    let view = cx.new(|cx| {
+                        let mut ws = Workspace::new(w, cx);
+                        ws.reference(false, w, cx);
+                        ws.area = sidebar::Area::Chats;
+                        // Fades run on wall-clock time; draw pictures settled.
+                        ws.hub.appearance.still = true;
+                        if light {
+                            ws.change_appearance(json!({"appearance":{"mode":"light"}}), w, cx);
+                        }
+                        let doc = &mut ws.pages[0];
+                        doc.space_id = None;
+                        doc.pushes.clear();
+                        for (i, text) in [prompt, body].into_iter().enumerate() {
+                            doc.items[i].body_md = text.into();
+                            doc.page.messages[i].body = text.into();
+                            doc.meta[i]["body_md"] = json!(text);
+                        }
+                        let previews: Vec<_> = urls
+                            .iter()
+                            .map(|url| {
+                                let slug = url.rsplit('/').next().unwrap();
+                                json!({"url": url, "image_url": format!("/api/v1/link-previews/{slug}/image")})
+                            })
+                            .collect();
+                        ws.client = Some(crate::live::review_fixture_scenes(cx, scene, move |_| {
+                            json!({ "previews": previews })
+                        }));
+                        ws
+                    });
+                    cx.new(|cx| gpui_component::Root::new(view, w, cx))
+                })
+                .unwrap();
+            for _ in 0..6 {
+                app.run_until_parked();
+                app.advance_clock(std::time::Duration::from_millis(500));
+            }
+            let shot = app.capture_screenshot(window.into()).unwrap();
+            let mode = if light { "light" } else { "dark" };
+            shot.save(dir.join(format!("{name}-{mode}.png"))).unwrap();
+        }
+    }
+}
