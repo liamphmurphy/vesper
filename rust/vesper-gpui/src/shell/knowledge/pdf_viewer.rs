@@ -73,6 +73,10 @@ pub(in crate::shell) struct InlinePdfViewer {
     range: Option<std::ops::Range<usize>>,
     position: Option<(usize, u32, bool)>,
     moved: bool,
+    /// Rendered on this device, such as a print preview: nothing syncs to the server.
+    pub local: bool,
+    /// The page to return to when a local document is done.
+    pub origin: Option<usize>,
 }
 
 impl InlinePdfViewer {
@@ -125,8 +129,41 @@ impl InlinePdfViewer {
             range: None,
             position: None,
             moved: false,
+            local: false,
+            origin: None,
             passage: cx.new(|cx| TextareaState::new(w, cx).rows(4)),
         }
+    }
+
+    /// Forgets the previous document before a new one loads.
+    fn reset(&mut self, title: String, page: usize, w: &mut Window, cx: &mut Context<Workspace>) {
+        self.generation += 1;
+        self.title = if title.trim().is_empty() {
+            "Document.pdf".into()
+        } else {
+            title
+        };
+        self.bytes = None;
+        self.error = None;
+        self.frames.clear();
+        self.rendering.clear();
+        self.page_texts.clear();
+        self.annotations.clear();
+        self.saving = false;
+        self.notes_loading = false;
+        self.notes_failed = false;
+        self.next_notes = None;
+        self.page = page.max(1);
+        self.page_count = 1;
+        self.position = None;
+        self.zoom_pct = 100;
+        self.fit = true;
+        self.moved = false;
+        self.search_open = false;
+        self.local = false;
+        self.origin = None;
+        self.search_input.update(cx, |s, cx| s.set_value("", w, cx));
+        self.sync_annotation(w, cx);
     }
 
     fn draft(&self, cx: &App) -> AnnotationDraft {
@@ -220,35 +257,9 @@ impl Workspace {
             }
             return;
         }
-        viewer.generation += 1;
-        let stamp = viewer.generation;
         viewer.source_path = source_path.clone();
-        viewer.title = if title.trim().is_empty() {
-            "Document.pdf".into()
-        } else {
-            title
-        };
-        viewer.bytes = None;
-        viewer.error = None;
-        viewer.frames.clear();
-        viewer.rendering.clear();
-        viewer.page_texts.clear();
-        viewer.annotations.clear();
-        viewer.saving = false;
-        viewer.notes_loading = false;
-        viewer.notes_failed = false;
-        viewer.next_notes = None;
-        viewer.page = initial_page.unwrap_or(1).max(1);
-        viewer.page_count = 1;
-        viewer.position = None;
-        viewer.zoom_pct = 100;
-        viewer.fit = true;
-        viewer.moved = false;
-        viewer.search_open = false;
-        viewer
-            .search_input
-            .update(cx, |s, cx| s.set_value("", w, cx));
-        viewer.sync_annotation(w, cx);
+        viewer.reset(title, initial_page.unwrap_or(1), w, cx);
+        let stamp = viewer.generation;
 
         let Some((id, from_library)) = document_resource(&source_path) else {
             viewer.loading = false;
@@ -266,8 +277,6 @@ impl Workspace {
         } else {
             client.asset_bytes(id.to_owned())
         };
-        let epoch = self.account.epoch;
-        let slot = self.note_slot;
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("source_kind", "pdf")
             .append_pair("source_id", &source_path)
@@ -303,10 +312,52 @@ impl Workspace {
             },
         );
         self.load_knowledge_pdf_annotations(source_path, w, cx);
+        self.show_pdf_bytes(
+            stamp,
+            async move { rx.recv().await.map_err(|_| "PDF download interrupted")? },
+            w,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Opens a PDF made on this device, such as a print preview. It has no
+    /// server source, so reading position and highlights aren't kept.
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::shell) fn open_local_pdf(
+        &mut self,
+        title: String,
+        bytes: Vec<u8>,
+        origin: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = &mut self.knowledge.pdf;
+        viewer.source_path = String::new();
+        viewer.reset(title, 1, w, cx);
+        viewer.local = true;
+        viewer.origin = origin;
+        viewer.annotate_open = false;
+        viewer.loading = true;
+        let stamp = viewer.generation;
+        self.show_pdf_bytes(stamp, async move { Ok(bytes) }, w, cx);
+        cx.notify();
+    }
+
+    /// Parses and renders the first page off the main thread, for the document
+    /// generation that asked.
+    fn show_pdf_bytes(
+        &mut self,
+        stamp: u64,
+        fetched: impl std::future::Future<Output = Result<Vec<u8>, &'static str>> + 'static,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.account.epoch;
+        let slot = self.note_slot;
         cx.spawn_in(w, async move |this, cx| {
-            let fetched = rx.recv().await.map_err(|_| "PDF download interrupted");
-            let processed = match fetched {
-                Ok(Ok(bytes)) if bytes.starts_with(b"%PDF-") => {
+            let processed = match fetched.await {
+                Ok(bytes) if bytes.starts_with(b"%PDF-") => {
                     let arc = Arc::new(bytes);
                     let clone = arc.clone();
                     let parsed = cx
@@ -319,9 +370,8 @@ impl Workspace {
                         .await;
                     Ok((arc, parsed.0, parsed.1))
                 }
-                Ok(Err(e)) => Err(e),
                 Err(e) => Err(e),
-                _ => Err("Invalid PDF document bytes"),
+                Ok(_) => Err("Invalid PDF document bytes"),
             };
             let _ = this.update_in(cx, |ws, w, cx| {
                 if ws.account.epoch != epoch || ws.note_slot != slot {
@@ -360,7 +410,6 @@ impl Workspace {
             });
         })
         .detach();
-        cx.notify();
     }
 
     pub(in crate::shell) fn jump_pdf_first_match(&mut self, cx: &App) {
@@ -390,6 +439,7 @@ impl Workspace {
         if v.position
             .replace(position)
             .is_some_and(|last| last != position)
+            && !v.local
         {
             v.moved = true;
             let stamp = v.generation;
@@ -778,8 +828,8 @@ impl Workspace {
                         cx.notify();
                     })),
             )
-            .child(
-                Button::new("pdf-annotate-toggle")
+            .when(!v.local, |bar| {
+                let toggle = Button::new("pdf-annotate-toggle")
                     .ghost()
                     .small()
                     .label("Highlight or note")
@@ -792,8 +842,11 @@ impl Workspace {
                                 .update(cx, |s, cx| s.focus(w, cx));
                         }
                         cx.notify();
-                    })),
-            )
+                    }));
+                #[cfg(all(test, feature = "snapshots"))]
+                let toggle = toggle.debug_selector(|| "pdf-annotate-toggle".into());
+                bar.child(toggle)
+            })
             .child(
                 Button::new("pdf-save-copy")
                     .ghost()

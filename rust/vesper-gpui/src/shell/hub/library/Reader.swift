@@ -164,7 +164,6 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         return response
     }
 
-    private let pdf = PDFView()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
@@ -403,80 +402,21 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         window.isReleasedWhenClosed = false
         window.title = name
         if CommandLine.arguments.dropFirst(2).first == "--map" { try presentMap(data); return }
-        let printing = CommandLine.arguments.dropFirst(2).first == "--print-preview"
-        let bytes = printing ? try Self.printDocument(data, title: name) : data
-        if bytes.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: bytes) {
-            pdf.document = document
-            pdf.autoScales = true
-            let bar = NSStackView(views: [
-                NSButton(title: "Copy", target: self, action: #selector(copyText)),
-                NSButton(title: "Highlight", target: self, action: #selector(highlight)),
-                NSButton(title: "Save annotated copy…", target: self, action: #selector(save)),
-                NSButton(title: "Print…", target: self, action: #selector(printPDF))
-            ])
-            let zoom = NSSegmentedControl(labels: ["−", "Fit", "+"], trackingMode: .momentary,
-                                          target: self, action: #selector(zoomPage(_:)))
-            zoom.setAccessibilityLabel("PDF zoom")
-            zoom.setToolTip("Zoom out", forSegment: 0)
-            zoom.setToolTip("Fit to window", forSegment: 1)
-            zoom.setToolTip("Zoom in", forSegment: 2)
-            bar.addArrangedSubview(zoom)
-            let stack = NSStackView(views: [bar, pdf])
-            stack.orientation = .vertical
-            stack.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
-            pdf.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            window.contentView = stack
-        } else {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
-                                                     attributes: [.posixPermissions: 0o700])
-            temporaryDirectory = dir
-            let url = dir.appendingPathComponent("media").appendingPathExtension((name as NSString).pathExtension)
-            try data.write(to: url, options: .withoutOverwriting)
-            let view = AVPlayerView()
-            view.player = AVPlayer(url: url)
-            if let raw = ProcessInfo.processInfo.environment["VESPER_SEEK_MS"], let ms = Int64(raw), ms > 0 {
-                view.player?.seek(to: CMTime(value: ms, timescale: 1000))
-            }
-            window.contentView = view
-            view.player?.play()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                 attributes: [.posixPermissions: 0o700])
+        temporaryDirectory = dir
+        let url = dir.appendingPathComponent("media").appendingPathExtension((name as NSString).pathExtension)
+        try data.write(to: url, options: .withoutOverwriting)
+        let view = AVPlayerView()
+        view.player = AVPlayer(url: url)
+        if let raw = ProcessInfo.processInfo.environment["VESPER_SEEK_MS"], let ms = Int64(raw), ms > 0 {
+            view.player?.seek(to: CMTime(value: ms, timescale: 1000))
         }
+        window.contentView = view
+        view.player?.play()
         window.center()
         window.makeKeyAndOrderFront(nil)
-    }
-    @objc private func zoomPage(_ sender: NSSegmentedControl) {
-        switch sender.selectedSegment {
-        case 0: pdf.zoomOut(nil)
-        case 1: pdf.autoScales = true
-        case 2: pdf.zoomIn(nil)
-        default: break
-        }
-    }
-    @objc private func copyText() { pdf.copy(nil) }
-    // Highlights here only mark the annotated copy; the GPUI viewer keeps the reader's.
-    @objc private func highlight() {
-        guard let selection = pdf.currentSelection, selection.string?.isEmpty == false else { NSSound.beep(); return }
-        for page in selection.pages {
-            for line in selection.selectionsByLine() where line.pages.contains(page) {
-                let mark = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
-                mark.color = .yellow
-                page.addAnnotation(mark)
-            }
-        }
-        pdf.clearSelection()
-    }
-    @objc private func printPDF() {
-        pdf.document?.printOperation(for: .shared, scalingMode: .pageScaleToFit, autoRotate: true)?.run()
-    }
-    @objc private func save() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "Annotated.pdf"
-        if panel.runModal() == .OK, let url = panel.url, pdf.document?.write(to: url) != true {
-            let alert = NSAlert()
-            alert.messageText = "Could not save this PDF."
-            alert.runModal()
-        }
     }
     func windowWillClose(_ notification: Notification) { NSApp.stop(nil) }
 }

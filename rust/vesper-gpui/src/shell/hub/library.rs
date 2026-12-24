@@ -24,7 +24,7 @@ pub(super) use files::print_pdf;
 #[cfg(target_os = "macos")]
 pub(in crate::shell) use files::reader_mode;
 #[cfg(target_os = "macos")]
-pub(super) use files::reader_process;
+pub(super) use files::render_document;
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 10] = [
     ("recent", "Recents"),

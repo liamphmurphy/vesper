@@ -26,7 +26,9 @@ Open global search with ⌘K from any app, including Knowledge. Use ⇧⌘K for
 the current view, ⌘F for loaded text or list items and ⌥⌘F for chat message
 search. In Knowledge, ⌘O opens the note switcher. Split right with ⌘D or down with
 ⇧⌘D. Use Control-Command and H, J, K or L to focus a pane. ⌘P opens a
-text preview for chats, Knowledge pages and artifacts in the Mac bundle.
+print preview for chats, Knowledge pages and artifacts in the Mac bundle. It
+shows in the PDF viewer with **Print…** and **Save copy…**, and **‹ Back**
+returns to the page you printed.
 
 ## Build on macOS
 

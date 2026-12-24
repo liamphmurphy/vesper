@@ -43,14 +43,25 @@ impl Workspace {
                     .bg(rgb(SURFACE))
                     .border_b_1()
                     .border_color(rgb(hig::LINE))
-                    .child(
-                        button("pdf-back-library", "‹ Library").on_click(cx.listener(
-                            |ws, _, _, cx| {
-                                ws.standalone_pdf_open = false;
-                                cx.notify();
+                    .child({
+                        // A print preview returns to the page that printed it.
+                        let origin = self.knowledge.pdf.origin;
+                        button(
+                            "pdf-back-library",
+                            if origin.is_some() {
+                                "‹ Back"
+                            } else {
+                                "‹ Library"
                             },
-                        )),
-                    ),
+                        )
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.standalone_pdf_open = false;
+                            if let Some(page) = origin.filter(|p| *p < ws.pages.len()) {
+                                ws.navigate(page, w, cx)
+                            }
+                            cx.notify();
+                        }))
+                    }),
             )
             .child(self.render_knowledge_pdf(true, cx))
     }
@@ -155,6 +166,21 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The rendered document opens in the PDF viewer with Print… and Save copy….
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::shell) fn open_print_preview(
+        &mut self,
+        title: String,
+        pdf: Vec<u8>,
+        origin: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.show_route(Route::Library, w, cx);
+        self.standalone_pdf_open = true;
+        self.open_local_pdf(title, pdf, Some(origin), w, cx);
+    }
+
     /// Prints the PDF the viewer shows; failures land on the viewer's error bar.
     pub(in crate::shell) fn print_pdf_bytes(
         &self,
@@ -274,6 +300,7 @@ impl Workspace {
                 .pick("Print date and source",&["Hide","Include"],"Hide")
                 .action("Preview",move|s,f,w,cx|{
                     if s.account.epoch!=epoch{return Err("Reopen the document in this account.".into())}
+                    let origin=s.nav.current();
                     s.close_sheet(cx);
                     let (title,mut body,slots,client)=(title.clone(),body.clone(),slots.clone(),s.client.clone());
                     let style=f[0].clone();
@@ -297,12 +324,19 @@ impl Workspace {
                             }
                         }
                         if !this.update_in(cx,|s,_,_|s.account.epoch==epoch).unwrap_or(false){return}
+                        let name=title.clone();
                         let res=cx.background_executor().spawn(async move {
                             let clean=strip_wiki_brackets(&strip_obsidian_block_ids(&strip_duplicate_leading_heading(&body,&title)));
                             let job=serde_json::json!({"markdown":clean,"images":images,"style":style,"metadata":metadata});
-                            library::reader_process(job.to_string().into_bytes(),title,true)
+                            library::render_document(job.to_string().into_bytes(),title)
                         }).await;
-                        if let Err(e)=res{let _=this.update_in(cx,|s,_,cx|{s.desktop.warning=Some(e);cx.notify()});}
+                        let _=this.update_in(cx,|s,w,cx|{
+                            if s.account.epoch!=epoch{return}
+                            match res{
+                                Ok(pdf)=>s.open_print_preview(name,pdf,origin,w,cx),
+                                Err(e)=>{s.desktop.warning=Some(e);cx.notify()}
+                            }
+                        });
                     }).detach();
                     Ok(())
                 }),w,cx)
@@ -350,6 +384,63 @@ mod tests {
                     "/api/v1/knowledge/assets/asset-2"
                 );
             })
+        });
+    }
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn print_previews_open_locally_and_go_back_to_the_printed_page(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(850.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.open_pdf_reader("item-1".into(), true, "Paper.pdf".into(), w, cx)
+            })
+        });
+        ui.run_until_parked();
+        assert!(
+            ui.debug_bounds("pdf-annotate-toggle").is_some(),
+            "server PDFs can be highlighted"
+        );
+        let origin = ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.show_route(Route::Workflows, w, cx);
+                let origin = s.nav.current();
+                s.open_print_preview("Notes".into(), b"%PDF-1.3\n".to_vec(), origin, w, cx);
+                origin
+            })
+        });
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let s = ws.read(cx);
+            assert_eq!(s.route(), Some(Route::Library));
+            assert!(s.standalone_pdf_open);
+            let v = &s.knowledge.pdf;
+            assert!(v.local, "a preview has no server copy");
+            assert_eq!(v.origin, Some(origin));
+            assert_eq!(v.title, "Notes");
+            assert!(v.source_path.is_empty());
+        });
+        assert!(
+            ui.debug_bounds("pdf-annotate-toggle").is_none(),
+            "highlights need a server copy"
+        );
+        let back = ui
+            .debug_bounds("hub-‹ Back")
+            .expect("the preview has a way back");
+        ui.simulate_click(back.center(), gpui::Modifiers::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let s = ws.read(cx);
+            assert!(!s.standalone_pdf_open);
+            assert_eq!(s.nav.current(), origin);
+            assert_eq!(s.route(), Some(Route::Workflows));
         });
     }
     #[test]
