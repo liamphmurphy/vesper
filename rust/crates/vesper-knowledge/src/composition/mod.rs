@@ -10,7 +10,9 @@ mod turn;
 pub use turn::VisualTurn;
 mod weather;
 
-use crate::linkpreview::{each_fence, each_fence_with_open, public_image_url, valid};
+use crate::linkpreview::{
+    each_fence, each_fence_with_open, public_image_url, publisher_art, valid,
+};
 use crate::photos::Service;
 use futures_util::{StreamExt, stream};
 use reqwest::Client;
@@ -439,7 +441,7 @@ fn url_path(raw: &str) -> String {
 /// Whether a fetched preview may stand for a composed `<Image url query>`.
 /// The picture must pass the shared image safety rules (at least 320 pixels
 /// on the short side, aspect at most 3, not a developer site's card, no
-/// logo, favicon, placeholder or watermark). A page must also name the
+/// logo, site artwork, placeholder or watermark). A page must also name the
 /// subject: at least half (rounded up) of the query's significant words
 /// appear in its title, address or description. A bare image has no page
 /// to check, so safety alone decides.
@@ -462,6 +464,16 @@ pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
     };
     // The image's own address counts as evidence for the logo words.
     if !usable_image(&candidate, &preview.image_source) {
+        return false;
+    }
+    // A direct image may be a search redirect. Check the final filename
+    // in that case, and the actual asset (never the article slug) for pages.
+    let image = if preview.kind == crate::linkpreview::KIND_IMAGE {
+        page
+    } else {
+        &preview.image_source
+    };
+    if url::Url::parse(image).is_ok_and(|url| publisher_art(&url, page, &preview.site, query)) {
         return false;
     }
     if preview.title.trim().is_empty() {

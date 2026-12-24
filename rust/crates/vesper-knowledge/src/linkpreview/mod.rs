@@ -21,8 +21,10 @@ use scraper::{ElementRef, Html};
 use serde::Deserialize;
 use url::Url;
 
+mod artwork;
 pub mod pagetext;
 
+pub(crate) use artwork::publisher_art;
 pub use pagetext::PageTextError;
 
 #[cfg(test)]
@@ -755,29 +757,33 @@ impl Fetcher {
             refs.extend(pm.other_ld_images.iter().map(String::as_str));
             refs.extend(pm.link_images.iter().map(String::as_str));
             refs.extend(pm.icons.iter().map(String::as_str));
-            let mut seen: Vec<String> = Vec::new();
-            let mut tried = 0;
+            // Keep the same bounded set of page-provided URLs. A site's
+            // fallback card should not mask a portrait in its other metadata.
+            let mut candidates = Vec::new();
             for r in refs {
                 let r = r.trim();
                 if r.is_empty() {
                     continue;
                 }
                 let Ok(u) = base.join(r) else { continue };
-                let target = u.to_string();
-                if seen.contains(&target) || !valid(&target) {
+                if !valid(u.as_str()) || candidates.iter().any(|(url, _, _)| url == &u) {
                     continue;
                 }
-                seen.push(target.clone());
-                if let Some((img, ty)) = self.image(&mut jar, &target, &page_url).await {
-                    p.set_image(img, ty, &target);
-                    p.image_is_icon = pm
-                        .icons
-                        .iter()
-                        .any(|icon| base.join(icon).is_ok_and(|i| i == u));
+                let icon = pm
+                    .icons
+                    .iter()
+                    .any(|icon| base.join(icon).is_ok_and(|i| i == u));
+                let fallback = icon || publisher_art(&u, &page_url, &p.site, "");
+                candidates.push((u, icon, fallback));
+                if candidates.len() >= MAX_IMAGE_CANDIDATES {
                     break;
                 }
-                tried += 1;
-                if tried >= MAX_IMAGE_CANDIDATES {
+            }
+            candidates.sort_by_key(|(_, _, fallback)| *fallback);
+            for (target, icon, _) in candidates {
+                if let Some((img, ty)) = self.image(&mut jar, target.as_str(), &page_url).await {
+                    p.set_image(img, ty, target.as_str());
+                    p.image_is_icon = icon;
                     break;
                 }
             }

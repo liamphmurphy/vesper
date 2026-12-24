@@ -1326,6 +1326,33 @@ async fn composed_images_that_do_not_show_their_subject_keep_their_index_without
         pictured.push(!row["image_url"].is_null());
     }
     assert_eq!(pictured, [true, false, true, false]);
+    // A cached publisher card on an otherwise matching page must not
+    // replace the subject in a reply from any registered harness.
+    sqlx::query(
+        "UPDATE link_previews SET image_source='https://cdn.example.org/Example-900x900.jpg' \
+         WHERE workspace_id=$1 AND url=$2",
+    )
+    .bind(f.ws)
+    .bind(good)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    for harness in vesper_harness::agentdef::HARNESSES {
+        sqlx::query("UPDATE chat_messages SET harness=$2 WHERE id=$1")
+            .bind(msg)
+            .bind(harness)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        let (st, all) = call(&app, Method::GET, &path, &cookie, None).await;
+        assert_eq!(st, StatusCode::OK, "{harness}: {all}");
+        let rows = &all["previews"];
+        assert_eq!(rows[0]["url"], good, "{harness}");
+        for key in ["image_url", "width", "height"] {
+            assert!(rows[0].get(key).is_none(), "{harness}: {rows}");
+        }
+        assert!(rows[2]["image_url"].is_string(), "{harness}: {rows}");
+    }
     // A veto phrase in the question still hides every composed picture.
     sqlx::query(
         "UPDATE chat_messages SET body_md='Text only please' WHERE run_turn_id=$1 AND role='user'",
