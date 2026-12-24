@@ -41,6 +41,25 @@ impl Card {
         }
     }
 
+    /// The confirmation asks about the grant and its button names the grant, never "Confirm".
+    pub(super) fn question(&self, choice: Choice) -> String {
+        match choice {
+            Once if self.data["command_kind"] == "sudo" => "Mark this command as run?".into(),
+            _ => format!("{}?", self.label(choice)),
+        }
+    }
+    pub(super) fn grant(&self, choice: Choice) -> &'static str {
+        match choice {
+            Once if self.data["command_kind"] == "sudo" => "Mark as run",
+            Once => "Allow once",
+            InChat => "Allow matching",
+            AllInChat => "Allow all",
+            WithPrompts | Unrestricted => "Change environment",
+            Always => "Always allow",
+            Deny => self.label(choice),
+        }
+    }
+
     fn summary(&self, speaker: &str) -> String {
         let v = &self.data;
         let actor = match self.kind {
@@ -522,6 +541,27 @@ impl Workspace {
             }
         }
         stack
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn confirmations_ask_about_the_grant_and_name_it_on_the_button() {
+    let card = |kind: &str| Card {
+        kind: Kind::Tool,
+        data: serde_json::json!({ "command_kind": kind }),
+        execution: Value::Null,
+    };
+    let host = card("");
+    assert_eq!(host.question(AllInChat), "Allow all in this chat?");
+    assert_eq!(host.grant(AllInChat), "Allow all");
+    assert_eq!(host.question(Once), "Allow once?");
+    assert_eq!(host.grant(Once), "Allow once");
+    let sudo = card("sudo");
+    assert_eq!(sudo.question(Once), "Mark this command as run?");
+    assert_eq!(sudo.grant(Once), "Mark as run");
+    for choice in [Once, InChat, AllInChat, WithPrompts, Unrestricted, Always] {
+        assert_ne!(host.grant(choice), "Confirm");
     }
 }
 
