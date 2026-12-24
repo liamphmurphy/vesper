@@ -26,35 +26,9 @@ pub struct ShWsCpFilters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsCpKnowledgeQuery {
-    pub text: String,
-    pub tag: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsCpTextPart {
     pub text: String,
     pub is_match: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsCpScopeTarget {
-    Knowledge,
-    TypeTarget { target_type: String, label: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsCpPageContext {
-    Artifact { id: String },
-    Knowledge { id: String },
-    Wiki { path: String },
-    CustomApp { slug: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsCpShortcutAction {
-    CommandPalette { scope: String },
-    KnowledgeQuickSwitcher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -65,31 +39,6 @@ pub struct ShWsCpLink {
     pub href: String,
     pub kind: String,
     pub status: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsCpLinkTargetInput {
-    pub id: Option<String>,
-    pub kind: String,
-    pub artifact_type: Option<String>,
-    pub title: String,
-    pub path: Option<String>,
-    pub display_id: Option<String>,
-    pub href: Option<String>,
-    pub status: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ShWsCpSearchHitInput {
-    pub target_id: Option<String>,
-    pub target_kind: String,
-    pub target_title: String,
-    pub target_href: Option<String>,
-    pub target_anchor: Option<String>,
-    pub score: f64,
-    pub snippet: String,
-    pub detail: Option<String>,
-    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -117,12 +66,6 @@ pub struct ShWsCpChatMatch {
 pub struct ShWsCpFacet {
     pub value: String,
     pub count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ShWsCpGroupScoreInput {
-    pub index: i64,
-    pub best_score: f64,
 }
 
 fn filter_type_alias(value: &str) -> Option<&'static str> {
@@ -224,14 +167,6 @@ pub fn sh_ws_cp_parse_filters(query: String) -> ShWsCpFilters {
 }
 
 #[uniffi::export]
-pub fn sh_ws_cp_is_knowledge_route(route: String) -> bool {
-    route == "/knowledge"
-        || route.starts_with("/knowledge/")
-        || route.starts_with("/knowledge?")
-        || route.starts_with("/wiki/")
-}
-
-#[uniffi::export]
 pub fn sh_ws_cp_plain_excerpt(md: String, max_length: i64) -> String {
     let mut text = md;
     let rules: &[(&str, &str)] = &[
@@ -256,15 +191,6 @@ pub fn sh_ws_cp_plain_excerpt(md: String, max_length: i64) -> String {
     }
     let prefix: String = trimmed.chars().take(max_len - 1).collect();
     format!("{}\u{2026}", prefix.trim_end())
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_starts_words(text: String, query: String) -> bool {
-    let hay_lower = text.to_lowercase();
-    let hay: Vec<&str> = hay_lower.split_whitespace().collect();
-    let q_lower = query.to_lowercase();
-    let want: Vec<&str> = q_lower.split_whitespace().collect();
-    !want.is_empty() && want.iter().all(|w| hay.iter().any(|h| h.starts_with(w)))
 }
 
 #[uniffi::export]

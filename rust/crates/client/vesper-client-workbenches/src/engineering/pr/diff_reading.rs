@@ -480,36 +480,6 @@ pub fn stack_notes(desired: &[Option<f64>], heights: &[f64], spacing: f64) -> Ve
 
 // --- Typed UniFFI exports ---
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrIntRange {
-    pub start: i64,
-    pub end: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrChangedRanges {
-    pub old: Vec<EnPrIntRange>,
-    pub new: Vec<EnPrIntRange>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrIntPair {
-    pub first: i64,
-    pub second: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrRowWordChanges {
-    pub row_id: i64,
-    pub ranges: Vec<EnPrIntRange>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrSplitRowIndices {
-    pub left_index: Option<i64>,
-    pub right_index: Option<i64>,
-}
-
 #[uniffi::export]
 pub fn en_pr_diff_step(current: Option<i64>, by: i64, count: i64) -> Option<i64> {
     step(current, by, count)

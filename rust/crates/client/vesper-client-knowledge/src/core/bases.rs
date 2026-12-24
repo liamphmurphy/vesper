@@ -712,24 +712,6 @@ pub struct KnBaseViewTypeMeta {
     pub sf_symbol: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnBaseColumn {
-    pub key: String,
-    pub label: String,
-    pub col_type: String,
-    pub formula: Option<String>,
-    pub width: Option<i64>,
-    pub hidden: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnBaseCellUpdateForMove {
-    pub page_id: String,
-    pub set_key: Option<String>,
-    pub set_value: Option<String>,
-    pub unset: Option<Vec<String>>,
-}
-
 #[uniffi::export]
 pub fn kn_base_view_type_meta(view_type: String) -> KnBaseViewTypeMeta {
     let meta = view_type_meta(&view_type);

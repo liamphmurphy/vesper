@@ -801,19 +801,6 @@ pub fn interpolate_preview(
 // --- Typed UniFFI exports ---
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlHttpMethodInfo {
-    pub short_label: String,
-    pub tone: String,
-    pub color_token: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlHttpActiveVars {
-    pub plain: HashMap<String, String>,
-    pub secrets: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EnTlHttpVariableResolution {
     pub resolved: String,
     pub unresolved_variables: Vec<String>,

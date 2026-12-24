@@ -4,8 +4,6 @@
 
 use std::collections::HashSet;
 
-const KNOWLEDGE_CONTEXT_MARKER: &str = "\n\n<!-- vesper:knowledge-context -->\n";
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatSlashCommand {
     pub name: String,
@@ -64,12 +62,6 @@ pub struct CcChatWikiLinkTrigger {
     pub start_utf16: i64,
     pub end_utf16: i64,
     pub query: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatKnowledgePassage {
-    pub path: String,
-    pub excerpt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -556,51 +548,6 @@ pub fn cc_chat_composer_detect_wiki_link_trigger(
         end_utf16: clamped as i64,
         query: after_open.to_string(),
     })
-}
-
-#[uniffi::export(default(viewing_page_path = None, attached_pages = [], attached_folders = [], passages = []))]
-pub fn cc_chat_composer_with_knowledge_context(
-    body: String,
-    viewing_page_path: Option<String>,
-    attached_pages: Vec<String>,
-    attached_folders: Vec<String>,
-    passages: Vec<CcChatKnowledgePassage>,
-) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(viewing) = viewing_page_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(format!("Viewing page {viewing}."));
-    }
-    for page in attached_pages {
-        if !page.trim().is_empty() {
-            lines.push(format!("Attached page {page}."));
-        }
-    }
-    for folder in attached_folders {
-        if !folder.trim().is_empty() {
-            lines.push(format!("Attached folder {folder}."));
-        }
-    }
-    for passage in passages {
-        if !passage.excerpt.trim().is_empty() {
-            lines.push(format!(
-                "Attached passage from {}: {}",
-                passage.path, passage.excerpt
-            ));
-        }
-    }
-    if lines.is_empty() {
-        return body;
-    }
-    let suffix = format!("{KNOWLEDGE_CONTEXT_MARKER}{}", lines.join("\n"));
-    if body.ends_with(&suffix) {
-        body
-    } else {
-        format!("{body}{suffix}")
-    }
 }
 
 // MARK: - Roundtable

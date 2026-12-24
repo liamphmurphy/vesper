@@ -123,12 +123,6 @@ struct RouteReq {
     id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeLlmProviderSummaryInput {
-    pub enabled: bool,
-    pub last_status: String,
-}
-
 #[uniffi::export]
 pub fn pe_llm_route_path(route: String, id: Option<String>) -> Option<String> {
     api_route_path(&route, id.as_deref()).ok()

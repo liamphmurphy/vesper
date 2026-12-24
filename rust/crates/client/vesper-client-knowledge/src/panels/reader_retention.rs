@@ -686,14 +686,6 @@ pub fn ask_persona_prompt(source_title: &str, quote: &str, note: Option<&str>) -
 
 // MARK: - Typed UniFFI exports
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KlReaderTranscriptLine {
-    pub start: f64,
-    pub dur: f64,
-    pub text: String,
-    pub timestamp: String,
-}
-
 #[uniffi::export]
 pub fn kl_reader_format_timestamp(seconds: f64) -> String {
     format_timestamp(seconds)

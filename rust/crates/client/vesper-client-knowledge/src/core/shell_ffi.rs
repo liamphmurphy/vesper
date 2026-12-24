@@ -66,12 +66,6 @@ fn page_kind_from_wire(raw: &str) -> KnowledgePageKind {
 // MARK: - Core Enums & Records (aliased directly in Swift)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum KnViewMode {
-    Yours,
-    Agent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum KnDragItemKind {
     Page,
     Folder,
@@ -343,13 +337,6 @@ impl KnImportFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum KnImportStep {
-    Upload,
-    Review,
-    Importing,
-}
-
 // MARK: - Domain Transport Records
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -551,30 +538,6 @@ fn unflatten_nodes_to_folder(nodes: &[KnTreeFolderNode]) -> KnowledgeTreeFolderW
     build(0, nodes, &children_map)
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum KnExplorerRowKind {
-    Folder {
-        folder_nodes: Vec<KnTreeFolderNode>,
-    },
-    Page {
-        page: KnPageRow,
-    },
-    Attachment {
-        attachment: KnowledgeAttachment,
-    },
-    ShowMore {
-        folder_path: String,
-        hidden_count: i64,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KnExplorerRow {
-    pub id: String,
-    pub depth: i64,
-    pub kind: KnExplorerRowKind,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KnExplorerDecor {
     pub title_prefixes: HashMap<String, String>,
@@ -684,62 +647,6 @@ pub struct KnPageQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnPageInput {
-    pub title: Option<String>,
-    pub path: Option<String>,
-    pub body_md: Option<String>,
-    pub properties_json: Option<String>,
-    pub audience: Option<String>,
-    pub base_version_id: Option<String>,
-    pub note: Option<String>,
-    pub template: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnPageRenamePlan {
-    pub title: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnFolderRenamePlan {
-    pub from: String,
-    pub to: String,
-    pub updated_expanded: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnMinimalDeletePlan {
-    pub folders: Vec<String>,
-    pub page_ids: Vec<String>,
-    pub affected_page_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnFolderMove {
-    pub from: String,
-    pub to: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnPageMove {
-    pub id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnBulkMovePlan {
-    pub folders: Vec<KnFolderMove>,
-    pub pages: Vec<KnPageMove>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnTagCount {
-    pub tag: String,
-    pub count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KnPropertyEntry {
     pub key: String,
     pub value_json: String,
@@ -767,39 +674,6 @@ fn network_to_wire(n: &KnowledgeNetwork) -> KnowledgeNetworkWire {
             })
             .collect(),
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnHomeSummary {
-    pub pages_to_review: Vec<KnPageRow>,
-    pub inbox_captures: Vec<KnPageRow>,
-    pub agent_proposals: Vec<KnPageRow>,
-    pub latest_page: Option<KnPageRow>,
-    pub other_recent_pages: Vec<KnPageRow>,
-    pub kind_counts: HashMap<String, i64>,
-    pub top_tags: Vec<KnTagCount>,
-    pub unresolved_count: i64,
-    pub orphan_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnRecentGroup {
-    pub day: String,
-    pub rows: Vec<KnPageRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnSplitOutline {
-    pub title: String,
-    pub slides: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnImportEntryClassification {
-    pub filter: KnImportFilter,
-    pub note: String,
-    pub symbol: String,
-    pub tone: String,
 }
 
 // MARK: - UniFFI Exported Functions

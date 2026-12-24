@@ -37,13 +37,6 @@ pub struct ShWsScheduledCronValidation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsScheduledMessageInput {
-    pub id: String,
-    pub role: String,
-    pub has_scheduled_run: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsScheduledRunStats {
     pub total_runs: i64,
     pub passed_runs: i64,

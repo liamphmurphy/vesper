@@ -858,18 +858,6 @@ pub struct PeCalProposalSummary {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct PeCalProposalDetails {
-    pub title: String,
-    pub kind_label: String,
-    pub date_time_text: Option<String>,
-    pub calendar_name: Option<String>,
-    pub location: Option<String>,
-    pub notes: Option<String>,
-    pub reason: Option<String>,
-    pub is_all_day: bool,
-}
-
 fn proposal_payload_to_map(p: PeCalProposalPayload) -> Map<String, Value> {
     let mut map = Map::new();
     if let Some(v) = p.title {

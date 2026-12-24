@@ -1,7 +1,6 @@
 //! Custom Apps hub helpers, tool tiers, legacy route redirects, and `/` landing resolution
 //! (`AppsAndSetupLogic.swift`).
 
-use crate::nav::api_date::sh_nav_parse_rfc3339;
 use std::collections::BTreeSet;
 
 const ICONS: &[&str] = &[
@@ -27,13 +26,6 @@ pub struct ShWsToolEntry {
     pub label: String,
     pub icon: String,
     pub tier: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsLandingPersonaInput {
-    pub id: String,
-    pub chat_count: i64,
-    pub last_used_at: Option<String>,
 }
 
 #[uniffi::export]
@@ -205,33 +197,6 @@ pub fn sh_ws_apps_encode_pinned_tool_hrefs(hrefs: Vec<String>) -> String {
         .filter(|s| !s.is_empty())
         .collect();
     set.into_iter().collect::<Vec<_>>().join(",")
-}
-
-#[uniffi::export]
-pub fn sh_ws_landing_most_used_persona(
-    personas: Vec<ShWsLandingPersonaInput>,
-    fallback: Option<String>,
-) -> Option<String> {
-    let mut best: Option<(String, i64, f64)> = None;
-    for p in personas {
-        if p.chat_count < 1 {
-            continue;
-        }
-        let used = p
-            .last_used_at
-            .and_then(sh_nav_parse_rfc3339)
-            .unwrap_or(f64::NEG_INFINITY);
-        let replace = match &best {
-            None => true,
-            Some((_, best_count, best_used)) => {
-                p.chat_count > *best_count || (p.chat_count == *best_count && used > *best_used)
-            }
-        };
-        if replace {
-            best = Some((p.id, p.chat_count, used));
-        }
-    }
-    best.map(|(id, _, _)| id).or(fallback)
 }
 
 #[cfg(test)]

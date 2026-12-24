@@ -289,15 +289,6 @@ pub struct PeSkillMiningJobDisplay {
     pub activity_headline: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeSkillHeaderPillSummary {
-    pub phase: String,
-    pub label: String,
-    pub detail: String,
-    pub active_count: i64,
-    pub pending_proposal_count: i64,
-}
-
 #[uniffi::export]
 pub fn pe_skill_proposal_display(input: PeSkillProposalDisplayInput) -> PeSkillProposalDisplay {
     let out = proposal_display(&ProposalDisplayInput {

@@ -242,14 +242,6 @@ struct RouteReq {
     id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeSrchSectionGroup {
-    pub id: String,
-    pub title: String,
-    pub icon: String,
-    pub indices: Vec<u32>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PeSrchPrefOverride {
     Pinned { chat_scoped: bool },
@@ -275,14 +267,6 @@ impl From<PrefOverride> for PeSrchPrefOverride {
             PrefOverride::Cleared => PeSrchPrefOverride::Cleared,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeSrchPinState {
-    pub is_pinned: bool,
-    pub is_muted: bool,
-    pub pin_scope_label: Option<String>,
-    pub override_after_clearing: Option<PeSrchPrefOverride>,
 }
 
 #[uniffi::export]

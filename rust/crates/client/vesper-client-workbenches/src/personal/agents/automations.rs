@@ -578,68 +578,6 @@ struct RouteReq {
     id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoFieldSpec {
-    pub key: String,
-    pub label: String,
-    pub placeholder: String,
-    pub multiline: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoTriggerKindMeta {
-    pub kind: String,
-    pub label: String,
-    pub short_label: String,
-    pub icon: String,
-    pub summary: String,
-    pub untrusted: bool,
-    pub filter_fields: Vec<PeAutoFieldSpec>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoActionKindMeta {
-    pub kind: String,
-    pub label: String,
-    pub icon: String,
-    pub summary: String,
-    pub approval_gated: bool,
-    pub param_fields: Vec<PeAutoFieldSpec>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoConditionOpMeta {
-    pub op: String,
-    pub label: String,
-    pub needs_field: bool,
-    pub field_label: String,
-    pub field_placeholder: String,
-    pub value_label: String,
-    pub value_placeholder: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoToolScopeMeta {
-    pub scope: String,
-    pub label: String,
-    pub icon: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoEventStatusMeta {
-    pub label: String,
-    pub tone: String,
-    pub icon: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeAutoCatalog {
-    pub event_trigger_kinds: Vec<PeAutoTriggerKindMeta>,
-    pub action_kinds: Vec<PeAutoActionKindMeta>,
-    pub condition_ops: Vec<PeAutoConditionOpMeta>,
-    pub tool_scopes: Vec<PeAutoToolScopeMeta>,
-}
-
 #[uniffi::export]
 pub fn pe_auto_route_path(route: String, id: Option<String>) -> Option<String> {
     api_route_path(&route, id.as_deref()).ok()

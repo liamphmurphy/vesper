@@ -12,13 +12,6 @@ pub struct ShWsOnboardingProfilePatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsOnboardingHarnessGroupInput {
-    pub harness: String,
-    pub available: bool,
-    pub model_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsOnboardingProposalInput {
     pub id: String,
     pub state: String,

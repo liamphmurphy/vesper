@@ -2,10 +2,8 @@
 //! (markdown, callouts, embeds), stripping duplicate leading headings & Obsidian block IDs,
 //! formatting properties & query tables, and validating printable image URLs.
 
-use std::collections::HashMap;
-
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum KlCalloutTone {
@@ -504,97 +502,6 @@ pub fn is_printable_image_url(url: &str) -> bool {
         || lower.starts_with("https://")
         || (lower.starts_with('/') && !lower.starts_with("//"))
         || lower.starts_with("data:image/")
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlPrintQueryRowInput {
-    pub title: String,
-    pub audience: String,
-    pub properties_json: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlPrintQueryTable {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    #[uniffi(default = None)]
-    pub footnote: Option<String>,
-}
-
-pub fn build_query_table(rows: &[KlPrintQueryRowInput], has_more: bool) -> KlPrintQueryTable {
-    const EXCLUDED: [&str; 5] = ["tags", "aliases", "query", "zettel_id", "title"];
-    let parsed_props: Vec<Map<String, Value>> = rows
-        .iter()
-        .map(|row| {
-            serde_json::from_str::<Map<String, Value>>(&row.properties_json).unwrap_or_default()
-        })
-        .collect();
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for props in &parsed_props {
-        for key in props.keys() {
-            if !EXCLUDED.contains(&key.as_str()) {
-                *counts.entry(key.clone()).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut col_entries: Vec<(String, usize)> = counts.into_iter().collect();
-    col_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let cols: Vec<String> = col_entries.into_iter().take(4).map(|(k, _)| k).collect();
-
-    let out_rows: Vec<Vec<String>> = rows
-        .iter()
-        .zip(parsed_props.iter())
-        .map(|(row, props)| {
-            let mut cells = Vec::with_capacity(cols.len() + 3);
-            cells.push(row.title.clone());
-            for col in &cols {
-                let val = props
-                    .get(col)
-                    .map(format_property_value)
-                    .unwrap_or_default();
-                cells.push(if val.is_empty() {
-                    "—".to_string()
-                } else {
-                    val
-                });
-            }
-            let tags = match props.get("tags") {
-                Some(Value::Array(arr)) => arr
-                    .iter()
-                    .take(3)
-                    .map(format_property_value)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!("#{s}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                _ => String::new(),
-            };
-            cells.push(tags);
-            let audience = match row.audience.as_str() {
-                "shared" => "Shared",
-                "agent" => "Agent",
-                _ => "Private",
-            };
-            cells.push(audience.to_string());
-            cells
-        })
-        .collect();
-
-    let mut columns = Vec::with_capacity(cols.len() + 3);
-    columns.push("Name".to_string());
-    columns.extend(cols);
-    columns.push("Tags".to_string());
-    columns.push("Audience".to_string());
-
-    KlPrintQueryTable {
-        columns,
-        rows: out_rows,
-        footnote: if has_more {
-            Some(format!("Showing the first {} pages.", rows.len()))
-        } else {
-            None
-        },
-    }
 }
 
 // MARK: - UniFFI Exports

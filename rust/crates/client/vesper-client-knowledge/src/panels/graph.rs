@@ -787,12 +787,6 @@ pub fn build_snapshot(
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlGraphRelaxResult {
-    pub nodes: Vec<KlGraphRenderNode>,
-    pub max_displacement: f64,
-}
-
 pub fn relax_step(
     nodes: &mut [KlGraphRenderNode],
     edges: &[KlGraphRenderEdge],

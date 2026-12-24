@@ -74,37 +74,12 @@ pub struct CcChatRailUsageRow {
     pub meta: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatControlGroup {
-    LeadingTool,
-    LeadingPicker,
-    TrailingPicker,
-    Usage,
-    RunningMode,
-    TrailingAction,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct CcChatControlItem {
-    pub group: CcChatControlGroup,
-    pub width: f64,
-    pub height: f64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct CcChatControlFrame {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CcChatControlLayoutResult {
-    pub width: f64,
-    pub height: f64,
-    pub frames: Vec<CcChatControlFrame>,
-    pub is_compact: bool,
 }
 
 #[uniffi::export]

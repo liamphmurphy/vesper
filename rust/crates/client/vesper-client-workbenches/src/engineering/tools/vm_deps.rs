@@ -1,7 +1,7 @@
 //! MicroVM dynamic dependencies, capability approvals, shared Nix cache display,
 //! and settled receipt placement (`VMDepsLogic.swift`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -619,22 +619,6 @@ pub fn header_pill_label(
 }
 
 // --- Typed UniFFI exports ---
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlVmCapabilityInfo {
-    pub label: String,
-    pub short_badge: String,
-    pub icon: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlVmPlacedReceiptIds {
-    pub by_message: HashMap<String, Vec<String>>,
-    pub after_message: HashMap<String, Vec<String>>,
-    pub live: Vec<String>,
-    pub trailing: Vec<String>,
-}
 
 // MARK: - Wire DTOs & Dispatch
 

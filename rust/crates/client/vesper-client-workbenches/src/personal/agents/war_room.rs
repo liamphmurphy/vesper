@@ -1068,12 +1068,6 @@ pub struct PeWrStatusInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrParsedModelSpec {
-    pub harness: String,
-    pub model: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PeWrChatModelItem {
     pub id: String,
     pub label: String,

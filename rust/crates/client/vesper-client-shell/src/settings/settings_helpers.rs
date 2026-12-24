@@ -58,11 +58,6 @@ const MEMORY_TYPES: &[&str] = &[
 ];
 const MEMORY_IMPORT_MAX: usize = 200;
 
-#[uniffi::export]
-pub fn sh_set_memory_types() -> Vec<String> {
-    MEMORY_TYPES.iter().map(|s| (*s).to_string()).collect()
-}
-
 /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
 #[uniffi::export]
 pub fn sh_set_memory_parse_tags(text: String) -> Vec<String> {
@@ -302,14 +297,6 @@ pub fn sh_set_memory_parse_import(text: String) -> ShSetMemoryImportResult {
 // MARK: - Persona helpers
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetPersonaToneInfo {
-    pub value: String,
-    pub label: String,
-    pub hint: String,
-    pub sample: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShSetPersonaContrastWarning {
     pub ratio: String,
     pub suggestion: String,
@@ -321,73 +308,11 @@ pub enum ShSetRepoCheckResult {
     Error { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShSetRepoAddResult {
-    Ok { repos: Vec<String> },
-    Error { message: String },
-}
-
 const PERSONA_REPO_MAX_LEN: usize = 500;
 const CREDENTIALS_HINT: &str =
     "Don’t put a token in the URL. Store it in Settings → Credentials & API Secrets instead.";
 const REPO_FORMAT_HINT: &str =
     "Use https://host/owner/repo, ssh://git@host/owner/repo or git@host:owner/repo.";
-
-#[uniffi::export]
-pub fn sh_set_persona_tones() -> Vec<ShSetPersonaToneInfo> {
-    vec![
-        ShSetPersonaToneInfo {
-            value: "neutral".into(),
-            label: "Neutral".into(),
-            hint: "Plain and balanced: the Assistant's usual voice.".into(),
-            sample: vec![
-                "Four runs shipped this week.".into(),
-                "The billing rewrite is the one to watch:".into(),
-                "Acme's pricing move puts August at risk.".into(),
-            ],
-        },
-        ShSetPersonaToneInfo {
-            value: "friendly".into(),
-            label: "Friendly".into(),
-            hint: "Warm and encouraging, still to the point.".into(),
-            sample: vec![
-                "Nice week: four runs shipped!".into(),
-                "One to keep an eye on is the billing rewrite,".into(),
-                "since Acme's pricing move puts August at risk.".into(),
-            ],
-        },
-        ShSetPersonaToneInfo {
-            value: "concise".into(),
-            label: "Concise".into(),
-            hint: "Short replies that lead with the answer.".into(),
-            sample: vec![
-                "4 runs shipped.".into(),
-                "Risk: billing rewrite.".into(),
-                "Acme's pricing puts August at risk.".into(),
-            ],
-        },
-        ShSetPersonaToneInfo {
-            value: "formal".into(),
-            label: "Formal".into(),
-            hint: "Polished and professional, no slang.".into(),
-            sample: vec![
-                "Four runs were completed this week.".into(),
-                "The billing rewrite carries the most risk:".into(),
-                "Acme's pricing change endangers the August date.".into(),
-            ],
-        },
-        ShSetPersonaToneInfo {
-            value: "playful".into(),
-            label: "Playful".into(),
-            hint: "Upbeat and light, the odd emoji, still accurate.".into(),
-            sample: vec![
-                "Woohoo, four runs shipped this week!".into(),
-                "Billing rewrite is the one to watch:".into(),
-                "Acme's pricing move puts August at risk.".into(),
-            ],
-        },
-    ]
-}
 
 #[uniffi::export]
 pub fn sh_set_persona_contrast_warning(
@@ -501,13 +426,6 @@ pub struct ShSetApiSecretOAuthPreset {
 pub struct ShSetBadgePill {
     pub label: String,
     pub tone: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetOAuthStatus {
-    pub label: String,
-    pub tone: String,
-    pub action: String,
 }
 
 fn connections_list() -> Vec<ShSetProviderConnection> {

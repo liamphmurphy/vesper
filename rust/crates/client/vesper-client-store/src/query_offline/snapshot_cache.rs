@@ -257,13 +257,6 @@ impl QsSnapshotCache {
         Ok(rows as u64)
     }
 
-    /// Marks `chat_id` as excluded and purges `/chats/{id}`, `/chats/{id}/...`, and `/chats/{id}?...`.
-    pub fn remove_chat_entries(&self, chat_id: String) -> Result<u64, QsCacheError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.excluded_chat_ids.insert(chat_id.clone());
-        remove_chat_entries_locked(&guard, &chat_id)
-    }
-
     /// Purges entries in the active namespace older than `cutoff_ms` (exclusive).
     pub fn purge_older_than(&self, cutoff_ms: i64) -> Result<u64, QsCacheError> {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

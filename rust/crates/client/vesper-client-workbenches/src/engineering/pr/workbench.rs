@@ -651,66 +651,11 @@ pub fn parse_nav_activate(item_id: &str) -> Option<NavActivateDecision> {
 
 // --- Typed UniFFI exports ---
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct EnPrFilterItemInput {
-    pub index: i64,
-    pub id: String,
-    pub title: String,
-    pub repository: String,
-    pub author_login: String,
-    pub head_ref: String,
-    pub number: i64,
-    pub ci_state: String,
-    pub authored: bool,
-    pub review_requested: bool,
-    pub local_review_status: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrOwnerRepo {
-    pub owner: String,
-    pub repo: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EnPrBucketSideIndices {
     pub suggestion_indices: Vec<i64>,
     pub draft_indices: Vec<i64>,
     pub thread_indices: Vec<i64>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct EnPrAnnotationCommentInput {
-    pub index: i64,
-    pub id: String,
-    pub path: String,
-    pub line: i64,
-    pub severity: String,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct EnPrAnnotationThreadInput {
-    pub index: i64,
-    pub path: String,
-    pub line: i64,
-    pub resolved: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrLineBucket {
-    pub line: i64,
-    pub suggestion_indices: Vec<i64>,
-    pub draft_indices: Vec<i64>,
-    pub thread_indices: Vec<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrFileAnnotationCounts {
-    pub suggestions: i64,
-    pub drafts: i64,
-    pub unresolved_threads: i64,
 }
 
 #[uniffi::export]

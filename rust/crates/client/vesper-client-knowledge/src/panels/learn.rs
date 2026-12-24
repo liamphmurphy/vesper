@@ -1,8 +1,6 @@
 //! Guided Learning domain logic: build stepper, outline ordering, lesson picking,
 //! time budget math, approval limits, citation/markdown helpers, and lesson chart parsing.
 
-use std::collections::HashMap;
-
 pub const PART_MINUTES: i64 = 480;
 pub const CHART_MAX_SERIES: usize = 8;
 pub const CHART_MAX_CATEGORIES: usize = 60;
@@ -55,14 +53,6 @@ pub fn state_label(state: &str) -> String {
     .to_string()
 }
 
-pub fn state_pill_tone(state: &str) -> &'static str {
-    match state {
-        "outline_ready" => "human",
-        "failed" => "blocked",
-        _ => "neutral",
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KlLearnOutlineUnitOrder {
     pub title: String,
@@ -112,41 +102,6 @@ pub fn estimated_runs(known_flags_by_unit: &[Vec<bool>]) -> i64 {
         * 3) as i64
 }
 
-pub fn lesson_numbers(unit_lesson_keys: &[Vec<String>]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for (i, unit) in unit_lesson_keys.iter().enumerate() {
-        for (j, key) in unit.iter().enumerate() {
-            out.insert(key.clone(), format!("{}.{}", i + 1, j + 1));
-        }
-    }
-    out
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlLearnPickLessonItem {
-    pub key: String,
-    pub status: String,
-    pub progress: String,
-    pub has_checks: bool,
-}
-
-pub fn pick_lesson_key(
-    lessons: &[KlLearnPickLessonItem],
-    requested: Option<&str>,
-) -> Option<String> {
-    let open: Vec<&KlLearnPickLessonItem> =
-        lessons.iter().filter(|l| l.status != "known").collect();
-    if let Some(req) = requested
-        && let Some(m) = open.iter().find(|l| l.key == req)
-    {
-        return Some(m.key.clone());
-    }
-    if let Some(unfinished) = open.iter().find(|l| l.progress == "new" && l.has_checks) {
-        return Some(unfinished.key.clone());
-    }
-    open.first().map(|l| l.key.clone())
-}
-
 pub fn time_label(minutes: i64) -> String {
     if minutes < 60 {
         return format!("{minutes} min");
@@ -174,22 +129,6 @@ pub fn parts_estimate(minutes: i64) -> i64 {
     }
 }
 
-pub fn time_detail(minutes: i64) -> String {
-    if minutes <= 90 {
-        return "A focused pass over what matters most.".to_string();
-    }
-    if minutes <= 240 {
-        return "Room for the main ideas and some practice.".to_string();
-    }
-    if minutes <= PART_MINUTES {
-        return "A thorough module to work through over time.".to_string();
-    }
-    format!(
-        "Built in about {} parts. The first is built now; each next one is outlined as you near it, from how you\u{2019}re doing.",
-        parts_estimate(minutes)
-    )
-}
-
 pub fn hours_tenths_label(minutes: i64) -> String {
     let tenths = ((minutes as f64) / 6.0).round() as i64;
     if tenths % 10 == 0 {
@@ -208,39 +147,7 @@ pub fn parsed_spend_limit(spend_text: &str) -> Option<f64> {
     if val.is_finite() { Some(val) } else { None }
 }
 
-pub fn approve_limits_valid(sources: i64, minutes: i64, spend_text: &str) -> bool {
-    if !(5..=200).contains(&sources) || !(5..=120).contains(&minutes) {
-        return false;
-    }
-    let trimmed = spend_text.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    matches!(trimmed.parse::<f64>(), Ok(v) if v.is_finite() && v > 0.0)
-}
-
-pub fn citations_markdown(numbers: Option<&[i64]>) -> String {
-    numbers
-        .unwrap_or(&[])
-        .iter()
-        .map(|n| format!(" [\\[{n}\\]](#source-{n})"))
-        .collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum KlLearnTutorContentBlock {
-    Markdown { text: String },
-    Chart { json: String },
-}
-
 // MARK: - Charts
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum KlLearnChartType {
-    Bar,
-    Line,
-    Scatter,
-}
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct KlLearnChartPoint {
@@ -255,30 +162,6 @@ pub struct KlLearnChartSeries {
     pub values: Vec<Option<f64>>,
     #[uniffi(default = [])]
     pub points: Vec<KlLearnChartPoint>,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KlLearnChartSpec {
-    pub chart_type: KlLearnChartType,
-    #[uniffi(default = None)]
-    pub title: Option<String>,
-    #[uniffi(default = None)]
-    pub subtitle: Option<String>,
-    #[uniffi(default = None)]
-    pub x_label: Option<String>,
-    #[uniffi(default = None)]
-    pub y_label: Option<String>,
-    #[uniffi(default = None)]
-    pub y_unit: Option<String>,
-    #[uniffi(default = [])]
-    pub categories: Vec<String>,
-    pub series: Vec<KlLearnChartSeries>,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum KlLearnChartParseResult {
-    Spec { spec: KlLearnChartSpec },
-    Error { message: String },
 }
 
 fn format_sig_figs(value: f64, sig_figs: usize) -> String {

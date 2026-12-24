@@ -175,14 +175,6 @@ pub fn build_zip(entries: &[ZipEntryBytes]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlZipEntry {
-    pub path: String,
-    pub raw: Vec<u8>,
-    /// Optional pre-compressed raw-DEFLATE (method 8) bytes; used only if strictly smaller than `raw`.
-    pub deflated: Option<Vec<u8>>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

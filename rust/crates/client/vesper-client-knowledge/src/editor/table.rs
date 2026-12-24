@@ -687,18 +687,6 @@ impl From<KeTableModel> for TableModel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeBoolTableResult {
-    pub changed: bool,
-    pub table: KeTableModel,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeTabNavigationResult {
-    pub table: KeTableModel,
-    pub next: KeTableCellCoordinate,
-}
-
 #[uniffi::export]
 pub fn ke_table_parse_tables(markdown: String) -> Vec<KeTableModel> {
     parse_tables(&markdown)

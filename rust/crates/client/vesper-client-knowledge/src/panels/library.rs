@@ -2,8 +2,6 @@
 //! tile captions, bulk delete batching, embed refs & URL parsing, byte/clock/audio formatting,
 //! Links queue filtering & summary cleaning, and Artifact helpers.
 
-use std::collections::HashSet;
-
 use regex::Regex;
 
 pub const UPLOAD_MAX_BYTES: i64 = 25 * 1024 * 1024;
@@ -14,14 +12,6 @@ const DENIED_EXTENSIONS: [&str; 19] = [
     ".ipa", ".dmg", ".iso", ".img", ".vhd", ".vhdx", ".jar",
 ];
 const PICTURE_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-
-pub fn source_href(source: &str) -> &'static str {
-    if source == "yours" {
-        "/library"
-    } else {
-        "/library?source=projects"
-    }
-}
 
 pub fn check_upload(name: &str, mime_type: &str, size: i64) -> Option<String> {
     let lower = name.to_lowercase();
@@ -73,48 +63,6 @@ pub fn reference_caption(
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlLibraryPersonaPair {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlLibraryReferenceChoice {
-    pub key: String,
-    pub label: String,
-    pub role: String,
-    pub persona_id: Option<String>,
-}
-
-pub fn reference_choices(
-    reference: Option<&str>,
-    reference_persona_id: Option<&str>,
-    personas: &[KlLibraryPersonaPair],
-) -> Vec<KlLibraryReferenceChoice> {
-    let mut out = Vec::new();
-    if reference != Some("self") {
-        out.push(KlLibraryReferenceChoice {
-            key: "self".to_string(),
-            label: "Use as my reference".to_string(),
-            role: "self".to_string(),
-            persona_id: None,
-        });
-    }
-    for p in personas {
-        if reference == Some("persona") && reference_persona_id == Some(p.id.as_str()) {
-            continue;
-        }
-        out.push(KlLibraryReferenceChoice {
-            key: format!("persona:{}", p.id),
-            label: format!("Use as {}'s reference", p.name),
-            role: "persona".to_string(),
-            persona_id: Some(p.id.clone()),
-        });
-    }
-    out
-}
-
 pub fn noun(kind: &str) -> &'static str {
     match kind {
         "diagram" => "diagram",
@@ -134,20 +82,6 @@ pub fn remove_explanation(source: Option<&str>) -> Option<&'static str> {
     } else {
         Some("It stays in its chat while that chat exists.")
     }
-}
-
-pub fn bulk_delete_batches(ids: &[String], max_batch_size: usize) -> Vec<Vec<String>> {
-    let limit = max_batch_size.max(1);
-    let mut seen: HashSet<&str> = HashSet::new();
-    let unique: Vec<String> = ids
-        .iter()
-        .filter(|id| !id.is_empty() && seen.insert(id.as_str()))
-        .cloned()
-        .collect();
-    if unique.is_empty() {
-        return Vec::new();
-    }
-    unique.chunks(limit).map(|c| c.to_vec()).collect()
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -180,22 +114,6 @@ pub fn remove_confirmation(items: &[KlLibraryRemoveItem]) -> Option<KlLibraryCon
         } else {
             None
         },
-    })
-}
-
-pub fn delete_moments_confirmation(count: i64) -> Option<KlLibraryConfirmation> {
-    if count <= 0 {
-        return None;
-    }
-    if count == 1 {
-        return Some(KlLibraryConfirmation {
-            title: "Delete this moment?".to_string(),
-            body: Some("Its persona will no longer remember it.".to_string()),
-        });
-    }
-    Some(KlLibraryConfirmation {
-        title: format!("Delete {count} moments?"),
-        body: Some("Their personas will no longer remember them.".to_string()),
     })
 }
 
@@ -256,14 +174,6 @@ pub fn export_app(kind: &str) -> (&'static str, &'static str) {
         "slides" => ("Slides", "/apps/slides"),
         "designs" => ("Designs", "/apps/designs"),
         _ => ("Docs", "/apps/docs"),
-    }
-}
-
-pub fn export_source_note(status: &str) -> &'static str {
-    match status {
-        "changed" => "edited since",
-        "deleted" => "source deleted",
-        _ => "up to date",
     }
 }
 
@@ -484,56 +394,6 @@ pub fn artifact_title(title: &str, display_id: Option<&str>) -> String {
     }
 }
 
-pub fn file_kind(content_type: &str, filename: Option<&str>) -> String {
-    if let Some(fname) = filename
-        && fname.contains('.')
-        && let Some(ext) = fname.rsplit('.').next()
-        && !ext.is_empty()
-    {
-        return ext.to_uppercase();
-    }
-    let subtype = content_type.split('/').nth(1).unwrap_or("file");
-    subtype
-        .split(['+', ';'])
-        .next()
-        .unwrap_or("file")
-        .to_uppercase()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn artifact_meta(
-    content_kind: &str,
-    content_type: &str,
-    filename: Option<&str>,
-    size_bytes: i64,
-    sections: i64,
-    artifact_type: &str,
-    author_type: &str,
-    version_label: Option<&str>,
-) -> String {
-    let what = if content_kind == "file" {
-        format!(
-            "{} · {}",
-            file_kind(content_type, filename),
-            format_bytes(size_bytes)
-        )
-    } else {
-        format!(
-            "{sections} {}",
-            if sections == 1 { "section" } else { "sections" }
-        )
-    };
-    let version = if artifact_type == "report" && author_type == "agent" {
-        Some("Generated")
-    } else {
-        version_label.filter(|v| !v.is_empty())
-    };
-    match version {
-        Some(v) => format!("{v} · {what}"),
-        None => what,
-    }
-}
-
 pub fn guess_type(name: &str, mime: &str) -> &'static str {
     let n = name.to_lowercase();
     let prd_re = Regex::new(r"\bprd\b|requirements").unwrap();
@@ -587,24 +447,6 @@ pub fn blank_wireframe(title: &str) -> String {
 }
 
 // MARK: - UniFFI Exports
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlLibraryExportApp {
-    pub label: String,
-    pub href: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlLibraryArtifactMetaInput {
-    pub content_kind: String,
-    pub content_type: String,
-    pub filename: Option<String>,
-    pub size_bytes: i64,
-    pub sections: i64,
-    pub artifact_type: String,
-    pub author_type: String,
-    pub version_label: Option<String>,
-}
 
 #[uniffi::export]
 pub fn kl_library_reference_caption(

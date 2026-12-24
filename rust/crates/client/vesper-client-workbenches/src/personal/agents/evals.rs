@@ -157,13 +157,6 @@ struct RouteReq {
     id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeEvalCatalog {
-    pub available_harnesses: Vec<String>,
-    pub available_efforts: Vec<String>,
-    pub assertion_kinds: Vec<String>,
-}
-
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "evals.catalog" => serde_json::to_string(&serde_json::json!({

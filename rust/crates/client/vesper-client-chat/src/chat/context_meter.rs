@@ -4,9 +4,6 @@
 use vesper_client_store::chat_stream::transcript::cs_strip_context;
 
 pub const DEFAULT_AUTO_ROLLOVER_TOKENS: i64 = 160_000;
-pub const MIN_AUTO_ROLLOVER_TOKENS: i64 = 50_000;
-pub const MAX_AUTO_ROLLOVER_TOKENS: i64 = 1_000_000;
-pub const SLIDER_STEP_TOKENS: i64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatContextMeterTone {
@@ -92,14 +89,6 @@ pub fn cc_chat_context_mode_presets(effective_default: Option<i64>) -> Vec<CcCha
             value: Some(0),
         },
     ]
-}
-
-#[uniffi::export]
-pub fn cc_chat_context_clamped_slider_tokens(count: i64) -> i64 {
-    let clamped = count.clamp(MIN_AUTO_ROLLOVER_TOKENS, MAX_AUTO_ROLLOVER_TOKENS);
-    let stepped =
-        ((clamped as f64) / (SLIDER_STEP_TOKENS as f64)).round() as i64 * SLIDER_STEP_TOKENS;
-    stepped.clamp(MIN_AUTO_ROLLOVER_TOKENS, MAX_AUTO_ROLLOVER_TOKENS)
 }
 
 #[uniffi::export]

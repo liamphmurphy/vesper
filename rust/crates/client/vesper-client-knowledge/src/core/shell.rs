@@ -420,46 +420,6 @@ pub fn selection_click(
     }
 }
 
-pub fn selection_select_all(
-    state: &KnowledgeSelectionWire,
-    ids: &[String],
-) -> KnowledgeSelectionWire {
-    let selected: HashSet<String> = ids.iter().cloned().collect();
-    let focused = match state.focused.as_deref() {
-        Some(f) if ids.iter().any(|x| x == f) => Some(f.to_string()),
-        _ => ids.first().cloned(),
-    };
-    let anchor = focused.clone();
-    KnowledgeSelectionWire {
-        selected: sorted_vec(selected),
-        focused,
-        anchor,
-    }
-}
-
-pub fn selection_prune(state: &KnowledgeSelectionWire, ids: &[String]) -> KnowledgeSelectionWire {
-    let present: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let selected: HashSet<String> = state
-        .selected
-        .iter()
-        .filter(|x| present.contains(x.as_str()))
-        .cloned()
-        .collect();
-    let focused = match state.focused.as_deref() {
-        Some(f) if !present.contains(f) => ids.iter().find(|x| selected.contains(*x)).cloned(),
-        other => other.map(String::from),
-    };
-    let anchor = match state.anchor.as_deref() {
-        Some(a) if !present.contains(a) => focused.clone(),
-        other => other.map(String::from),
-    };
-    KnowledgeSelectionWire {
-        selected: sorted_vec(selected),
-        focused,
-        anchor,
-    }
-}
-
 pub fn selection_targets(state: &KnowledgeSelectionWire, id: &str, ids: &[String]) -> Vec<String> {
     let selected: HashSet<&str> = state.selected.iter().map(String::as_str).collect();
     if selected.contains(id) && selected.len() > 1 {
@@ -933,28 +893,6 @@ pub fn page_href(id: &str, title: &str) -> String {
     }
 }
 
-pub fn page_href_for_row(row: &KnowledgePageRowDto) -> String {
-    if row.kind == "sheet"
-        && let Some(wid) = row.sheet_workbook_id.as_deref()
-        && !wid.is_empty()
-    {
-        return format!("/sheets/{wid}");
-    }
-    if row.kind == "design"
-        && let Some(cid) = row.canvas_id.as_deref()
-        && !cid.is_empty()
-    {
-        return format!("/apps/designs/{cid}");
-    }
-    if row.kind == "deck"
-        && let Some(cid) = row.canvas_id.as_deref()
-        && !cid.is_empty()
-    {
-        return format!("/apps/slides/{cid}");
-    }
-    page_href(&row.id, &row.title)
-}
-
 pub fn parent_of(path: &str) -> String {
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() <= 1 {
@@ -1252,104 +1190,6 @@ pub fn minimal_delete_plan(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct FolderMoveWire {
-    pub from: String,
-    pub to: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PageMoveWire {
-    pub id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct BulkMovePlanWire {
-    pub folders: Vec<FolderMoveWire>,
-    pub pages: Vec<PageMoveWire>,
-}
-
-pub fn bulk_move_plan(
-    selected_row_ids: &[String],
-    destination_folder: &str,
-    all_pages: &[KnowledgePageRowDto],
-) -> BulkMovePlanWire {
-    let dest = normalize_folder_path(destination_folder);
-    let mut raw_folders: Vec<String> = selected_row_ids
-        .iter()
-        .filter_map(|s| s.strip_prefix("f:"))
-        .map(normalize_folder_path)
-        .filter(|s| !s.is_empty())
-        .collect();
-    raw_folders.sort_by_key(|s| s.len());
-
-    let mut top_folders: Vec<String> = Vec::new();
-    for f in raw_folders {
-        let covered = top_folders
-            .iter()
-            .any(|t| f == *t || f.starts_with(&format!("{t}/")));
-        if !covered {
-            top_folders.push(f);
-        }
-    }
-
-    let folder_moves: Vec<FolderMoveWire> = top_folders
-        .iter()
-        .filter_map(|folder| {
-            if dest == parent_of(folder)
-                || dest == *folder
-                || dest.starts_with(&format!("{folder}/"))
-            {
-                return None;
-            }
-            let to = join_path(&dest, &name_of(folder));
-            if to == *folder {
-                None
-            } else {
-                Some(FolderMoveWire {
-                    from: folder.clone(),
-                    to,
-                })
-            }
-        })
-        .collect();
-
-    let mut by_id: HashMap<&str, &KnowledgePageRowDto> = HashMap::new();
-    for page in all_pages {
-        by_id.insert(page.id.as_str(), page);
-    }
-
-    let mut selected_page_ids: Vec<&str> = selected_row_ids
-        .iter()
-        .filter_map(|s| s.strip_prefix("p:"))
-        .collect();
-    selected_page_ids.sort();
-    selected_page_ids.dedup();
-
-    let page_moves: Vec<PageMoveWire> = selected_page_ids
-        .into_iter()
-        .filter_map(|id| {
-            let page = by_id.get(id)?;
-            let inside_moved = top_folders
-                .iter()
-                .any(|folder| page.path.starts_with(&format!("{folder}/")) || page.path == *folder);
-            if inside_moved || parent_of(&page.path) == dest {
-                return None;
-            }
-            Some(PageMoveWire {
-                id: id.to_string(),
-                path: join_path(&dest, &name_of(&page.path)),
-            })
-        })
-        .collect();
-
-    BulkMovePlanWire {
-        folders: folder_moves,
-        pages: page_moves,
-    }
-}
-
 pub fn bulk_audience_targets(
     selected_row_ids: &[String],
     all_pages: &[KnowledgePageRowDto],
@@ -1451,18 +1291,6 @@ pub fn search_build_query(f: &KnowledgeSearchFilterWire) -> KnowledgePageQueryWi
     }
 }
 
-pub fn search_matches_client_side_property_key(
-    f: &KnowledgeSearchFilterWire,
-    row: &KnowledgePageRowDto,
-) -> bool {
-    let key = f.property_key.trim();
-    let val = f.property_value.trim();
-    if key.is_empty() || !val.is_empty() {
-        return true;
-    }
-    row.properties.contains_key(key)
-}
-
 pub fn parse_property_filter_value(raw: &str) -> Value {
     let trimmed = raw.trim();
     match trimmed.to_ascii_lowercase().as_str() {
@@ -1531,20 +1359,6 @@ pub fn extract_tags(rows: &[KnowledgePageRowDto]) -> Vec<TagCountWire> {
             .cmp(&lhs.count)
             .then_with(|| natural_standard_cmp(&lhs.tag, &rhs.tag))
     });
-    out
-}
-
-pub fn extract_property_keys(rows: &[KnowledgePageRowDto]) -> Vec<String> {
-    let mut keys = HashSet::new();
-    for row in rows {
-        for k in row.properties.keys() {
-            if !matches!(k.as_str(), "query" | "zettel_id" | "tags") {
-                keys.insert(k.clone());
-            }
-        }
-    }
-    let mut out: Vec<String> = keys.into_iter().collect();
-    out.sort_by(|a, b| natural_standard_cmp(a, b));
     out
 }
 
@@ -1791,48 +1605,6 @@ pub fn home_summary(
         unresolved_count,
         orphan_count,
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeRecentGroupWire {
-    pub day: String,
-    pub rows: Vec<KnowledgePageRowDto>,
-}
-
-pub fn recent_day_groups(
-    rows: &[KnowledgePageRowDto],
-    buckets: &[String],
-) -> Vec<KnowledgeRecentGroupWire> {
-    let mut today = Vec::new();
-    let mut yesterday = Vec::new();
-    let mut earlier = Vec::new();
-    for (row, bucket) in rows.iter().zip(buckets.iter()) {
-        match bucket.as_str() {
-            "TODAY" => today.push(row.clone()),
-            "YESTERDAY" => yesterday.push(row.clone()),
-            _ => earlier.push(row.clone()),
-        }
-    }
-    let mut out = Vec::new();
-    if !today.is_empty() {
-        out.push(KnowledgeRecentGroupWire {
-            day: "TODAY".to_string(),
-            rows: today,
-        });
-    }
-    if !yesterday.is_empty() {
-        out.push(KnowledgeRecentGroupWire {
-            day: "YESTERDAY".to_string(),
-            rows: yesterday,
-        });
-    }
-    if !earlier.is_empty() {
-        out.push(KnowledgeRecentGroupWire {
-            day: "EARLIER".to_string(),
-            rows: earlier,
-        });
-    }
-    out
 }
 
 pub fn unresolved_targets(network: &KnowledgeNetworkWire) -> Vec<KnowledgeUnresolvedTargetWire> {
@@ -2163,21 +1935,6 @@ pub fn import_filter_label(filter: &str) -> &'static str {
         "skipped" => "Skipped",
         _ => "All",
     }
-}
-
-pub fn import_step(state: Option<&str>) -> i64 {
-    let Some(state) = state else { return 0 };
-    match state {
-        "queued" | "scanning" | "preview" => 1,
-        _ => 2,
-    }
-}
-
-pub fn is_import_polling(state: Option<&str>) -> bool {
-    matches!(
-        state,
-        Some("queued" | "scanning" | "queued_commit" | "importing")
-    )
 }
 
 pub fn classify_import_entry(

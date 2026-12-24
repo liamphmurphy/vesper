@@ -1,12 +1,5 @@
 //! Host workspace containment checks and shell/AppleScript escaping (`WorkspaceOpen.swift`).
 
-/// Process invocation to open a workspace directory.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavOpenCommand {
-    pub file: String,
-    pub args: Vec<String>,
-}
-
 fn normalize_posix(path: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/').filter(|p| !p.is_empty()) {

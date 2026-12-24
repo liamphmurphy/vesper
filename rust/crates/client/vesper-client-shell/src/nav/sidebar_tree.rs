@@ -32,14 +32,6 @@ pub struct ShNavAppsMenuGroup {
     pub indices: Vec<u32>,
 }
 
-/// Outcome of clicking a left-sidebar area button.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShNavAreaClickOutcome {
-    Navigate { href: String },
-    OpenInNewTab { href: String },
-    ShowAppsMenu,
-}
-
 fn walk_visible(
     target_id: &str,
     item_indices: &[u32],

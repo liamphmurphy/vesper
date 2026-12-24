@@ -177,12 +177,6 @@ pub struct ShWsMissionMailRuleDraft {
     pub target_folder: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsMissionNavCommand {
-    SelectLane { lane: Option<String> },
-    OpenMailRules,
-}
-
 fn repo_name(url: &str) -> String {
     let trimmed = url.trim().trim_end_matches('/');
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);

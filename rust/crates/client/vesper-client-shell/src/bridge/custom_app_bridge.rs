@@ -56,12 +56,6 @@ pub enum ShBrNavigationDecision {
     OpenExternally { url: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrAskDockDecision {
-    RequireUserConfirmation { prompt: String },
-    Ignore,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrSqlStatement {
     pub query: String,

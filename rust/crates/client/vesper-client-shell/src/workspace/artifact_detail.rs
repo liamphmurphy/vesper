@@ -31,12 +31,6 @@ pub struct ShWsMockupFraction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsArtifactVersionRef {
-    pub id: String,
-    pub seq: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsArtifactNavVersionInput {
     pub id: String,
     pub seq: i64,

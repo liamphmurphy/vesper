@@ -108,28 +108,6 @@ pub struct KeEmbedMetrics {
     pub bottom_gap: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeEmbedFrameInput {
-    pub group_id: String,
-    pub frag_min_y: f64,
-    pub last_line_bottom: f64,
-    pub top_gap: f64,
-    pub metrics_width: f64,
-    pub metrics_height: f64,
-    pub bottom_gap: f64,
-    pub fills_container_width: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeEmbedFrame {
-    pub group_id: String,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub bottom_gap: f64,
-}
-
 #[uniffi::export]
 pub fn ke_embed_layout_metrics(
     measured_width: f64,

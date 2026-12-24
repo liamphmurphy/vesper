@@ -35,12 +35,6 @@ pub struct CcChatExportDocumentInput {
     pub messages: Vec<CcChatExportMessageInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatPrintDocumentParts {
-    pub meta_line: String,
-    pub body_md: String,
-}
-
 #[uniffi::export]
 pub fn cc_chat_keyboard_step_turn_id(
     messages: Vec<CcChatTurnNavMessageInput>,

@@ -12,14 +12,6 @@ pub struct CcChatScriptTimingRow {
     pub failed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CcChatScriptTimingChart {
-    pub rows: Vec<CcChatScriptTimingRow>,
-    pub total_ms: i64,
-    pub mid_tick_ms: Option<i64>,
-    pub peak_parallel: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatJsonScalarKind {
     String,

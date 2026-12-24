@@ -9,7 +9,7 @@ use crate::editor::table::{
     TableAlignment, TableCellCoordinate, TableModel, parse_tables, serialize_tiptap_formatted,
 };
 use crate::editor::utf16::{
-    Utf16Range, find_ranges_utf16, utf16_len, utf16_replace, utf16_slice, utf16_substring,
+    Utf16Range, find_ranges_utf16, utf16_len, utf16_slice, utf16_substring,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,35 +208,6 @@ pub fn build_segments(markdown: &str) -> Vec<SegmentDescriptor> {
     }
 
     result
-}
-
-pub fn serialized_utf16_range(segment_texts: &[String], index: usize) -> Option<Utf16Range> {
-    if index >= segment_texts.len() {
-        return None;
-    }
-    let mut offset = 0usize;
-    for text in &segment_texts[..index] {
-        offset += utf16_len(text);
-    }
-    let len = utf16_len(&segment_texts[index]);
-    Some(Utf16Range::new(offset, len))
-}
-
-pub fn replace_prose(text: &str, range: Utf16Range, replacement: &str) -> Option<String> {
-    let updated = utf16_replace(text, range, replacement)?;
-    if updated == text {
-        return None;
-    }
-    Some(updated)
-}
-
-pub fn coalesce_prose(prev_text: &str, next_text: &str) -> String {
-    let tail = if prev_text.ends_with('\n') && next_text.starts_with('\n') {
-        &next_text[1..]
-    } else {
-        next_text
-    };
-    format!("{prev_text}{tail}")
 }
 
 pub fn selected_markdown(segments: &[DocSegmentInput], selection: DocSelection) -> String {
@@ -723,20 +694,6 @@ impl From<KeDocPosition> for DocPosition {
             },
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct KeDocSelection {
-    pub anchor: KeDocPosition,
-    pub focus: KeDocPosition,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct KeDocFindMatch {
-    pub position: KeDocPosition,
-    pub range: crate::editor::utf16::KeUtf16Range,
-    pub matched_text: String,
-    pub is_in_table: bool,
 }
 
 #[uniffi::export]

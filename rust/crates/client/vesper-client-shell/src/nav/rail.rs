@@ -59,27 +59,6 @@ pub struct ShNavReviewSummary {
     pub dismissed_count: i64,
 }
 
-/// Input projection of an inspector tab for building top rail dock items.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavRailDockTabInput {
-    pub id: String,
-    pub label: String,
-    pub icon: Option<String>,
-    pub busy: bool,
-    pub unread: bool,
-}
-
-/// Output dock item for the right rail.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavRailDockItemOut {
-    pub id: String,
-    pub label: String,
-    pub icon: Option<String>,
-    pub has_unread_badge: bool,
-    pub is_busy_accent: bool,
-    pub active: bool,
-}
-
 /// Child menu item under a rail menu submenu.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShNavRailMenuChild {

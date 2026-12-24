@@ -7,13 +7,6 @@ use std::sync::OnceLock;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Key-value pair used where ordered entries cross UniFFI (tuples are unsupported).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetKeyValue {
-    pub key: String,
-    pub value: String,
-}
-
 /// Custom palette overrides for a base preset.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShSetCustomPaletteOverrides {

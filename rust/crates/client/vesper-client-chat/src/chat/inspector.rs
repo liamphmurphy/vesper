@@ -24,13 +24,6 @@ pub enum CcChatWorkbenchMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatSteerInput {
-    pub id: String,
-    pub is_pending: bool,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatModelCatalogEntry {
     pub id: String,
     pub label: String,

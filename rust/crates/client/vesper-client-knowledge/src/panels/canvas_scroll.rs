@@ -76,12 +76,6 @@ pub fn interpret_scroll(
     KlCanvasScrollAction::Pan { dx, dy }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum KlCanvasBackdropColor {
-    ExplicitHex { hex: String },
-    ThemeSurfaceSunken,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct KlDesignCamera {
     pub x: f64,

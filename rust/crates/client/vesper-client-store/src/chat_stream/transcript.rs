@@ -134,14 +134,6 @@ pub struct CsParsedMessage {
     pub suppressed_map_count: i64,
 }
 
-/// Whether `ChatTranscriptView` should show an error, a loading skeleton, or the scroll view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CsTranscriptLoadState {
-    Error,
-    Loading,
-    Ready,
-}
-
 /// Half-open index range `[start, end)` of visible messages in the transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct CsVisibleRange {

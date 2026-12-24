@@ -76,14 +76,6 @@ pub struct NgNodeDiffEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct NgWorkflowDiffResult {
-    pub node_diffs: Vec<NgNodeDiffEntry>,
-    pub removed_node_ids: Vec<String>,
-    pub added_edges: Vec<NgWorkflowEdgeInput>,
-    pub removed_edges: Vec<NgWorkflowEdgeInput>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NgNodeStepStatus {
     pub node_id: String,
     pub status: String,

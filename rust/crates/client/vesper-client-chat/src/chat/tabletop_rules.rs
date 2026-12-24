@@ -26,43 +26,6 @@ pub struct CcChatTabDiceExpression {
     pub modifier: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatTabRollSegment {
-    Text {
-        text: String,
-    },
-    Roll {
-        display: String,
-        expression: CcChatTabDiceExpression,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatTabMarkdownBlock {
-    Heading { level: i64, text: String },
-    Paragraph { text: String },
-    Bullet { text: String },
-    Quote { text: String },
-    Rule,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatTabInitiativeSortInput {
-    pub id: String,
-    pub name: String,
-    pub index: i64,
-    pub total: Option<i64>,
-    pub initiative_bonus: i64,
-    pub is_down: bool,
-    pub is_enemy_or_neutral: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatTabTurnStepResult {
-    pub current_id: Option<String>,
-    pub round: i64,
-}
-
 const MASTERIES: &[(&str, &str)] = &[
     (
         "Cleave",
@@ -115,11 +78,6 @@ pub fn cc_chat_tab_signed(n: i64) -> String {
     } else {
         format!("+{n}")
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_normalize_minus(text: String) -> String {
-    text.replace(['\u{2212}', '\u{2013}'], "-")
 }
 
 #[uniffi::export]

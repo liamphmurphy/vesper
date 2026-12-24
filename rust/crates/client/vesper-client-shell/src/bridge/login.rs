@@ -1,14 +1,5 @@
 //! Login item startup and status messaging (`Model/Login.swift`).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrLoginItemStatus {
-    Enabled,
-    NotRegistered,
-    RequiresApproval,
-    NotFound,
-    Unknown,
-}
-
 /// Whether this launch should start without a window.
 #[uniffi::export]
 pub fn sh_br_login_should_start_hidden(

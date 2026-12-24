@@ -301,26 +301,6 @@ pub struct EnPrLineComment {
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrFlattenedItem {
-    pub kind: String,
-    pub hunk_index: i64,
-    pub row_index: Option<i64>,
-    pub token_index: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrFileGroupIndices {
-    pub dir: String,
-    pub indices: Vec<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrLastTurnChanges {
-    pub message_index: Option<i64>,
-    pub change_indices: Vec<i64>,
-}
-
 #[uniffi::export]
 pub fn en_pr_cr_repo_name(url: String) -> String {
     repo_name(&url)

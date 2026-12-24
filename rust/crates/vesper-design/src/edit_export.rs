@@ -8,62 +8,13 @@ use std::f64::consts::PI;
 use serde_json::{Map, Value};
 
 use super::layout::{DesignLayoutEngine, DrawOp, constrain};
-use super::router::{Box2D, Pt2D};
+use super::router::Box2D;
 use super::schema::{
-    DesignDocument, DesignEndpoint, DesignLink, DesignMode, DesignNode, DesignNodeType, DesignPage,
+    DesignDocument, DesignEndpoint, DesignLink, DesignNode, DesignNodeType, DesignPage,
     DesignPaint, DesignParagraph, DesignResolvedPaint, DesignRun, DesignSizing, new_id, round2,
 };
 
 // MARK: - Device Presets & Tree Edits
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct DevicePreset {
-    pub id: String,
-    pub label: String,
-    pub w: f64,
-    pub h: f64,
-}
-
-pub fn device_presets() -> Vec<DevicePreset> {
-    vec![
-        DevicePreset {
-            id: "iphone-15".to_string(),
-            label: "iPhone 15".to_string(),
-            w: 393.0,
-            h: 852.0,
-        },
-        DevicePreset {
-            id: "iphone-15-pro-max".to_string(),
-            label: "iPhone 15 Pro Max".to_string(),
-            w: 430.0,
-            h: 932.0,
-        },
-        DevicePreset {
-            id: "android".to_string(),
-            label: "Android".to_string(),
-            w: 412.0,
-            h: 915.0,
-        },
-        DevicePreset {
-            id: "ipad".to_string(),
-            label: "iPad".to_string(),
-            w: 820.0,
-            h: 1180.0,
-        },
-        DevicePreset {
-            id: "desktop".to_string(),
-            label: "Desktop".to_string(),
-            w: 1440.0,
-            h: 900.0,
-        },
-        DevicePreset {
-            id: "web".to_string(),
-            label: "Web".to_string(),
-            w: 1280.0,
-            h: 800.0,
-        },
-    ]
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoundNode {
@@ -582,51 +533,6 @@ pub fn connect_nodes(d: &DesignDocument, from: &str, to: &str) -> Option<(Design
     Some((insert_nodes(d, &container, &[conn], None), cid))
 }
 
-pub fn path_from_points(points: &[Pt2D], closed: bool, name: &str) -> Option<DesignNode> {
-    if points.len() < 2 {
-        return None;
-    }
-    let x = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-    let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-    let max_x = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-    let max_y = points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-    let w = (max_x - x).max(1.0);
-    let h = (max_y - y).max(1.0);
-    let mut d = points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            format!(
-                "{}{} {}",
-                if i == 0 { "M" } else { "L" },
-                round2(p.x - x),
-                round2(p.y - y)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    if closed {
-        d.push_str(" Z");
-    }
-    let mut node = DesignNode::empty(new_id("n"), DesignNodeType::Path);
-    node.name = Some(name.to_string());
-    node.x = round2(x);
-    node.y = round2(y);
-    node.w = round2(w);
-    node.h = round2(h);
-    node.fill = if closed {
-        Some(DesignPaint::Color("#D9D9E3".to_string()))
-    } else {
-        None
-    };
-    node.stroke = Some("#16161D".to_string());
-    node.stroke_width = Some(2.0);
-    node.d = Some(d);
-    node.cap = Some("round".to_string());
-    node.join = Some("round".to_string());
-    Some(node)
-}
-
 pub fn plain_text(ps: &[DesignParagraph]) -> String {
     ps.iter()
         .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
@@ -798,23 +704,6 @@ pub fn new_sticky(x: f64, y: f64, text: &str, author: Option<String>) -> DesignN
     n
 }
 
-pub fn new_section(mode: DesignMode, b: Box2D, name: &str) -> DesignNode {
-    let fill = if mode == DesignMode::Dark {
-        "#1B1A27"
-    } else {
-        "#F6F5FA"
-    };
-    let mut n = DesignNode::empty(new_id("n"), DesignNodeType::Section);
-    n.name = Some(name.to_string());
-    n.x = b.x;
-    n.y = b.y;
-    n.w = b.w;
-    n.h = b.h;
-    n.fill = Some(DesignPaint::Color(fill.to_string()));
-    n.children = Some(Vec::new());
-    n
-}
-
 // MARK: - Hit Testing
 
 pub fn hit_path(
@@ -866,14 +755,6 @@ pub fn hit_path(
         Vec::new()
     }
     go(&page.children, boxes, slop, &inside)
-}
-
-pub fn connect_target(path: &[DesignNode]) -> Option<DesignNode> {
-    path.iter()
-        .rev()
-        .find(|n| n.node_type != DesignNodeType::Section && n.node_type != DesignNodeType::Group)
-        .or_else(|| path.last())
-        .cloned()
 }
 
 // MARK: - 3-Way Merge

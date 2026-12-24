@@ -375,12 +375,6 @@ pub struct EnTlSplitPath {
     pub directory: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlHunkHeader {
-    pub old_start: i64,
-    pub new_start: i64,
-}
-
 #[uniffi::export]
 pub fn en_tl_rf_language_for_path(path: String) -> Option<String> {
     language_for_path(&path).map(str::to_string)

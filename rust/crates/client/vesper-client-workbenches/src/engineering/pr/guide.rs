@@ -279,16 +279,6 @@ pub fn evidence_symbol(kind: &str) -> &'static str {
 
 // --- Typed UniFFI exports ---
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrGuideSettingViewedResult {
-    pub changed: bool,
-    pub file_index: Option<i64>,
-    pub new_view: String,
-    pub new_viewed_at: String,
-    pub viewed_count: i64,
-    pub changed_since_viewed_count: i64,
-}
-
 #[uniffi::export]
 pub fn en_pr_guide_find_file(path: String, files: Vec<EnPrGuideFile>) -> Option<i64> {
     find_file_index(&path, &files).map(|i| i as i64)

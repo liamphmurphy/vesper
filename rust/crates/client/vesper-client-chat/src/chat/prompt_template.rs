@@ -7,12 +7,6 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatPromptTemplateSuggestion {
-    pub title: String,
-    pub slug: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatPromptTemplateInput {
     pub id: String,
     pub slug: String,

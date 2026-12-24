@@ -2,20 +2,6 @@
 
 use super::common::{ShBrApiCall, parse_iso8601_utc_millis};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrInboxTrayTab {
-    Needs,
-    Updates,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrInboxTrayAction {
-    Approve,
-    Reply,
-    Dispatch,
-    Open { label: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrInboxItemMeta {
     pub index: i64,

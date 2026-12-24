@@ -25,19 +25,6 @@ pub struct ShWsInboxGroupOutput {
     pub item_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsWorkPersonaInput {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsWorkPersonaFace {
-    Photo { url: String },
-    Character { svg: String },
-    Initial,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ShWsInboxNavAction {
     SelectView { view: String },

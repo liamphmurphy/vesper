@@ -8,13 +8,6 @@ pub struct ShNavInspectorThickness {
     pub preferred: f64,
 }
 
-/// Popout inspector window size in points.
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct ShNavInspectorPopoutSize {
-    pub width: f64,
-    pub height: f64,
-}
-
 /// Minimal tab descriptor for inspector logic.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShNavInspectorTabRef {

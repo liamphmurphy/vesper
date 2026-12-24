@@ -13,28 +13,6 @@ pub enum KlDocReviewDecision {
     Reject,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlDocReviewDecisionEntry {
-    pub id: i64,
-    pub decision: KlDocReviewDecision,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlDocVersionInput {
-    pub author_type: String,
-    pub seq: i64,
-}
-
-pub fn review_base(versions: &[KlDocVersionInput], reviewed_seq: i64) -> i64 {
-    let own_last = versions
-        .iter()
-        .filter(|v| v.author_type == "user")
-        .map(|v| v.seq)
-        .max()
-        .unwrap_or(0);
-    own_last.max(reviewed_seq)
-}
-
 fn is_fence(line: &str) -> Option<&'static str> {
     let trimmed = line.trim();
     if trimmed.starts_with("```") {
