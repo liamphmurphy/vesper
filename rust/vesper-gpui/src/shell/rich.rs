@@ -348,7 +348,7 @@ fn markdown_view(
     text: String,
     extensions: MarkdownExtensions,
 ) -> TextView {
-    linked_view(TextView::markdown(id, text), extensions, None)
+    linked_view(TextView::markdown(id, text), extensions, None, None)
 }
 
 // `gpui-base`'s `TextViewState` parses full replacements above 4 KiB on a
@@ -499,8 +499,10 @@ fn linked_view(
     view: TextView,
     extensions: MarkdownExtensions,
     preview: Option<Entity<references::CitationSelection>>,
+    mentions: Option<Arc<composed::Mentions>>,
 ) -> TextView {
     let cites = preview.is_some();
+    let (known, cards, opens) = (mentions.clone(), mentions.clone(), mentions);
     view
         .style(
             text_style(),
@@ -510,18 +512,25 @@ fn linked_view(
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
         .link(move |link, _| {
             (safe_link(&link.url)
+                || known.as_ref().is_some_and(|m| m.knows(&link.url))
                 || (cites
                     && (link.url.starts_with("cite:")
                         || references::decode_wiki_link(&link.url).is_some())))
             .then(|| link.clone())
         })
-        .link_tooltip(|url, window, cx| {
+        .link_tooltip(move |url, window, cx| {
+            if let Some(card) = cards.as_ref().and_then(|m| m.tooltip(url, cx)) {
+                return card;
+            }
             let label = references::decode_wiki_link(url)
                 .map(|target| target.ref_str.into())
                 .unwrap_or_else(|| url.clone());
             gpui_component::tooltip::Tooltip::new(label).build(window, cx)
         })
         .on_link_click(move |url, event, w, cx| {
+            if opens.as_ref().is_some_and(|m| m.open(url, cx)) {
+                return;
+            }
             if let Some(state)=&preview && let Some(number)=url.strip_prefix("cite:").and_then(|v|v.parse().ok()) {
                 let pos = event.position();
                 let anchor = if pos.x != px(0.) || pos.y != px(0.) {
@@ -886,6 +895,7 @@ impl RenderOnce for Body {
                         TextView::markdown(("subject-intro", id), lead),
                         make_extensions(0),
                         preview.clone(),
+                        None,
                     );
                     row = row.child(
                         div()
@@ -930,6 +940,7 @@ impl RenderOnce for Body {
                             ),
                             make_extensions(base_offset + body_offset),
                             preview.clone(),
+                            None,
                         );
                         group = group.child(view);
                     }
@@ -965,7 +976,7 @@ impl RenderOnce for Body {
                 } else {
                     TextView::markdown(("message", id), text)
                 };
-                let view = linked_view(view, make_extensions(body_offset), preview);
+                let view = linked_view(view, make_extensions(body_offset), preview, None);
                 let view = if let Some(tasks) = toggle_tasks {
                     view.on_task_toggle(move |event, w, cx| {
                         cx.stop_propagation();

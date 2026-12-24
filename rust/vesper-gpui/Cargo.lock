@@ -8633,6 +8633,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "gpui_platform_apple",
  "image",
  "jiff 0.2.46",
  "objc2 0.6.5",

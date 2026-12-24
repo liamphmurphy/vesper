@@ -213,9 +213,9 @@ impl Workspace {
         }
         let answer = w.prompt(
             PromptLevel::Warning,
-            card.label(choice),
+            &card.question(choice),
             Some(&card.confirmation(choice, &d.speaker(self.account.demo))),
-            &["Cancel", "Confirm"],
+            &["Cancel", card.grant(choice)],
             cx,
         );
         #[cfg(target_os = "macos")]
@@ -415,7 +415,7 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.has_pending_prompt());
         visual.deactivate_window();
-        visual.simulate_prompt_answer("Confirm");
+        visual.simulate_prompt_answer("Allow once");
         visual.run_until_parked();
         assert_eq!(
             requests.try_recv().ok(),

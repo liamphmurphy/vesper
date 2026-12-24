@@ -23,10 +23,40 @@ checks and caches what the reply names:
   declared by that page before site icons and recognizable publisher artwork.
   Link cards can still use these fallbacks. The cache records declared icons
   even when the file has an opaque name. Composed photos also check the image
-  filename on cached previews. A rejected picture keeps its slot without an image.
+  filename on cached previews. A rejected picture gives its slot to the next
+  link the reply named for it, or leaves a glyph tile.
 - The composition binder fills in only what the model declared: weather,
   album artwork and track lists. It warms the cache for the direct image URLs
   the reply composed.
+
+## How pictures are drawn
+
+The model picks *what* to show; the renderer alone decides *how*. A reply
+puts pictures in one of the fixed templates of the `ui` grammar (Subject,
+Gallery, List, Shelf, People, Compare, Mention) and says what they show
+with `kind`. Each kind has one frame, whatever shape the source is:
+
+| Kind | Frame | Drawn |
+| --- | --- | --- |
+| person | 3:4 | cropped, keeping the top |
+| group, place | 3:2 | cropped |
+| film, show, book | 2:3 | cropped near 2:3, otherwise whole on a backdrop |
+| album, song, podcast | 1:1 | cropped |
+| product, logo | 1:1 | whole on a light tile |
+| artwork | 4:3 | whole on a backdrop |
+| food | 4:3 | cropped |
+| video | 16:9 | cropped, with a play badge |
+
+Photos are cropped; objects never are. A template holds one kind, and
+pictures side by side in a Row share the most common kind's frame. A
+picture with no kind is a photo (3:2), and one that names an `artist` is an
+album. There are no size, aspect or fit attributes for a reply to get wrong.
+
+Several `<Image>` links in one slot are spares: the first that loads is
+shown. A slot with none left shows the kind's glyph on a plain tile, and a
+List whose pictures mostly failed drops its thumbnails. Crops are cut from
+the decoded pixels off the main thread and cached for the session
+(`media_cards/frames.rs`); the templates are in `composed/pictures.rs`.
 
 Older replies may carry a stored `photos` payload from a retired server pass
 that chose photos when a reply settled. The messages API still returns it

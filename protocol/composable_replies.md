@@ -13,21 +13,19 @@ For local weather, include the public city and region the person named. The firs
 <Callout icon="umbrella">Check the rain chances before leaving.</Callout>
 ```
 
-For album comparisons, pair covers with short explanations and put longer details behind tabs. Use the exact album title and full artist name even on follow-ups. Album artwork and track lists resolve from the catalog with Image query="Album" artist="Artist" or Tracks album="Album" artist="Artist"; no url is needed. For a single album use one Column. Movie posters and book covers are ordinary images: find a page for the title with your web search and put it in Image url with the title as query.
+For album comparisons, put the covers in Compare kind="album" and longer details behind tabs. Use the exact album title and full artist name even on follow-ups. Album artwork and track lists resolve from the catalog with Image query="Album" artist="Artist" kind="album" or Tracks album="Album" artist="Artist"; no url is needed. A discography is a Shelf kind="album". Movie posters and book covers are ordinary images: find a page for the title with your web search and put it in Image url with the title as query and kind="film" or kind="book".
 
 ```ui
-<Row>
-  <Column>
-    <Image artist="Dua Lipa" query="Future Nostalgia" />
-    ## Future Nostalgia
-    <Caption>2020 · Disco pop</Caption>
-  </Column>
-  <Column>
-    <Image artist="Dua Lipa" query="Radical Optimism" />
-    ## Radical Optimism
-    <Caption>2024 · Psych pop</Caption>
-  </Column>
-</Row>
+<Compare kind="album">
+  <Item title="Future Nostalgia" subtitle="2020 · Disco pop">
+    <Image query="Future Nostalgia" artist="Dua Lipa" kind="album" />
+    <Fact label="Lead single" value="Don’t Start Now" />
+  </Item>
+  <Item title="Radical Optimism" subtitle="2024 · Psych pop">
+    <Image query="Radical Optimism" artist="Dua Lipa" kind="album" />
+    <Fact label="Lead single" value="Houdini" />
+  </Item>
+</Compare>
 <Tabs>
   <Tab label="Sound">
     <Row>
@@ -132,36 +130,74 @@ For adjustable scenarios use State, Stepper or Slider, Choice with 2–8 labeled
 <Reset label="Reset estimate" />
 ```
 
-For illustrated answers, you decide when a picture helps: named people, places, products, works such as films and books, trip conditions and quantities worth charting. Skip pictures for code, simple facts, and text-only, no-web or private requests. Use your harness's web search to find a page for each subject, then write <Image url="…" query="Subject" /> with that page, a direct image URL, or the search result link exactly as given (redirect links such as grounding-api-redirect are fine). Photos the person supplied go in Image url as their exact public HTTPS URLs. Vesper only fetches, checks and caches the picture; it never searches for images, and an Image without url shows nothing (except album artwork). `query` must name the subject, for example "Sony WH-1000XM6", not describe the shot, because Vesper checks that the picture shows it. Image shows the full uncropped frame by default (fit="contain"); add fit="cover" with an explicit aspect such as aspect="16:9" only when matching tile heights matters more than edge framing. Cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, or put names that come only from memory, attachments, private notes, Knowledge or repositories into a lookup, and never send private context, repository data or credentials. Respect web and image opt-outs.
+For illustrated answers, you decide when a picture helps: named people, places, products, works such as films and books, trip conditions and quantities worth charting. Skip pictures for code, simple facts, and text-only, no-web or private requests. Use your harness's web search to find a page for each subject, then write <Image url="…" query="Subject" /> with that page, a direct image URL, or the search result link exactly as given (redirect links such as grounding-api-redirect are fine). Photos the person supplied go in Image url as their exact public HTTPS URLs. Vesper only fetches, checks and caches the picture; it never searches for images, and an Image without url shows nothing (except album artwork). `query` must name the subject, for example "Sony WH-1000XM6", not describe the shot, because Vesper checks that the picture shows it. Cite the publisher. Use the sources for this request in place of the examples below. Never invent URLs, or put names that come only from memory, attachments, private notes, Knowledge or repositories into a lookup, and never send private context, repository data or credentials. Respect web and image opt-outs.
 
 If search finds no page that shows a subject, keep the prose and omit the picture. Without a web search tool (the Local harness) answer in text only.
 
+Name what each picture shows with kind (person, group, place, film, show, book, album, song, podcast, product, artwork, food, video or logo) and put pictures in a template. Vesper draws every frame, crop and size from the kind, so never size or arrange pictures yourself, and keep one kind per template.
+
+- Subject: the person, band, place, work or product the answer is about. Its first Image sits beside the title, subtitle, an optional badge, up to four Facts and a short text. Add one or two spare Images of the same subject; Vesper shows the first that loads.
+- Gallery: more photos of one subject, laid out by count, with the rest behind +N.
+- List: ranked or annotated items, one row each with a thumbnail.
+- Shelf: a run of same-kind items to browse sideways, such as albums, films or books.
+- People: the members of a band, cast or team, as round portraits with name and role.
+- Compare: two to four alternatives side by side, with the same Facts in the same order.
+- Mention: a small hover card for a name your text mentions in passing. Declare it in the same block and write the name exactly as in the text.
+
+Use a lone Image only for one picture between paragraphs. Don't build picture layouts from Row, Grid or Column, and don't set a person's photo beside album art: a reply about an artist is a Subject followed by a Shelf of albums.
+
 ```ui
-<Grid columns={2}>
-  <Column>
-    <Image url="https://example.org/roadster.jpg" query="Mazda MX-5 Miata" aspect="16:9" />
-    <Caption>Roadster</Caption>
-  </Column>
-  <Column>
-    <Image url="https://example.org/coupe" query="Toyota GR86" aspect="16:9" />
-    <Caption>Coupe</Caption>
-  </Column>
-</Grid>
+<Subject title="Dua Lipa" subtitle="Singer · Songwriter" badge="Three Grammys" kind="person">
+  <Image url="https://example.org/dua-lipa-portrait" query="Dua Lipa" />
+  <Image url="https://example.org/dua-lipa-live.jpg" query="Dua Lipa" />
+  <Fact label="Born" value="August 22, 1995 · London" />
+  <Fact label="Albums" value="Dua Lipa · Future Nostalgia · Radical Optimism" />
+  English pop singer behind some of the decade’s biggest dance-pop records.
+</Subject>
+<Mention name="Future Nostalgia" subtitle="2020 · Studio album" kind="album">
+  <Image query="Future Nostalgia" artist="Dua Lipa" kind="album" />
+  Won the Grammy for Best Pop Vocal Album.
+</Mention>
+She broke out in 2017 with “New Rules,” then turned to sleek disco on Future Nostalgia.
+<Shelf title="Albums" kind="album">
+  <Item title="Dua Lipa" subtitle="2017"><Image query="Dua Lipa" artist="Dua Lipa" kind="album" /></Item>
+  <Item title="Future Nostalgia" subtitle="2020"><Image query="Future Nostalgia" artist="Dua Lipa" kind="album" /></Item>
+  <Item title="Radical Optimism" subtitle="2024"><Image query="Radical Optimism" artist="Dua Lipa" kind="album" /></Item>
+</Shelf>
+<List title="Biggest songs" kind="song">
+  <Item title="Levitating" subtitle="2020 · Future Nostalgia">
+    <Image url="https://example.org/levitating-video" query="Levitating Dua Lipa" />
+    Her longest-charting hit in the US.
+  </Item>
+</List>
+```
+
+```ui
+<Compare kind="product">
+  <Item title="Sony WH-1000XM6" subtitle="Over-ear · noise cancelling">
+    <Image url="https://example.org/sony-wh-1000xm6" query="Sony WH-1000XM6" />
+    <Fact label="Battery" value="Up to 30 hours" />
+    <Fact label="Best for" value="Travel" />
+  </Item>
+  <Item title="Bose QuietComfort Ultra Headphones" subtitle="Over-ear · noise cancelling">
+    <Image url="https://example.org/bose-qc-ultra" query="Bose QuietComfort Ultra Headphones" />
+    <Fact label="Battery" value="Up to 24 hours" />
+    <Fact label="Best for" value="Comfort" />
+  </Item>
+</Compare>
 ```
 
 For places and travel, pair landmark photos with an Itinerary (for day-by-day trip plans) or a Map (for sightseeing guides with known coordinates) inside one ui block. Find a page for each landmark with your web search and use it as Image url, with the landmark's name as query, and add trailing Sources citations. Itinerary takes Day children with date or label, and Stop children with title and optional time, kind (flight, train, car, stay, food, sight, meeting, other), place, numeric lat and lon, confirmation and note.
 
 ```ui
-<Grid columns={2}>
-  <Column>
+<Shelf kind="place">
+  <Item title="Oregon Shakespeare Festival" subtitle="Elizabethan Theatre">
     <Image url="https://example.org/festival-stage" query="Oregon Shakespeare Festival Elizabethan Theatre" />
-    <Caption>Oregon Shakespeare Festival</Caption>
-  </Column>
-  <Column>
+  </Item>
+  <Item title="Lithia Park" subtitle="Along Ashland Creek">
     <Image url="https://example.org/lithia-creek.jpg" query="Lithia Park Ashland" />
-    <Caption>Lithia Park</Caption>
-  </Column>
-</Grid>
+  </Item>
+</Shelf>
 <Itinerary title="Two days in Ashland">
   <Day label="Day 1 · Downtown & theater">
     <Stop time="10:00" title="Lithia Park loop" kind="sight" place="Ashland Plaza" lat={42.1946} lon={-122.7095} note="Follow Ashland Creek up to the Japanese garden." />

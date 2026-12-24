@@ -73,6 +73,10 @@ pub(in crate::shell) struct InlinePdfViewer {
     range: Option<std::ops::Range<usize>>,
     position: Option<(usize, u32, bool)>,
     moved: bool,
+    /// Rendered on this device, such as a print preview: nothing syncs to the server.
+    pub local: bool,
+    /// The page to return to when a local document is done.
+    pub origin: Option<usize>,
 }
 
 impl InlinePdfViewer {
@@ -125,8 +129,41 @@ impl InlinePdfViewer {
             range: None,
             position: None,
             moved: false,
+            local: false,
+            origin: None,
             passage: cx.new(|cx| TextareaState::new(w, cx).rows(4)),
         }
+    }
+
+    /// Forgets the previous document before a new one loads.
+    fn reset(&mut self, title: String, page: usize, w: &mut Window, cx: &mut Context<Workspace>) {
+        self.generation += 1;
+        self.title = if title.trim().is_empty() {
+            "Document.pdf".into()
+        } else {
+            title
+        };
+        self.bytes = None;
+        self.error = None;
+        self.frames.clear();
+        self.rendering.clear();
+        self.page_texts.clear();
+        self.annotations.clear();
+        self.saving = false;
+        self.notes_loading = false;
+        self.notes_failed = false;
+        self.next_notes = None;
+        self.page = page.max(1);
+        self.page_count = 1;
+        self.position = None;
+        self.zoom_pct = 100;
+        self.fit = true;
+        self.moved = false;
+        self.search_open = false;
+        self.local = false;
+        self.origin = None;
+        self.search_input.update(cx, |s, cx| s.set_value("", w, cx));
+        self.sync_annotation(w, cx);
     }
 
     fn draft(&self, cx: &App) -> AnnotationDraft {
@@ -220,35 +257,9 @@ impl Workspace {
             }
             return;
         }
-        viewer.generation += 1;
-        let stamp = viewer.generation;
         viewer.source_path = source_path.clone();
-        viewer.title = if title.trim().is_empty() {
-            "Document.pdf".into()
-        } else {
-            title
-        };
-        viewer.bytes = None;
-        viewer.error = None;
-        viewer.frames.clear();
-        viewer.rendering.clear();
-        viewer.page_texts.clear();
-        viewer.annotations.clear();
-        viewer.saving = false;
-        viewer.notes_loading = false;
-        viewer.notes_failed = false;
-        viewer.next_notes = None;
-        viewer.page = initial_page.unwrap_or(1).max(1);
-        viewer.page_count = 1;
-        viewer.position = None;
-        viewer.zoom_pct = 100;
-        viewer.fit = true;
-        viewer.moved = false;
-        viewer.search_open = false;
-        viewer
-            .search_input
-            .update(cx, |s, cx| s.set_value("", w, cx));
-        viewer.sync_annotation(w, cx);
+        viewer.reset(title, initial_page.unwrap_or(1), w, cx);
+        let stamp = viewer.generation;
 
         let Some((id, from_library)) = document_resource(&source_path) else {
             viewer.loading = false;
@@ -266,8 +277,6 @@ impl Workspace {
         } else {
             client.asset_bytes(id.to_owned())
         };
-        let epoch = self.account.epoch;
-        let slot = self.note_slot;
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("source_kind", "pdf")
             .append_pair("source_id", &source_path)
@@ -303,10 +312,52 @@ impl Workspace {
             },
         );
         self.load_knowledge_pdf_annotations(source_path, w, cx);
+        self.show_pdf_bytes(
+            stamp,
+            async move { rx.recv().await.map_err(|_| "PDF download interrupted")? },
+            w,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Opens a PDF made on this device, such as a print preview. It has no
+    /// server source, so reading position and highlights aren't kept.
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::shell) fn open_local_pdf(
+        &mut self,
+        title: String,
+        bytes: Vec<u8>,
+        origin: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = &mut self.knowledge.pdf;
+        viewer.source_path = String::new();
+        viewer.reset(title, 1, w, cx);
+        viewer.local = true;
+        viewer.origin = origin;
+        viewer.annotate_open = false;
+        viewer.loading = true;
+        let stamp = viewer.generation;
+        self.show_pdf_bytes(stamp, async move { Ok(bytes) }, w, cx);
+        cx.notify();
+    }
+
+    /// Parses and renders the first page off the main thread, for the document
+    /// generation that asked.
+    fn show_pdf_bytes(
+        &mut self,
+        stamp: u64,
+        fetched: impl std::future::Future<Output = Result<Vec<u8>, &'static str>> + 'static,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.account.epoch;
+        let slot = self.note_slot;
         cx.spawn_in(w, async move |this, cx| {
-            let fetched = rx.recv().await.map_err(|_| "PDF download interrupted");
-            let processed = match fetched {
-                Ok(Ok(bytes)) if bytes.starts_with(b"%PDF-") => {
+            let processed = match fetched.await {
+                Ok(bytes) if bytes.starts_with(b"%PDF-") => {
                     let arc = Arc::new(bytes);
                     let clone = arc.clone();
                     let parsed = cx
@@ -319,9 +370,8 @@ impl Workspace {
                         .await;
                     Ok((arc, parsed.0, parsed.1))
                 }
-                Ok(Err(e)) => Err(e),
                 Err(e) => Err(e),
-                _ => Err("Invalid PDF document bytes"),
+                Ok(_) => Err("Invalid PDF document bytes"),
             };
             let _ = this.update_in(cx, |ws, w, cx| {
                 if ws.account.epoch != epoch || ws.note_slot != slot {
@@ -360,7 +410,6 @@ impl Workspace {
             });
         })
         .detach();
-        cx.notify();
     }
 
     pub(in crate::shell) fn jump_pdf_first_match(&mut self, cx: &App) {
@@ -390,6 +439,7 @@ impl Workspace {
         if v.position
             .replace(position)
             .is_some_and(|last| last != position)
+            && !v.local
         {
             v.moved = true;
             let stamp = v.generation;
@@ -509,7 +559,14 @@ impl Workspace {
         );
     }
 
-    fn save_knowledge_pdf_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    /// With `flashcard`, the saved highlight opens the New flashcard sheet: the
+    /// note is the question and the passage the answer, as the study reader did.
+    fn save_knowledge_pdf_annotation(
+        &mut self,
+        flashcard: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let v = &self.knowledge.pdf;
         if v.saving {
             return;
@@ -552,6 +609,7 @@ impl Workspace {
         });
         self.knowledge.pdf.saving = true;
         cx.notify();
+        let sent = payload.clone();
         self.note_request(
             Method::POST,
             "/api/v1/reader/annotations".into(),
@@ -564,7 +622,10 @@ impl Workspace {
                 }
                 ws.knowledge.pdf.saving = false;
                 match res {
-                    Ok(_) => {
+                    Ok(mark) => {
+                        if flashcard {
+                            ws.study_card(flashcard_source(sent, &mark), w, cx);
+                        }
                         let v = &mut ws.knowledge.pdf;
                         if v.page != page || v.draft(cx) != draft {
                             let key = (source.clone(), page);
@@ -767,8 +828,8 @@ impl Workspace {
                         cx.notify();
                     })),
             )
-            .child(
-                Button::new("pdf-annotate-toggle")
+            .when(!v.local, |bar| {
+                let toggle = Button::new("pdf-annotate-toggle")
                     .ghost()
                     .small()
                     .label("Highlight or note")
@@ -781,8 +842,11 @@ impl Workspace {
                                 .update(cx, |s, cx| s.focus(w, cx));
                         }
                         cx.notify();
-                    })),
-            )
+                    }));
+                #[cfg(all(test, feature = "snapshots"))]
+                let toggle = toggle.debug_selector(|| "pdf-annotate-toggle".into());
+                bar.child(toggle)
+            })
             .child(
                 Button::new("pdf-save-copy")
                     .ghost()
@@ -790,6 +854,19 @@ impl Workspace {
                     .label("Save copy…")
                     .disabled(v.bytes.is_none())
                     .on_click(cx.listener(|ws, _, w, cx| ws.save_knowledge_pdf_copy(w, cx))),
+            )
+            .child(
+                Button::new("pdf-print")
+                    .ghost()
+                    .small()
+                    .label("Print…")
+                    .disabled(v.bytes.is_none())
+                    .on_click(cx.listener(|ws, _, w, cx| {
+                        if let Some(bytes) = ws.knowledge.pdf.bytes.clone() {
+                            let title = ws.knowledge.pdf.title.clone();
+                            ws.print_pdf_bytes(bytes, title, w, cx)
+                        }
+                    })),
             )
             .when(!standalone, |bar| {
                 let src = v.source_path.clone();
@@ -1179,6 +1256,19 @@ impl Workspace {
                                 .child(Input::new(&v.note_input).small()),
                         )
                         .child(
+                            Button::new("pdf-ann-card")
+                                .disabled(
+                                    v.saving
+                                        || (v.quote_input.read(cx).value().is_empty()
+                                            && v.note_input.read(cx).value().trim().is_empty()),
+                                )
+                                .small()
+                                .label("Flashcard…")
+                                .on_click(cx.listener(|ws, _, w, cx| {
+                                    ws.save_knowledge_pdf_annotation(true, w, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("pdf-ann-save")
                                 .disabled(v.saving)
                                 .small()
@@ -1189,7 +1279,7 @@ impl Workspace {
                                     "Save highlight"
                                 })
                                 .on_click(cx.listener(|ws, _, w, cx| {
-                                    ws.save_knowledge_pdf_annotation(w, cx)
+                                    ws.save_knowledge_pdf_annotation(false, w, cx)
                                 })),
                         ),
                 )
@@ -1205,6 +1295,29 @@ impl Workspace {
                     .child(stage),
             )
     }
+}
+
+/// The card links back to the saved highlight, falling back to what was sent
+/// for any field the server's reply leaves out.
+fn flashcard_source(mut sent: Value, mark: &Value) -> Value {
+    if let Some(saved) = mark.as_object() {
+        for (key, value) in saved {
+            sent[key] = value.clone();
+        }
+    }
+    sent
+}
+
+#[cfg(test)]
+#[test]
+fn flashcards_keep_the_saved_highlight_and_what_was_sent() {
+    let sent = json!({"source_kind":"pdf","source_id":"/api/v1/library/a/content",
+        "source_title":"Paper","quote":"Cells divide","note":"What happens?","locator":{"page_index":2}});
+    let card = flashcard_source(sent, &json!({"id":"mark-1","quote":"Cells divide"}));
+    assert_eq!(card["id"], "mark-1");
+    assert_eq!(card["note"], "What happens?");
+    assert_eq!(card["locator"]["page_index"], 2);
+    assert_eq!(card["source_title"], "Paper");
 }
 
 #[cfg(test)]
@@ -1253,10 +1366,10 @@ fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
                 .find(|(_, label, _)| *label == "Mint")
                 .unwrap()
                 .0;
-            s.save_knowledge_pdf_annotation(w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
             s.knowledge.pdf.color = "yellow";
-            s.save_knowledge_pdf_annotation(w, cx);
-            s.save_knowledge_pdf_annotation(w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
         });
         gpui_component::Root::new(ws, w, cx)
     });
@@ -1266,4 +1379,60 @@ fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
 
     assert_eq!(got.len(), 1);
     assert_eq!(got[0]["color"], "green");
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn flashcard_saves_the_highlight_then_links_the_card_to_it(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = writes.clone();
+    let mut view = None;
+    let h = cx.open_window(size(px(1000.), px(740.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |m, p, b| {
+                if m == Method::POST {
+                    out.borrow_mut().push((p.to_owned(), b));
+                }
+                if m == Method::POST && p.ends_with("reader/annotations") {
+                    return json!({"id":"mark-1","quote":"Page 1","source_kind":"pdf"});
+                }
+                json!({"annotations":[]})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            let v = &mut s.knowledge.pdf;
+            v.source_path = "/api/v1/library/item/content".into();
+            v.title = "Paper.pdf".into();
+            v.note_input
+                .update(cx, |s, cx| s.set_value("Why do cells divide?", w, cx));
+            s.save_knowledge_pdf_annotation(true, w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(h.into(), cx);
+    ui.run_until_parked();
+    let ws = view.unwrap();
+    assert!(
+        ui.read(|cx| ws.read(cx).sheet_open()),
+        "the card sheet opens"
+    );
+    ui.update(|w, cx| ws.update(cx, |s, cx| s.submit_sheet(0, w, cx)));
+    ui.run_until_parked();
+    let got = writes.borrow();
+    let card = &got
+        .iter()
+        .find(|(p, _)| p.ends_with("retention/cards"))
+        .expect("the card is created")
+        .1;
+    assert_eq!(card["front"], "Why do cells divide?");
+    assert_eq!(card["annotation_id"], "mark-1");
+    assert_eq!(card["hint"], "Page 1");
+    assert!(got[0].0.ends_with("reader/annotations"), "highlight first");
 }

@@ -164,14 +164,10 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         return response
     }
 
-    private let pdf = PDFView()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
     private var temporaryDirectory: URL?
-    private var session: [String: Any]?
-    private var savedPosition = ""
-    private var notes: [(PDFPage, String)] = []
 
 
     // One framed audio buffer, then line-based controls over the same private pipe.
@@ -216,12 +212,23 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
             try playRecording()
             return
         }
-        if CommandLine.arguments.dropFirst(2).first == "--desktop-audio" {
-            try playRemoteAudio()
+        // Only the system print dialog, for a PDF the desktop is already showing.
+        if CommandLine.arguments.dropFirst(2).first == "--print" {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            guard data.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: data),
+                  let operation = document.printOperation(for: .shared, scalingMode: .pageScaleToFit, autoRotate: true)
+            else { exit(1) }
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            app.activate(ignoringOtherApps: true)
+            operation.jobTitle = CommandLine.arguments[1]
+            operation.showsPrintPanel = true
+            operation.showsProgressPanel = true
+            _ = operation.run()
             return
         }
-        if CommandLine.arguments.dropFirst(2).first == "--quick-look" {
-            try PreviewSelection.show()
+        if CommandLine.arguments.dropFirst(2).first == "--desktop-audio" {
+            try playRemoteAudio()
             return
         }
         if CommandLine.arguments.dropFirst(2).first == "--speak" {
@@ -276,12 +283,7 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         app.setActivationPolicy(.regular)
         let reader = LibraryReader()
         defer { if let dir = reader.temporaryDirectory { try? FileManager.default.removeItem(at: dir) } }
-        var data = FileHandle.standardInput.readDataToEndOfFile()
-        if CommandLine.arguments.dropFirst(2).first == "--study" {
-            guard let split = data.firstIndex(of: 10) else { exit(1) }
-            reader.session = try JSONSerialization.jsonObject(with: data.prefix(upTo: split)) as? [String: Any]
-            data = Data(data.dropFirst(split + 1))
-        }
+        let data = FileHandle.standardInput.readDataToEndOfFile()
         let name = CommandLine.arguments.dropFirst().first ?? "Library"
         try reader.present(data, name)
         app.activate(ignoringOtherApps: true)
@@ -400,162 +402,23 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         window.isReleasedWhenClosed = false
         window.title = name
         if CommandLine.arguments.dropFirst(2).first == "--map" { try presentMap(data); return }
-        let printing = CommandLine.arguments.dropFirst(2).first == "--print-preview"
-        let bytes = printing ? try Self.printDocument(data, title: name) : data
-        if bytes.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: bytes) {
-            pdf.document = document
-            pdf.autoScales = true
-            let bar = NSStackView(views: [
-                NSButton(title: "Copy", target: self, action: #selector(copyText)),
-                NSButton(title: "Highlight", target: self, action: #selector(highlight)),
-                NSButton(title: "Save annotated copy…", target: self, action: #selector(save)),
-                NSButton(title: "Print…", target: self, action: #selector(printPDF))
-            ])
-            if session?["restoreFailed"] as? Bool == true {
-                window.subtitle = "Couldn’t restore reading progress. Reopen to retry. Position sync paused."
-            } else if session?["marksFailed"] as? Bool == true {
-                window.subtitle = "Couldn’t load annotations. Reopen to retry."
-            }
-            if session != nil {
-                bar.addArrangedSubview(NSButton(title: "Margin note…", target: self, action: #selector(note)))
-                bar.addArrangedSubview(NSButton(title: "Notes", target: self, action: #selector(listNotes)))
-                bar.addArrangedSubview(NSButton(title: "Flashcard…", target: self, action: #selector(card)))
-            }
-            let zoom = NSSegmentedControl(labels: ["−", "Fit", "+"], trackingMode: .momentary,
-                                          target: self, action: #selector(zoomPage(_:)))
-            zoom.setAccessibilityLabel("PDF zoom")
-            zoom.setToolTip("Zoom out", forSegment: 0)
-            zoom.setToolTip("Fit to window", forSegment: 1)
-            zoom.setToolTip("Zoom in", forSegment: 2)
-            bar.addArrangedSubview(zoom)
-            let stack = NSStackView(views: [bar, pdf])
-            stack.orientation = .vertical
-            stack.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
-            pdf.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            window.contentView = stack
-        } else {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
-                                                     attributes: [.posixPermissions: 0o700])
-            temporaryDirectory = dir
-            let url = dir.appendingPathComponent("media").appendingPathExtension((name as NSString).pathExtension)
-            try data.write(to: url, options: .withoutOverwriting)
-            let view = AVPlayerView()
-            view.player = AVPlayer(url: url)
-            if let raw = ProcessInfo.processInfo.environment["VESPER_SEEK_MS"], let ms = Int64(raw), ms > 0 {
-                view.player?.seek(to: CMTime(value: ms, timescale: 1000))
-            }
-            window.contentView = view
-            view.player?.play()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                 attributes: [.posixPermissions: 0o700])
+        temporaryDirectory = dir
+        let url = dir.appendingPathComponent("media").appendingPathExtension((name as NSString).pathExtension)
+        try data.write(to: url, options: .withoutOverwriting)
+        let view = AVPlayerView()
+        view.player = AVPlayer(url: url)
+        if let raw = ProcessInfo.processInfo.environment["VESPER_SEEK_MS"], let ms = Int64(raw), ms > 0 {
+            view.player?.seek(to: CMTime(value: ms, timescale: 1000))
         }
+        window.contentView = view
+        view.player?.play()
         window.center()
         window.makeKeyAndOrderFront(nil)
-        guard let session, let doc = pdf.document else { return }
-        for mark in session["annotations"] as? [[String: Any]] ?? [] {
-            guard let loc = mark["locator"] as? [String: Any], let i = loc["page_index"] as? Int,
-                  i >= 0, i < doc.pageCount, let page = doc.page(at: i) else { continue }
-            annotate(page, loc["rects"] as? [[Double]] ?? [], mark["note"] as? String ?? "")
-        }
-        let pos = session["position"] as? [String: Any] ?? [:]
-        if let scale = pos["zoom"] as? Double, (0.2...6.0).contains(scale) { pdf.autoScales = false; pdf.scaleFactor = scale }
-        if let i = pos["page_index"] as? Int, i >= 0, i < doc.pageCount, let page = doc.page(at: i) { pdf.go(to: page) }
-        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .PDFViewPageChanged, object: pdf)
-        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .PDFViewScaleChanged, object: pdf)
     }
-    @objc private func zoomPage(_ sender: NSSegmentedControl) {
-        switch sender.selectedSegment {
-        case 0: pdf.zoomOut(nil)
-        case 1: pdf.autoScales = true
-        case 2: pdf.zoomIn(nil)
-        default: break
-        }
-    }
-    @objc private func copyText() { pdf.copy(nil) }
-    private func publish(_ event: [String: Any]) {
-        guard session != nil, var data = try? JSONSerialization.data(withJSONObject: event) else { return }
-        data.append(10)
-        FileHandle.standardOutput.write(data)
-    }
-    @objc private func changed() {
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(savePosition), object: nil)
-        perform(#selector(savePosition), with: nil, afterDelay: 0.6)
-    }
-    @objc private func savePosition() {
-        guard session?["restoreFailed"] as? Bool != true,
-              let doc = pdf.document, let page = pdf.currentPage, doc.pageCount > 0 else { return }
-        let index = doc.index(for: page)
-        let key = "\(index):\(pdf.scaleFactor)"
-        guard savedPosition != key else { return }
-        savedPosition = key
-        publish(["position": ["page_index": index, "total_pages": doc.pageCount, "zoom": pdf.scaleFactor],
-                 "percent": 100 * Double(index + 1) / Double(doc.pageCount)])
-    }
-    private func annotate(_ page: PDFPage, _ rects: [[Double]], _ note: String) {
-        for r in rects where r.count == 4 && r[2] > 0 && r[3] > 0 {
-            let mark = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: .highlight, withProperties: nil)
-            mark.color = .yellow
-            mark.contents = note
-            page.addAnnotation(mark)
-        }
-        if !note.isEmpty { notes.append((page, note)) }
-    }
-    @objc private func listNotes() {
-        let menu = NSMenu()
-        for (i, entry) in notes.enumerated() {
-            let item = menu.addItem(withTitle: String(entry.1.prefix(80)), action: #selector(goToNote(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = i
-        }
-        if notes.isEmpty { menu.addItem(withTitle: "No margin notes", action: nil, keyEquivalent: "") }
-        menu.popUp(positioning: nil, at: window.mouseLocationOutsideOfEventStream, in: window.contentView)
-    }
-    @objc private func goToNote(_ item: NSMenuItem) { pdf.go(to: notes[item.tag].0) }
-    @objc private func note() { capture("note") }
-    @objc private func card() { capture("card") }
-    @objc private func highlight() { capture("highlight") }
-    private func capture(_ kind: String) {
-        guard let doc = pdf.document, let selection = pdf.currentSelection,
-              let text = selection.string, !text.isEmpty else { NSSound.beep(); return }
-        var input = ""
-        if kind != "highlight" {
-            let alert = NSAlert()
-            alert.messageText = kind == "card" ? "Question for this passage" : "Margin note"
-            alert.informativeText = String(text.prefix(180))
-            let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 340, height: 26))
-            alert.accessoryView = field
-            alert.addButton(withTitle: "Save")
-            alert.addButton(withTitle: "Cancel")
-            alert.window.initialFirstResponder = field
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            input = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !input.isEmpty else { return }
-        }
-        for (idx, page) in selection.pages.enumerated() {
-            let rects = selection.selectionsByLine().filter { $0.pages.contains(page) }.map { line -> [Double] in
-                let r = line.bounds(for: page)
-                return [r.minX, r.minY, r.width, r.height]
-            }
-            let note = kind == "note" && idx == 0 ? input : ""
-            annotate(page, rects, note)
-            publish(["quote": text, "note": note, "color": "yellow", "locator": ["page_index": doc.index(for: page), "rects": rects],
-                     "question": kind == "card" && idx == 0 ? input : ""])
-        }
-        pdf.clearSelection()
-    }
-    @objc private func printPDF() {
-        pdf.document?.printOperation(for: .shared, scalingMode: .pageScaleToFit, autoRotate: true)?.run()
-    }
-    @objc private func save() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "Annotated.pdf"
-        if panel.runModal() == .OK, let url = panel.url, pdf.document?.write(to: url) != true {
-            let alert = NSAlert()
-            alert.messageText = "Could not save this PDF."
-            alert.runModal()
-        }
-    }
-    func windowWillClose(_ notification: Notification) { savePosition(); NSApp.stop(nil) }
+    func windowWillClose(_ notification: Notification) { NSApp.stop(nil) }
 }
 
 // One child per playback. No server URL or credentials are passed to the helper.
@@ -619,71 +482,6 @@ private final class MessageVoice: NSObject, AVAudioPlayerDelegate, @preconcurren
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
         if utterance === current { offset = range.location }
-    }
-}
-
-// Keep the files private to this preview and remove them as soon as the window closes.
-@MainActor
-private final class PreviewSelection: NSObject, NSWindowDelegate, NSDraggingSource {
-    private struct Item: Decodable { let name: String; let data: Data }
-    private var urls: [URL] = []
-    private var preview: Process?
-
-    static func show() throws {
-        let items = try JSONDecoder().decode([Item].self, from: FileHandle.standardInput.readDataToEndOfFile())
-        guard !items.isEmpty else { return }
-        let fm = FileManager.default
-        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: directory) }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        let owner = PreviewSelection()
-        for (index, item) in items.enumerated() {
-            let name = (item.name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
-            let url = directory.appendingPathComponent("\(index+1)-\(name)")
-            try item.data.write(to: url, options: .withoutOverwriting)
-            owner.urls.append(url)
-        }
-        let win = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 440,height: 142), styleMask: [.titled,.closable], backing: .buffered, defer: false)
-        win.isReleasedWhenClosed = false
-        win.title = "Library · \(items.count) selected"
-        win.delegate = owner
-        let button = NSButton(title: "Quick Look", target: owner, action: #selector(openPreview))
-        button.frame = NSRect(x: 16,y: 14,width: 140,height: 32)
-        let drag = NSButton(title: "Drag selected files to Finder", target: owner, action: #selector(dragFiles))
-        drag.frame = NSRect(x: 16,y: 60,width: 408,height: 66)
-        drag.sendAction(on: .leftMouseDragged)
-        win.contentView?.addSubview(button)
-        win.contentView?.addSubview(drag)
-        win.center()
-        win.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
-        owner.openPreview()
-        withExtendedLifetime(owner) { app.run() }
-    }
-    @objc private func openPreview() {
-        guard preview?.isRunning != true else { return }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        task.arguments = ["-p"] + urls.map(\.path)
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        do { try task.run(); preview = task } catch { NSApp.presentError(error) }
-    }
-    @objc private func dragFiles(_ sender: NSButton) {
-        guard let event = NSApp.currentEvent else { return }
-        let items = urls.map { url in
-            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            item.setDraggingFrame(NSRect(x: 0,y: 0,width: 36,height: 36), contents: NSWorkspace.shared.icon(forFile: url.path))
-            return item
-        }
-        sender.beginDraggingSession(with: items, event: event, source: self)
-    }
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
-    func windowWillClose(_ notification: Notification) {
-        if let preview, preview.isRunning { preview.terminate(); preview.waitUntilExit() }
-        NSApp.stop(nil)
     }
 }
 

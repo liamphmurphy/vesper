@@ -316,7 +316,8 @@ impl Workspace {
                     && !self.overlay_sidebar
                     && !self.searching
                     && !self.account.showing
-                    && self.hub.confirmation.is_none(),
+                    && self.hub.confirmation.is_none()
+                    && !self.native_covered(),
                 |d| d.child(player.view.clone()),
             );
         }

@@ -216,7 +216,7 @@ impl Workspace {
             .map(|view| crate::shell::embed::app_surface(&view, cx));
         // Cocoa subviews draw above GPUI overlays. Leave the runtime alive
         // while the palette or narrow-window navigation owns the foreground.
-        if self.palette.is_none() && !self.overlay_sidebar {
+        if self.palette.is_none() && !self.overlay_sidebar && !self.native_covered() {
             canvas = match view {
                 Some(view) => canvas.child(view),
                 None => canvas

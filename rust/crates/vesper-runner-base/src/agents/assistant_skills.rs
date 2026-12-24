@@ -136,7 +136,7 @@ pub static SKILL_VISUAL_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
 pub static SKILL_UI_COMPOSITION: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
         "vesper-ui-composition",
-        "Read before writing a fenced `ui` reply when you want worked examples: free-form Box, Card, Section, Text, Quote and Badge layouts, interactive State and controls, weather, albums, charts, timelines, diagrams, maps, photos and itineraries. Smaller than vesper-visual-blocks.",
+        "Read before writing a fenced `ui` reply when you want worked examples: free-form Box, Card, Section, Text, Quote and Badge layouts, interactive State and controls, weather, albums, charts, timelines, diagrams, maps, itineraries, and the picture templates (Subject, Gallery, List, Shelf, People, Compare, Mention) with image kinds. Smaller than vesper-visual-blocks.",
         include_str!("../../../../../protocol/composable_replies.md"),
     )
 });

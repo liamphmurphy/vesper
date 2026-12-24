@@ -65,6 +65,11 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSDockTile","NSApplication","NSView","NSResponder","NSWindow","NSImage"] }
 
+# Off-screen review captures: the Mac platform only starts on the main thread,
+# which libtest never gives a test.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 vesper-desktop = { path = "../crates/vesper-desktop" }
 tokio = { version = "1", features = ["process", "io-util", "net", "rt-multi-thread"] }

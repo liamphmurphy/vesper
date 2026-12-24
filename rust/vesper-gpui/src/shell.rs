@@ -22,6 +22,8 @@ mod knowledge;
 mod media;
 mod permissions;
 mod placement;
+mod prompt;
+pub(crate) use prompt::install as install_prompts;
 mod proposals;
 mod reply_actions;
 mod research;
@@ -272,6 +274,8 @@ pub struct Workspace {
     focus: FocusHandle,
     cancel_focus: FocusHandle,
     before_confirmation: Option<FocusHandle>,
+    /// A window prompt is open this frame. Native subviews would paint over it.
+    prompting: bool,
     inspector: bool,
     inspector_close: FocusHandle,
     inspector_origin: Option<FocusHandle>,
@@ -388,6 +392,7 @@ impl Workspace {
             focus,
             cancel_focus: cx.focus_handle(),
             before_confirmation: None,
+            prompting: false,
             search,
             excerpt: None,
             matches: Default::default(),
@@ -550,6 +555,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prompting = window.has_active_prompt();
         if host::managed() && self.client.is_none() {
             return self
                 .commands(div().track_focus(&self.focus), cx)

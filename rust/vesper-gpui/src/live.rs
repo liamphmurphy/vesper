@@ -279,6 +279,56 @@ pub(crate) fn review_fixture_with_image_size(
     (Client(tx), requests)
 }
 
+/// Like [`review_fixture_with_image_size`], but each image is a scene (a
+/// tinted backdrop with a figure whose head sits in the top third) at the
+/// size `size` picks for its path, so captures show where a crop lands.
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn review_fixture_scenes(
+    cx: &mut gpui::App,
+    size: impl Fn(&str) -> (u32, u32) + 'static,
+    mut get: impl FnMut(&str) -> Value + 'static,
+) -> Client {
+    use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+    let (tx, rx) = async_channel::unbounded();
+    cx.spawn(async move |_| {
+        while let Ok(work) = rx.recv().await {
+            match work {
+                Work::Request(Method::GET, path, _, reply) => {
+                    reply.try_send(Ok(get(&path))).unwrap()
+                }
+                Work::Request(_, _, _, reply) => reply.try_send(Ok(Value::Null)).unwrap(),
+                Work::Preview(path, media::PreviewKind::Image, reply) => {
+                    let (w, h) = size(&path);
+                    let tint = path.bytes().fold(0u8, u8::wrapping_add);
+                    let mut pixels = Pixmap::new(w, h).unwrap();
+                    pixels.fill(Color::from_rgba8(40 + tint / 3, 50, 90 + tint / 4, 255));
+                    let mut paint = Paint::default();
+                    paint.set_color_rgba8(20, 22, 30, 255);
+                    let (fw, fh) = (w as f32, h as f32);
+                    let body = Rect::from_xywh(fw * 0.3, fh * 0.42, fw * 0.4, fh * 0.6).unwrap();
+                    pixels.fill_rect(body, &paint, Transform::identity(), None);
+                    paint.set_color_rgba8(226, 184, 160, 255);
+                    let head =
+                        PathBuilder::from_circle(fw * 0.5, fh * 0.3, fw.min(fh) * 0.13).unwrap();
+                    pixels.fill_path(
+                        &head,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                    reply
+                        .try_send(Ok(media::Preview::Png(pixels.encode_png().unwrap())))
+                        .unwrap();
+                }
+                _ => panic!("Unexpected review request"),
+            }
+        }
+    })
+    .detach();
+    Client(tx)
+}
+
 #[cfg(all(test, feature = "snapshots"))]
 pub(crate) fn settings_fixture(
     cx: &mut gpui::App,

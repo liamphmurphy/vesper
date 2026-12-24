@@ -6,12 +6,17 @@ use special::{row, stack, strong};
 use vesper_client_rich_blocks::composed::{self as ui, Document, Node as Part, Resource, Values};
 mod inputs;
 mod layout;
+mod mentions;
+mod pictures;
 mod plots;
+pub(super) use mentions::Mentions;
 
 pub(super) struct Layout {
     doc: Document,
     defaults: Values,
     unlinked: std::collections::BTreeSet<usize>,
+    /// Prose with its Mentions linked, by node.
+    prose: std::collections::BTreeMap<usize, String>,
     streaming: bool,
 }
 
@@ -36,6 +41,7 @@ impl Layout {
         };
         Ok(Self {
             unlinked: ui::unlinked_controls(&doc),
+            prose: mentions::link_prose(&doc),
             doc,
             defaults,
             streaming,
@@ -59,14 +65,19 @@ impl Layout {
                 *value = *v;
             }
         }
-        let view = View {
+        let mut view = View {
             layout: self,
             state,
             s,
             values,
             reply,
             pending_resources: self.streaming || live_turn,
+            shared_kind: std::cell::Cell::new(None),
+            mentions: None,
         };
+        if !self.prose.is_empty() {
+            view.mentions = Mentions::new(&view, &self.doc.root);
+        }
         view.children(base, &self.doc.root, width, w, cx)
     }
 }
@@ -78,6 +89,9 @@ struct View<'a> {
     values: Values,
     reply: Option<&'a Reply>,
     pending_resources: bool,
+    /// The frame every Image in the Row or Grid being drawn shares.
+    shared_kind: std::cell::Cell<Option<media_cards::frames::Kind>>,
+    mentions: Option<Arc<Mentions>>,
 }
 
 fn money(value: f64) -> String {
@@ -135,7 +149,7 @@ impl View<'_> {
 
     fn visible(&self, n: &Part) -> bool {
         match n.tag.as_str() {
-            "State" => false,
+            "State" | "Mention" => false,
             "When" => ui::shows(n, &self.values),
             _ => true,
         }
@@ -177,37 +191,24 @@ impl View<'_> {
             return part;
         }
         match n.tag.as_str() {
-            "#" => div().child(markdown_view(
-                ("prose", id),
-                n.text
+            "#" => {
+                let linked = self.layout.prose.get(&id);
+                let text = linked
+                    .unwrap_or(&n.text)
                     .lines()
                     .map(str::trim_start)
                     .collect::<Vec<_>>()
-                    .join("\n"),
-                BASIC.clone(),
-            )),
-            "Column"
-                if width >= 285. * (f32::from(w.rem_size()) / 16.).max(1.)
-                    && n.children.len() >= 2
-                    && n.children[0].tag == "Image"
-                    && n.children[1].text.starts_with('#') =>
-            {
-                let size = (width * 0.48).min(185.);
-                let mut intro = stack().gap_1().flex_1();
-                for child in n.children[1..].iter().filter(|child| self.visible(child)) {
-                    intro = intro.child(self.node(child, width - size - 14., w, cx));
-                }
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().w(px(size)).flex_none().child(self.node(
-                        &n.children[0],
-                        size,
-                        w,
-                        cx,
-                    )))
-                    .child(intro)
+                    .join("\n");
+                let mentions = linked.and(self.mentions.clone());
+                div().child(linked_view(
+                    TextView::markdown(("prose", id), text),
+                    BASIC.clone(),
+                    None,
+                    mentions,
+                ))
+            }
+            "Subject" | "Gallery" | "List" | "Shelf" | "People" | "Compare" => {
+                self.template(n, width, w, cx)
             }
             "Row" | "Grid" => {
                 let visible: Vec<_> = n
@@ -241,6 +242,23 @@ impl View<'_> {
                 };
                 let min = min * (f32::from(w.rem_size()) / 16.).max(1.);
                 let cols = limit.min(((width + 14.) / (min + 14.)).floor().max(1.) as usize);
+                // Pictures side by side share one frame, so they match in height.
+                let mut images = Vec::new();
+                for child in &visible {
+                    child.walk(&mut |node| {
+                        if node.tag == "Image" {
+                            images.push(node.clone());
+                        }
+                    });
+                }
+                let outer = self.shared_kind.get();
+                if images.len() > 1 {
+                    let holder = Part {
+                        children: images,
+                        ..Default::default()
+                    };
+                    self.shared_kind.set(Some(Self::template_kind(&holder)));
+                }
                 let mut group = stack().gap_3();
                 let size = (width - 14. * (cols - 1) as f32) / cols as f32;
                 for line in visible.chunks(cols) {
@@ -251,6 +269,7 @@ impl View<'_> {
                     }
                     group = group.child(strip);
                 }
+                self.shared_kind.set(outer);
                 group
             }
             "Tabs" => {
@@ -357,44 +376,7 @@ impl View<'_> {
             "Chart" | "Timeline" | "Diagram" | "Map" | "Itinerary" => self.visual(n, w, cx),
             "Stepper" | "Toggle" | "Choice" | "Reset" => self.input(n),
             "Weather" => plots::forecast(self, n, data, width, w, cx),
-            "Image" => {
-                let (url, source, title) = match data {
-                    Some(Resource::Artwork {
-                        url, source, title, ..
-                    }) => (url.as_str(), source.as_str(), title.as_str()),
-                    _ => (n.get("url"), "", n.get("query")),
-                };
-                if !url.starts_with("https://") || !safe_link(url) {
-                    if self.pending_resources && n.get("url").is_empty() {
-                        return media_cards::loading_image(
-                            title,
-                            n.get("aspect"),
-                            n.get("fit"),
-                            w,
-                            cx,
-                        );
-                    }
-                    return self.unavailable(title, "Artwork");
-                }
-                let image = media_cards::inline_image(
-                    url,
-                    source,
-                    title,
-                    n.get("aspect"),
-                    n.get("fit"),
-                    self.reply,
-                    w,
-                    cx,
-                );
-                if let Some(Resource::Artwork { artist, .. }) = data
-                    && source == url
-                    && !artist.is_empty()
-                {
-                    stack().child(image).child(muted(artist.clone()))
-                } else {
-                    image
-                }
-            }
+            "Image" => self.lone_image(n, width, w, cx),
             "Tracks" => {
                 let Some(Resource::Artwork {
                     title,

@@ -26,7 +26,9 @@ Open global search with ⌘K from any app, including Knowledge. Use ⇧⌘K for
 the current view, ⌘F for loaded text or list items and ⌥⌘F for chat message
 search. In Knowledge, ⌘O opens the note switcher. Split right with ⌘D or down with
 ⇧⌘D. Use Control-Command and H, J, K or L to focus a pane. ⌘P opens a
-text preview for chats, Knowledge pages and artifacts in the Mac bundle.
+print preview for chats, Knowledge pages and artifacts in the Mac bundle. It
+shows in the PDF viewer with **Print…** and **Save copy…**, and **‹ Back**
+returns to the page you printed.
 
 ## Build on macOS
 
@@ -182,9 +184,13 @@ Use the filmstrip or arrow keys to browse the current results. Open Details for
 the source chat, properties, rename and download actions. Images open at Fit
 with zoom and full-screen controls. PDFs open in place with page navigation.
 On macOS, selecting a video or audio tile starts playback in Library. Arriving
-from a chat leaves it paused. Open in viewer still launches the separate
-PDFKit or AVKit viewer. Highlight selected PDF text and use **Save annotated copy…** to
-keep a local copy. This leaves the server file unchanged.
+from a chat leaves it paused. Open in viewer opens PDFs in the PDF viewer on
+every platform, where highlights, margin notes and **Flashcard…** sync to your
+reading progress. **Save copy…** keeps the original file and **Print…** opens the
+system print dialog (on Linux, the document viewer). Highlights stay in Vesper
+and aren't written into saved copies. On macOS, audio and video still open in
+the separate AVKit viewer. Select files and use **Save copies…** to export them,
+or **Quick Look** on macOS to preview them.
 
 ## Engineering and Settings
 
