@@ -332,7 +332,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "create_learning_module",
-        "Start a Guided Learning module on a topic for the person. Vesper drafts an outline for them to approve, then writes lessons with checks; you're its tutor. Use it when the person wants to learn something in depth.",
+        "Start a Guided Learning module on a topic for the person. Vesper drafts an outline for them to approve, then writes lessons with checks; you're its tutor. Use it when the person wants to learn something in depth. Ask only for what you can't tell from what they said, in one short question; when the topic and their level are clear, call it straight away.",
         json!({
             "type": "object",
             "properties": {

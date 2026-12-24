@@ -128,10 +128,10 @@ impl Sheet {
 impl Workspace {
     pub(in crate::shell) fn show_sheet(&mut self, mut sheet: Sheet, w: &mut Window, cx: &mut Cx) {
         let focus = cx.focus_handle();
-        if let Some((_, Control::Line(input))) = sheet.controls.first() {
-            input.update(cx, |e, cx| e.focus(w, cx));
-        } else {
-            w.focus(&focus, cx);
+        match sheet.controls.first() {
+            Some((_, Control::Line(input))) => input.update(cx, |e, cx| e.focus(w, cx)),
+            Some((_, Control::Area(input))) => input.update(cx, |e, cx| e.focus(w, cx)),
+            _ => w.focus(&focus, cx),
         }
         sheet.focus = Some(focus);
         self.hub.tools.sheet = Some(sheet);

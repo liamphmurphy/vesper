@@ -45,26 +45,57 @@ fn due_card(queue: &Value) -> Option<&Value> {
 }
 
 impl Workspace {
+    /// Modules are made by a persona in chat, so the persona can ask about the
+    /// level or scope it can't infer before it calls create_learning_module.
+    pub(in crate::shell::hub) fn new_module(&mut self, w: &mut Window, cx: &mut Cx) {
+        let tutors = std::iter::once((String::new(), "Default persona".to_owned()))
+            .chain(
+                self.personas
+                    .iter()
+                    .filter(|p| !self.hidden_personas.contains(&p.id))
+                    .map(|p| (p.id.clone(), p.name.clone())),
+            )
+            .collect();
+        let sheet = Sheet::new(
+            "New module",
+            "Tell a persona what you want to learn. They'll ask about anything they need, then draft an outline for you to approve.",
+        )
+        .area("What do you want to learn?", "", w, cx)
+        .choices("Tutor", tutors, vec![String::new()], false)
+        .action("Start chat", |s, f, w, cx| {
+            s.start_module_chat(required(&f[0])?, &f[1], w, cx)
+        });
+        self.show_sheet(sheet, w, cx)
+    }
+    fn start_module_chat(
+        &mut self,
+        request: &str,
+        tutor: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<(), String> {
+        if self.client.is_none() || self.desktop.offline {
+            return Err("Vesper is offline. Try again once it reconnects.".into());
+        }
+        let options = crate::live::Choices {
+            persona: Some(tutor.to_owned()).filter(|id| !id.is_empty()),
+            ..Default::default()
+        };
+        let message = format!("Make me a learning module:\n\n{request}");
+        self.close_sheet(cx);
+        self.new_with_options(self.default_space(), options, w, cx);
+        let i = self.nav.current();
+        self.pages[i].begin_send(message.clone(), message, w, cx);
+        cx.notify();
+        Ok(())
+    }
     pub(super) fn learn_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Learn);
         if id.is_empty() {
-            let top = row().flex_wrap().child(self.page_heading(Learn,cx)).child(
-                link("new-course", "+ New module", cx, |s, w, cx| {
-                    s.form(
-                        "New module",
-                        "Build outline",
-                        vec![item("Topic", ""), area("Learning goal", ""), item("Level · new, some, experienced", "some"), item("Study minutes", "60")],
-                        w,
-                        cx,
-                        |s, f, w, cx| {
-                            let data = json!({"topic":required(&f["Topic"])?,"goal":f["Learning goal"],"level":f["Level · new, some, experienced"],"minutes_budget":number(&f["Study minutes"],15,1200)?});
-                            s.hub_write(Method::POST, "learn/courses".into(), Some(data), w, cx);
-                            Ok(())
-                        },
-                    )
-                })
-                .primary(),
-            );
+            let top = row()
+                .flex_wrap()
+                .child(self.page_heading(Learn, cx))
+                .child(link("new-course", "+ New module", cx, Self::new_module).primary());
             return stack()
                 .gap_3()
                 .child(top)
@@ -992,4 +1023,73 @@ fn lesson_controls_submit_one_choice_ordered_values_and_boolean_grades(cx: &mut 
     assert!(log[2].0.ends_with("/attempts/trial/grade"));
     assert_eq!(log[2].1, json!({"correct":false}));
     assert_eq!(log[3].1, json!({"correct":true}));
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn new_module_asks_in_words_and_hands_off_to_the_chosen_persona(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, chats) =
+        cx.update(|cx| crate::live::space_fixture_with(cx, |_| json!({"courses":[]})));
+    let mut view = None;
+    let handle = cx.open_window(size(px(1100.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            s.hub.appearance.still = true;
+            for (id, name) in [("iris", "Iris"), ("sage", "Sage")] {
+                s.personas
+                    .push(serde_json::from_value(json!({"id":id,"name":name})).unwrap());
+            }
+            s.hidden_personas.insert("sage".into());
+            s.show_route(Route::Page(Learn), w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    fn click(ui: &mut gpui::VisualTestContext, id: &'static str) {
+        let b = ui
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("Missing {id}"));
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+    }
+    ui.run_until_parked();
+    click(&mut ui, "hub-+ New module");
+    assert!(
+        ui.debug_bounds("hub-Build outline").is_none(),
+        "the old form is gone"
+    );
+    assert!(
+        ui.debug_bounds("hub-Sage").is_none(),
+        "hidden personas aren't offered"
+    );
+    let tabs = ui.read(|cx| ws.read(cx).nav.len());
+    click(&mut ui, "hub-Start chat");
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert!(s.sheet_open(), "an empty request keeps the sheet open");
+        assert_eq!(s.nav.len(), tabs);
+    });
+    assert!(chats.is_empty());
+    // The box has focus as the sheet opens, so typing goes straight in.
+    ui.simulate_input("Postgres MVCC, I know SQL");
+    click(&mut ui, "hub-Iris");
+    click(&mut ui, "hub-Start chat");
+    let sent = chats.try_recv().expect("a new chat opened");
+    let crate::live::Intent::Send { text, options, .. } = sent.try_recv().expect("sent") else {
+        panic!("expected a send")
+    };
+    assert_eq!(
+        text,
+        "Make me a learning module:\n\nPostgres MVCC, I know SQL"
+    );
+    assert_eq!(options.persona.as_deref(), Some("iris"));
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert!(!s.sheet_open());
+        assert_eq!(s.nav.len(), tabs + 1);
+    });
 }
