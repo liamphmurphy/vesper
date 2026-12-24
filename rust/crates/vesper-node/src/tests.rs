@@ -667,6 +667,11 @@ impl TurnExecutor for GatedMockExecutor {
                 commit_sha: Some("abcdef1234567890".to_string()),
                 checkpoint_error: None,
                 error: None,
+                refreshed_logins: vec![vesper_node_proto::RefreshedLogin {
+                    harness: "claude-code".to_string(),
+                    scope: "ws-1".to_string(),
+                    login: "rotated-login".to_string(),
+                }],
             })
         })
     }
@@ -885,9 +890,13 @@ async fn enroll_cas_cache_and_ws_reconnect_replay_end_to_end() {
             exit_code,
             final_text,
             error,
+            refreshed_logins,
             ..
         } => {
             assert_eq!(turn_id, "turn-e2e-1");
+            // A login the VM rotated rides the settlement back.
+            assert_eq!(refreshed_logins.len(), 1);
+            assert_eq!(refreshed_logins[0].login, "rotated-login");
             assert_eq!(session_id.as_deref(), Some("sess-zero-db-1"));
             assert_eq!(*exit_code, Some(0));
             assert_eq!(final_text, "Zero-DB turn settled cleanly.");

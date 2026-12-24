@@ -57,7 +57,7 @@ use vesper_runner::vmdeps::{ChannelResolver, DEFAULT_NIXPKGS_REV, HydraChannelRe
 use crate::commands::{Shutdown, connect};
 use crate::companion_tls::CompanionTlsServer;
 use crate::harness_creds::{
-    WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
+    LoginOutbox, LoginSaving, WorkspaceSecrets, configure_runner, configure_runs,
 };
 use crate::runner_node_cmd::{
     LOOPBACK_APP_NODE_ID, LOOPBACK_HOST_NODE_ID, LoopbackNodeLinkHandle, provision_local_host_node,
@@ -446,7 +446,7 @@ async fn build_microvm_backend_with_rootfs(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
-    secrets: Option<&Arc<WorkspaceSecrets>>,
+    logins: &LoginSaving<'_>,
     ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
@@ -513,11 +513,7 @@ async fn build_microvm_backend_with_rootfs(
         nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
         ..MicroVmConfig::default()
     };
-    // A zero-DB node has no workspace secrets: a login the VM refreshed
-    // stays in the VM and the control plane keeps the one it sent.
-    if let Some(secrets) = secrets {
-        configure_auth_savers(&mut mv_cfg, secrets);
-    }
+    logins.configure(&mut mv_cfg);
     let mv = Arc::new(MicroVm::new(mv_cfg));
     Ok((mv, vz_proc, rootfs_path))
 }
@@ -572,6 +568,7 @@ pub(crate) async fn build_remote_microvm_node(
     let vm_dir = data_dir.join("vm");
     fs::create_dir_all(&vm_dir).with_context(|| format!("create {}", vm_dir.display()))?;
     let guest_mcp_url = format!("http://{INTERNAL_API_HOST}/mcp");
+    let logins = Arc::new(LoginOutbox::default());
     let (mv, vz_proc, _) = build_microvm_backend_with_rootfs(
         &cfg,
         &vm_dir,
@@ -581,7 +578,7 @@ pub(crate) async fn build_remote_microvm_node(
         guest_mcp_url.clone(),
         None,
         server_url.trim_end_matches('/').to_string(),
-        None,
+        &LoginSaving::ControlPlane(&logins),
         true,
     )
     .await?;
@@ -601,6 +598,7 @@ pub(crate) async fn build_remote_microvm_node(
             ),
         ),
         control: None,
+        logins: Some(logins),
     });
     let mv_for_cfg = Arc::clone(&mv);
     let config_handler: vesper_node::NodeConfigHandler = Arc::new(move |rev: Option<String>| {
@@ -1056,6 +1054,10 @@ struct MicroVmNodeTurnExecutor {
     /// on a zero-DB node enrolled with a remote server (`vesper runner
     /// connect`), which does the turn's git work itself (see `microvm_remote`).
     control: Option<vesper_runner::engine::node_control::ControlClient>,
+    /// A zero-DB node's rotated logins, returned with each settled turn
+    /// (`TurnSettlement::refreshed_logins`). `None` in `vesper app`, whose
+    /// backend saves them to its own workspace secrets.
+    logins: Option<Arc<LoginOutbox>>,
 }
 
 impl MicroVmNodeTurnExecutor {
@@ -1670,6 +1672,7 @@ impl MicroVmNodeTurnExecutor {
                             commit_sha: cp.commit_sha,
                             checkpoint_error: cp.error,
                             error: Some("cancelled".to_string()),
+                            refreshed_logins: Vec::new(),
                         });
                     }
                     Err(err) => {
@@ -1845,6 +1848,7 @@ impl MicroVmNodeTurnExecutor {
                             commit_sha: cp.commit_sha,
                             checkpoint_error: cp.error,
                             error: Some("cancelled".to_string()),
+                            refreshed_logins: Vec::new(),
                         });
                     }
                     return Err(vesper_node::NodeError::Cancelled);
@@ -1989,6 +1993,7 @@ impl MicroVmNodeTurnExecutor {
                 commit_sha,
                 checkpoint_error,
                 error,
+                refreshed_logins: Vec::new(),
             })
         })
     }
@@ -2003,7 +2008,17 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         &'a self,
         ctx: vesper_node::TurnExecutionContext,
     ) -> vesper_node::BoxTurnFuture<'a> {
-        self.run_turn(ctx, None, false)
+        let workspace_id = ctx.spec.workspace_id.clone();
+        let turn = self.run_turn(ctx, None, false);
+        Box::pin(async move {
+            let mut settlement = turn.await?;
+            // Also what VMs between turns rotated (subagents, warm sessions);
+            // a failed turn leaves them for the next settlement.
+            if let Some(logins) = &self.logins {
+                settlement.refreshed_logins = logins.take(&workspace_id);
+            }
+            Ok(settlement)
+        })
     }
 
     fn prepare_chat<'a>(
@@ -2562,7 +2577,7 @@ async fn run_app_with_db(
                     mcp_url,
                     Some(api_router_clone),
                     base_url_clone,
-                    Some(&harness_secrets),
+                    &LoginSaving::Workspace(&harness_secrets),
                     true,
                 )
                 .await
@@ -2663,6 +2678,7 @@ async fn run_app_with_db(
                                             vesper_node::link::request_embedded_service,
                                         ),
                                     ),
+                                    logins: None,
                                 });
                             let job_registry =
                                 crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));

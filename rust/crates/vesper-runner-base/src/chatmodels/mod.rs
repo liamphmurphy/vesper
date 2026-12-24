@@ -9,6 +9,7 @@ mod auto;
 mod catalog;
 mod discovery;
 mod local;
+mod logins;
 mod planlistings;
 pub mod store;
 mod subagent;
@@ -33,6 +34,7 @@ pub use catalog::{
 };
 pub use discovery::discover;
 pub use local::{discover_local, discovery_argv, list_over_stdio, parse_agy_models};
+pub use logins::{login_refreshed, save_refreshed_login};
 pub use planlistings::{DEFAULT_LISTING_TTL, QueuedListings};
 pub use subagent::{
     SubagentModelResult, SubagentTierModels, SubagentTierRules, TierRulesError,
