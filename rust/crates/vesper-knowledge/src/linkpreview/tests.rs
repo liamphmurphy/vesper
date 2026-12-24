@@ -428,6 +428,7 @@ async fn a_profile_photo_takes_precedence_over_publisher_art_on_the_same_page() 
             "text/html",
             br#"<title>Cailee Spaeny</title>
                 <meta property="og:site_name" content="Golden Globes">
+                <meta property="og:image:secure_url" content="/golden-globes-logo.png">
                 <meta property="og:image" content="/Golden-Globes-800x800.jpg">
                 <meta name="twitter:image" content="/45a12.png">
                 <link rel="icon" href="./45a12.png">

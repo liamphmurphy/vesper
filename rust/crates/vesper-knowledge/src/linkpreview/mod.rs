@@ -773,7 +773,9 @@ impl Fetcher {
                     .icons
                     .iter()
                     .any(|icon| base.join(icon).is_ok_and(|i| i == u));
-                let fallback = icon || publisher_art(&u, &page_url, &p.site, "");
+                let fallback = icon
+                    || vesper_proto::photos::has_artwork_marker(u.as_str())
+                    || publisher_art(&u, &page_url, &p.site, "");
                 candidates.push((u, icon, fallback));
                 if candidates.len() >= MAX_IMAGE_CANDIDATES {
                     break;

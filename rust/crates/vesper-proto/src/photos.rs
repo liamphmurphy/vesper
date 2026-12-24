@@ -101,11 +101,17 @@ pub fn is_noisy_source(url: &str, site: &str) -> bool {
         .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
 }
 
-fn words(text: &str) -> Vec<String> {
+/// Check the same artwork markers before fetching a page image and when
+/// validating a cached preview. A marker must be a whole word.
+pub fn has_artwork_marker(text: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+        .any(|word| {
+            matches!(
+                word.to_lowercase().as_str(),
+                "logo" | "favicon" | "placeholder" | "watermark"
+            )
+        })
 }
 
 /// Whether a picture is fit to show at all: decoded dimensions with a short
@@ -135,12 +141,7 @@ pub fn usable_image(item: &TopicImageCandidate, evidence: &str) -> bool {
         return false;
     };
     let path = rest.split_once('/').map_or("", |(_, path)| path);
-    let mut words_seen = words(&item.title);
-    words_seen.extend(words(path));
-    words_seen.extend(words(evidence));
-    !words_seen
-        .iter()
-        .any(|w| matches!(w.as_str(), "logo" | "favicon" | "placeholder" | "watermark"))
+    !has_artwork_marker(&item.title) && !has_artwork_marker(path) && !has_artwork_marker(evidence)
 }
 
 /// The first fenced block in `markdown` that is itself a visual (`ui`,
@@ -219,6 +220,8 @@ mod tests {
             assert!(!usable_image(&item, ""), "{w:?}x{h:?}");
         }
         assert!(!usable_image(&sample("Brand logo"), ""));
+        assert!(!usable_image(&sample("A gown"), "/images/News-LOGO.png"));
+        assert!(usable_image(&sample("A gown"), "/images/logotype.jpg"));
         assert!(!usable_image(
             &sample("A gown"),
             "https://cdn.example/assets/placeholder.png"
