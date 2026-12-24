@@ -138,37 +138,22 @@ async fn browser_link_login_polls_until_approved() {
 }
 
 #[tokio::test]
-async fn companion_pair_and_openapi_operation_call() {
+async fn companion_pair_stores_the_device_token() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let (status, body) = if req.starts_with("POST /api/v1/companion/pair") {
-                (
-                    "201 Created",
-                    r#"{"device_id":"dev-9","device_name":"macbook","device_token":"vcd_pair_999","host_name":"vesper"}"#,
-                )
-            } else if req.starts_with("GET /api/v1/inbox") {
-                assert!(
-                    req.contains("authorization: Bearer vcd_pair_999")
-                        || req.contains("Authorization: Bearer vcd_pair_999"),
-                    "missing bearer header: {req}"
-                );
-                ("200 OK", r#"{"items":[]}"#)
-            } else {
-                ("404 Not Found", r#"{"error":"not found"}"#)
-            };
-            let resp = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            sock.write_all(resp.as_bytes()).await.unwrap();
-        }
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]);
+        assert!(req.starts_with("POST /api/v1/companion/pair"), "{req}");
+        let body = r#"{"device_id":"dev-9","device_name":"macbook","device_token":"vcd_pair_999","host_name":"vesper"}"#;
+        let resp = format!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
     });
 
     let profile = companion_pair(
@@ -180,7 +165,12 @@ async fn companion_pair_and_openapi_operation_call() {
     )
     .await
     .unwrap();
-    let _client = VesperHttpClient::from_profile(&profile).unwrap();
+    assert!(
+        matches!(&profile.auth, AuthConfig::Bearer { token } if token == "vcd_pair_999"),
+        "{:?}",
+        profile.auth
+    );
+    VesperHttpClient::from_profile(&profile).unwrap();
     server.await.unwrap();
 }
 

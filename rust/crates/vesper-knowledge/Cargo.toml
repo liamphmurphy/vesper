@@ -46,7 +46,6 @@ vesper-db.workspace = true
 vesper-design = { path = "../vesper-design", features = ["render"] }
 vesper-harness.workspace = true
 vesper-proto.workspace = true
-vesper-realtime.workspace = true
 zip.workspace = true
 vesper-search.workspace = true
 
