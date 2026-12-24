@@ -853,7 +853,7 @@ final class ChatStreamingTests: XCTestCase {
         ]
         let mergedRunning = store.mergedEvents(persisted: persistedRunning, runId: "r1")
         let foldedLive = ChatTurnActivity.fold(events: mergedRunning, since: "2026-12-05T03:00:00Z")
-        XCTAssertEqual(foldedLive.prGateLive?.activeCheck()?.progressLabel, "25 / 25 Go pkgs")
+        XCTAssertEqual(foldedLive.prGateLive?.checks.first(where: { $0.status == .running })?.progressLabel, "25 / 25 Go pkgs")
 
         // Once a newer persisted "finished" event arrives, the older ephemeral progress frame is ignored.
         let persistedFinished = persistedRunning + [
