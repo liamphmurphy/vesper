@@ -31,6 +31,19 @@ These are disposable Spaces conversations at 1280 × 1080. The before column sho
 - `Stepper`, `Slider`, `Toggle` and `Choice` update numeric state within the reply. `When` reveals an explanation or another component for a selected value. `Reset` restores initial input values. An input that no result references shows “No linked result” in place of an ineffective button. Adjustments are local and temporary.
 - Maps use numeric latitude and longitude. The offline view connects supplied points with straight segments and measures their length. These are approximate distances. On macOS the existing **Load Apple Maps** action can request a basemap using coordinates.
 
+## Picture templates
+
+Off-screen captures from `capture_picture_replies` (`rust/vesper-gpui`), with flat sample pictures of known shapes: tall portraits, squares, posters and wide stills. The before column is the previous build drawing the same reply.
+
+| Reply | Before | After |
+| --- | --- | --- |
+| One portrait, then prose | ![The portrait leaves a tall empty band above the prose](before-lone-portrait.png) | ![A 3:2 photo with the prose right below it](lone-portrait.png) |
+| A portrait beside two album covers in a Row | ![The portrait is taller than the square covers](before-portrait-and-covers.png) | ![All three share one frame](portrait-and-covers.png) |
+
+| Subject, Mention, Shelf and List | Gallery, People and a video List | Posters, Compare and artwork (light) |
+| --- | --- | --- |
+| ![Person card with facts, a linked album name, a shelf of covers and a song list with a glyph tile](templates-artist.png) | ![Four-photo grid with a count badge, round band portraits and 16:9 video thumbnails](templates-band.png) | ![Film posters, product tiles in a comparison and a painting on a backdrop](templates-objects-light.png) |
+
 ## Behavior
 
 - The shared turn compiler selects a relevant example before retrieval adds other context. Vesper includes the reference with the request sent to the model so a resumed session gets the current syntax even if it caches the original instructions. Stored messages keep the original question. Simple questions and explicit requests for plain text should stay short.
