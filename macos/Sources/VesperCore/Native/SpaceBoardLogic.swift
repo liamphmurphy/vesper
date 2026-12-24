@@ -75,7 +75,6 @@ public enum SpaceBoardLogic {
 
         public init() {}
 
-        public var waitingCount: Int { waitingOnYou.count + unlinkedAttention.count }
         public var doneCount: Int { doneThisWeek.count + doneTasks.count }
 
         public func rows(in section: Section) -> [Row] {
@@ -86,21 +85,7 @@ public enum SpaceBoardLogic {
             case .done: doneThisWeek
             }
         }
-
-        /// Every chat id shown in a bucket section.
-        public var bucketedChatIds: Set<String> {
-            Set((waitingOnYou + working + readyForReview + doneThisWeek).map(\.chatId))
-        }
     }
-
-    /// UserDefaults key for whether the hub's Context panel is open (when the window is wide).
-    public static let contextPanelOpenDefaultsKey = "spaceHub.contextPanelOpen"
-
-    /// What a backlog task mutation invalidates.
-    public static let taskInvalidation = QueryInvalidation(resources: ["chat-spaces", "tasks", "spaces"])
-
-    /// Where Done stops looking back.
-    public static let doneWindow: TimeInterval = 7 * 24 * 60 * 60
 
     // MARK: - Build
 
@@ -174,12 +159,6 @@ public enum SpaceBoardLogic {
         return board
     }
 
-    /// The status pill and Waiting on You priority for an inbox item's kind.
-    public static func attentionStatus(_ kind: API.InboxItem.Kind) -> (status: Status, priority: Int) {
-        let res = shWsSpaceBoardAttentionStatus(kind: kind.rawValue)
-        return (Status(res.label, Tone(rawValue: res.tone) ?? .waiting), Int(res.priority))
-    }
-
     // MARK: - Formatting
 
     /// A row's meta line: what it's waiting on, then its PR (or branch), pending approvals and
@@ -200,27 +179,6 @@ public enum SpaceBoardLogic {
             filesChanged: Int64(filesChanged),
             fallback: fallback
         )
-    }
-
-    /// A conversation row's meta: its persona, then the start of the newest reply.
-    public static func conversationMeta(_ chat: API.ChatSession, isCoordinator: Bool) -> String {
-        shWsSpaceBoardConversationMeta(
-            personaName: chat.persona?.name,
-            preview: chat.preview,
-            isCoordinator: isCoordinator
-        )
-    }
-
-    /// Branches with an open or draft pull request.
-    public static func openPRCount(_ branches: [API.ChatSpaceBranch]) -> Int {
-        Int(shWsSpaceBoardOpenPrCount(branches: branches.map(projectBranch)))
-    }
-
-    public typealias BudgetSummary = ShWsSpaceBoardBudgetSummary
-
-    /// Token spend across the Coordinator's unresolved threads, or nil when it has none.
-    public static func budgetSummary(_ threads: [API.SpaceCoordinatorThread]) -> BudgetSummary? {
-        shWsSpaceBoardBudgetSummary(threads: threads.map(projectThread))
     }
 
     private static func projectThread(_ t: API.SpaceCoordinatorThread) -> ShWsSpaceBoardThreadInput {
@@ -262,39 +220,6 @@ public enum SpaceBoardLogic {
     }
 
     // MARK: - Find
-
-    public enum FindTarget: Equatable, Sendable {
-        case row(Section, chatId: String)
-        case attention(String)
-        case task(String)
-        case conversation(index: Int, chatId: String)
-    }
-
-    /// Find-bar entries in on-screen order, so a match index maps back to what to reveal.
-    public static func findEntries(_ board: Board) -> [(target: FindTarget, text: String)] {
-        var entries: [(target: FindTarget, text: String)] = []
-        for item in board.unlinkedAttention {
-            entries.append((FindTarget.attention(item.id), findText(item)))
-        }
-        for section in [Section.waitingOnYou, .working, .readyForReview] {
-            for row in board.rows(in: section) {
-                entries.append((FindTarget.row(section, chatId: row.chatId), findText(row)))
-            }
-        }
-        for task in board.backlog {
-            entries.append((FindTarget.task(task.id), task.title))
-        }
-        for (index, chat) in board.conversations.enumerated() {
-            entries.append((FindTarget.conversation(index: index, chatId: chat.id), findText(chat)))
-        }
-        for row in board.doneThisWeek {
-            entries.append((FindTarget.row(.done, chatId: row.chatId), findText(row)))
-        }
-        for task in board.doneTasks {
-            entries.append((FindTarget.task(task.id), task.title))
-        }
-        return entries
-    }
 
     /// The text the find bar matches for a board row, a conversation and an inbox item.
     public static func findText(_ row: Row) -> String { "\(row.title) \(row.meta) \(row.personaName)" }

@@ -102,8 +102,6 @@ public enum OfflineQueuedAction: Sendable, Equatable, Identifiable {
 @MainActor
 @Observable
 public final class OfflineActionQueue {
-    public nonisolated static let localIdPrefix = "local-"
-
     public private(set) var items: [OfflineQueuedAction] = []
     public private(set) var isFlushing = false
     public private(set) var lastSyncedAt: Date?
@@ -124,8 +122,6 @@ public final class OfflineActionQueue {
     }
 
     public var pendingCount: Int { items.count }
-
-    public nonisolated static func isLocalId(_ id: String) -> Bool { oqIsLocalId(id: id) }
 
     public nonisolated static func shouldQueueOffline(for error: any Error) -> Bool {
         if let apiError = error as? APIError {

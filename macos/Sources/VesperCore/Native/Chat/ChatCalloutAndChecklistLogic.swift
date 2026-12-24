@@ -6,16 +6,6 @@ import VesperClient
 public typealias ChatCalloutKind = RbCalloutKind
 
 extension RbCalloutKind {
-    public var defaultTitle: String {
-        switch self {
-        case .note: "Note"
-        case .tip: "Tip"
-        case .warning: "Warning"
-        case .caveat: "Caveat"
-        case .conflict: "Conflict"
-        }
-    }
-
     public var systemImage: String {
         switch self {
         case .note: "info.circle.fill"
@@ -61,20 +51,6 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
         self.collapsible = collapsible
         self.defaultCollapsed = defaultCollapsed
     }
-
-    /// Parses a callout header line such as `> [!warning]- Careful here`.
-    /// Returns nil for ordinary blockquotes.
-    /// Parsed by the Rust core (`rich_blocks/cards/callout_checklist.rs`).
-    public static func parseHeader(_ line: String) -> (kind: ChatCalloutKind, rawType: String, title: String, collapsible: Bool, defaultCollapsed: Bool)? {
-        guard let header = parseRbCalloutHeader(line: line) else { return nil }
-        return (
-            kind: header.kind,
-            rawType: header.rawType,
-            title: header.title,
-            collapsible: header.collapsible,
-            defaultCollapsed: header.defaultCollapsed
-        )
-    }
 }
 
 // MARK: - Interactive Checklists (LAZYAGENTS-324)
@@ -92,9 +68,5 @@ extension ChatChecklistBlock {
     }
     public func completedCount(state: [String: Bool]?) -> Int {
         items.filter { isChecked($0, state: state) }.count
-    }
-    public static func parseTaskLine(_ line: String) -> (indentLevel: Int, checked: Bool, text: String)? {
-        guard let task = parseRbChecklistTaskLine(line: line) else { return nil }
-        return (indentLevel: Int(task.indentLevel), checked: task.checked, text: task.text)
     }
 }

@@ -133,8 +133,6 @@ struct CharacterMotionSpec: Equatable, Sendable {
         )
     }
 
-    var animatesOpacity: Bool { keyframes.contains { $0.opacity != nil } }
-
     /// The animated transform list and opacity at `progress` (0..<1) of an iteration.
     /// `underlyingOpacity` is the element's `opacity` attribute, which an implicit stop holds.
     func sample(at progress: Double, underlyingOpacity: Double) -> (transform: [CharacterTransformFunction], opacity: Double?) {

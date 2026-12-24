@@ -4,93 +4,13 @@ import VesperClient
 /// Pure geometry, routing and file-classification rules for `/artifacts/:id` and
 /// `/artifacts/:id/review`. Backed by Rust core (`shell/workspace/artifact_detail.rs`).
 public enum ArtifactDetailLogic {
-    public enum MockupZoomMode: String, Sendable, CaseIterable, Equatable {
-        case fit
-        case actual = "100"
-        case double = "200"
-
-        public var label: String {
-            switch self {
-            case .fit: "Fit"
-            case .actual: "100%"
-            case .double: "200%"
-            }
-        }
-    }
-
-    public enum MockupReviewMode: String, Sendable, CaseIterable, Equatable {
-        case single
-        case side
-        case swipe
-
-        public var label: String {
-            switch self {
-            case .single: "Single"
-            case .side: "Side by side"
-            case .swipe: "Swipe"
-            }
-        }
-    }
-
-    public enum MockupReviewTool: String, Sendable, Equatable {
-        case pan
-        case pin
-    }
-
-    public typealias MockupSize = ShWsMockupSize
-    public typealias MockupCamera = ShWsMockupCamera
-    public typealias MockupFraction = ShWsMockupFraction
-
     public static let minScale: Double = 0.05
     public static let maxScale: Double = 8.0
-    public static let fitPad: Double = 32.0
-    public static let zoomStep: Double = 1.25
-    public static let panStep: Double = 48.0
-    public static let defaultSize = MockupSize(width: 1280, height: 800)
-
-    /// Wiki pages live at `/wiki/<path>`; `/artifacts/:id` still renders them when `?versions=1`.
-    public static func wikiRedirectPath(type: API.ArtifactType, path: String?, showVersions: Bool) -> String? {
-        shWsArtifactWikiRedirectPath(artifactType: type.rawValue, path: path, showVersions: showVersions)
-    }
-
-    /// Picks the default comparison version: chosen if valid, else the version just before `primary`,
-    /// else the newest other version.
-    public static func compareVersion(
-        primary: API.ArtifactVersion,
-        versions: [API.ArtifactVersion],
-        chosenId: String?
-    ) -> API.ArtifactVersion? {
-        let refs = versions.map { ShWsArtifactVersionRef(id: $0.id, seq: Int64($0.seq)) }
-        guard let targetId = shWsArtifactCompareVersionId(
-            primaryId: primary.id,
-            primarySeq: Int64(primary.seq),
-            versions: refs,
-            chosenId: chosenId
-        ) else { return nil }
-        return versions.first(where: { $0.id == targetId })
-    }
-
-    // MARK: Mockup SVG geometry
-
-    public static func fitView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        shWsArtifactFitView(drawing: drawing, viewport: viewport, pad: pad)
-    }
-
-    public static func actualView(drawing: MockupSize, viewport: MockupSize, pad: Double = fitPad) -> MockupCamera {
-        shWsArtifactActualView(drawing: drawing, viewport: viewport, pad: pad)
-    }
-
-    public static func fromFraction(camera: MockupCamera, drawing: MockupSize, fraction: MockupFraction) -> (x: Double, y: Double) {
-        let pt = shWsArtifactFromFraction(camera: camera, drawing: drawing, fraction: fraction)
-        return (x: pt.x, y: pt.y)
-    }
 
     // MARK: - Sidebar NavModel
 
     public static let navId = "artifact-detail"
     public static let backToLibraryAction = "back-library"
-    public static let versionPrefix = "ver:"
-    public static let linkPrefix = "link:"
 
     public static func navModel(
         artifact: API.Artifact?,

@@ -61,31 +61,6 @@ public enum ChatCardDisplay {
         return "\(branch) · \(c) · \(f)"
     }
 
-    public static func secretPlacementLabel(placement: String, key: String) -> String {
-        switch placement {
-        case "bearer": return "Authorization: Bearer"
-        case "header": return "\(key) header"
-        case "query": return "\(key) query parameter"
-        case "basic": return "Basic auth"
-        default: return placement
-        }
-    }
-
-    public static func secretSentAs(placement: String, key: String, handle: String) -> String {
-        let ph = "‹\(handle.isEmpty ? "secret" : handle)›"
-        switch placement {
-        case "bearer": return "Authorization: Bearer \(ph)"
-        case "header": return "\(key.isEmpty ? "X-Api-Key" : key): \(ph)"
-        case "query": return "?\(key.isEmpty ? "api_key" : key)=\(ph)"
-        case "basic": return "Authorization: Basic \(ph)"
-        default: return ph
-        }
-    }
-
-    public static func canApprovePersonaProposal(state: String, avatarState: String?) -> Bool {
-        state == "pending" && avatarState != "pending"
-    }
-
     /// Pretty-prints a non-empty JSON object (such as connector MCP tool arguments) with sorted keys.
     /// Returns nil when `arguments` is empty so cards omit an empty `{}` block.
     public static func formattedJSONObject(_ arguments: [String: JSONValue]) -> String? {
@@ -97,25 +72,6 @@ public enum ChatCardDisplay {
             return nil
         }
         return text
-    }
-
-    /// Matches server `DecideApiSecretApproval`: only read methods (GET/HEAD) may be set to always allow from a card.
-    public static func canAlwaysAllowSecretApproval(method: String) -> Bool {
-        let upper = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return upper == "GET" || upper == "HEAD"
-    }
-
-    /// True when any tool, connector, API secret, or microVM dependency approval is waiting for the person in a chat.
-    public static func hasPendingChatApprovals(
-        toolApprovals: [API.Approval],
-        connectorApprovals: [API.ConnectorApproval],
-        secretApprovals: [API.ApiSecretApproval],
-        vmDepRequests: [API.VMDependencyRequest] = []
-    ) -> Bool {
-        toolApprovals.contains(where: { $0.state == .pending })
-            || !connectorApprovals.isEmpty
-            || !secretApprovals.isEmpty
-            || vmDepRequests.contains(where: { $0.state == .pending })
     }
 
     // MARK: Audio & Video Cards
@@ -187,10 +143,6 @@ public enum ChatCardDisplay {
         let kb = Double(bytes) / 1024.0
         if kb < 1024 { return String(format: "%.1f KB", kb) }
         return String(format: "%.1f MB", kb / 1024.0)
-    }
-
-    public static func isImageAttachment(contentType: String) -> Bool {
-        contentType.lowercased().hasPrefix("image/")
     }
 
     public static func canvasKindLabel(_ kind: String) -> String {

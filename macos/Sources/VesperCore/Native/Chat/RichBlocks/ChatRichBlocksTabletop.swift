@@ -18,7 +18,6 @@ extension RbStatblock {
     public typealias Creature = RbStatblockCreature
     public typealias Spell = RbStatblockSpell
     public typealias Weapon = RbStatblockWeapon
-    public typealias Armor = RbStatblockArmor
     public typealias Item = RbStatblockItem
 
     // MARK: Knowledge
@@ -160,6 +159,5 @@ extension RbHandout {
 public typealias ChatSceneSpec = RbScene
 
 extension RbScene {
-    public typealias BeatType = RbSceneBeatKind
     public typealias Beat = RbSceneBeat
 }

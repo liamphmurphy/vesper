@@ -8,7 +8,6 @@ public enum SlideConstants {
     public static let width: Double = 1920
     public static let height: Double = 1080
     public static let inset: Double = 16
-    public static let lineHeightMultiplier: Double = 1.2
     public static let bulletIndent: Double = 60
     public static let strikePosition: Double = 0.26
 }
@@ -46,14 +45,6 @@ extension SlFontSlot {
         case .sans: "Helvetica Neue"
         case .serif: "Georgia"
         case .mono: "Menlo"
-        }
-    }
-
-    public var officeFontName: String {
-        switch self {
-        case .sans: "Arial"
-        case .serif: "Georgia"
-        case .mono: "Courier New"
         }
     }
 
@@ -95,8 +86,6 @@ extension SlThemeColorKey {
     }
 }
 
-public typealias SlideGradient = SlGradient
-
 public extension SlGradient {
     var type: String {
         get { kind }
@@ -120,8 +109,6 @@ public extension SlFill {
 }
 
 public typealias SlideResolvedPaint = SlResolvedPaint
-
-public typealias SlideDash = SlDash
 
 extension SlDash {
     public var rawValue: String {
@@ -162,16 +149,6 @@ extension SlDash {
         case .dot: [1, 1]
         case .dashDot: [4, 3, 1, 3]
         case .longDash: [8, 3]
-        }
-    }
-
-    public var pptxValue: String {
-        switch self {
-        case .solid: "solid"
-        case .dash: "dash"
-        case .dot: "sysDot"
-        case .dashDot: "dashDot"
-        case .longDash: "lgDash"
         }
     }
 
@@ -240,8 +217,6 @@ extension SlCrop: Codable {
         try c.encode(b, forKey: .b)
     }
 }
-
-public typealias SlideShapeKind = SlShapeKind
 
 extension SlShapeKind {
     public var rawValue: String {
@@ -334,10 +309,6 @@ extension SlShapeKind {
         case .star5, .plus, .donut, .heart:
             "Accents"
         }
-    }
-
-    public var isPreset: Bool {
-        self != .rect && self != .roundRect && self != .ellipse
     }
 }
 
@@ -465,26 +436,6 @@ extension SlElement: Identifiable {
         }
     }
 
-    public var isImageSlot: Bool {
-        if case .text(let e) = self, e.placeholder == "image" { return true }
-        return false
-    }
-
-    public func withText(_ paragraphs: [SlideParagraph]) -> SlideElement {
-        switch self {
-        case .text(var e):
-            e.paragraphs = paragraphs
-            return .text(value: e)
-        case .shape(var e):
-            var tb = e.text ?? SlideTextBox(paragraphs: paragraphs, valign: "middle")
-            tb.paragraphs = paragraphs
-            e.text = tb
-            return .shape(value: e)
-        default:
-            return self
-        }
-    }
-
     public var plainText: String {
         switch self {
         case .image(let img):
@@ -496,8 +447,6 @@ extension SlElement: Identifiable {
         }
     }
 }
-
-public typealias SlideLayoutKind = SlLayoutKind
 
 extension SlLayoutKind {
     public var rawValue: String {
@@ -646,17 +595,7 @@ public extension SlDeck {
 // MARK: - Schema Helpers, Built-in Themes & Layout Placeholders
 
 public enum SlideSchema: Sendable {
-    public static let themeOrder: [String] = slThemeOrder()
-
     public static let builtInThemes: [String: SlideTheme] = slBuiltInThemes()
-
-    public static func parseDeck(_ json: String) throws -> SlideDeck {
-        try slParseDeck(json: json)
-    }
-
-    public static func encodeDeck(_ deck: SlideDeck) throws -> String {
-        try slEncodeDeck(deck: deck)
-    }
 
     public static func resolveColor(_ theme: SlideTheme, _ ref: String?, fallback: SlideThemeColorKey = .text) -> String {
         slResolveColor(theme: theme, colorRef: ref, fallback: fallback)
@@ -671,10 +610,6 @@ public enum SlideSchema: Sendable {
         return (g.x1, g.y1, g.x2, g.y2)
     }
 
-    public static func contrastIssues(in theme: SlideTheme) -> [(fg: SlideThemeColorKey, bg: SlideThemeColorKey, ratio: Double)] {
-        slContrastIssues(theme: theme).map { ($0.fg, $0.bg, $0.ratio) }
-    }
-
     public static func parseHexRGBA(_ hex: String) -> (r: Double, g: Double, b: Double, a: Double) {
         let c = slParseHexRgba(hex: hex)
         return (c.r, c.g, c.b, c.a)
@@ -684,8 +619,6 @@ public enum SlideSchema: Sendable {
 // MARK: - Preset Shape Geometry
 
 public typealias SlidePathSeg = SlPathSeg
-
-public typealias SlideShapeGeom = SlShapeGeom
 
 public enum SlideShapeGeometry: Sendable {
     public static func cgPath(from segs: [SlidePathSeg]) -> CGPath {

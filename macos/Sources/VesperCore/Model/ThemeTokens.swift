@@ -66,8 +66,6 @@ public struct ThemeTokens: Sendable, Equatable {
             let m = shNavTextStyleMetrics(style: rawValue)
             return (m.size, Int(m.weight), m.lineHeight)
         }
-
-        public var isMonospaced: Bool { self == .mono }
     }
 
     /// The point size of a style at the current interface text size (a CSS px is a point on macOS).

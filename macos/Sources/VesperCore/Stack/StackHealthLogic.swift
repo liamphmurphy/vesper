@@ -89,8 +89,6 @@ public struct StackHealthInput: Sendable {
     }
 }
 
-public typealias ClassifiedStackError = ShBrClassifiedStackError
-
 /// Live first-run sandbox preparation snapshot rendered by the window pill, Welcome Wizard, and Chat.
 public typealias SandboxPrepState = ShBrSandboxPrepState
 
@@ -101,10 +99,6 @@ extension ShBrSandboxPrepState {
         shBrStackSandboxPrepPercent(fraction: fraction).map(Int.init)
     }
 
-    public var bytesSummary: String? {
-        shBrStackSandboxPrepBytesSummary(downloadedBytes: downloadedBytes, totalBytes: totalBytes)
-    }
-
     public var rateText: String? {
         guard stage == .downloading, let rate = bytesPerSecond, rate > 0 else { return nil }
         return shBrStackFormatRate(bytesPerSecond: rate)
@@ -113,14 +107,6 @@ extension ShBrSandboxPrepState {
     public var etaText: String? {
         guard stage == .downloading else { return nil }
         return shBrStackFormatEta(downloadedBytes: downloadedBytes, totalBytes: totalBytes, bytesPerSecond: bytesPerSecond)
-    }
-
-    public var pillHeadline: String {
-        shBrStackSandboxPrepHeadlines(stage: stage).pill
-    }
-
-    public var cardHeadline: String {
-        shBrStackSandboxPrepHeadlines(stage: stage).card
     }
 }
 
@@ -200,8 +186,6 @@ private extension StackHealth {
 }
 
 public enum StackHealthLogic {
-    /// macOS 15 (Darwin 24) on Apple Silicon is the microVM runner's floor.
-    public static let minDarwinMajor = 24
     static let gb: Int64 = 1 << 30
 
     public static func darwinMajor(release: String) -> Int? {

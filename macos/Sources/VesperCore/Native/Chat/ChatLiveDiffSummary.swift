@@ -27,9 +27,6 @@ public struct ChatLiveDiffSummary: Sendable, Equatable {
         return total > 0 ? Double(additions) / Double(total) : 0
     }
 
-    /// The file first written most recently, which the chip names while the turn is running.
-    public var latestFile: File? { files.last }
-
     /// Files written by the turn's tool calls, in first-written order. Pass `includeHunks: false`
     /// when only counts and file names are needed.
     public static func fold(events: [ChatRunEvent], workspacePath: String? = nil, includeHunks: Bool = true) -> ChatLiveDiffSummary {

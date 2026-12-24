@@ -120,12 +120,6 @@ public struct RunnerStatus: Sendable, Codable, Equatable {
 }
 
 extension APIClient {
-    /// The roots workspace folders may be opened in: each runner's `host_workspaces_dir`.
-    public func workspaceRoots() async -> [String] {
-        guard let status: RunnerStatus = try? await get("/api/v1/runner", timeout: 4) else { return [] }
-        return (status.runners ?? []).compactMap(\.hostWorkspacesDir).filter { $0.hasPrefix("/") }
-    }
-
     /// PUT /api/v1/runner/slot-limit (thermal easing). nil lifts the cap.
     public func setSlotLimit(_ limit: Int?) async throws {
         let body: APIBody = ["limit": limit.map { .int($0) } ?? .null]

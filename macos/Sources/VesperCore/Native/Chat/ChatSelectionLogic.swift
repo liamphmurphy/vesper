@@ -1,9 +1,6 @@
 import Foundation
 import VesperClient
 
-/// Actions available from the floating text-selection popover and context menu in chat replies.
-public typealias ChatSelectionAction = CcChatSelectionAction
-
 extension CcChatSelectionAction: Identifiable, RawRepresentable {
     public init?(rawValue: String) {
         switch rawValue {
@@ -40,6 +37,4 @@ extension CcChatSelectionAction: Identifiable, RawRepresentable {
 }
 
 public enum ChatSelectionLogic {
-    public static let minChars = 2
-    public static let maxExcerptChars = 1500
 }

@@ -161,13 +161,9 @@ public enum SlideLayoutEngine: Sendable {
 
 // MARK: - Arrange, Snap & Group Logic (parity with arrange.ts & group.ts)
 
-public typealias SlideBox = SlBox
-
 public extension SlBox {
     var frame: SlideFrame { SlideFrame(x: l, y: t, w: r - l, h: b - t) }
 }
-
-public typealias SlideZOrder = SlZOrder
 
 public extension SlZOrder {
     var rawValue: String {
@@ -189,8 +185,6 @@ public extension SlZOrder {
         }
     }
 }
-
-public typealias SlideAlignOp = SlAlignOp
 
 public extension SlAlignOp {
     var rawValue: String {
@@ -217,59 +211,7 @@ public extension SlAlignOp {
     }
 }
 
-public enum SlideArrangeLogic: Sendable {
-    public static func reorder(_ elements: [SlideElement], ids: Set<String>, op: SlideZOrder) -> [SlideElement] {
-        slReorder(elements: elements, ids: Array(ids), op: op)
-    }
-
-    public static func duplicate(_ elements: [SlideElement], ids: Set<String>, offset: Double = 40) -> (elements: [SlideElement], ids: [String]) {
-        let res = slDuplicate(elements: elements, ids: Array(ids), offset: offset)
-        return (res.elements, res.ids)
-    }
-
-    public static func snapMove(box: SlideBox, slideWidth: Double, slideHeight: Double, others: [SlideFrame], threshold: Double = 14) -> (dx: Double, dy: Double, guidesX: [Double], guidesY: [Double]) {
-        let res = slSnapMove(
-            targetBox: box,
-            slideWidth: slideWidth,
-            slideHeight: slideHeight,
-            others: others,
-            threshold: threshold
-        )
-        return (res.dx, res.dy, res.guidesX, res.guidesY)
-    }
-
-    public static func groupElements(_ elements: [SlideElement], ids: Set<String>) -> (elements: [SlideElement], id: String)? {
-        guard let res = slGroupElements(elements: elements, ids: Array(ids)) else { return nil }
-        return (res.elements, res.groupId)
-    }
-
-    public static func ungroupElements(_ elements: [SlideElement], ids: Set<String>) -> (elements: [SlideElement], ids: [String]) {
-        let res = slUngroupElements(elements: elements, ids: Array(ids))
-        return (res.elements, res.ids)
-    }
-
-    public static func removeDeep(_ elements: [SlideElement], ids: Set<String>) -> [SlideElement] {
-        slRemoveDeep(elements: elements, ids: Array(ids))
-    }
-
-    public static func mapDeep(_ elements: [SlideElement], ids: Set<String>, _ transform: (SlideElement) -> SlideElement) -> [SlideElement] {
-        elements.map { el in
-            var n = ids.contains(el.id) ? transform(el) : el
-            if case .group(var g) = n {
-                let kids = g.elements.map { ids.contains($0.id) ? transform($0) : $0 }
-                if kids != g.elements {
-                    g.elements = kids
-                    n = .group(value: slFitGroup(group: g))
-                }
-            }
-            return n
-        }
-    }
-}
-
 // MARK: - Slides Review Diff & 3-Way Merge
-
-public typealias SlideReviewChange = SlDeckReviewChange
 
 extension SlDeckReviewChange: Identifiable {
     public typealias Kind = SlReviewChangeKind
@@ -298,15 +240,6 @@ public extension SlReviewChangeKind {
         case "theme": self = .theme
         default: return nil
         }
-    }
-}
-
-public enum SlideReviewLogic: Sendable {
-    public static func resolveDeck(base: SlideDeck, head: SlideDeck, changes: [SlideReviewChange], decisions: [Int: DocReviewDecision]) -> SlideDeck {
-        let slDecisions = decisions.map { (id, decision) in
-            SlReviewDecisionEntry(id: Int64(id), decision: decision == .reject ? .reject : .accept)
-        }
-        return slResolveDeck(base: base, head: head, changes: changes, decisions: slDecisions)
     }
 }
 
@@ -546,41 +479,3 @@ public enum SlideCGDrawer {
 
 // MARK: - Native PDF & PPTX Exporters
 
-public enum SlideExporters {
-    /// Renders every visible slide to a crisp vector PDF (960 × 540 pt per page) using `CGPDFContext`.
-    public static func exportPDF(deck: SlideDeck, images: [String: CGImage]) -> Data {
-        let k = 0.5
-        let safeW = (deck.size.w.isFinite && deck.size.w > 0) ? deck.size.w : SlideConstants.width
-        let safeH = (deck.size.h.isFinite && deck.size.h > 0) ? deck.size.h : SlideConstants.height
-        let pageW = safeW * k
-        let pageH = safeH * k
-        var mediaBox = CGRect(x: 0, y: 0, width: pageW, height: pageH)
-        let data = NSMutableData()
-        guard let consumer = CGDataConsumer(data: data as CFMutableData),
-              let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
-            return Data()
-        }
-        let shown = deck.slides.filter { !($0.hidden ?? false) }
-        for slide in (shown.isEmpty ? deck.slides : shown) {
-            ctx.beginPDFPage(nil)
-            ctx.saveGState()
-            // Flip PDF y-up into slide y-down and scale 1920×1080 -> 960×540 pt.
-            ctx.translateBy(x: 0, y: pageH)
-            ctx.scaleBy(x: k, y: -k)
-            let laid = SlideLayoutEngine.layoutSlide(deck: deck, slide: slide)
-            SlideCGDrawer.draw(laid: laid, deck: deck, images: images, in: ctx)
-            ctx.restoreGState()
-            ctx.endPDFPage()
-        }
-        ctx.closePDF()
-        return data as Data
-    }
-
-    /// Builds a native, editable PowerPoint `.pptx` OpenXML archive (with `prstGeom` shapes,
-    /// editable text runs, bullets, `a:gradFill` gradients, cropped media, speaker notes, and groups).
-    public static func exportPPTX(deck: SlideDeck, assetBytes: [String: Data]) -> Data {
-        let slAssets = assetBytes.map { SlAssetBytes(assetId: $0.key, bytes: $0.value) }
-        let entries = slBuildPptxEntries(deck: deck, assets: slAssets)
-        return MinimalZipWriter.archive(entries.map { MinimalZipWriter.Entry(path: $0.path, data: $0.data) })
-    }
-}

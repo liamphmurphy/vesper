@@ -4,61 +4,11 @@ import VesperClient
 // Port of the policy half of desktop/src/notifications.ts and the pure part of its monitor.
 
 public enum NotificationLogic {
-    public static let kindLabels: [String: String] = shSetNotifKindLabels()
-
-    static let notifiableKinds = Set(NotificationKind.all)
-
-    public static func countNeedsYou(_ items: [InboxItem]) -> Int {
-        Int(shSetNotifCountNeedsYou(items: items.map(\.shSetFFI)))
-    }
-
-    /// "" for none, the count, or "99+".
-    public static func formatDockBadge(_ count: Int) -> String {
-        shSetNotifFormatDockBadge(count: Int64(count))
-    }
-
     public static func itemSignature(_ item: InboxItem) -> String {
         shSetNotifItemSignature(id: item.id, createdAt: item.createdAt)
     }
 
-    /// The current Needs-you badge count and any new notifications. When `baselineInitialized` is
-    /// false, open items are recorded without alerts so startup doesn't flood Notification Center.
-    public static func collectNewNotifications(
-        seen: inout Set<String>, items: [InboxItem], baselineInitialized: Bool
-    ) -> (badgeCount: Int, alerts: [DesktopAlert]) {
-        let res = shSetNotifCollectNew(
-            seen: Array(seen),
-            items: items.map(\.shSetFFI),
-            baselineInitialized: baselineInitialized
-        )
-        seen = Set(res.seen)
-        let alerts = res.alerts.map {
-            DesktopAlert(
-                title: $0.title,
-                body: $0.body,
-                href: $0.href,
-                signature: $0.signature,
-                kind: $0.kind,
-                itemId: $0.itemId,
-                runId: $0.runId,
-                agentHandle: $0.agentHandle
-            )
-        }
-        return (Int(res.badgeCount), alerts)
-    }
-
     // MARK: Quiet hours, grouping, actions
-
-    /// Whether `now` (local time) falls in the quiet window. The window may cross midnight. Equal
-    /// start and end means no quiet time at all.
-    public static func isWithinQuietHours(_ now: Date, _ quiet: QuietHours, calendar: Calendar = .current) -> Bool {
-        let c = calendar.dateComponents([.hour, .minute], from: now)
-        return shSetNotifIsWithinQuietHours(
-            hour: Int64(c.hour ?? 0),
-            minute: Int64(c.minute ?? 0),
-            quiet: ShSetQuietHours(enabled: quiet.enabled, start: quiet.start, end: quiet.end)
-        )
-    }
 
     /// Whether an alert should be shown at all. Suppressed alerts are still marked seen.
     public static func shouldShowAlert(_ alert: DesktopAlert, _ policy: NotificationPolicy, now: Date, calendar: Calendar = .current) -> Bool {
@@ -111,4 +61,3 @@ public enum NotificationLogic {
     }
 }
 
-let uuidPattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z"#

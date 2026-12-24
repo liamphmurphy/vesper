@@ -52,9 +52,6 @@ public struct ChatContextBreakdownSlice: Sendable, Equatable, Identifiable {
 
 public enum ChatContextMeterLogic {
     public static let defaultAutoRolloverTokens = 160_000
-    public static let minAutoRolloverTokens = 50_000
-    public static let maxAutoRolloverTokens = 1_000_000
-    public static let sliderStepTokens = 10_000
 
     public static let tokenPresets: [ChatRolloverPreset] = [
         ChatRolloverPreset(id: "50k", label: "50k", value: 50_000),
@@ -67,10 +64,6 @@ public enum ChatContextMeterLogic {
     public static let modePresets: [ChatRolloverPreset] =
         modePresets(effectiveDefault: defaultAutoRolloverTokens)
 
-    public static func defaultPresetLabel(effectiveDefault: Int?) -> String {
-        ccChatContextDefaultPresetLabel(effectiveDefault: effectiveDefault.map(Int64.init))
-    }
-
     public static func modePresets(effectiveDefault: Int?) -> [ChatRolloverPreset] {
         ccChatContextModePresets(effectiveDefault: effectiveDefault.map(Int64.init))
             .map(ChatRolloverPreset.init)
@@ -78,17 +71,6 @@ public enum ChatContextMeterLogic {
 
     public static let presets: [ChatRolloverPreset] =
         [modePresets[0]] + tokenPresets + [modePresets[1]]
-
-    public static func clampedSliderTokens(_ count: Int) -> Int {
-        Int(ccChatContextClampedSliderTokens(count: Int64(count)))
-    }
-
-    public static func initialSliderTokens(autoRolloverTokens: Int?, effectiveLimit: Int?) -> Int {
-        Int(ccChatContextInitialSliderTokens(
-            autoRolloverTokens: autoRolloverTokens.map(Int64.init),
-            effectiveLimit: effectiveLimit.map(Int64.init)
-        ))
-    }
 
     public static func formatTokens(_ count: Int) -> String {
         ccChatContextFormatTokens(count: Int64(count))
@@ -140,19 +122,3 @@ public enum ChatContextMeterLogic {
     }
 }
 
-public enum ChatReplyFoldingLogic {
-    public static let charThreshold = 2400
-    public static let lineThreshold = 42
-
-    public static func lineCount(_ bodyMd: String) -> Int {
-        Int(ccChatReplyFoldingLineCount(bodyMd: bodyMd))
-    }
-
-    public static func collapsedPreview(_ bodyMd: String, maxLines: Int = 5, maxChars: Int = 420) -> String {
-        ccChatReplyFoldingCollapsedPreview(
-            bodyMd: bodyMd,
-            maxLines: Int64(maxLines),
-            maxChars: Int64(maxChars)
-        )
-    }
-}

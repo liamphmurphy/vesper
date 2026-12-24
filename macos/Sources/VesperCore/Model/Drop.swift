@@ -5,31 +5,7 @@ import VesperClient
 // server's POST /api/v1/chat-attachments rules so the person hears about a file the server would
 // refuse before anything uploads (the server still checks every upload).
 
-
-public typealias RejectedFile = ShBrRejectedFile
-
-
 public enum Drop {
-    public static let maxAttachmentBytes = 25 * 1024 * 1024
-    /// POST /chats/{id}/messages takes at most 5 attachment ids.
-    public static let maxAttachmentsPerMessage = 5
-
-    /// Extensions the server accepts, with the MIME type sent in the multipart part.
-    public static let attachmentTypes: [String: String] = [
-        ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".gif": "image/gif", ".webp": "image/webp", ".txt": "text/plain", ".md": "text/markdown",
-        ".markdown": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".zip": "application/zip",
-    ]
-
-    public static func classifyDroppedFiles(_ files: [DroppedFile]) -> (accepted: [AcceptedFile], rejected: [RejectedFile]) {
-        let rustFiles = files.map { ShBrDroppedFile(path: $0.path, size: Int64($0.size), isFile: $0.isFile) }
-        let result = shBrDropClassifyFiles(files: rustFiles)
-        return (
-            result.accepted.map { AcceptedFile(path: $0.path, name: $0.name, size: Int($0.size), mime: $0.mime) },
-            result.rejected
-        )
-    }
-
     /// One file as multipart/form-data with a single `file` field.
     public static func buildMultipartBody(
         fileName: String, mime: String, data: Data, boundary: String = "----vesper\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"

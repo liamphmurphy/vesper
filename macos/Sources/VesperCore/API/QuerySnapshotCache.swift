@@ -3,8 +3,6 @@ import VesperClient
 
 /// Governs which API responses may be persisted to the local-first SQLite read cache.
 public enum QueryCachePolicy {
-    public static let maxEntryBytes = Int(qsMaxEntryBytes())
-
     public static func isCacheable(method: String, key: QueryKey) -> Bool {
         qsIsCacheable(method: method, segments: key.segments)
     }
@@ -70,7 +68,6 @@ public final class QuerySnapshotCache: @unchecked Sendable {
 
     public func remove(key: QueryKey) { _ = try? cache.remove(key: key.description) }
     public func removePrefix(_ prefix: String) { _ = try? cache.removePrefix(prefix: prefix) }
-    public func purgeChat(id: String) { _ = try? cache.removeChatEntries(chatId: id) }
 
     public func purgeOlderThan(_ cutoff: Date) {
         _ = try? cache.purgeOlderThan(cutoffMs: Int64((cutoff.timeIntervalSince1970 * 1000.0).rounded()))

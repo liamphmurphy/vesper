@@ -11,15 +11,8 @@ extension ChatRunEvent {
 
 public typealias ChatStepState = TaStepState
 public typealias ChatIntentTag = TaIntentTag
-public typealias ChatSubagentState = TaSubagentState
-
-/// Live or finished inline worker lane folded from `subagent: true` run events.
-public typealias ChatSubagentLane = TaSubagentLane
 
 extension TaSubagentLane: Identifiable {}
-
-/// Mid-turn decision narration emitted by a persona before switching approaches or noting a surprise.
-public typealias ChatDecisionNarration = TaDecisionNarration
 
 /// Activity scene kind raw value and human-readable status phrase.
 public typealias ChatStatusInfo = TaStatusInfo
@@ -45,10 +38,6 @@ public typealias ChatTurnWindow = TaTurnWindow
 /// How a finished turn ended: with a reply, an error, or the person stopping/interrupting it.
 public typealias ChatTurnOutcome = TaTurnOutcome
 
-/// Coarse timing phase of a turn, used to reset the live timer across transitions and
-/// accumulate pure thinking time separately from tool execution and reply streaming.
-public typealias ChatTurnTimingPhase = TaTurnTimingPhase
-
 /// One completed reasoning (`kind == "thinking"`) block emitted during a turn.
 public typealias ChatThinkingBlock = TaThinkingBlock
 
@@ -59,23 +48,13 @@ extension TaThinkingBlock: Identifiable {
 /// Summary of a turn's plan checklist (any harness's, see `planSnapshot`) for the pinned composer bar.
 public typealias ChatPlanProgress = TaPlanProgress
 
-/// A memory entry created, updated, or forgotten during a finished turn (`save_memory`,
-/// `update_memory`, `forget_memory`), surfaced inline under the reply with Edit/Undo actions.
-public typealias ChatMemoryDiff = TaMemoryDiff
-
 extension TaMemoryDiff: Identifiable {
     public typealias Action = TaMemoryDiffAction
 
     public var type: String? { memoryType }
 }
 
-/// One locally recalled context source injected into a turn by the Auto-RAG pre-pass.
-public typealias ChatRecalledContextItem = TaRecalledContextItem
-
 extension TaRecalledContextItem: Identifiable {}
-
-/// Summary of the local Auto-RAG recall pass for one turn.
-public typealias ChatRecalledContext = TaRecalledContext
 
 /// A finished turn's folded steps, duration, pure thinking time, thinking blocks, memory changes, recalled context, and subagents.
 public typealias ChatFinishedTurn = TaFinishedTurn
@@ -136,13 +115,6 @@ public final class ChatFinishedTurnMemo {
 
 /// A turn that ended without a reply (failed system notice or stopped/interrupted user message).
 public typealias ChatEndedTurn = TaEndedTurn
-
-/// Two-tier heartbeat liveness state derived from real command output timestamps.
-public typealias ChatGateLiveness = TaGateLiveness
-
-/// Inline runner environment chip or warning banner folded from lifecycle events
-/// (`services_ready`, `services_recovered`, `services_failed`, `services_skipped`, `docker_unavailable`).
-public typealias ChatRunnerNotice = TaRunnerNotice
 
 extension TaRunnerNotice: Identifiable {
     public typealias Kind = TaRunnerNoticeKind
@@ -208,8 +180,6 @@ extension TaPrGateCheck: Identifiable {
     }
 }
 
-public typealias ChatPRGateCheckStatus = TaPrGateCheckStatus
-
 public typealias ChatPRGateLiveState = TaPrGateLiveState
 
 public typealias ChatTurnActivity = TaTurnActivity
@@ -217,24 +187,11 @@ public typealias ChatTurnActivity = TaTurnActivity
 extension TaTurnActivity {
     public typealias Phase = TaActivePhase
 
-    public static let nextStepAfterMs = 8_000
-    public static let quietAfterMs = 120_000
-    public static let quietRunningMs = 300_000
-    public static let longTurnUsageRefreshIntervalMs = 60_000
-    public static let replyBlockTool = "reply_block"
-    public static let nextStepKey = "next-step"
-
     /// The script still running, which the working card shows call by call.
     public var activeScript: ChatScriptRun? { scripts.last { $0.isRunning() } }
 
     public static func statusOf(tool rawTool: String, input: JSONValue) -> ChatStatusInfo {
         taStatusOfTool(rawTool: rawTool, inputJson: encodeJSON(input))
-    }
-
-    /// Extracts a concise, human-scannable concrete target (filename, search pattern, command, URL,
-    /// page path, or subagent batch summary) from a tool call's input payload.
-    public static func targetOf(tool rawTool: String, input: JSONValue) -> String? {
-        taTargetOfTool(rawTool: rawTool, inputJson: encodeJSON(input))
     }
 
     // MARK: Turn Windows & History
@@ -342,25 +299,6 @@ extension TaTurnActivity {
         let turn = finishedTurn(events: events.map(ChatRunEvent.init), outcome: outcome, since: since, until: until, end: end)
         memo.store(turn, for: key)
         return turn
-    }
-
-    /// Parses successful `save_memory`, `update_memory`, and `forget_memory` calls into inline diff pills.
-    public static func extractMemoryDiffs(from calls: [ChatToolCall]) -> [ChatMemoryDiff] {
-        taExtractMemoryDiffs(calls: calls.map(\.ta))
-    }
-
-    /// Delay (ms) before the first mid-turn usage/quota refresh should fire for a running turn.
-    /// Waits until the turn has been running for `intervalMs` (60s), or returns `0` if already past.
-    public static func longTurnUsageRefreshDelayMs(
-        sinceEpochMs: Int?,
-        nowEpochMs: Int,
-        intervalMs: Int = longTurnUsageRefreshIntervalMs
-    ) -> Int {
-        Int(taLongTurnUsageRefreshDelayMs(
-            sinceEpochMs: sinceEpochMs.map(Int64.init),
-            nowEpochMs: Int64(nowEpochMs),
-            intervalMs: Int64(intervalMs)
-        ))
     }
 
     public static func formatSpan<Ms: BinaryInteger>(ms: Ms) -> String {

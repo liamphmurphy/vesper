@@ -6,7 +6,6 @@ import VesperClient
 // then swap in place; local ad-hoc builds fall back to opening the GitHub release page. The data
 // directory lives outside the bundle, so it survives every upgrade.
 
-
 public typealias UpdateInfo = ShSetUpdateInfo
 
 extension ShSetUpdateInfo {
@@ -52,7 +51,6 @@ public enum Updates {
     }
 
     public static let dmgAssetName = "Vesper-arm64.dmg"
-    public static let dmgSHA256AssetName = "Vesper-arm64.dmg.sha256"
 
     /// Parses a `shasum -a 256` checksum file (`<64-hex>  Vesper-arm64.dmg` or bare `<64-hex>`).
     /// Returns the lowercased 64-character hex digest, or nil if malformed or mismatched filename.

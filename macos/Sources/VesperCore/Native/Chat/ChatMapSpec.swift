@@ -1,14 +1,9 @@
 import Foundation
 import VesperClient
 
-/// Pure Swift parser/validator for ```map JSON specs rendered with native MapKit on macOS and iOS.
-public typealias ChatMapPin = RbMapPin
-
 extension RbMapPin: Identifiable {}
 
 public typealias ChatMapCoord = RbMapCoord
-
-public typealias ChatMapRoute = RbMapRoute
 
 extension RbMapRoute: Identifiable {
     /// Great-circle total route distance in kilometers (Haversine).
@@ -22,14 +17,12 @@ extension RbMapRoute: Identifiable {
     }
 }
 
-
 public typealias ChatMapSpec = RbMapSpec
 
 extension RbMapSpec {
     public enum Limits {
         public static let pins = 100
         public static let routes = 12
-        public static let routePoints = 500
     }
 
     public var totalRouteKm: Double {
@@ -86,59 +79,7 @@ extension RbMapSpec {
 
 // MARK: - Live MapKit Canvas Overlay (supports coordinates + MapKit query/address geocoding)
 
-public typealias MapCanvasOverlayPin = RbMapCanvasOverlayPin
-
 extension RbMapCanvasOverlayPin: Identifiable {}
-
-public typealias MapCanvasOverlayWaypoint = RbMapCanvasOverlayWaypoint
-
-public typealias MapCanvasOverlayRoute = RbMapCanvasOverlayRoute
 
 extension RbMapCanvasOverlayRoute: Identifiable {}
 
-/// Flexible ` ```map ` specification extracted from a persona reply to draw live pins and
-/// MapKit-routed polylines in inline map cards. Accepts exact coordinates as well as
-/// `query`/`address` strings that native MapKit (`MKLocalSearch`) geocodes on-device.
-public typealias MapCanvasOverlaySpec = RbMapCanvasOverlaySpec
-
-extension RbMapCanvasOverlaySpec {
-    /// Scans a markdown reply for fenced ` ```map ` blocks and returns the last valid overlay spec.
-    public static func extractLatest(from markdown: String) -> MapCanvasOverlaySpec? {
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var latest: MapCanvasOverlaySpec? = nil
-        var i = 0
-        while i < lines.count {
-            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
-            let fenceChar: Character?
-            if trimmed.hasPrefix("```") {
-                fenceChar = "`"
-            } else if trimmed.hasPrefix("~~~") {
-                fenceChar = "~"
-            } else {
-                fenceChar = nil
-            }
-            if let ch = fenceChar {
-                let fenceLen = trimmed.prefix(while: { $0 == ch }).count
-                let info = String(trimmed.dropFirst(fenceLen))
-                if ChatMapSpec.isMapFence(info) {
-                    var bodyLines: [String] = []
-                    i += 1
-                    while i < lines.count {
-                        let closing = lines[i].trimmingCharacters(in: .whitespaces)
-                        if closing.prefix(while: { $0 == ch }).count >= fenceLen,
-                           closing.drop(while: { $0 == ch }).trimmingCharacters(in: .whitespaces).isEmpty {
-                            break
-                        }
-                        bodyLines.append(lines[i])
-                        i += 1
-                    }
-                    if let parsed = parseRbMapCanvasOverlay(source: bodyLines.joined(separator: "\n")) {
-                        latest = parsed
-                    }
-                }
-            }
-            i += 1
-        }
-        return latest
-    }
-}

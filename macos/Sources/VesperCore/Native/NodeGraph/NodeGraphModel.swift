@@ -43,22 +43,12 @@ extension NgRect {
 
 // MARK: - Viewport (Pan / Zoom / Momentum / Fit)
 
-public typealias NodeGraphViewport = NgViewport
-
 extension NgViewport {
     public static let minScale: Double = 0.25
     public static let maxScale: Double = 2.5
 
     public init(offset: GraphPoint = .zero, scale: Double = 1.0) {
         self.init(offset: offset, scale: ngViewportClampScale(value: scale), velocity: .zero)
-    }
-
-    public func graphToScreen(_ point: GraphPoint) -> GraphPoint {
-        ngViewportGraphToScreen(vp: self, point: point)
-    }
-
-    public func screenToGraph(_ point: GraphPoint) -> GraphPoint {
-        ngViewportScreenToGraph(vp: self, point: point)
     }
 
     public mutating func pan(by delta: GraphPoint) {
@@ -70,48 +60,16 @@ extension NgViewport {
     public mutating func zoom(factor: Double, around screenAnchor: GraphPoint) {
         self = ngViewportZoom(vp: self, factor: factor, around: screenAnchor)
     }
-
-    public mutating func setZoom(_ newScale: Double, around screenAnchor: GraphPoint) {
-        let target = ngViewportClampScale(value: newScale)
-        zoom(factor: target / scale, around: screenAnchor)
-    }
-
-    /// Centers and scales `contentBounds` inside `viewportSize` with `padding`.
-    public mutating func fitToView(
-        contentBounds: GraphRect,
-        viewportSize: GraphSize,
-        padding: Double = 36,
-        maxFitScale: Double = 1.15
-    ) {
-        self = ngViewportFitToView(
-            vp: self,
-            contentBounds: contentBounds,
-            viewportSize: viewportSize,
-            padding: padding,
-            maxFitScale: maxFitScale
-        )
-    }
 }
 
 // MARK: - Graph Nodes, Ports, Edges & Document
 
-public typealias NodeGraphPortKind = NgPortKind
-public typealias NodeGraphShape = NgShape
 public typealias NodeGraphTone = NgTone
-public typealias NodeGraphDiffKind = NgDiffKind
 public typealias NodeGraphNodeModel = NgNode
 public typealias NodeGraphEdgeModel = NgEdge
 public typealias NodeGraphHitTarget = NgHitTarget
-public typealias NodeGraphDocument = NgDocument
 
 extension NgNode: Identifiable {
-    public var inputPortPosition: GraphPoint {
-        GraphPoint(x: frame.minX, y: frame.midY)
-    }
-
-    public var outputPortPosition: GraphPoint {
-        GraphPoint(x: frame.maxX, y: frame.midY)
-    }
 }
 
 extension NgEdge: Identifiable {}
@@ -129,12 +87,6 @@ extension NgDocument {
 
     public func node(id: String) -> NodeGraphNodeModel? {
         nodes.first { $0.id == id }
-    }
-
-    public func edgePolyline(_ edge: NodeGraphEdgeModel) -> [GraphPoint] {
-        if edge.points.count >= 2 { return edge.points }
-        guard let source = node(id: edge.from), let target = node(id: edge.to) else { return [] }
-        return [source.outputPortPosition, target.inputPortPosition]
     }
 
     /// Hit-tests in priority order: ports (when `interactive`) -> topmost node -> edge.
@@ -158,15 +110,6 @@ extension NgDocument {
         selectedEdgeId = nil
     }
 
-    public mutating func moveNode(id: String, to origin: GraphPoint) {
-        guard let idx = nodes.firstIndex(where: { $0.id == id }) else { return }
-        nodes[idx].frame.origin = origin
-        // Clear cached routed points for incident edges so live rendering follows the dragged node.
-        for i in edges.indices where edges[i].from == id || edges[i].to == id {
-            edges[i].points = []
-        }
-    }
-
     /// Returns true if connecting `from -> to` is valid and does not introduce a cycle.
     public func canConnect(from: String, to: String) -> Bool {
         ngDocumentCanConnect(doc: self, from: from, to: to)
@@ -188,11 +131,6 @@ extension NgDocument {
         return edge
     }
 
-    public mutating func addNode(_ node: NodeGraphNodeModel) {
-        nodes.append(node)
-        selectNode(node.id)
-    }
-
     @discardableResult
     public mutating func removeNode(id: String) -> Bool {
         guard let existing = node(id: id), existing.deletable else { return false }
@@ -200,26 +138,5 @@ extension NgDocument {
         edges.removeAll { $0.from == id || $0.to == id }
         if selectedNodeId == id { selectedNodeId = nil }
         return true
-    }
-
-    /// Applies ELK layout output coordinates and edge sections back onto this document.
-    public mutating func applyELKLayout(_ layout: ELKGraph) {
-        let posById = Dictionary(layout.children.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        for idx in nodes.indices {
-            if let laid = posById[nodes[idx].id], let x = laid.x, let y = laid.y {
-                nodes[idx].frame = GraphRect(
-                    x: x,
-                    y: y,
-                    width: laid.width ?? nodes[idx].frame.size.width,
-                    height: laid.height ?? nodes[idx].frame.size.height
-                )
-            }
-        }
-        let edgesById = Dictionary(layout.edges.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        for idx in edges.indices {
-            if let laid = edgesById[edges[idx].id], let section = laid.sections?.first {
-                edges[idx].points = section.polyline.map { GraphPoint(x: $0.x, y: $0.y) }
-            }
-        }
     }
 }

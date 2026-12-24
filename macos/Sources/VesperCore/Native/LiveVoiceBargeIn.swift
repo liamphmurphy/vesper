@@ -7,11 +7,6 @@ import VesperClient
 /// occasionally turn into a stray word, so a barge-in needs more than one recognized word and a
 /// voice clearly louder than that residue.
 public enum LiveVoiceBargeIn {
-    /// Recognized words needed before the answer stops.
-    public static let minimumWords = 2
-    /// Peak microphone level (0…1, the Live Voice meter's scale) the person's speech must reach.
-    public static let minimumLevel: Float = 0.35
-
     static func words(in transcript: String) -> Int {
         Int(ccCompLiveVoiceBargeInWords(transcript: transcript))
     }

@@ -15,8 +15,6 @@ public enum CompanionChatFilterLogic {
         }
     }
 
-    public typealias MidTurnSendMode = CcChatMidTurnSendMode
-
     /// Builds a typed `GET /chats` request using `ChatNav.listPersonaQuery` so "All" sends `persona_id=all`.
     public static func listRequest(
         archived: Bool,

@@ -18,9 +18,6 @@ public struct CaptureInput: Sendable {
 }
 
 public enum Capture {
-    static let maxText = 100_000
-    static let noteTitleMax = 120
-
     /// The existing API call for a capture, or a message to show.
     public static func buildCaptureRequest(_ input: CaptureInput) -> Result<APICall, CaptureError> {
         do {

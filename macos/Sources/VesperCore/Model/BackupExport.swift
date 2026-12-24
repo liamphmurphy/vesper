@@ -122,20 +122,6 @@ public enum BackupEncryptionAPI {
     public static func status(client: APIClient) async throws -> BackupEncryptionStatus {
         try await client.get("/api/v1/instance/backup-encryption", as: BackupEncryptionStatus.self)
     }
-
-    public static func setPassword(client: APIClient, password: String) async throws -> BackupEncryptionStatus {
-        let body = try JSONEncoder().encode(["password": password])
-        let data = try await client.request("PUT", "/api/v1/instance/backup-encryption", body: body)
-        do {
-            return try JSONDecoder().decode(BackupEncryptionStatus.self, from: data)
-        } catch {
-            throw APIError.decoding("\(error)")
-        }
-    }
-
-    public static func clearPassword(client: APIClient) async throws {
-        _ = try await client.request("DELETE", "/api/v1/instance/backup-encryption")
-    }
 }
 
 public enum TimeMachine {

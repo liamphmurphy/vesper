@@ -98,13 +98,6 @@ public enum MarkdownTableExport {
     }
 }
 
-/// How wide each column of a chat table is.
-///
-/// A column's natural width is its widest cell on one line, within `range`. It can shrink to
-/// `comfortable` (or its natural width, if smaller) before the table no longer fits and the
-/// chat shows it as cards instead.
-public typealias MarkdownTableColumnWidths = KeTableColumnWidths
-
 extension KeTableColumnWidths {
     public init(idealWidths: [Double], range: ClosedRange<Double>, comfortable: Double) {
         self = keMarkdownTableExportColumnWidthsInit(
@@ -114,9 +107,6 @@ extension KeTableColumnWidths {
             comfortable: comfortable
         )
     }
-
-    /// The narrowest the table can be and still read as a table.
-    public var minimumTotal: Double { minimum.reduce(0, +) }
 
     /// The widths for `available` points: the natural widths grown to fill extra room, shrunk
     /// toward the minimums when short of it, or the minimums when even those don't fit (the

@@ -32,13 +32,6 @@ extension WarRoomPersonaPrescienceStat: Identifiable {
 
 /// Endpoints for Blind War Room & Calibrated Decision Ledger (`rust/crates/client/vesper-client-api/src/services/workbenches_small.rs`).
 public enum WarRoomAPI {
-    public static let sessionsInvalidation = QueryInvalidation(prefixes: [["war-room", "sessions"]])
-    public static let decisionsInvalidation = QueryInvalidation(prefixes: [
-        ["war-room", "decisions"],
-        ["war-room", "calibration"],
-    ])
-    public static let allInvalidation = QueryInvalidation(prefixes: [["war-room"]])
-
     // QueryStore shims (kept only where `QueryStore` requires `APIRequest`).
 
     /// `POST /api/v1/war-room/decisions` (for `QueryStore.mutate`)
@@ -53,37 +46,8 @@ public enum WarRoomAPI {
 
     // Rust `ApiHttpTransport` operations.
 
-    public static func listSessions(using client: APIClient) async throws -> WarRoomSessionListResponse {
-        try await apiWarRoomListSessions(config: client.rustSessionConfig, transport: client.asRustTransport())
-    }
-
-    public static func createSession(_ body: CreateWarRoomSessionRequest, using client: APIClient) async throws -> WarRoomSessionDetail {
-        try await apiWarRoomCreateSession(config: client.rustSessionConfig, transport: client.asRustTransport(), body: body)
-    }
-
-    public static func getSession(id: String, using client: APIClient) async throws -> WarRoomSessionDetail {
-        try await apiWarRoomGetSession(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
-    }
-
     public static func deleteSession(id: String, using client: APIClient) async throws {
         try await apiWarRoomDeleteSession(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id)
-    }
-
-    public static func runSession(id: String, phase: String? = "all", using client: APIClient) async throws -> WarRoomSessionDetail {
-        try await apiWarRoomRunSession(config: client.rustSessionConfig, transport: client.asRustTransport(), id: id, phase: phase)
-    }
-
-    public static func commitDecision(sessionId: String, body: CommitWarRoomDecisionRequest, using client: APIClient) async throws -> WarRoomDecisionEntry {
-        try await apiWarRoomCommitDecision(
-            config: client.rustSessionConfig,
-            transport: client.asRustTransport(),
-            sessionId: sessionId,
-            body: body
-        )
-    }
-
-    public static func listDecisions(status: String? = nil, using client: APIClient) async throws -> WarRoomDecisionListResponse {
-        try await apiWarRoomListDecisions(config: client.rustSessionConfig, transport: client.asRustTransport(), status: status)
     }
 
     public static func createStandaloneDecision(_ body: CommitWarRoomDecisionRequest, using client: APIClient) async throws -> WarRoomDecisionEntry {
@@ -97,13 +61,5 @@ public enum WarRoomAPI {
             decisionId: decisionId,
             body: body
         )
-    }
-
-    public static func getCalibration(using client: APIClient) async throws -> WarRoomCalibrationStats {
-        try await apiWarRoomGetCalibration(config: client.rustSessionConfig, transport: client.asRustTransport())
-    }
-
-    public static func suggestPanel(_ body: SuggestWarRoomPanelRequest, using client: APIClient) async throws -> SuggestWarRoomPanelResponse {
-        try await apiWarRoomSuggestPanel(config: client.rustSessionConfig, transport: client.asRustTransport(), body: body)
     }
 }

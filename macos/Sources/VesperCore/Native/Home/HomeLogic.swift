@@ -5,48 +5,6 @@ import VesperClient
 /// Backed by Rust core (`shell/workspace/home.rs`).
 public enum HomeLogic {
     public static let navId = "home"
-    public static let lensDefaultsKey = "VesperHomeActiveLens"
-
-    /// The Mission Control glance on Home: one line on how much of the queue needs you, from
-    /// the summary counts Home already loads.
-    public typealias QueueGlance = ShWsHomeQueueGlance
-
-    public static func showsEngineeringHero(summary: HomeSummary, lens: HomeLens) -> Bool {
-        shWsHomeShowsEngineeringHero(
-            lens: lens.rawValue,
-            hasActiveRuns: !summary.activeRuns.isEmpty,
-            hasPendingPushes: !summary.pendingPushes.isEmpty
-        )
-    }
-
-    public static func queueGlance(counts: HomeCounts) -> QueueGlance {
-        shWsHomeQueueGlance(
-            approvals: Int64(counts.approvals),
-            knowledgeReviews: Int64(counts.knowledgeReviews),
-            mailFollowups: Int64(counts.mailFollowups)
-        )
-    }
-
-    /// Compact `"Next: Standup 10:00 (42m)"` header chip for the Engineering lens.
-    public static func nextEventChip(summary: HomeSummary, now: Date = Date()) -> String? {
-        guard let ev = summary.nextEvent, let start = APIDate.parse(ev.startAt) else { return nil }
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        let timeStr = df.string(from: start)
-        let mins = Int(start.timeIntervalSince(now) / 60)
-        if mins > 0 && mins < 180 {
-            return "Next: \(ev.title) \(timeStr) (\(mins)m)"
-        }
-        return "Next: \(ev.title) \(timeStr)"
-    }
-
-    /// Formats an ISO timestamp as `"HH:mm"` for Today's agenda rows.
-    public static func shortTime(_ iso: String) -> String {
-        guard let date = APIDate.parse(iso) else { return "" }
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        return df.string(from: date)
-    }
 
     /// Compact left sidebar model when viewing `/home`.
     public static let searchId = "home-search"
@@ -55,8 +13,6 @@ public enum HomeLogic {
     public static let openNewTabMenu = "open-new-tab"
     public static let openStandaloneMenu = "open-standalone"
     public static let deleteAppMenu = "delete-app"
-    /// Trailing marker on apps whose `manifest.home_feed` posts cards to "For you".
-    public static let homeFeedMarker = "\u{25CF}"
 
     public static func navModel(
         summary: HomeSummary?,
@@ -130,21 +86,5 @@ public enum HomeLogic {
             sections: sections,
             selectedId: built.selectedId
         )
-    }
-
-    /// What a sidebar command on Home asks for.
-    public typealias SidebarIntent = ShWsHomeSidebarIntent
-
-    public static func sidebarIntent(for command: NativeCommand) -> SidebarIntent? {
-        switch command {
-        case .navAction(let nId, let actionId, let itemId, _):
-            shWsHomeSidebarIntent(commandKind: "navAction", navigatorId: nId, controlId: actionId, itemId: itemId, value: "", newTab: false)
-        case .navSearch(let nId, let sId, let value):
-            shWsHomeSidebarIntent(commandKind: "navSearch", navigatorId: nId, controlId: sId, itemId: nil, value: value, newTab: false)
-        case .navActivate(let nId, let itemId, let newTab):
-            shWsHomeSidebarIntent(commandKind: "navActivate", navigatorId: nId, controlId: itemId, itemId: nil, value: "", newTab: newTab)
-        default:
-            nil
-        }
     }
 }

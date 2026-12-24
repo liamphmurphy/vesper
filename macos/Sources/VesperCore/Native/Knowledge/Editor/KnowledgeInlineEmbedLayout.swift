@@ -38,8 +38,6 @@ public struct KnowledgeInlineEmbedFrame: Sendable, Equatable {
 @MainActor
 public enum KnowledgeInlineEmbedLayout {
     public static let collapsedStandaloneLineHeight: CGFloat = 2
-    public static let collapsedTopGap: CGFloat = 4
-    public static let standardTopGap: CGFloat = 8
     public static let bottomGap: CGFloat = 8
     public static let defaultPlaceholderSize = CGSize(width: 240, height: 52)
 

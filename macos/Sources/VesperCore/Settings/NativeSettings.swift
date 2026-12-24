@@ -27,7 +27,6 @@ public let defaultScreenshotShortcut = "Alt+Shift+S"
 public let defaultShowHideShortcut = "Alt+Shift+V"
 public let defaultUpdateFeedURL = "https://api.github.com/repos/liamphmurphy/vesper/releases/latest"
 
-
 /// Which alerts to show and how (settings `notifications`, and the policy functions' input).
 extension NotificationPolicy {
     public init(
@@ -160,20 +159,10 @@ public struct NativeSettings: Sendable, Codable, Equatable {
 
     public init() {}
 
-    /// Effective appearance preference, defaulting to the macOS system preset until customized.
-    public var effectiveAppearance: AppearancePreference {
-        appearance ?? .macOSDefault
-    }
-
     public static func defaults() -> NativeSettings { NativeSettings() }
 }
 
 // MARK: - Validation helpers (settings.ts)
-
-public func isValidClockTime(_ value: Any?) -> Bool {
-    guard let s = value as? String else { return false }
-    return shSetIsValidClockTime(value: s)
-}
 
 /// An app name for `open -a`: letters, digits, spaces and a little punctuation.
 public func isValidAppName(_ value: Any?) -> Bool {
@@ -186,30 +175,6 @@ public func isValidAppName(_ value: Any?) -> Bool {
 public func isValidTerminalCommand(_ value: Any?) -> Bool {
     guard let s = value as? String else { return false }
     return shSetIsValidTerminalCommand(value: s)
-}
-
-/// An absolute folder path, or "" for none.
-public func normalizeFolder(_ value: Any?, fallback: String) -> String {
-    guard let s = value as? String else { return fallback }
-    return shSetNormalizeFolder(value: s, fallback: fallback)
-}
-
-/// An absolute CA certificate file path (no colons, since RUNNER_EXTRA_CA_FILE is colon-separated).
-public func normalizeCaFilePath(_ value: Any?) -> String? {
-    guard let s = value as? String else { return nil }
-    return shSetNormalizeCaFilePath(value: s)
-}
-
-/// Normalizes a list of absolute CA certificate file paths, deduplicating in order.
-public func normalizeCaFilePaths(_ value: Any?, fallback: [String]) -> [String] {
-    guard let list = value as? [Any] else { return fallback }
-    return shSetNormalizeCaFilePaths(values: list.compactMap { $0 as? String })
-}
-
-/// Only https feeds (or http on loopback, for testing) are accepted.
-public func normalizeFeedURL(_ value: Any?, fallback: String) -> String {
-    guard let s = value as? String else { return fallback }
-    return shSetNormalizeFeedUrl(value: s, fallback: fallback)
 }
 
 // MARK: - Normalisation

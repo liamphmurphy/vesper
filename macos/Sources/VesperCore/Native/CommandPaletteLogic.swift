@@ -7,8 +7,6 @@ import VesperClient
 /// an `is:` filter token, and the `/search` kinds it maps to.
 extension CommandPaletteType: Identifiable {
     public var id: String { rawValue }
-    public static let chipTypes: [CommandPaletteType] = [.page, .chat, .space, .people, .workflow]
-    public static let moreTypes: [CommandPaletteType] = allCases.filter { !chipTypes.contains($0) }
     public var label: String {
         switch self {
         case .page: "Pages"
@@ -23,22 +21,6 @@ extension CommandPaletteType: Identifiable {
         case .scheduled: "Scheduled"
         case .artifact: "Artifacts"
         case .app: "Apps"
-        }
-    }
-    public var singularLabel: String {
-        switch self {
-        case .page: "Page"
-        case .chat: "Chat"
-        case .people: "Person"
-        case .memory: "Memory"
-        case .canvas: "Canvas"
-        case .course: "Course"
-        case .space: "Space"
-        case .workflow: "Workflow"
-        case .library: "Library item"
-        case .scheduled: "Scheduled task"
-        case .artifact: "Artifact"
-        case .app: "App"
         }
     }
     public var noun: String {
@@ -58,26 +40,6 @@ extension CommandPaletteType: Identifiable {
         }
     }
     public var token: String { "is:\(rawValue)" }
-    public var searchKinds: [String] {
-        switch self {
-        case .page: ["page"]
-        case .chat: ["chat"]
-        case .people: ["persona", "agent"]
-        case .memory: ["memory"]
-        case .canvas: ["canvas"]
-        case .course: ["course"]
-        case .space: ["space"]
-        case .workflow: ["workflow"]
-        case .library: ["library"]
-        case .scheduled: ["scheduled"]
-        case .artifact: ["artifact"]
-        case .app: []
-        }
-    }
-    public var singleSearchType: API.SearchType? {
-        guard searchKinds.count == 1, let first = searchKinds.first else { return nil }
-        return API.SearchType(rawValue: first)
-    }
     public var sfSymbol: String {
         switch self {
         case .page: "doc.text"
@@ -98,39 +60,7 @@ extension CommandPaletteType: Identifiable {
 
 // MARK: - Filter, Query & Link Models
 
-
-public typealias CommandPaletteTextPart = ShWsCpTextPart
 public typealias CommandPaletteLink = ShWsCpLink
-public typealias CommandPaletteMessageMatch = ShWsCpMessageMatch
-public typealias CommandPaletteChatMatch = ShWsCpChatMatch
-
-public enum CommandPaletteScopeTarget: Sendable, Equatable, Hashable {
-    case knowledge
-    case type(CommandPaletteType, label: String)
-
-    public var label: String {
-        switch self {
-        case .knowledge: "Knowledge"
-        case .type(_, let label): label
-        }
-    }
-}
-
-public typealias CommandPalettePageContext = ShWsCpPageContext
-
-public enum CommandPaletteShortcut: Sendable, Equatable {
-    case commandPalette
-    case quickSwitcher
-    case scopedCommandPalette
-    case focusSearch
-}
-
-public enum CommandPaletteShortcutAction: Sendable, Equatable {
-    case commandPalette(CommandPaletteScope)
-    case knowledgeQuickSwitcher
-}
-
-public typealias CommandPaletteFacet = ShWsCpFacet
 
 public struct CommandPaletteRankedGroup<Item> {
     public var type: CommandPaletteType
@@ -148,218 +78,13 @@ public struct CommandPaletteRankedGroup<Item> {
 
 extension CommandPaletteRankedGroup: Sendable where Item: Sendable {}
 
-// MARK: - Panel Layout Geometry
-
-/// Pure screen-space geometry for the floating Command Palette `NSPanel`.
-public typealias CommandPaletteRect = ShWsCpRect
-
-public enum CommandPaletteLayout {
-    public static let defaultWidth: Double = 920
-    public static let defaultHeight: Double = 520
-    public static let minWidth: Double = 540
-    public static let minHeight: Double = 360
-    public static let screenMargin: Double = 16
-    public static let splitPreviewThreshold: Double = 820
-
-    public static func panelFrame(
-        preferredWidth: Double = defaultWidth,
-        preferredHeight: Double = defaultHeight,
-        window: CommandPaletteRect?,
-        visibleScreen: CommandPaletteRect
-    ) -> CommandPaletteRect {
-        shWsCpPanelFrame(
-            preferredWidth: preferredWidth,
-            preferredHeight: preferredHeight,
-            window: window,
-            visibleScreen: visibleScreen
-        )
-    }
-}
-
 // MARK: - Core Logic
 
 /// Backed by Rust core (`shell/workspace/command_palette.rs`).
 public enum CommandPaletteLogic {
     public static let maxRecent = 8
-    public static let perGroupCap = 3
-
-    public static func parseFilters(_ query: String) -> CommandPaletteFilters {
-        let res = shWsCpParseFilters(query: query)
-        return CommandPaletteFilters(
-            text: res.text,
-            types: res.types.compactMap(CommandPaletteType.init(rawValue:)),
-            status: res.status,
-            tokens: res.tokens
-        )
-    }
-
-    public static func parseKnowledgeQuery(_ raw: String) -> (text: String, tag: String) {
-        let q = shWsCpParseKnowledgeQuery(raw: raw)
-        return (q.text, q.tag)
-    }
-
-    public static func stepChip(_ current: CommandPaletteType?, back: Bool = false) -> CommandPaletteType? {
-        shWsCpStepChip(current: current?.rawValue, back: back).flatMap(CommandPaletteType.init(rawValue:))
-    }
-
-    public static func stepKnowledgeKind(_ current: KnowledgePageKind?, back: Bool = false) -> KnowledgePageKind? {
-        shWsCpStepKnowledgeKind(current: current?.rawValue, back: back).flatMap(KnowledgePageKind.init(rawValue:))
-    }
-
-    // MARK: - Scope & Page Context
-
-    public static func resolveShortcut(_ shortcut: CommandPaletteShortcut, route: String?) -> CommandPaletteShortcutAction {
-        let rawKey: String = switch shortcut {
-        case .commandPalette: "commandPalette"
-        case .quickSwitcher: "quickSwitcher"
-        case .scopedCommandPalette: "scopedCommandPalette"
-        case .focusSearch: "focusSearch"
-        }
-        switch shWsCpResolveShortcut(shortcut: rawKey, route: route) {
-        case .knowledgeQuickSwitcher:
-            return .knowledgeQuickSwitcher
-        case .commandPalette(let scope):
-            return .commandPalette(CommandPaletteScope(rawValue: scope) ?? .all)
-        }
-    }
-
-    public static func pageScope(path rawPath: String, search: String? = nil) -> CommandPaletteScopeTarget? {
-        switch shWsCpPageScope(rawPath: rawPath, search: search) {
-        case .knowledge:
-            return .knowledge
-        case .typeTarget(let targetType, let label):
-            guard let t = CommandPaletteType(rawValue: targetType) else { return nil }
-            return .type(t, label: label)
-        case nil:
-            return nil
-        }
-    }
-
-    public static func resolveScope(request: CommandPaletteRequest) -> CommandPaletteScopeTarget? {
-        switch request.scope {
-        case .knowledge:
-            return .knowledge
-        case .type:
-            if let raw = request.scopeType, let type = CommandPaletteType(rawValue: raw) {
-                return .type(type, label: request.scopeLabel ?? type.label)
-            }
-            return nil
-        case .page:
-            return pageScope(path: request.path ?? "/", search: request.search)
-        case .all, .none:
-            return nil
-        }
-    }
-
-    public static func knowledgePageHref(id: String) -> String {
-        "/knowledge/\(id)"
-    }
-
-    // MARK: - Text Matching & Excerpts
-
-    public static func plainExcerpt(_ md: String, max maxLength: Int) -> String {
-        shWsCpPlainExcerpt(md: md, maxLength: Int64(maxLength))
-    }
-
-    public static func personaMatches<P>(_ personas: [P], name: (P) -> String, query: String) -> [P] {
-        let indices = shWsCpRankPersonaIndices(names: personas.map(name), query: query)
-        return indices.compactMap { idx in
-            let i = Int(idx)
-            return personas.indices.contains(i) ? personas[i] : nil
-        }
-    }
-
-    public static func appMatches<A>(_ apps: [A], searchable: (A) -> String, query: String) -> [A] {
-        let indices = shWsCpFilterAppIndices(searchables: apps.map(searchable), query: query)
-        return indices.compactMap { idx in
-            let i = Int(idx)
-            return apps.indices.contains(i) ? apps[i] : nil
-        }
-    }
-
-    // MARK: - Search Hit Mapping & Ranking
-
-    public static func typeOf(_ target: API.LinkTarget) -> CommandPaletteType {
-        let raw = shWsCpTypeOf(kind: target.kind.rawValue, artifactType: target.artifactType?.rawValue)
-        return CommandPaletteType(rawValue: raw) ?? .artifact
-    }
-
-    public static func typeCounts(_ counts: [String: Int]?) -> [CommandPaletteType: Int] {
-        guard let counts else { return [:] }
-        let res = shWsCpTypeCounts(counts: counts.mapValues(Int64.init))
-        var out: [CommandPaletteType: Int] = [:]
-        for (k, v) in res {
-            if let t = CommandPaletteType(rawValue: k) {
-                out[t] = Int(v)
-            }
-        }
-        return out
-    }
-
-    public static func linkFromTarget(_ target: API.LinkTarget) -> CommandPaletteLink? {
-        shWsCpLinkFromTarget(target: ShWsCpLinkTargetInput(
-            id: target.id,
-            kind: target.kind.rawValue,
-            artifactType: target.artifactType?.rawValue,
-            title: target.title,
-            path: target.path,
-            displayId: target.displayId,
-            href: target.href,
-            status: target.status
-        ))
-    }
-
-    public static func groupChats(_ hits: [API.SearchHit]) -> [CommandPaletteChatMatch] {
-        let inputs = hits.map { hit in
-            ShWsCpSearchHitInput(
-                targetId: hit.target.id,
-                targetKind: hit.target.kind.rawValue,
-                targetTitle: hit.target.title,
-                targetHref: hit.target.href,
-                targetAnchor: hit.target.anchor,
-                score: hit.score,
-                snippet: hit.snippet,
-                detail: hit.detail,
-                updatedAt: hit.updatedAt
-            )
-        }
-        return shWsCpGroupChats(hits: inputs)
-    }
-
-    public static func rankGroups<Item>(
-        _ groups: [(type: CommandPaletteType, items: [Item])],
-        score: (Item) -> Double,
-        cap: Int = perGroupCap,
-        counts: [CommandPaletteType: Int] = [:]
-    ) -> [CommandPaletteRankedGroup<Item>] {
-        let nonEmpty: [(index: Int, best: Double)] = groups.enumerated().compactMap { index, group in
-            guard !group.items.isEmpty else { return nil }
-            let best = group.items.map(score).max() ?? 0
-            return (index, best)
-        }
-        let ordered = shWsCpRankGroupOrder(groups: nonEmpty.map {
-            ShWsCpGroupScoreInput(index: Int64($0.index), bestScore: $0.best)
-        })
-        return ordered.compactMap { idx in
-            let i = Int(idx)
-            guard groups.indices.contains(i) else { return nil }
-            let group = groups[i]
-            let total = max(counts[group.type] ?? 0, group.items.count)
-            let slice = Array(group.items.prefix(cap))
-            return CommandPaletteRankedGroup(
-                type: group.type,
-                items: slice,
-                total: total,
-                more: max(0, total - slice.count)
-            )
-        }
-    }
 
     // MARK: - Recents
-
-    public static func pushRecent(_ list: [CommandPaletteLink], item: CommandPaletteLink, max maxCount: Int = maxRecent) -> [CommandPaletteLink] {
-        shWsCpPushRecent(list: list, item: item, maxCount: Int64(maxCount))
-    }
 
     public static func parseRecent(data: Data?) -> [CommandPaletteLink] {
         guard let data, let decoded = try? JSONDecoder().decode([CommandPaletteLink].self, from: data) else {

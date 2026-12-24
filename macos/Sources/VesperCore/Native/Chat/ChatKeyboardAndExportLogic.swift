@@ -1,37 +1,6 @@
 import Foundation
 import VesperClient
 
-// MARK: - Keyboard-First Transcript Navigation
-
-public enum ChatKeyboardNavLogic {
-    /// Computes the next or previous conversational turn message ID (`direction` < 0 = older, > 0 = newer).
-    public static func stepTurnMessageId(
-        messages: [API.ChatMessage],
-        currentId: String?,
-        direction: Int
-    ) -> String? {
-        ccChatKeyboardStepTurnId(
-            messages: messages.map(rustNavInput),
-            currentId: currentId,
-            direction: Int64(direction)
-        )
-    }
-
-    /// Returns the markdown body of the most recent assistant reply in `messages`, if any.
-    public static func lastAssistantReplyBody(in messages: [API.ChatMessage]) -> String? {
-        ccChatKeyboardLastAssistantReplyBody(messages: messages.map(rustNavInput))
-    }
-
-    private static func rustNavInput(_ msg: API.ChatMessage) -> CcChatTurnNavMessageInput {
-        let role: CcChatMessageRole = switch msg.role {
-        case .user: .user
-        case .assistant: .assistant
-        default: .system
-        }
-        return CcChatTurnNavMessageInput(id: msg.id, role: role, bodyMd: msg.bodyMd)
-    }
-}
-
 // MARK: - Full-Chat Export (Markdown, PDF via PrintDocument, Knowledge)
 
 public enum ChatExportLogic {

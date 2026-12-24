@@ -31,9 +31,6 @@ public struct PerfHUDMetrics: Sendable {
         public var recentFrameTimesMs: [Double]
     }
 
-    /// Gaps larger than this (occlusion, sleep, hidden window) reset timing rather than logging a fake hitch.
-    public static let maxContinuousGapSeconds: Double = 0.5
-
     public let capacity: Int
     public private(set) var targetFPS: Int
     private var ring: [Double]
@@ -50,35 +47,10 @@ public struct PerfHUDMetrics: Sendable {
 
     public var count: Int { sampleCount }
 
-    public mutating func setTargetFPS(_ fps: Int) {
-        targetFPS = max(30, fps)
-    }
-
     public mutating func reset() {
         writeIndex = 0
         sampleCount = 0
         lastTimestamp = nil
-    }
-
-    /// Records one VSync delivery timestamp (in seconds, e.g. `CADisplayLink.timestamp`).
-    /// Performs O(1) work with zero heap allocations.
-    public mutating func recordTick(timestamp: Double) {
-        guard timestamp.isFinite else { return }
-        guard let prev = lastTimestamp else {
-            lastTimestamp = timestamp
-            return
-        }
-        let delta = timestamp - prev
-        lastTimestamp = timestamp
-        guard delta > 0 else { return }
-        if delta > Self.maxContinuousGapSeconds {
-            return
-        }
-        ring[writeIndex] = delta * 1000.0
-        writeIndex = (writeIndex + 1) % capacity
-        if sampleCount < capacity {
-            sampleCount += 1
-        }
     }
 
     /// Classifies a single frame duration in milliseconds relative to `targetFPS`.

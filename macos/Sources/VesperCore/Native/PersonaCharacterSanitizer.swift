@@ -1,19 +1,6 @@
 import Foundation
 import VesperClient
 
-// MARK: - Character State & Rig Vocabulary
-
-
-extension CharacterSpeed {
-    public var multiplierString: String {
-        switch self {
-        case .slow: "1.5"
-        case .normal: "1"
-        case .fast: "0.65"
-        }
-    }
-}
-
 public typealias CharacterState = ScCharacterState
 
 extension ScCharacterState: RawRepresentable {
@@ -43,17 +30,7 @@ extension ScCharacterState: RawRepresentable {
         default: return nil
         }
     }
-
-    public static let previewStates: [(state: CharacterState, label: String)] = [
-        (.idle, "Idle"),
-        (.thinking, "Thinking"),
-        (.reading, "Reading"),
-        (.coding, "Coding"),
-        (.creating, "Creating"),
-        (.needsYou, "Needs you"),
-    ]
 }
-
 
 // MARK: - Sanitizer, State Mapper & CSP HTML Serializer
 
@@ -62,57 +39,7 @@ extension ScCharacterState: RawRepresentable {
 /// character is built, never per frame. `safeHexColor` and the state tables stay in Swift: views
 /// call the former while drawing, and the latter map Swift enums.
 public enum PersonaCharacterSanitizer {
-    public static let svgNamespace = "http://www.w3.org/2000/svg"
-    public static let xlinkNamespace = "http://www.w3.org/1999/xlink"
-
-    // MARK: - Status / Dock Mapping
-
-    /// Exhaustive map from every `ActivitySceneKind` (`ChatStatusKind`) to `CharacterState`.
-    public static func characterStateForStatus(
-        _ kind: ActivitySceneKind,
-        awaiting: Bool = false,
-        stopping: Bool = false
-    ) -> CharacterState {
-        if stopping { return .staticState }
-        if awaiting { return .needsYou }
-        switch kind {
-        case .thinking, .nextStep, .memory, .memorySave, .inbox, .choices, .subagent, .learning,
-             .recall, .warRoom, .skills:
-            return .thinking
-        case .readingCode, .searchingCode, .wiki, .ticketLookup, .chatHistory, .repoSearch,
-             .web, .webPage, .savedLinks, .research, .library, .projects, .imageView,
-             .designView, .repoHistory, .finance, .runs, .schedule, .mail, .sheets, .calendar, .meeting, .reader:
-            return .reading
-        case .writingCode, .tests, .build, .install, .terminal, .github, .commit, .push,
-             .pullRequest, .repoAttach, .playground, .customApp, .database, .http, .workflow, .script, .copilot, .eval, .machine:
-            return .coding
-        case .writingReply, .canvas, .canvasComment, .design, .image, .video, .videoRender,
-             .audioRender, .chart, .diagram, .app, .pdf, .persona, .space, .tickets, .financeSort:
-            return .creating
-        case .connector, .secret:
-            return .needsYou
-        }
-    }
-
-    public static func characterStateForDock(_ state: PersonaDockState?) -> CharacterState {
-        switch state {
-        case .needsYou: .needsYou
-        case .working: .working
-        case .replied, nil: .idle
-        }
-    }
-
     // MARK: - Attribute Parsers
-
-    public static func parseCharacterPivot(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        return parsePersonaCharacterPivot(raw: raw)
-    }
-
-    public static func parseCharacterDelay(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        return parsePersonaCharacterDelay(raw: raw)
-    }
 
     public static func resolveCharacterNodeStyle(
         _ attrs: [String: String],
@@ -129,10 +56,6 @@ public enum PersonaCharacterSanitizer {
             animationDelay: style.animationDelay,
             speedMultiplier: style.speedMultiplier
         )
-    }
-
-    public static func detectCharacterStates(_ svg: String) -> Set<CharacterState> {
-        Set(detectPersonaCharacterStates(svg: svg))
     }
 
     // MARK: - Whitelist Sanitizer (`character: true`)

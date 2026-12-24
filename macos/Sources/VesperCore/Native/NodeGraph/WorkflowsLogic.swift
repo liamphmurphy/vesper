@@ -12,17 +12,12 @@ public enum WorkflowsLogic {
     public static let defaultNodeWidth: Double = 176
     public static let defaultNodeHeight: Double = 72
 
-    public typealias PaletteItem = NgPaletteItem
     public typealias PaletteGroup = NgPaletteGroup
 
     public static let palette: [PaletteGroup] = ngWorkflowPalette()
 
     public static func nodeLabel(_ type: API.WorkflowNode.TypeValue) -> String {
         ngWorkflowNodeLabel(nodeType: type.rawValue)
-    }
-
-    public static func isOutput(_ type: API.WorkflowNode.TypeValue) -> Bool {
-        ngWorkflowIsOutput(nodeType: type.rawValue)
     }
 
     private static func configFingerprint<T: Encodable>(_ config: T) -> String {
@@ -70,18 +65,6 @@ public enum WorkflowsLogic {
         NgWorkflowGraphInput(nodes: g.nodes.map(projectNode), edges: g.edges.map(projectEdge))
     }
 
-    public static func nodeSummary(_ node: API.WorkflowNode) -> String {
-        ngWorkflowNodeSummary(node: projectNode(node))
-    }
-
-    public static func edgeDisplayLabel(_ edge: API.WorkflowEdge) -> String? {
-        ngWorkflowEdgeDisplayLabel(label: edge.label, condition: edge.condition)
-    }
-
-    public static func newNodeId(in graph: API.WorkflowGraph, type: API.WorkflowNode.TypeValue) -> String {
-        ngWorkflowNewNodeId(existingIds: graph.nodes.map(\.id), nodeType: type.rawValue)
-    }
-
     /// Every node that runs before `id`.
     public static func ancestors(in graph: API.WorkflowGraph, of id: String) -> [API.WorkflowNode] {
         let ids = Set(ngWorkflowAncestors(graph: projectGraph(graph), id: id))
@@ -108,35 +91,6 @@ public enum WorkflowsLogic {
             }
         let nextEdges = graph.edges.filter { $0.from != id && $0.to != id }
         return API.WorkflowGraph(edges: nextEdges, nodes: nextNodes)
-    }
-
-    public struct GraphDiff: Sendable, Equatable {
-        public var nodeDiffs: [String: NodeGraphDiffKind]
-        public var removedNodes: [API.WorkflowNode]
-        public var addedEdges: [API.WorkflowEdge]
-        public var removedEdges: [API.WorkflowEdge]
-    }
-
-    public static func diffGraphs(base: API.WorkflowGraph, next: API.WorkflowGraph) -> GraphDiff {
-        let res = ngWorkflowDiffGraphs(base: projectGraph(base), next: projectGraph(next))
-        var nodeDiffs: [String: NodeGraphDiffKind] = [:]
-        for entry in res.nodeDiffs {
-            nodeDiffs[entry.nodeId] = entry.kind
-        }
-        let removedIds = Set(res.removedNodeIds)
-        let removedNodes = base.nodes.filter { removedIds.contains($0.id) }
-        let addedKeys = Set(res.addedEdges.map { "\($0.from)->\($0.to)" })
-        let removedKeys = Set(res.removedEdges.map { "\($0.from)->\($0.to)" })
-        return GraphDiff(
-            nodeDiffs: nodeDiffs,
-            removedNodes: removedNodes,
-            addedEdges: next.edges.filter { addedKeys.contains("\($0.from)->\($0.to)") },
-            removedEdges: base.edges.filter { removedKeys.contains("\($0.from)->\($0.to)") }
-        )
-    }
-
-    public static func runActive(_ state: API.WorkflowRun.State) -> Bool {
-        ngWorkflowRunActive(state: state.rawValue)
     }
 
     public static func runStateLabel(_ state: API.WorkflowRun.State) -> String {
@@ -171,40 +125,7 @@ public enum WorkflowsLogic {
             ?? API.WorkflowNode(config: .init(), id: checkId, title: checkId, type: .agent, x: nil, y: nil)
     }
 
-    public static func canRequestChanges(gate: API.WorkflowNode, attempt: Int) -> Bool {
-        ngWorkflowCanRequestChanges(
-            retryFrom: gate.config.retryFrom,
-            maxAttempts: gate.config.maxAttempts.map(Int64.init),
-            attempt: Int64(attempt)
-        )
-    }
-
     // MARK: - Graph <-> NodeGraphDocument & ELK Conversion
-
-    public static func toNodeGraphDocument(
-        graph: API.WorkflowGraph,
-        selectedNodeId: String? = nil,
-        selectedEdgeId: String? = nil,
-        stepStatusByNodeId: [String: API.WorkflowStep.State] = [:],
-        diff: GraphDiff? = nil
-    ) -> NodeGraphDocument {
-        let statuses = stepStatusByNodeId.map { NgNodeStepStatus(nodeId: $0.key, status: $0.value.rawValue) }
-        let overlay = diff.map { d in
-            NgWorkflowDiffOverlay(
-                nodeDiffs: d.nodeDiffs.map { NgNodeDiffEntry(nodeId: $0.key, kind: $0.value) },
-                removedNodes: d.removedNodes.map(projectNode),
-                addedEdges: d.addedEdges.map(projectEdge),
-                removedEdges: d.removedEdges.map(projectEdge)
-            )
-        }
-        return ngWorkflowToDocument(
-            graph: projectGraph(graph),
-            selectedNodeId: selectedNodeId,
-            selectedEdgeId: selectedEdgeId,
-            stepStatuses: statuses,
-            diff: overlay
-        )
-    }
 
     public static func toELKGraph(_ graph: API.WorkflowGraph) -> ELKGraph {
         let children = graph.nodes.map {
@@ -214,19 +135,6 @@ public enum WorkflowsLogic {
             ELKEdge(id: "\($0.from)->\($0.to)", sources: [$0.from], targets: [$0.to])
         }
         return ELKGraph(id: "workflow", layoutOptions: ELKGraph.defaultLayeredOptions, children: children, edges: edges)
-    }
-
-    public static func applyingELKLayout(_ layout: ELKGraph, to graph: API.WorkflowGraph) -> API.WorkflowGraph {
-        let posById = Dictionary(layout.children.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let updatedNodes = graph.nodes.map { node -> API.WorkflowNode in
-            var copy = node
-            if let laid = posById[node.id], let x = laid.x, let y = laid.y {
-                copy.x = x
-                copy.y = y
-            }
-            return copy
-        }
-        return API.WorkflowGraph(edges: graph.edges, nodes: updatedNodes)
     }
 
     // MARK: - NavModel & Inspector Builders
@@ -538,27 +446,6 @@ public enum WorkflowsLogic {
         }
 
         return sections
-    }
-
-    // MARK: - Publish State
-
-    public static func canPublish(workflow: API.Workflow, publishing: Bool, preview: Bool) -> Bool {
-        ngWorkflowCanPublish(
-            issuesCount: Int64(workflow.issues.count),
-            publishing: publishing,
-            preview: preview,
-            unpublishedChanges: workflow.unpublishedChanges
-        )
-    }
-
-    public static func publishHelpText(workflow: API.Workflow, publishing: Bool, preview: Bool) -> String {
-        ngWorkflowPublishHelpText(
-            publishedVersion: Int64(workflow.publishedVersion),
-            unpublishedChanges: workflow.unpublishedChanges,
-            firstIssue: workflow.issues.first?.message,
-            publishing: publishing,
-            preview: preview
-        )
     }
 }
 

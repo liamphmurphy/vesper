@@ -10,12 +10,6 @@ public typealias ChatWorkLogEntry = TaWorkLogEntry
 
 public typealias ChatWorkLogCounts = TaWorkLogCounts
 
-/// A work note and the thoughts and steps that followed it until the next note.
-public typealias ChatWorkLogChapter = TaWorkLogChapter
-
-/// A work log grouped by its notes; no chapters when the turn said nothing between tool calls.
-public typealias ChatWorkLogChapters = TaWorkLogChapters
-
 extension TaWorkLogChapter: Identifiable {}
 
 extension TaWorkLogNote: Identifiable {}
@@ -38,10 +32,6 @@ extension TaWorkLogCounts {
 /// timeline the chat shows in place of a thinking box, rail-marked notes and a steps card.
 /// The merge lives in the Rust client core (`turn_activity/work_log.rs`).
 public enum ChatWorkLogLogic {
-    /// A note closes when the tool call after it starts, and the two events reach the client a
-    /// moment apart, so a note sorts this far ahead of its own timestamp.
-    public static var noteLead: TimeInterval { taWorkLogNoteLead() }
-
     /// The notes a running turn has already said: its closed text segments, oldest first.
     /// `seenAt` holds when the client first saw each segment close, by index.
     public static func liveNotes(settled: [String], seenAt: [Int: TimeInterval]) -> [ChatWorkLogNote] {

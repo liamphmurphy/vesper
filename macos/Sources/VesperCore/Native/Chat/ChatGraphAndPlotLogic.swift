@@ -20,9 +20,7 @@ extension RbGraphEdge: Identifiable {
     }
 }
 
-
 public typealias ChatGraphSpec = RbGraphSpec
-public typealias ChatGraphPosition = CcChatGraphPosition
 
 extension RbGraphSpec {
     public static let maxNodes = 80

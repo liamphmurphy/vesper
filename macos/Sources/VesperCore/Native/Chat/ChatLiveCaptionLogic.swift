@@ -1,9 +1,6 @@
 import Foundation
 import VesperClient
 
-/// Where the text streaming right now renders in a running turn.
-public typealias ChatLiveTextPlacement = CcChatLiveTextPlacement
-
 /// Unified ordered text blocks rendered above the bottom activity diorama in a live turn
 /// (Text-First + Bottom Diorama).
 public typealias ChatLiveStreamBlocks = CcChatLiveStreamBlocks

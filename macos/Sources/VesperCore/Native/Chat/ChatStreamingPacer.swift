@@ -15,23 +15,10 @@ public struct ChatStreamingPacer: Sendable, Equatable {
     private var revealedUTF8Offset: Int = 0
     private var fractionalBudget: Double = 0
 
-    /// Base reveal speed on calm streams (characters/sec).
-    public static let baseCharsPerSecond: Double = 140
-    /// Proportional catch-up multiplier per queued character so bursts drain in ~80–120 ms.
-    public static let backlogRateMultiplier: Double = 10.0
-    /// Upper speed bound during active streaming so massive bursts still glide smoothly.
-    public static let maxActiveCharsPerSecond: Double = 4200
-    /// Floor speed once `isDone` arrives so the final tail settles quickly before handoff.
-    public static let finishingMinCharsPerSecond: Double = 1400
-
     public init() {}
 
     public var hasPendingText: Bool {
         revealedUTF8Offset < targetText.utf8.count
-    }
-
-    public var pendingByteCount: Int {
-        max(0, targetText.utf8.count - revealedUTF8Offset)
     }
 
     /// Synchronizes the pacer with the latest raw stream buffer from `ChatStreamingTurn`.
@@ -62,11 +49,6 @@ public struct ChatStreamingPacer: Sendable, Equatable {
         let result = csPacerAdvance(state: rustState, dt: dt)
         apply(result.state)
         return result.changed
-    }
-
-    /// Immediately reveals all buffered text.
-    public mutating func snapToEnd() {
-        apply(csPacerSnapToEnd(state: rustState))
     }
 
     public mutating func reset() {
@@ -118,11 +100,6 @@ public struct StreamingFadeTimeline: Sendable, Equatable {
 
     public var hasActiveRuns: Bool { !activeRuns.isEmpty }
 
-    /// Computes the shared UTF-16 prefix length between two strings.
-    public static func commonUTF16PrefixLength(_ lhs: String, _ rhs: String) -> Int {
-        Int(csFadeCommonUtf16PrefixLength(lhs: lhs, rhs: rhs))
-    }
-
     /// Records a newly rendered string at `now`.
     /// - Parameter fadeIfInitial: When `false` and `lastText` is empty, seeds `lastText` at full
     ///   opacity (used when mounting onto an already-streaming chat so existing text never replays).
@@ -134,11 +111,6 @@ public struct StreamingFadeTimeline: Sendable, Equatable {
             fadeIfInitial: fadeIfInitial
         )
         apply(next)
-    }
-
-    /// Removes runs whose fade has finished at `now`.
-    public mutating func pruneExpired(at now: TimeInterval) {
-        apply(csFadePruneExpired(state: rustState, now: now))
     }
 
     /// Returns `(run, alpha)` pairs for all currently fading ranges at `now`, after pruning

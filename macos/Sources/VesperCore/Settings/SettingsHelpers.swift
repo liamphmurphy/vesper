@@ -3,14 +3,7 @@ import VesperClient
 
 // MARK: - Memory helpers
 
-
 public enum MemoryUIHelpers {
-    public static let memoryTypes: [String] = shSetMemoryTypes()
-    public static let personaMemoryTypes: [String] = shSetMemoryPersonaTypes()
-    public static let importMax = 200
-
-    public static let importPrompt = shSetMemoryImportPrompt()
-
     public static func exportMarkdown(memories: [API.Memory], exportedAt: String) -> String {
         let items = memories.map { m in
             ShSetMemoryExportItem(
@@ -52,18 +45,8 @@ public typealias PersonaContrastWarning = ShSetPersonaContrastWarning
 
 public enum PersonaUIHelpers {
     public static let nameMax = 60
-    public static let instructionsMax = 2000
     public static let maxPersonas = 40
-    public static let avatarMaxBytes = 1_048_576
-    public static let avatarHint = "PNG, JPG or WebP · up to 1 MB · shown as a circle."
-    public static let builtinColor = "#9b8cff"
     public static let chatBg = "#1e1e1e"
-    public static let maxRepos = 10
-    public static let repoMaxLength = 500
-    public static let credentialsHint = "Don’t put a token in the URL. Store it in Settings → Credentials & API Secrets instead."
-    public static let repoFormatHint = "Use https://host/owner/repo, ssh://git@host/owner/repo or git@host:owner/repo."
-
-    public static let presetColors: [String] = shSetPersonaPresetColors()
 
     public static let tones: [PersonaToneInfo] = shSetPersonaTones().map {
         PersonaToneInfo(
@@ -74,25 +57,8 @@ public enum PersonaUIHelpers {
         )
     }
 
-    public static func toneLabel(_ tone: API.PersonaTone) -> String {
-        shSetPersonaToneLabel(tone: tone.rawValue)
-    }
-
-    public static func unusedPreset(in personas: [API.Persona]) -> String {
-        shSetPersonaUnusedPreset(usedColors: personas.map(\.color))
-    }
-
     public static func contrastWarning(hex: String, against bg: String = chatBg) -> PersonaContrastWarning? {
         shSetPersonaContrastWarning(hex: hex, bg: bg)
-    }
-
-    public static func sortPersonas(_ personas: [API.Persona]) -> [API.Persona] {
-        let indices = shSetPersonaSortIndices(isDefault: personas.map(\.isDefault), names: personas.map(\.name))
-        return indices.map { personas[Int($0)] }
-    }
-
-    public static func deleteConsequence(chatCount: Int) -> String {
-        shSetPersonaDeleteConsequence(chatCount: Int64(chatCount))
     }
 
     public enum RepoCheckResult: Equatable {
@@ -107,20 +73,9 @@ public enum PersonaUIHelpers {
         }
     }
 
-    public static func addRepo(to repos: [String], input: String) -> Result<[String], RepoAddError> {
-        switch shSetPersonaAddRepo(repos: repos, input: input) {
-        case .ok(let next): return .success(next)
-        case .error(let msg): return .failure(RepoAddError(message: msg))
-        }
-    }
-
     public struct RepoAddError: Error, LocalizedError, Equatable {
         public let message: String
         public var errorDescription: String? { message }
-    }
-
-    public static func validateAvatarData(_ data: Data, fileName: String, contentType: String? = nil) -> String? {
-        shSetPersonaValidateAvatar(byteCount: Int64(data.count), fileName: fileName, contentType: contentType)
     }
 }
 
@@ -129,14 +84,6 @@ public enum PersonaUIHelpers {
 extension ProviderConnection: Identifiable {
     public var id: String { name }
 }
-
-public enum ProviderConnectionState: Equatable, Sendable {
-    case set(API.SecretInfo)
-    case projects([String])
-    case unset
-}
-
-public typealias SignInViewState = ShSetSignInViewState
 
 public enum ProviderSecretsHelpers {
     public static let connections: [ProviderConnection] = shSetProviderConnections().map {
@@ -151,57 +98,11 @@ public enum ProviderSecretsHelpers {
         )
     }
 
-    public static let signInSteps: [API.SignInProvider: String] = {
-        var out: [API.SignInProvider: String] = [:]
-        for key in ["claude", "codex", "antigravity", "github"] {
-            if let step = shSetProviderSignInStep(provider: key) {
-                out[API.SignInProvider(rawValue: key)] = step
-            }
-        }
-        return out
-    }()
-
-    public static func connectionState(_ secrets: [API.SecretInfo], name: String) -> ProviderConnectionState {
-        if let ws = secrets.first(where: { $0.name == name }) {
-            return .set(ws)
-        }
-        return .unset
-    }
-
     public static func missingConnections(_ secrets: [API.SecretInfo]) -> [ProviderConnection] {
         let missingNames = Set(shSetProviderMissingConnectionNames(presentNames: secrets.map(\.name)))
         return connections.filter { missingNames.contains($0.name) }
     }
-
-    public static func otherSecrets(_ secrets: [API.SecretInfo]) -> [API.SecretInfo] {
-        secrets.filter { !shSetProviderIsKnownConnection(name: $0.name) }
-    }
-
-    public static func signInView(_ s: API.SignIn) -> SignInViewState {
-        shSetProviderSignInView(
-            status: s.status.rawValue,
-            error: s.error,
-            url: s.url,
-            userCode: s.userCode,
-            needsCode: s.needsCode
-        )
-    }
 }
-
-public enum SettingsBadgeTone: Sendable, Equatable {
-    case done, human, blocked, neutral
-
-    init(ffi: String) {
-        switch ffi {
-        case "done": self = .done
-        case "human": self = .human
-        case "blocked": self = .blocked
-        default: self = .neutral
-        }
-    }
-}
-
-public typealias APISecretOAuthPreset = ShSetApiSecretOAuthPreset
 
 extension ShSetApiSecretOAuthPreset: Identifiable {
     public var id: String { value }
@@ -221,40 +122,8 @@ public enum APISecretsHelpers {
         (.off, "Off"),
     ]
 
-    public static let readMethods = "GET, HEAD"
-    public static let writeMethods = "POST, PUT, PATCH, DELETE"
-
-    public static let oauthPresets: [APISecretOAuthPreset] = shSetApiSecretOauthPresets()
-
-    public static func sentAs(placement: API.ApiSecretPlacement, key: String, handle: String) -> String {
-        shSetApiSecretSentAs(placement: placement.rawValue, key: key, handle: handle)
-    }
-
-    public static func placementLabel(placement: API.ApiSecretPlacement, key: String) -> String {
-        shSetApiSecretPlacementLabel(placement: placement.rawValue, key: key)
-    }
-
     public static func jwtExpiry(_ value: String) -> Date? {
         shSetApiSecretJwtExpiryEpoch(value: value).map { Date(timeIntervalSince1970: $0) }
-    }
-
-    public static func expiryPill(_ expiresAt: String?, now: Date = Date()) -> (label: String, tone: SettingsBadgeTone)? {
-        shSetApiSecretExpiryPill(expiresAt: expiresAt, nowEpochSecs: now.timeIntervalSince1970).map {
-            ($0.label, SettingsBadgeTone(ffi: $0.tone))
-        }
-    }
-
-    public static func expiryText(_ expiresAt: Date?, now: Date = Date()) -> String {
-        shSetApiSecretExpiryText(
-            expiresAtEpochSecs: expiresAt?.timeIntervalSince1970,
-            nowEpochSecs: now.timeIntervalSince1970
-        )
-    }
-
-    public static func oauthStatus(_ oauth: API.ApiSecretOAuth?) -> (label: String, tone: SettingsBadgeTone, action: String)? {
-        guard let oauth else { return nil }
-        let s = shSetApiSecretOauthStatus(signedInAt: oauth.signedInAt, error: oauth.error)
-        return (s.label, SettingsBadgeTone(ffi: s.tone), s.action)
     }
 
     static func parseISODate(_ raw: String) -> Date? {
@@ -278,51 +147,6 @@ extension ImageEngineChoice: Identifiable {
 }
 
 public enum WorkspaceSetupHelpers {
-    public static func imageEngineChoices(_ options: [API.ImageEngineSettings.OptionsItem]) -> [ImageEngineChoice] {
-        let inputs = options.map {
-            ShSetImageEngineOptionInput(
-                engine: $0.engine.rawValue,
-                label: $0.label,
-                available: $0.available,
-                model: $0.model,
-                reason: $0.reason
-            )
-        }
-        return shSetImageEngineChoices(options: inputs).map {
-            ImageEngineChoice(
-                value: API.ImageEngineSettings.Engine(rawValue: $0.value),
-                label: $0.label,
-                detail: $0.detail
-            )
-        }
-    }
-
-    public static func activeImageEngineSummary(_ settings: API.ImageEngineSettings) -> String {
-        let inputs = settings.options.map {
-            ShSetImageEngineOptionInput(
-                engine: $0.engine.rawValue,
-                label: $0.label,
-                available: $0.available,
-                model: $0.model,
-                reason: $0.reason
-            )
-        }
-        return shSetActiveImageEngineSummary(engine: settings.engine.rawValue, options: inputs)
-    }
-
-    public static func harnessHealth(_ groups: [API.ChatHarnessModels]) -> (ready: Bool, checking: Bool, reasons: [String]) {
-        let inputs = groups.map {
-            ShSetHarnessModelHealthInput(
-                label: $0.label,
-                available: $0.available,
-                checking: $0.checking == true,
-                unavailableReason: $0.unavailableReason
-            )
-        }
-        let res = shSetHarnessHealth(groups: inputs)
-        return (ready: res.ready, checking: res.checking, reasons: res.reasons)
-    }
-
     public static func checklist(
         reposCount: Int,
         firstWorkSpaceId: String?,

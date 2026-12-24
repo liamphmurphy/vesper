@@ -19,11 +19,3 @@ extension CcChatEntityRef: Identifiable {
     }
 }
 
-public enum ChatEntityRefExtractor {
-    public static let maxRefsPerMessage = 12
-
-    /// Formats total token count compactly (e.g. `14.2k tok`).
-    public static func compactTokens(_ total: Int) -> String {
-        ccChatEntityRefCompactTokens(total: Int64(total))
-    }
-}

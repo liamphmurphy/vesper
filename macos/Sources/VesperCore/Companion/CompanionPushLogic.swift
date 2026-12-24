@@ -74,11 +74,6 @@ public enum CompanionPushLogic {
         ccCompPushRegisterTokenRequest(token: token, environment: environment).apiCall
     }
 
-    /// API call to clear this paired device's APNs token on the Mac.
-    public static func clearTokenRequest() -> APICall {
-        ccCompPushClearTokenRequest().apiCall
-    }
-
     /// Maps an iOS/Watch notification action (Approve, Decline, or inline Reply) to
     /// the companion-callable API call on the Mac, or nil if invalid/unsupported.
     public static func actionRequest(

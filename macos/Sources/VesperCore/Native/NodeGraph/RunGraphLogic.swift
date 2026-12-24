@@ -5,51 +5,13 @@ import VesperClient
 /// Builds a DAG of turns, human gates, errors, delegated runs, and outcome from `API.RunDetail`,
 /// lays it out into columns/branches, and exports both `NodeGraphDocument` and `ELKGraph`.
 public enum RunGraphLogic {
-    public static let groupThreshold = 12
-    public static let minGroup = 3
-
-    // Layout geometry.
-    public static let columnStep: Double = 168
-    public static let nodeWidth: Double = 148
-    public static let nodeHeight: Double = 54
-    public static let moreHeight: Double = 36
-    public static let mainY: Double = 24
-    public static let branchY: Double = mainY + nodeHeight + 36
-    public static let rowStep: Double = 66
-    public static let branchIndent: Double = 16
-
     // MARK: - Graph Model
 
-    public typealias NodeStatus = NgNodeStatus
-    public typealias GateKind = NgGateKind
-    public typealias GateState = NgGateState
-    public typealias SubagentNode = NgSubagentNode
-    public typealias SubagentFlag = NgSubagentFlag
-    public typealias SubagentJobNode = NgSubagentJobNode
-    public typealias GateNode = NgGateNode
-    public typealias ErrorNode = NgErrorNode
-    public typealias OutcomeNode = NgOutcomeNode
-    public typealias EdgeKind = NgEdgeKind
-    public typealias GraphEdge = NgRunGraphEdge
-
-    public typealias TurnNode = NgTurnNode
     public typealias GraphNode = NgRunGraphNode
     public typealias RunGraph = NgRunGraph
 
-    public enum NodeID {
-        public static func turn(_ n: Int) -> String { "turn:\(n)" }
-        public static func gate(afterTurn: Int) -> String { "gate:\(afterTurn)" }
-        public static func run(_ id: String) -> String { "run:\(id)" }
-        public static func job(_ id: String) -> String { "job:\(id)" }
-        public static func error(_ seq: Int) -> String { "error:\(seq)" }
-        public static let outcome = "outcome"
-        public static func group(_ firstTurn: Int) -> String { "group:\(firstTurn)" }
-        public static func more(_ runNode: String) -> String { "more:\(runNode)" }
-    }
-
     // MARK: - Layout Model
 
-    public typealias GroupItem = NgGroupItem
     public typealias MainItem = NgMainItem
     public typealias BranchItem = NgBranchItem
     public typealias Column = NgColumn
@@ -117,18 +79,6 @@ public enum RunGraphLogic {
         )
     }
 
-    public static func turnByEvent(_ events: [API.RunEvent]) -> [Int: Int] {
-        var out: [Int: Int] = [:]
-        for pair in ngTurnByEvent(events: events.map(projectEvent)) {
-            out[Int(pair.seq)] = Int(pair.turn)
-        }
-        return out
-    }
-
-    public static func finalMessage(_ events: [API.RunEvent]) -> String? {
-        ngFinalMessage(events: events.map(projectEvent))
-    }
-
     // MARK: - Build Graph
 
     public static func buildRunGraph(detail: API.RunDetail, loaded: [API.RunDetail] = []) -> RunGraph {
@@ -183,20 +133,6 @@ public enum RunGraphLogic {
     }
 
     // MARK: - Column & Branch Layout
-
-    public static func layoutRunGraph(
-        _ graph: RunGraph,
-        expanded: Set<String> = [],
-        keep: Set<String> = [],
-        threshold: Int = groupThreshold
-    ) -> GraphLayout {
-        ngLayoutRunGraph(
-            graph: graph,
-            expanded: Array(expanded),
-            keep: Array(keep),
-            threshold: Int64(threshold)
-        )
-    }
 
     public static func labels(for item: MainItem) -> ItemLabels {
         ngRunGraphMainLabels(item: item)

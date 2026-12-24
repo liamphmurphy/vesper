@@ -3,10 +3,6 @@ import VesperClient
 
 // MARK: - Trigger & Candidate Models
 
-/// Kind of completion triggered at the caret: `[[query` (page), `[[Target#query` (heading),
-/// `[[Target^query` / `[[Target#^query` (block ID), `![[query` (embed) or `#query` (tag).
-public typealias KnowledgeCompletionTriggerKind = KeCompletionTriggerKind
-
 /// Active completion trigger detected at a UTF-16 caret offset. `replacementRange` covers the
 /// delimiter, the query and any trailing `]]` after the caret.
 public typealias KnowledgeCompletionTrigger = KeCompletionTrigger
@@ -15,9 +11,6 @@ extension KeCompletionTrigger {
     /// UTF-16 start offset of the trigger delimiter (`[[`, `![[`, or `#`), used for Escape dismissal tracking.
     public var triggerOffset: Int { Int(replacementRange.location) }
 }
-
-/// Candidate kind for filtering against a `KnowledgeCompletionTrigger`.
-public typealias KnowledgeCompletionCandidateKind = KeCompletionCandidateKind
 
 /// A single completion suggestion: the popup title, the value inserted into the syntax, a detail
 /// line and an optional SF Symbol override (e.g. `film`, `waveform` for `![[` attachment types).
@@ -153,12 +146,5 @@ public struct KnowledgeCompletionSession: Sendable, Equatable {
         trigger = nil
         candidates = []
         activeIndex = 0
-    }
-
-    public mutating func acceptActive() -> KnowledgeCompletionInsertion? {
-        guard let trigger, activeIndex >= 0, activeIndex < candidates.count else { return nil }
-        let insertion = KnowledgeCompletionLogic.insertion(for: candidates[activeIndex], trigger: trigger)
-        close()
-        return insertion
     }
 }

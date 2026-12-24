@@ -64,15 +64,6 @@ final class ImportBackupFlow {
         Task { await model.inspect() }
     }
 
-    /// VESPER_DEBUG only: waits for the review step, picks "import without secrets" and presses Import.
-    func debugRun() {
-        Task {
-            for _ in 0..<60 where model?.phase != .review { try? await Task.sleep(for: .milliseconds(500)) }
-            model?.choice = .drop
-            await model?.runImport()
-        }
-    }
-
     private func dismiss() {
         guard let window else { return }
         if let parent, parent.sheets.contains(window) { parent.endSheet(window) }

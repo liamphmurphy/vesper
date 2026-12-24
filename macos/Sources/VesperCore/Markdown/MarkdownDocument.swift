@@ -178,18 +178,6 @@ extension MarkdownDocument {
         return out
     }
 
-    /// The math to draw, each once, in order: `$$` blocks (display) then `$$x$$` spans (inline).
-    public var mathExpressions: [MarkdownMath] {
-        var out: [MarkdownMath] = []
-        for case .math(let tex) in allBlocks where !out.contains(MarkdownMath(tex: tex, display: true)) {
-            out.append(MarkdownMath(tex: tex, display: true))
-        }
-        for case .math(let tex) in allInlines where !out.contains(MarkdownMath(tex: tex, display: false)) {
-            out.append(MarkdownMath(tex: tex, display: false))
-        }
-        return out
-    }
-
     /// Whether `MarkdownRenderer.render` produces width-dependent attributed text that cannot be
     /// adjusted in-place via code-header tab stops alone (tables, loaded images, or loaded display math).
     /// Plain prose, headings, lists, blockquotes, inline code, links, footnotes, and code blocks

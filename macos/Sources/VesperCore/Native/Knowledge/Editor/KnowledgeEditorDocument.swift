@@ -33,11 +33,6 @@ public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiabl
         if case .table = self { return true }
         return false
     }
-
-    public var isRichBlock: Bool {
-        if case .richBlock = self { return true }
-        return false
-    }
 }
 
 // MARK: - Unified Position, Selection & Find Match
@@ -177,8 +172,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
-    public var undoCount: Int { undoStack.count }
-    public var redoCount: Int { redoStack.count }
 
     /// `true` if the current serialized output differs from `originalMarkdown` or any embedded block is dirty.
     public var isDirty: Bool {
@@ -280,11 +273,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         segments.indices.filter { segments[$0].isTable }
     }
 
-    /// Indices of all `.richBlock` segments in `segments`.
-    public var richBlockSegmentIndices: [Int] {
-        segments.indices.filter { segments[$0].isRichBlock }
-    }
-
     /// Returns the `MarkdownTableModel` at `segmentIndex`, if that segment is a table.
     public func table(at segmentIndex: Int) -> MarkdownTableModel? {
         guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
@@ -297,20 +285,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
         if case .richBlock(let b) = segments[segmentIndex] { return b }
         return nil
-    }
-
-    /// Returns the prose text at `segmentIndex`, if that segment is prose.
-    public func proseText(at segmentIndex: Int) -> String? {
-        guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
-        if case .prose(let p) = segments[segmentIndex] { return p.text }
-        return nil
-    }
-
-    /// Computes the current UTF-16 range of `segments[index]` within `serialize()`.
-    public func serializedUTF16Range(ofSegment index: Int) -> NSRange? {
-        guard index >= 0, index < segments.count else { return nil }
-        return keDocumentSerializedUtf16Range(segmentTexts: segments.map(\.serializedText), index: Int64(index))
-            .map { NSRange(location: Int($0.location), length: Int($0.length)) }
     }
 
     // MARK: Surgical Prose & Table Edits (with Unified Undo/Redo)
@@ -338,27 +312,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
 
         pushUndo(kind: .proseEdit(segmentIndex: segmentIndex))
         prose.text = updated
-        segments[segmentIndex] = .prose(prose)
-        if let newSelection {
-            selection = newSelection
-        }
-        return true
-    }
-
-    /// Replaces the entire text of prose segment `segmentIndex`.
-    @discardableResult
-    public mutating func setProse(
-        _ newText: String,
-        in segmentIndex: Int,
-        newSelection: DocumentSelection? = nil
-    ) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .prose(var prose) = segments[segmentIndex],
-              prose.text != newText else {
-            return false
-        }
-        pushUndo(kind: .proseEdit(segmentIndex: segmentIndex))
-        prose.text = newText
         segments[segmentIndex] = .prose(prose)
         if let newSelection {
             selection = newSelection
@@ -397,102 +350,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         editTable(at: segmentIndex, description: "Edit cell (\(row),\(column))") { table in
             table.setCellText(text, at: TableCellCoordinate(row: row, column: column))
         }
-    }
-
-    /// Navigates `Tab` / `⇧Tab` in the table at `segmentIndex`. Appending a row on the last cell records an undo entry.
-    @discardableResult
-    public mutating func navigateTableTab(
-        at segmentIndex: Int,
-        from coord: TableCellCoordinate,
-        backwards: Bool = false
-    ) -> TableCellCoordinate? {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .table(var table) = segments[segmentIndex] else {
-            return nil
-        }
-        let before = table
-        let next = table.navigateTab(from: coord, backwards: backwards)
-        if table != before {
-            pushUndo(kind: .tableEdit(segmentIndex: segmentIndex, description: "Append row via Tab"))
-            segments[segmentIndex] = .table(table)
-        }
-        selection = DocumentSelection(collapsedAt: .tableCell(
-            segmentIndex: segmentIndex,
-            row: next.row,
-            column: next.column,
-            utf16Offset: 0
-        ))
-        return next
-    }
-
-    /// Applies edited raw pipe markdown in "Edit as Markdown" mode for the table at `segmentIndex`.
-    @discardableResult
-    public mutating func applyRawTableMarkdown(_ raw: String, at segmentIndex: Int) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .table(var table) = segments[segmentIndex] else {
-            return false
-        }
-        let before = table
-        guard table.applyRawMarkdown(raw) else { return false }
-        if table != before {
-            pushUndo(kind: .tableEdit(segmentIndex: segmentIndex, description: "Edit table as Markdown"))
-            segments[segmentIndex] = .table(table)
-        }
-        return true
-    }
-
-    /// Applies an arbitrary mutation to the rich block at `segmentIndex`, recording an undo entry only if it changed.
-    @discardableResult
-    public mutating func editRichBlock(
-        at segmentIndex: Int,
-        description: String = "Edit rich block",
-        _ mutate: (inout KnowledgeRichBlockModel) -> Void
-    ) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .richBlock(var block) = segments[segmentIndex] else {
-            return false
-        }
-        let before = block
-        mutate(&block)
-        guard block != before else { return false }
-
-        pushUndo(kind: .richBlockEdit(segmentIndex: segmentIndex, description: description))
-        segments[segmentIndex] = .richBlock(block)
-        return true
-    }
-
-    /// Applies edited source text inside the fenced rich block at `segmentIndex`, re-parsing its payload.
-    @discardableResult
-    public mutating func applyRichBlockBody(_ newBody: String, at segmentIndex: Int) -> Bool {
-        editRichBlock(at: segmentIndex, description: "Edit rich block source") { block in
-            _ = block.applyBody(newBody)
-        }
-    }
-
-    /// Removes the rich block at `segmentIndex`, coalescing adjacent prose segments and recording an undo entry.
-    @discardableResult
-    public mutating func removeRichBlock(at segmentIndex: Int) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .richBlock = segments[segmentIndex] else {
-            return false
-        }
-        pushUndo(kind: .richBlockEdit(segmentIndex: segmentIndex, description: "Delete rich block"))
-        segments.remove(at: segmentIndex)
-
-        if segments.isEmpty {
-            segments = [.prose(KnowledgeProseSegment(id: "prose-0", text: ""))]
-            return true
-        }
-
-        // Coalesce adjacent prose segments if removing the block left two prose slices touching.
-        if segmentIndex > 0, segmentIndex < segments.count,
-           case .prose(var prev) = segments[segmentIndex - 1],
-           case .prose(let next) = segments[segmentIndex] {
-            prev.text = keDocumentCoalesceProse(prevText: prev.text, nextText: next.text)
-            segments[segmentIndex - 1] = .prose(prev)
-            segments.remove(at: segmentIndex)
-        }
-        return true
     }
 
     // MARK: Undo / Redo

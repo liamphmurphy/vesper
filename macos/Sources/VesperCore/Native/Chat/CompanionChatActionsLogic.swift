@@ -104,19 +104,6 @@ public enum CompanionChatActionsLogic {
         return asides.last(where: { $0.id == targetId })
     }
 
-    /// Message ids that have a thread, so the transcript can show a reply chip under them.
-    public static func threadedMessageIds(_ asides: [API.ChatSession]) -> Set<String> {
-        Set(ccChatCompanionThreadedMessageIds(
-            asides: asides.map {
-                CcChatAsideSummaryInput(
-                    id: $0.id,
-                    anchorMessageId: $0.anchorMessageId,
-                    secondOpinion: $0.secondOpinion
-                )
-            }
-        ))
-    }
-
     // MARK: Participants and speaker
 
     public static func participants(_ session: API.ChatSession?) -> [API.PersonaSummary] {

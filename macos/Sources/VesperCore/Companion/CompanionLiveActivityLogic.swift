@@ -212,10 +212,6 @@ public struct AgentRunActivityAttributes: ActivityAttributes, Hashable, Sendable
 /// Pure Live Activity token-sync, run-selection, deep-link, and formatting logic shared
 /// between `VesperCompanion`, `VesperWidgets`, and unit tests.
 public enum CompanionLiveActivityLogic {
-    /// Chat turns without tool calls wait briefly before starting a Live Activity so quick
-    /// conversational replies don't flicker Dynamic Island.
-    public static let chatGracePeriodSeconds: TimeInterval = 4
-
     /// Maximum concurrent local Live Activities started by the foreground app.
     public static let maxConcurrentLocalActivities = 3
 
@@ -286,11 +282,6 @@ public enum CompanionLiveActivityLogic {
     /// API call to upload the device's ActivityKit push-to-start token.
     public static func registerStartTokenRequest(token: String, environment: String) -> APICall {
         ccCompLiveActivityRegisterStartTokenRequest(token: token, environment: environment).apiCall
-    }
-
-    /// API call to clear the device's ActivityKit push-to-start token.
-    public static func clearStartTokenRequest() -> APICall {
-        ccCompLiveActivityClearStartTokenRequest().apiCall
     }
 
     /// API call to register an active Live Activity's per-run APNs update token.

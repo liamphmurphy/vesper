@@ -34,7 +34,6 @@ extension KnPrintStyle: RawRepresentable {
 /// page's print route, and Ask a Persona, which drafts a `render_pdf` request in the page's chat.
 public enum KnowledgePrintLogic {
     public static let menuItemId = "page.print"
-    public static let askPersonaItemId = "page.print.ask-persona"
 
     public static func menuItem() -> MenuItem {
         let item = knPrintMenuItem()

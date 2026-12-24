@@ -134,7 +134,6 @@ public final class QueryStore {
     @ObservationIgnored private var scopeObserved: [QueryKey: Int] = [:]
 
     public var client: APIClient? { backing.client }
-    public var isScopeActive: Bool { scopeActive }
     /// True when the local SQLite snapshot cache holds at least one entry for instant cold-start reads.
     public var hasSnapshotData: Bool { backing.snapshotCache?.hasAnyEntries ?? false }
 

@@ -42,11 +42,6 @@ public enum APIDate {
         shNavWaited(epochSecs: epoch(iso), nowSecs: now.timeIntervalSince1970)
     }
 
-    /// An hour or more (web `longWait`): shown in amber.
-    public static func longWait(_ iso: String, now: Date = Date()) -> Bool {
-        shNavLongWait(epochSecs: epoch(iso), nowSecs: now.timeIntervalSince1970)
-    }
-
     /// "40s", "3m", "1h 12m": from `iso` to `end` or now (web lib/format.ts `duration`).
     public static func duration(since iso: String, until end: String? = nil, now: Date = Date()) -> String {
         let to = end.map(epoch) ?? now.timeIntervalSince1970

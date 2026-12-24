@@ -128,34 +128,6 @@ public enum RunFilesLogic {
             self.isNewFile = isNewFile
         }
     }
-
-    // MARK: - Unified Diff Hunk Parsing
-
-    /// Starting old/new line numbers from a `@@ -a,b +c,d @@` header, or nil if not a hunk header.
-    public static func parseHunkHeader(_ line: String) -> (oldStart: Int, newStart: Int)? {
-        guard let header = enTlRfParseHunkHeader(line: line) else { return nil }
-        return (oldStart: Int(header.oldStart), newStart: Int(header.newStart))
-    }
-
-    /// Splits a unified diff into flat rows with old/new line numbers; prefix `+`/`-`/` ` is removed.
-    public static func parsePatch(_ patch: String) -> [DiffRow] {
-        enTlRfParsePatch(patch: patch).map(DiffRow.init(rust:))
-    }
-
-    /// Groups parsed rows into structured `DiffHunk` blocks.
-    public static func parseHunks(_ patch: String) -> [DiffHunk] {
-        enTlRfParseHunks(patch: patch).map(DiffHunk.init(rust:))
-    }
-
-    /// Builds a unified hunk from an `Edit` tool's `old_string` -> `new_string` replacement,
-    /// trimming common prefix/suffix lines into context rows around the changed middle.
-    public static func synthesizeEditDiff(oldString: String, newString: String, startLine: Int = 1) -> DiffHunk {
-        DiffHunk(rust: enTlRfSynthesizeEditDiff(
-            oldString: oldString,
-            newString: newString,
-            startLine: Int64(startLine)
-        ))
-    }
 }
 
 extension EnTlDiffRowKind: RawRepresentable {

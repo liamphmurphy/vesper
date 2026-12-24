@@ -34,11 +34,6 @@ extension RunLogic {
         notified = Set(result.notified)
         return result.alerts
     }
-
-    /// Sent for every batch of a run's streamed output (up to every 50 ms while a persona works).
-    /// Run state and the inbox change through `run.updated` and friends, never through this hint,
-    /// so the app-wide monitors ignore it; only the run's own event queries refetch (`LiveUpdates`).
-    public static let streamedEventsHint = "run.events"
 }
 
 /// Polls GET /api/v1/runs?state=live&include_chat=true (every 20 s while runs are live, backed off

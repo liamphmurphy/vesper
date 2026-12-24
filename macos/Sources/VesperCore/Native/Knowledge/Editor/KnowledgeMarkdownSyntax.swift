@@ -55,9 +55,6 @@ extension KnowledgeWikiTarget {
             isEmbed: ke.isEmbed
         )
     }
-    public var embedDimensions: KnowledgeEmbedDimensions? {
-        keSyntaxWikiTargetEmbedDimensions(target: keTarget).map(KnowledgeEmbedDimensions.init)
-    }
     public func displayLabel(resolvedTitle: String? = nil) -> String {
         keSyntaxWikiTargetDisplayLabel(target: keTarget, resolvedTitle: resolvedTitle)
     }
@@ -184,10 +181,6 @@ public struct KnowledgeLivePreviewState: Sendable, Equatable {
             revealedRanges: ke.revealedRanges.map(KnowledgeMarkdownSyntax.fromKeRange)
         )
     }
-
-    public func isRevealed(tokenAt index: Int) -> Bool {
-        revealedTokenIndices.contains(index)
-    }
 }
 
 /// A single resolved `![[...]]` embed occurrence anchored to its UTF-16 token and enclosing line ranges.
@@ -288,13 +281,6 @@ public enum KnowledgeMarkdownSyntax: Sendable {
         )
     }
 
-    // MARK: Wiki Target Parsing
-
-    /// Parses a raw `[[...]]` or `![[...]]` string into a structured `KnowledgeWikiTarget`.
-    public static func parseWikiTarget(raw: String) -> KnowledgeWikiTarget? {
-        keSyntaxParseWikiTarget(raw: raw).map(KnowledgeWikiTarget.init)
-    }
-
     // MARK: Document Scanning
 
     /// Scans `markdown` for live-preview tokens, skipping syntax inside frontmatter, fenced code blocks, and inline code.
@@ -361,13 +347,6 @@ public enum KnowledgeMarkdownSyntax: Sendable {
             markdown: markdown,
             tokens: tokens?.map(\.keToken)
         ).map(KnowledgeWikiTarget.init)
-    }
-
-    /// Rewrites an embed token's Obsidian width specifier (`![[target|400]]`), preserving any
-    /// non-dimension caption alias (`![[target|Caption|400]]`). Passing `width: nil` removes
-    /// any existing dimension suffix to restore default sizing.
-    public static func updatingEmbedWidth(in rawToken: String, width: Int?) -> String {
-        keSyntaxUpdatingEmbedWidth(rawToken: rawToken, width: width.map(Int64.init))
     }
 
     // MARK: Inline Embed Resolution
@@ -472,30 +451,6 @@ public enum KnowledgeMarkdownSyntax: Sendable {
             self.replacement = replacement
             self.caretUTF16 = caretUTF16
             self.resultingText = resultingText
-        }
-    }
-
-    /// Computes a surgical edit that removes `placement` from `markdown`.
-    public static func removingEmbed(
-        _ placement: KnowledgeInlineEmbedPlacement,
-        in markdown: String
-    ) -> EmbedRemovalEdit? {
-        guard placement.tokenRange.location >= 0, placement.tokenRange.length > 0,
-              placement.lineContentRange.location >= 0, placement.lineRange.location >= 0 else {
-            return nil
-        }
-        return keSyntaxRemovingEmbed(
-            tokenRange: toKeRange(placement.tokenRange),
-            lineContentRange: toKeRange(placement.lineContentRange),
-            lineRange: toKeRange(placement.lineRange),
-            markdown: markdown
-        ).map { e in
-            EmbedRemovalEdit(
-                replacementRange: fromKeRange(e.replacementRange),
-                replacement: e.replacement,
-                caretUTF16: Int(e.caretUtf16),
-                resultingText: e.resultingText
-            )
         }
     }
 

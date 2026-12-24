@@ -2,10 +2,6 @@ import Foundation
 import Observation
 import VesperClient
 
-/// Visual archetype used by streaming rich-block placeholders to draw a kind-appropriate
-/// blueprint skeleton before the finished visual mounts.
-public typealias StreamingRichBlockVisualCategory = RbStreamingVisualCategory
-
 /// One live-detected structural milestone chip shown on a streaming rich-block placeholder
 /// (for example `type: bar ✓`, `title ✓`, `nodes (4) ✓`).
 public typealias StreamingRichBlockChip = RbStreamingRichBlockChip
@@ -70,16 +66,6 @@ extension RbStreamingMarkdownDisplay {
     public var isEmpty: Bool {
         markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingRichBlock == nil
     }
-
-    /// Pending rich-block placeholder to render in the transcript, omitting ` ```map ` blocks when
-    /// the host screen (such as Map & Places) draws them directly on its main map canvas.
-    public func visiblePendingRichBlock(suppressInlineMaps: Bool) -> StreamingPendingRichBlock? {
-        guard let pending = pendingRichBlock else { return nil }
-        if suppressInlineMaps && ChatMapSpec.isMapFence(pending.kind) {
-            return nil
-        }
-        return pending
-    }
 }
 
 /// Stabilizes in-progress streaming markdown so code fences highlight live and incomplete rich
@@ -87,19 +73,6 @@ extension RbStreamingMarkdownDisplay {
 /// until their closing delimiter arrives.
 public enum ChatStreamingMarkdownLogic {
     public static let richFenceLanguages: Set<String> = Set(rbStreamingRichFenceLanguages())
-
-    /// Trailing metadata fences stripped server-side before saving. Held back silently while
-    /// streaming (no placeholder card, no raw fence flash) and stripped once closed.
-    public static let silentFenceLanguages: Set<String> = ["followups"]
-
-    /// Incrementally peeks structural metadata (title, subtype, byte/line counts, and progressive
-    /// field chips) from an unclosed rich block body. Linear-time and safe on arbitrary partial input.
-    public static func inspectPendingRichBlock(
-        kind: String,
-        bodyLines: ArraySlice<String>
-    ) -> StreamingPendingRichBlock {
-        rbStreamingInspectPendingRichBlock(kind: kind, rawBody: bodyLines.joined(separator: "\n"))
-    }
 }
 
 /// Live streaming state for one chat's currently writing turn.

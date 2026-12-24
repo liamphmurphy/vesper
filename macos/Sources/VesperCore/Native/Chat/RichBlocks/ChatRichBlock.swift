@@ -16,9 +16,6 @@ extension CcChatRichBlockKind: RawRepresentable {
         self = match
     }
 
-    /// Every fence tag, for the streaming and outline sets that key on the raw tag.
-    public static var fenceTags: [String] { allCases.map(\.rawValue) }
-
     /// The card's fallback title and the outline's noun.
     public var displayName: String {
         ccChatRichBlockMeta(kind: self).displayName
@@ -71,9 +68,6 @@ extension CcChatRichBlock {
 /// server's rules (artifacts.NoteSegment, ValidNotePath), so a title with `#` or `[` in it saves
 /// instead of being refused.
 public enum ChatRichBlockKnowledgePath {
-    /// The server allows nine levels.
-    static let maxSegments = 9
-
     /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
     public static func candidate(_ path: String, attempt: Int) -> String {
         ccChatRichBlockKnowledgeCandidate(path: path, attempt: Int64(attempt))
