@@ -1046,6 +1046,7 @@ impl SessionState {
                 final_text: settlement.final_text,
                 checkpoint_branch: settlement.checkpoint_branch,
                 error: settlement.error,
+                refreshed_logins: Vec::new(),
             });
 
         self.sync_gauges();
