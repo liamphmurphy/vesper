@@ -17,11 +17,6 @@ pub struct CcChatReplyVariantSelection {
 }
 
 #[uniffi::export]
-pub fn cc_chat_reply_variant_turn_key(chat_id: String, user_message_id: String) -> String {
-    format!("{chat_id}::{user_message_id}")
-}
-
-#[uniffi::export]
 pub fn cc_chat_reply_variant_displayed_id(
     message_id: String,
     variants: Vec<CcChatReplyVariant>,

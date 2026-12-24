@@ -195,16 +195,6 @@ pub fn sh_set_content_text_percent_label(value: f64) -> String {
     format!("{}%", (clamped * 100.0).round() as i64)
 }
 
-/// Resolves the effective color mode (`"dark"` or `"light"`) given an appearance mode and system mode.
-#[uniffi::export]
-pub fn sh_set_effective_color_mode(mode: String, system_mode: String) -> String {
-    match mode.as_str() {
-        "dark" => "dark".to_string(),
-        "light" => "light".to_string(),
-        _ => system_mode,
-    }
-}
-
 #[derive(Serialize)]
 struct SortedCustomOverrides<'a> {
     base: &'a str,
@@ -228,26 +218,6 @@ impl<'a> From<&'a ShSetCustomPaletteOverrides> for SortedCustomOverrides<'a> {
                 .collect(),
         }
     }
-}
-
-/// Serializes the `la-appearance` JSON payload consumed by the web shell.
-#[uniffi::export]
-pub fn sh_set_web_appearance_json(pref: ShSetAppearancePreference) -> String {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Payload<'a> {
-        custom: SortedCustomOverrides<'a>,
-        palette: &'a str,
-        text_size: &'a str,
-        version: i32,
-    }
-    let payload = Payload {
-        custom: SortedCustomOverrides::from(&pref.custom),
-        palette: &pref.palette,
-        text_size: &pref.text_size,
-        version: 1,
-    };
-    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Serializes the pretty-printed exportable `vesper-palette.json` payload.
@@ -618,24 +588,6 @@ fn dusk_light_map() -> HashMap<String, String> {
         .collect()
 }
 
-/// Ordered entries from `DUSK.dark`.
-#[uniffi::export]
-pub fn sh_set_palette_dusk_dark_entries() -> Vec<ShSetKeyValue> {
-    DUSK_DARK_RAW
-        .iter()
-        .map(|(k, v)| ShSetKeyValue {
-            key: (*k).to_string(),
-            value: (*v).to_string(),
-        })
-        .collect()
-}
-
-/// `DUSK.light` token dictionary.
-#[uniffi::export]
-pub fn sh_set_palette_dusk_light() -> HashMap<String, String> {
-    dusk_light_map()
-}
-
 fn color_keys_slice() -> &'static Vec<String> {
     static KEYS: OnceLock<Vec<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
@@ -777,12 +729,6 @@ fn is_opaque_hex_str(value: &str) -> bool {
 #[uniffi::export]
 pub fn sh_set_palette_is_opaque_hex(value: String) -> bool {
     is_opaque_hex_str(&value)
-}
-
-/// Filters a token map to only hex color tokens.
-#[uniffi::export]
-pub fn sh_set_palette_color_tokens(tokens: HashMap<String, String>) -> HashMap<String, String> {
-    tokens.into_iter().filter(|(_, v)| is_hex_str(v)).collect()
 }
 
 fn parse_rgb(hex: &str) -> (i32, i32, i32) {

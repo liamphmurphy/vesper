@@ -27,19 +27,6 @@ fn starter(icon: &str, title: &str, prompt: &str) -> CcChatDockedStarter {
     }
 }
 
-#[uniffi::export]
-pub fn cc_chat_work_companion_welcome() -> CcChatDockedWelcome {
-    CcChatDockedWelcome {
-        where_text: "beside this page".into(),
-        intro: "One chat that follows you around Vesper.".into(),
-        starters: vec![starter(
-            "magnifyingglass",
-            "What needs me?",
-            "What needs me right now, most urgent first?",
-        )],
-    }
-}
-
 #[uniffi::export(default(unsaved_draft = None, saved_body = None))]
 pub fn cc_chat_work_companion_knowledge_context_body(
     body: String,

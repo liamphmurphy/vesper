@@ -13,9 +13,6 @@ mod tests;
 mod xml;
 
 use std::fmt;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 pub const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
@@ -167,13 +164,6 @@ pub fn resolve_persona_character_node_style(
     state: ScCharacterState,
 ) -> ScCharacterNodeStyle {
     resolve_node_style(&attrs, state)
-}
-
-/// The states an SVG's rig reacts to (a `data-motion-<state>` attribute or a `data-show`
-/// token), in `ScCharacterState` order.
-#[uniffi::export]
-pub fn detect_persona_character_states(svg: String) -> Vec<ScCharacterState> {
-    detect_states(&svg)
 }
 
 /// `data-pivot="x y"` (both in 0...64) as a CSS `transform-origin`, `"Xpx Ypx"`.
@@ -331,71 +321,6 @@ pub(crate) fn resolve_node_style(
         animation_delay,
         speed_multiplier: speed,
     }
-}
-
-/// ICU's `\s` (`[\t\n\f\r\p{Z}]`), which `NSRegularExpression` used; Rust's `\s` also takes
-/// U+000B and U+0085.
-const ICU_SPACE: &str = r"[\t\n\x0C\r\p{Z}]";
-
-static DETECT_MOTION: LazyLock<Vec<(Regex, ScCharacterState)>> = LazyLock::new(|| {
-    [
-        ("data-motion-idle", ScCharacterState::Idle),
-        ("data-motion-working", ScCharacterState::Working),
-        ("data-motion-thinking", ScCharacterState::Thinking),
-        ("data-motion-reading", ScCharacterState::Reading),
-        ("data-motion-coding", ScCharacterState::Coding),
-        ("data-motion-creating", ScCharacterState::Creating),
-        ("data-motion-needs-you", ScCharacterState::NeedsYou),
-    ]
-    .into_iter()
-    .map(|(name, state)| {
-        let re = Regex::new(&format!(r"(?i)\b{}{ICU_SPACE}*=", regex::escape(name)))
-            .expect("valid pattern");
-        (re, state)
-    })
-    .collect()
-});
-
-static DETECT_SHOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?i)\bdata-show{ICU_SPACE}*={ICU_SPACE}*["']([^"']*)["']"#
-    ))
-    .expect("valid pattern")
-});
-
-pub(crate) fn detect_states(svg: &str) -> Vec<ScCharacterState> {
-    let mut found = Vec::new();
-    for (re, state) in DETECT_MOTION.iter() {
-        if re.is_match(svg) {
-            found.push(*state);
-        }
-    }
-    for caps in DETECT_SHOW.captures_iter(svg) {
-        for tok in caps[1].split_whitespace() {
-            let state = match tok {
-                "needs-you" => ScCharacterState::NeedsYou,
-                "idle" => ScCharacterState::Idle,
-                "working" => ScCharacterState::Working,
-                "thinking" => ScCharacterState::Thinking,
-                "reading" => ScCharacterState::Reading,
-                "coding" => ScCharacterState::Coding,
-                "creating" => ScCharacterState::Creating,
-                _ => continue,
-            };
-            found.push(state);
-        }
-    }
-    const ORDER: [ScCharacterState; 8] = [
-        ScCharacterState::StaticState,
-        ScCharacterState::Idle,
-        ScCharacterState::Working,
-        ScCharacterState::Thinking,
-        ScCharacterState::Reading,
-        ScCharacterState::Coding,
-        ScCharacterState::Creating,
-        ScCharacterState::NeedsYou,
-    ];
-    ORDER.into_iter().filter(|s| found.contains(s)).collect()
 }
 
 // MARK: - Attribute value cleaning

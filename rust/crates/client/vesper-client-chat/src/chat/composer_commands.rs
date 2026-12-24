@@ -308,35 +308,6 @@ pub fn cc_chat_composer_command_menu(text: String) -> Option<CcChatCommandMenuSt
     }
 }
 
-#[uniffi::export]
-pub fn cc_chat_composer_matching_commands(query: String) -> Vec<CcChatSlashCommand> {
-    let q = query.trim().to_ascii_lowercase();
-    let pool = all_slash_commands();
-    if q.is_empty() {
-        return pool;
-    }
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
-    for cmd in pool {
-        if cmd.name.starts_with(&q) {
-            prefix.push(cmd);
-        } else if cmd.name.contains(&q) || cmd.hint.to_ascii_lowercase().contains(&q) {
-            contains.push(cmd);
-        }
-    }
-    prefix.extend(contains);
-    prefix
-}
-
-#[uniffi::export]
-pub fn cc_chat_composer_apply_command_completion(name: String, has_args: bool) -> String {
-    if has_args {
-        format!("/{name} ")
-    } else {
-        format!("/{name}")
-    }
-}
-
 // MARK: - @mention
 
 fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> usize {
@@ -530,24 +501,6 @@ pub fn cc_chat_composer_attachment_can_add(
 }
 
 #[uniffi::export]
-pub fn cc_chat_composer_pasted_image_name(content_type: String, index: i64) -> String {
-    let raw_subtype = content_type.split('/').nth(1).unwrap_or("png");
-    let clean = raw_subtype
-        .split([';', '+'])
-        .next()
-        .unwrap_or("png")
-        .to_ascii_lowercase();
-    let ext = if clean == "jpeg" {
-        "jpg"
-    } else if clean.is_empty() {
-        "png"
-    } else {
-        clean.as_str()
-    };
-    format!("pasted-image-{index}.{ext}")
-}
-
-#[uniffi::export]
 pub fn cc_chat_composer_attachment_badge(filename: String) -> String {
     let ext = cc_chat_composer_file_extension(filename);
     if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
@@ -603,26 +556,6 @@ pub fn cc_chat_composer_detect_wiki_link_trigger(
         end_utf16: clamped as i64,
         query: after_open.to_string(),
     })
-}
-
-#[uniffi::export]
-pub fn cc_chat_composer_strip_wiki_link_trigger(
-    text: String,
-    start_utf16: i64,
-    end_utf16: i64,
-) -> CcChatTextEditResult {
-    let total_u16 = text.encode_utf16().count();
-    let start = (start_utf16.max(0) as usize).min(total_u16);
-    let end = (end_utf16.max(start as i64) as usize).min(total_u16);
-    let start_b = utf16_to_byte_offset(&text, start);
-    let end_b = utf16_to_byte_offset(&text, end);
-    let mut combined = String::with_capacity(text.len());
-    combined.push_str(&text[..start_b]);
-    combined.push_str(&text[end_b..]);
-    CcChatTextEditResult {
-        text: combined,
-        cursor_utf16: start as i64,
-    }
 }
 
 #[uniffi::export(default(viewing_page_path = None, attached_pages = [], attached_folders = [], passages = []))]

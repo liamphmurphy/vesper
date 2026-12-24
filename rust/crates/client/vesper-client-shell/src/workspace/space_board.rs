@@ -266,38 +266,6 @@ pub fn sh_ws_space_board_conversation_meta(
     format!("{persona} \u{00B7} {line}")
 }
 
-#[uniffi::export]
-pub fn sh_ws_space_board_open_pr_count(branches: Vec<ShWsSpaceBoardBranchInput>) -> i64 {
-    branches
-        .iter()
-        .filter(|b| b.active && matches!(b.pr_state.as_deref(), Some("open") | Some("draft")))
-        .count() as i64
-}
-
-#[uniffi::export]
-pub fn sh_ws_space_board_budget_summary(
-    threads: Vec<ShWsSpaceBoardThreadInput>,
-) -> Option<ShWsSpaceBoardBudgetSummary> {
-    let active: Vec<&ShWsSpaceBoardThreadInput> = threads
-        .iter()
-        .filter(|t| t.coordinator_state != "resolved")
-        .collect();
-    if active.is_empty() {
-        return None;
-    }
-    let used: i64 = active.iter().map(|t| t.tokens_used.max(0)).sum();
-    let caps: Vec<i64> = active
-        .iter()
-        .filter_map(|t| t.token_budget_cap.filter(|&c| c > 0))
-        .collect();
-    let cap = if caps.len() == active.len() {
-        Some(caps.into_iter().sum())
-    } else {
-        None
-    };
-    Some(ShWsSpaceBoardBudgetSummary { used, cap })
-}
-
 fn newest_first_cmp(a_time: &str, a_id: &str, b_time: &str, b_id: &str) -> std::cmp::Ordering {
     let ta = sh_nav_parse_rfc3339(a_time.to_string()).unwrap_or(f64::NEG_INFINITY);
     let tb = sh_nav_parse_rfc3339(b_time.to_string()).unwrap_or(f64::NEG_INFINITY);

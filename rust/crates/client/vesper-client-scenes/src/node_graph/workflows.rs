@@ -409,70 +409,6 @@ pub fn ng_workflow_can_connect(graph: NgWorkflowGraphInput, from: String, to: St
 }
 
 #[uniffi::export]
-pub fn ng_workflow_diff_graphs(
-    base: NgWorkflowGraphInput,
-    next: NgWorkflowGraphInput,
-) -> NgWorkflowDiffResult {
-    let mut node_diffs: Vec<NgNodeDiffEntry> = Vec::new();
-    let base_by_id: HashMap<&str, &NgWorkflowNodeInput> =
-        base.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let next_ids: HashSet<&str> = next.nodes.iter().map(|n| n.id.as_str()).collect();
-
-    for n in &next.nodes {
-        if let Some(&old) = base_by_id.get(n.id.as_str()) {
-            if old.node_type != n.node_type
-                || old.title != n.title
-                || old.config_fingerprint != n.config_fingerprint
-            {
-                node_diffs.push(NgNodeDiffEntry {
-                    node_id: n.id.clone(),
-                    kind: NgDiffKind::Changed,
-                });
-            }
-        } else {
-            node_diffs.push(NgNodeDiffEntry {
-                node_id: n.id.clone(),
-                kind: NgDiffKind::Added,
-            });
-        }
-    }
-
-    let mut removed_node_ids = Vec::new();
-    for n in &base.nodes {
-        if !next_ids.contains(n.id.as_str()) {
-            removed_node_ids.push(n.id.clone());
-            node_diffs.push(NgNodeDiffEntry {
-                node_id: n.id.clone(),
-                kind: NgDiffKind::Removed,
-            });
-        }
-    }
-
-    let has_edge = |g: &NgWorkflowGraphInput, e: &NgWorkflowEdgeInput| {
-        g.edges.iter().any(|x| x.from == e.from && x.to == e.to)
-    };
-    let added_edges = next
-        .edges
-        .iter()
-        .filter(|e| !has_edge(&base, e))
-        .cloned()
-        .collect();
-    let removed_edges = base
-        .edges
-        .iter()
-        .filter(|e| !has_edge(&next, e))
-        .cloned()
-        .collect();
-
-    NgWorkflowDiffResult {
-        node_diffs,
-        removed_node_ids,
-        added_edges,
-        removed_edges,
-    }
-}
-
-#[uniffi::export]
 pub fn ng_workflow_run_active(state: String) -> bool {
     matches!(state.as_str(), "running" | "waiting")
 }
@@ -497,23 +433,6 @@ pub fn ng_workflow_run_state_tone(state: String) -> String {
         "failed" => "blocked".into(),
         _ => "neutral".into(),
     }
-}
-
-#[uniffi::export]
-pub fn ng_workflow_gate_sources(
-    graph: NgWorkflowGraphInput,
-    gate_id: String,
-    gate_show: Vec<String>,
-) -> Vec<String> {
-    if !gate_show.is_empty() {
-        return gate_show;
-    }
-    graph
-        .edges
-        .into_iter()
-        .filter(|e| e.to == gate_id)
-        .map(|e| e.from)
-        .collect()
 }
 
 #[uniffi::export]

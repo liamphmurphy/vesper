@@ -128,15 +128,6 @@ pub fn sh_br_inbox_partition_items(
 }
 
 #[uniffi::export]
-pub fn sh_br_inbox_default_tab(needs_empty: bool, unread_empty: bool) -> ShBrInboxTrayTab {
-    if needs_empty && !unread_empty {
-        ShBrInboxTrayTab::Updates
-    } else {
-        ShBrInboxTrayTab::Needs
-    }
-}
-
-#[uniffi::export]
 pub fn sh_br_inbox_read_request(item_id: String) -> ShBrApiCall {
     ShBrApiCall {
         method: "POST".to_string(),
@@ -150,15 +141,6 @@ pub fn sh_br_inbox_read_all_request(item_ids: Vec<String>) -> ShBrApiCall {
     ShBrApiCall {
         method: "POST".to_string(),
         path: "/api/v1/inbox/read-all".to_string(),
-        body_json: serde_json::json!({ "ids": item_ids }).to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_br_inbox_unread_all_request(item_ids: Vec<String>) -> ShBrApiCall {
-    ShBrApiCall {
-        method: "POST".to_string(),
-        path: "/api/v1/inbox/unread-all".to_string(),
         body_json: serde_json::json!({ "ids": item_ids }).to_string(),
     }
 }

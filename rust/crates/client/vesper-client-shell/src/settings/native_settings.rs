@@ -124,12 +124,6 @@ fn normalize_folder_str(s: &str, fallback: &str) -> String {
     }
 }
 
-/// Normalizes an absolute CA certificate file path (no colons).
-#[uniffi::export]
-pub fn sh_set_normalize_ca_file_path(value: String) -> Option<String> {
-    normalize_ca_file_path_str(&value)
-}
-
 fn normalize_ca_file_path_str(s: &str) -> Option<String> {
     if s.is_empty() || s.contains(':') {
         return None;
@@ -140,30 +134,6 @@ fn normalize_ca_file_path_str(s: &str) -> Option<String> {
     } else {
         Some(normalized)
     }
-}
-
-/// Normalizes a list of absolute CA certificate file paths, deduplicating in order (max 32).
-#[uniffi::export]
-pub fn sh_set_normalize_ca_file_paths(values: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in values {
-        let Some(path) = normalize_ca_file_path_str(&item) else {
-            continue;
-        };
-        if !out.contains(&path) {
-            out.push(path);
-            if out.len() >= 32 {
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// Only `https` feeds (or `http` on `localhost`/`127.0.0.1`) are accepted.
-#[uniffi::export]
-pub fn sh_set_normalize_feed_url(value: String, fallback: String) -> String {
-    normalize_feed_url_str(&value, &fallback)
 }
 
 fn normalize_feed_url_str(raw: &str, fallback: &str) -> String {

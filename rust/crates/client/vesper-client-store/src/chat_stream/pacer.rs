@@ -326,12 +326,6 @@ pub fn cs_fade_ease_out_cubic(progress: f64) -> f64 {
     1.0 - inv * inv * inv
 }
 
-/// Computes the shared UTF-16 prefix length between two strings.
-#[uniffi::export]
-pub fn cs_fade_common_utf16_prefix_length(lhs: String, rhs: String) -> i64 {
-    common_utf16_prefix_len(&lhs, &rhs) as i64
-}
-
 fn common_utf16_prefix_len(lhs: &str, rhs: &str) -> usize {
     lhs.encode_utf16()
         .zip(rhs.encode_utf16())
@@ -388,13 +382,6 @@ pub fn cs_fade_record_rendered_text(
         });
     }
 
-    state
-}
-
-/// Removes runs whose fade has finished at `now`.
-#[uniffi::export]
-pub fn cs_fade_prune_expired(mut state: CsFadeTimelineState, now: f64) -> CsFadeTimelineState {
-    prune_expired_in_place(&mut state, now);
     state
 }
 

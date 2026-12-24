@@ -189,42 +189,6 @@ pub fn cc_chat_send_mode_cycled(mode: CcChatSendMode, backward: bool) -> CcChatS
 }
 
 #[uniffi::export]
-pub fn cc_chat_composer_resolve_send_mode(
-    is_running: bool,
-    preferred_while_running: CcChatSendMode,
-    parsed_command_name: Option<String>,
-) -> CcChatSendMode {
-    if let Some(name) = parsed_command_name {
-        match name.as_str() {
-            "steer" => {
-                return if is_running {
-                    CcChatSendMode::Steer
-                } else {
-                    CcChatSendMode::Send
-                };
-            }
-            "queue" => {
-                return if is_running {
-                    CcChatSendMode::Queue
-                } else {
-                    CcChatSendMode::Send
-                };
-            }
-            "aside" => return CcChatSendMode::Aside,
-            _ => {}
-        }
-    }
-    if !is_running {
-        return CcChatSendMode::Send;
-    }
-    if preferred_while_running == CcChatSendMode::Send {
-        CcChatSendMode::Queue
-    } else {
-        preferred_while_running
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_composer_text_only_validation_error(
     mode: CcChatSendMode,
     has_attachments: bool,
@@ -270,21 +234,6 @@ pub fn cc_chat_capability_attachment_help(supports_vision: bool) -> String {
     } else {
         "Attach text/document files (image vision isn\u{2019}t supported on this offline harness)"
             .into()
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_capability_diff_line_steer_help(
-    path: String,
-    line: i64,
-    supports_steer: bool,
-) -> String {
-    if supports_steer {
-        format!("Queue mid-turn steer anchored at {path}:{line}")
-    } else {
-        format!(
-            "Interrupt turn and redirect anchored at {path}:{line} (in-flight steer unavailable on this harness)"
-        )
     }
 }
 

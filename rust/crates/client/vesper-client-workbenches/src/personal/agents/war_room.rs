@@ -1241,20 +1241,6 @@ pub fn pe_wr_status_info(status: String) -> PeWrStatusInfo {
 }
 
 #[uniffi::export]
-pub fn pe_wr_parse_model_spec(spec: String) -> Option<PeWrParsedModelSpec> {
-    parse_model_spec(&spec).map(|p| PeWrParsedModelSpec {
-        harness: p.harness,
-        model: p.model,
-    })
-}
-
-#[uniffi::export]
-pub fn pe_wr_default_model_spec(groups: Vec<PeWrChatHarnessGroup>) -> Option<String> {
-    let gs: Vec<ChatHarnessGroup> = groups.into_iter().map(Into::into).collect();
-    default_model_spec(&gs)
-}
-
-#[uniffi::export]
 pub fn pe_wr_model_display_label(
     spec: String,
     groups: Vec<PeWrChatHarnessGroup>,
@@ -1262,17 +1248,6 @@ pub fn pe_wr_model_display_label(
 ) -> String {
     let gs: Vec<ChatHarnessGroup> = groups.into_iter().map(Into::into).collect();
     model_display_label(&spec, &gs, &default_label)
-}
-
-#[uniffi::export]
-pub fn pe_wr_default_phase(has_synthesis: bool, has_red_team: bool) -> PeWrPhase {
-    if has_synthesis {
-        PeWrPhase::Synthesis
-    } else if has_red_team {
-        PeWrPhase::RedTeam
-    } else {
-        PeWrPhase::Blind
-    }
 }
 
 #[uniffi::export]
@@ -1336,14 +1311,6 @@ pub fn pe_wr_calibration_display(stats: WarRoomCalibrationStats) -> PeWrCalibrat
         sidebar_trailing: d.sidebar_trailing,
         headline: d.headline,
     }
-}
-
-#[uniffi::export]
-pub fn pe_wr_confidence_adjustment_text(
-    blind_confidence: Option<i64>,
-    red_team_confidence: i64,
-) -> Option<String> {
-    confidence_adjustment_text(blind_confidence, red_team_confidence)
 }
 
 /// Orders the leaderboard by prescience rate, then hit count, then name.

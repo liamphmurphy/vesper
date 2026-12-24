@@ -1100,60 +1100,6 @@ pub fn export_docx_bytes(markdown: &str, title: &str) -> Vec<u8> {
 // MARK: - UniFFI Exports
 
 #[uniffi::export]
-pub fn kl_doc_review_base(versions: Vec<KlDocVersionInput>, reviewed_seq: i64) -> i64 {
-    review_base(&versions, reviewed_seq)
-}
-
-#[uniffi::export]
-pub fn kl_doc_review_segments(base: String, head: String) -> Vec<KlDocReviewSegment> {
-    review_segments(&base, &head)
-}
-
-#[uniffi::export]
-pub fn kl_doc_resolve_review(
-    segments: Vec<KlDocReviewSegment>,
-    decisions: Vec<KlDocReviewDecisionEntry>,
-) -> String {
-    let map: HashMap<i64, KlDocReviewDecision> =
-        decisions.into_iter().map(|d| (d.id, d.decision)).collect();
-    resolve_review(&segments, &map)
-}
-
-#[uniffi::export]
-pub fn kl_doc_review_note(
-    segments: Vec<KlDocReviewSegment>,
-    decisions: Vec<KlDocReviewDecisionEntry>,
-    persona: String,
-) -> String {
-    let map: HashMap<i64, KlDocReviewDecision> =
-        decisions.into_iter().map(|d| (d.id, d.decision)).collect();
-    review_note(&segments, &map, &persona)
-}
-
-#[uniffi::export]
-pub fn kl_doc_outline_of(body: String) -> Vec<KlDocHeadingItem> {
-    outline_of(&body)
-}
-
-#[uniffi::export]
-pub fn kl_doc_locate_quote(
-    markdown: String,
-    quote: String,
-    near_utf16: i64,
-) -> Option<KlDocQuoteRange> {
-    locate_quote(&markdown, &quote, near_utf16)
-}
-
-#[uniffi::export]
-pub fn kl_doc_detect_persona_mention(
-    text: String,
-    cursor_utf16: i64,
-    persona_name: String,
-) -> Option<KlDocPersonaMention> {
-    detect_persona_mention(&text, cursor_utf16, &persona_name)
-}
-
-#[uniffi::export]
 pub fn kl_doc_render_html(markdown: String, title: String) -> String {
     render_html(&markdown, &title)
 }

@@ -199,11 +199,6 @@ pub fn pe_mail_effective_display_name(display_name: String, fallback_email: Stri
 }
 
 #[uniffi::export]
-pub fn pe_mail_provider_label(provider: String) -> String {
-    provider_label(&provider)
-}
-
-#[uniffi::export]
 pub fn pe_mail_followup_kind_label(kind: String) -> String {
     followup_kind_label(&kind)
 }
@@ -216,16 +211,6 @@ pub fn pe_mail_followup_status_label(status: String, kind: String) -> String {
 #[uniffi::export]
 pub fn pe_mail_followup_status_tone(status: String, kind: String) -> String {
     followup_status_tone(&status, &kind)
-}
-
-#[uniffi::export]
-pub fn pe_mail_followup_is_overdue(status: String, due_at: String, now_epoch_secs: f64) -> bool {
-    let safe_now = if now_epoch_secs.is_finite() {
-        now_epoch_secs
-    } else {
-        0.0
-    };
-    followup_is_overdue(&status, &due_at, safe_now)
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

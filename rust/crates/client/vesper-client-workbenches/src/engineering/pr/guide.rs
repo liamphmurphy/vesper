@@ -295,37 +295,6 @@ pub fn en_pr_guide_find_file(path: String, files: Vec<EnPrGuideFile>) -> Option<
 }
 
 #[uniffi::export]
-pub fn en_pr_guide_reading_order(filenames: Vec<String>, guide: Option<EnPrGuide>) -> Vec<i64> {
-    reading_order(&filenames, guide.as_ref())
-        .into_iter()
-        .map(|i| i as i64)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_starts_folded(file: Option<EnPrGuideFile>) -> bool {
-    starts_folded(file.as_ref())
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_setting_viewed(
-    viewed: bool,
-    path: String,
-    viewed_at: String,
-    files: Vec<EnPrGuideFile>,
-) -> EnPrGuideSettingViewedResult {
-    let r = setting_viewed(viewed, &path, &viewed_at, &files);
-    EnPrGuideSettingViewedResult {
-        changed: r.changed,
-        file_index: r.file_index.map(|i| i as i64),
-        new_view: r.new_view,
-        new_viewed_at: r.new_viewed_at,
-        viewed_count: r.viewed_count as i64,
-        changed_since_viewed_count: r.changed_since_viewed_count as i64,
-    }
-}
-
-#[uniffi::export]
 pub fn en_pr_guide_next_stop(
     current_id: Option<String>,
     step: i64,
@@ -341,16 +310,6 @@ pub fn en_pr_guide_stop_position(
     stops: Vec<EnPrGuideStop>,
 ) -> Option<i64> {
     stop_position(stop_id.as_deref(), &stops).map(|i| i as i64)
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_progress_line(
-    files: i64,
-    viewed: i64,
-    changed_since_viewed: i64,
-    mechanical: i64,
-) -> String {
-    progress_line(files, viewed, changed_since_viewed, mechanical)
 }
 
 #[uniffi::export]

@@ -167,14 +167,6 @@ impl KlDesignCamera {
 }
 
 #[uniffi::export]
-pub fn kl_canvas_interpret_scroll(
-    input: KlCanvasScrollInput,
-    zoom_sensitivity: f64,
-) -> KlCanvasScrollAction {
-    interpret_scroll(&input, zoom_sensitivity)
-}
-
-#[uniffi::export]
 pub fn kl_canvas_camera_world_to_screen(camera: KlDesignCamera, point: KlPoint2D) -> KlPoint2D {
     camera.world_to_screen(point)
 }

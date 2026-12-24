@@ -640,92 +640,9 @@ pub struct PeAutoCatalog {
     pub tool_scopes: Vec<PeAutoToolScopeMeta>,
 }
 
-fn to_pe_auto_field(f: FieldSpec) -> PeAutoFieldSpec {
-    PeAutoFieldSpec {
-        key: f.key,
-        label: f.label,
-        placeholder: f.placeholder,
-        multiline: f.multiline,
-    }
-}
-
-fn to_pe_auto_trigger(t: TriggerKindMeta) -> PeAutoTriggerKindMeta {
-    PeAutoTriggerKindMeta {
-        kind: t.kind,
-        label: t.label,
-        short_label: t.short_label,
-        icon: t.icon,
-        summary: t.summary,
-        untrusted: t.untrusted,
-        filter_fields: t.filter_fields.into_iter().map(to_pe_auto_field).collect(),
-    }
-}
-
-fn to_pe_auto_action(a: ActionKindMeta) -> PeAutoActionKindMeta {
-    PeAutoActionKindMeta {
-        kind: a.kind,
-        label: a.label,
-        icon: a.icon,
-        summary: a.summary,
-        approval_gated: a.approval_gated,
-        param_fields: a.param_fields.into_iter().map(to_pe_auto_field).collect(),
-    }
-}
-
 #[uniffi::export]
 pub fn pe_auto_route_path(route: String, id: Option<String>) -> Option<String> {
     api_route_path(&route, id.as_deref()).ok()
-}
-
-#[uniffi::export]
-pub fn pe_auto_catalog() -> PeAutoCatalog {
-    PeAutoCatalog {
-        event_trigger_kinds: event_trigger_kinds()
-            .into_iter()
-            .map(to_pe_auto_trigger)
-            .collect(),
-        action_kinds: action_kinds().into_iter().map(to_pe_auto_action).collect(),
-        condition_ops: condition_ops()
-            .into_iter()
-            .map(|c| PeAutoConditionOpMeta {
-                op: c.op,
-                label: c.label,
-                needs_field: c.needs_field,
-                field_label: c.field_label,
-                field_placeholder: c.field_placeholder,
-                value_label: c.value_label,
-                value_placeholder: c.value_placeholder,
-            })
-            .collect(),
-        tool_scopes: tool_scopes()
-            .into_iter()
-            .map(|s| PeAutoToolScopeMeta {
-                scope: s.scope,
-                label: s.label,
-                icon: s.icon,
-            })
-            .collect(),
-    }
-}
-
-#[uniffi::export]
-pub fn pe_auto_trigger_meta(kind: String) -> PeAutoTriggerKindMeta {
-    to_pe_auto_trigger(trigger_meta(&kind))
-}
-
-#[uniffi::export]
-pub fn pe_auto_action_meta(kind: Option<String>) -> Option<PeAutoActionKindMeta> {
-    action_meta(kind.as_deref()).map(to_pe_auto_action)
-}
-
-#[uniffi::export]
-pub fn pe_auto_event_status_meta(status: String) -> PeAutoEventStatusMeta {
-    let m = event_status_meta(&status);
-    PeAutoEventStatusMeta {
-        label: m.label,
-        tone: m.tone,
-        icon: m.icon,
-    }
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

@@ -176,12 +176,6 @@ pub fn ta_work_log_entries(
     work_log::entries(&thoughts, &notes, &steps)
 }
 
-/// How far ahead of its own timestamp a work note sorts (seconds).
-#[uniffi::export]
-pub fn ta_work_log_note_lead() -> f64 {
-    work_log::NOTE_LEAD_SECONDS
-}
-
 /// The log's rows grouped under the work notes that lead them.
 #[uniffi::export]
 pub fn ta_work_log_chapters(entries: Vec<TaWorkLogEntry>) -> TaWorkLogChapters {

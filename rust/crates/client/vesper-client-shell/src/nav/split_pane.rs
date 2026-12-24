@@ -466,26 +466,6 @@ pub fn sh_nav_split_close_pane(
     }
 }
 
-/// Displays `content_idx` in the focused pane, or focuses its existing pane if already tiled.
-#[uniffi::export]
-pub fn sh_nav_split_select_or_replace_focused(
-    mut state: ShNavSplitLayoutState,
-    content_idx: u32,
-) -> ShNavSplitLayoutState {
-    let mut panes = Vec::new();
-    collect_panes(&state.tree, state.tree.root, &mut panes);
-    if let Some((existing_id, _)) = panes.iter().find(|(_, c)| *c == content_idx) {
-        state.focused_pane_id = existing_id.clone();
-        if state.zoomed_pane_id.is_some() {
-            state.zoomed_pane_id = Some(existing_id.clone());
-        }
-        return state;
-    }
-    let focused = state.focused_pane_id.clone();
-    replace_content(&mut state.tree, &focused, content_idx);
-    state
-}
-
 /// Moves focus spatially in `direction` using 2D pane geometry.
 #[uniffi::export]
 pub fn sh_nav_split_focus_direction(
@@ -657,24 +637,6 @@ pub fn sh_nav_split_toggle_zoom(mut state: ShNavSplitLayoutState) -> ShNavSplitL
         removed_content_idx: None,
         focused_pane_id: None,
     }
-}
-
-/// Updates the ratio of `split_id` (clamped to `[0.2, 0.8]`).
-#[uniffi::export]
-pub fn sh_nav_split_set_ratio(
-    mut tree: ShNavSplitTree,
-    split_id: String,
-    ratio: f64,
-) -> ShNavSplitTree {
-    let clamped = sh_nav_split_clamp_ratio(ratio);
-    for node in &mut tree.nodes {
-        if let ShNavSplitFlatNode::Split { id, ratio: r, .. } = node
-            && *id == split_id
-        {
-            *r = clamped;
-        }
-    }
-    tree
 }
 
 #[cfg(test)]

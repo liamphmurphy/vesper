@@ -337,27 +337,6 @@ pub fn pe_skill_mining_job_display(input: PeSkillMiningJobDisplayInput) -> PeSki
 }
 
 #[uniffi::export]
-pub fn pe_skill_header_pill_summary(
-    jobs: Vec<PeSkillMiningJobDisplayInput>,
-    proposal_kinds: Vec<String>,
-) -> Option<PeSkillHeaderPillSummary> {
-    let raw_jobs: Vec<MiningJobDisplayInput> = jobs
-        .into_iter()
-        .map(|j| MiningJobDisplayInput {
-            status: j.status,
-            source_kind: j.source_kind,
-        })
-        .collect();
-    header_pill_summary(&raw_jobs, &proposal_kinds).map(|s| PeSkillHeaderPillSummary {
-        phase: s.phase,
-        label: s.label,
-        detail: s.detail,
-        active_count: s.active_count as i64,
-        pending_proposal_count: s.pending_proposal_count as i64,
-    })
-}
-
-#[uniffi::export]
 pub fn pe_skill_route_path(route: String, id: Option<String>) -> Option<String> {
     api_route_path(&route, id.as_deref()).ok()
 }

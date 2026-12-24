@@ -25,7 +25,7 @@ pub use schema::{
     SlThemeFonts,
 };
 
-use schema::{Slide, SlideDeck, SlideElement, SlideFill, SlideGroupElement, SlideTextBox};
+use schema::{Slide, SlideDeck, SlideElement, SlideFill, SlideTextBox};
 
 /// Result of duplicating or ungrouping elements (typed elements + resulting IDs).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -153,17 +153,6 @@ pub fn sl_reorder(elements: Vec<SlElement>, ids: Vec<String>, op: SlZOrder) -> V
 }
 
 #[uniffi::export]
-pub fn sl_duplicate(elements: Vec<SlElement>, ids: Vec<String>, offset: f64) -> SlElementsWithIds {
-    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
-    let id_set: HashSet<String> = ids.into_iter().collect();
-    let (out, new_ids) = geometry::duplicate(&els, &id_set, offset);
-    SlElementsWithIds {
-        elements: out.into_iter().map(Into::into).collect(),
-        ids: new_ids,
-    }
-}
-
-#[uniffi::export]
 pub fn sl_align_frames(
     frames: HashMap<String, SlFrame>,
     op: SlAlignOp,
@@ -192,12 +181,6 @@ pub fn sl_snap_move(
 }
 
 #[uniffi::export]
-pub fn sl_fit_group(group: SlGroupElement) -> SlGroupElement {
-    let g: SlideGroupElement = group.into();
-    geometry::fit_group(&g).into()
-}
-
-#[uniffi::export]
 pub fn sl_group_elements(elements: Vec<SlElement>, ids: Vec<String>) -> Option<SlGroupResult> {
     let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
@@ -217,16 +200,6 @@ pub fn sl_ungroup_elements(elements: Vec<SlElement>, ids: Vec<String>) -> SlElem
         elements: out.into_iter().map(Into::into).collect(),
         ids: freed,
     }
-}
-
-#[uniffi::export]
-pub fn sl_remove_deep(elements: Vec<SlElement>, ids: Vec<String>) -> Vec<SlElement> {
-    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
-    let id_set: HashSet<String> = ids.into_iter().collect();
-    geometry::remove_deep(&els, &id_set)
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[uniffi::export]
@@ -298,12 +271,6 @@ pub fn sl_merge_decks(base: SlDeck, mine: SlDeck, theirs: SlDeck) -> Option<SlDe
     let m: SlideDeck = mine.into();
     let t: SlideDeck = theirs.into();
     layout::merge_decks(&b, &m, &t).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn sl_build_pptx_entries(deck: SlDeck, assets: Vec<SlAssetBytes>) -> Vec<SlPptxEntry> {
-    let d: SlideDeck = deck.into();
-    layout::build_pptx_entries(&d, &assets)
 }
 
 #[uniffi::export]

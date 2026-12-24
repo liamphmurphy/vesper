@@ -164,18 +164,6 @@ pub struct PeEvalCatalog {
     pub assertion_kinds: Vec<String>,
 }
 
-#[uniffi::export]
-pub fn pe_eval_catalog() -> PeEvalCatalog {
-    PeEvalCatalog {
-        available_harnesses: AVAILABLE_HARNESSES
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        available_efforts: AVAILABLE_EFFORTS.iter().map(|s| (*s).to_string()).collect(),
-        assertion_kinds: ASSERTION_KINDS.iter().map(|s| (*s).to_string()).collect(),
-    }
-}
-
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "evals.catalog" => serde_json::to_string(&serde_json::json!({

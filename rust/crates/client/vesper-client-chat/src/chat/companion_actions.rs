@@ -198,23 +198,6 @@ pub fn cc_chat_companion_thread_id(
 }
 
 #[uniffi::export]
-pub fn cc_chat_companion_threaded_message_ids(asides: Vec<CcChatAsideSummaryInput>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for aside in asides {
-        if aside.second_opinion == Some(true) {
-            continue;
-        }
-        if let Some(anchor) = aside.anchor_message_id
-            && seen.insert(anchor.clone())
-        {
-            out.push(anchor);
-        }
-    }
-    out
-}
-
-#[uniffi::export]
 pub fn cc_chat_companion_speaker_name(
     speaker_name: Option<String>,
     persona_name: Option<String>,

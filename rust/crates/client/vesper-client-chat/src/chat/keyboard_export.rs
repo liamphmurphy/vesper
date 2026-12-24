@@ -158,40 +158,6 @@ pub fn cc_chat_export_markdown(doc: CcChatExportDocumentInput) -> String {
 }
 
 #[uniffi::export]
-pub fn cc_chat_export_print_parts(doc: CcChatExportDocumentInput) -> CcChatPrintDocumentParts {
-    let mut meta_parts: Vec<String> = Vec::new();
-    if !doc.persona_name.is_empty() {
-        meta_parts.push(doc.persona_name.clone());
-    }
-    if !doc.model.is_empty() {
-        meta_parts.push(doc.model.clone());
-    }
-    meta_parts.push(format!("{} messages", doc.messages.len()));
-
-    let mut sections: Vec<String> = Vec::new();
-    for msg in &doc.messages {
-        let mut section = format!("### {}\n\n", msg.speaker);
-        if !msg.tool_steps.is_empty() {
-            let trace: Vec<String> = msg
-                .tool_steps
-                .iter()
-                .map(|s| format!("> - {}", s.title))
-                .collect();
-            section.push_str("> **Steps**\n>\n");
-            section.push_str(&trace.join("\n"));
-            section.push_str("\n\n");
-        }
-        section.push_str(msg.body_md.trim());
-        sections.push(section);
-    }
-
-    CcChatPrintDocumentParts {
-        meta_line: meta_parts.join(" · "),
-        body_md: sections.join("\n\n---\n\n"),
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_export_summarize_to_knowledge_prompt(chat_title: String) -> String {
     let title = chat_title.trim();
     let label = if title.is_empty() {

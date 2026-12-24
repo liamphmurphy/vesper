@@ -504,23 +504,6 @@ pub fn ng_turn_by_event(mut events: Vec<NgRunEventInput>) -> Vec<NgSeqTurn> {
     out
 }
 
-#[uniffi::export]
-pub fn ng_final_message(mut events: Vec<NgRunEventInput>) -> Option<String> {
-    events.sort_by_key(|a| std::cmp::Reverse(a.seq));
-    for e in &events {
-        if e.event_type == "message"
-            && !e.has_kind
-            && let Some(text) = &e.text
-        {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 fn turn_starts(events: &[NgRunEventInput]) -> Vec<(i64, f64)> {
     events
         .iter()

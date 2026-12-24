@@ -98,24 +98,6 @@ const MASTERIES: &[(&str, &str)] = &[
     ),
 ];
 
-const CONDITIONS: &[&str] = &[
-    "Blinded",
-    "Charmed",
-    "Deafened",
-    "Exhaustion",
-    "Frightened",
-    "Grappled",
-    "Incapacitated",
-    "Invisible",
-    "Paralyzed",
-    "Petrified",
-    "Poisoned",
-    "Prone",
-    "Restrained",
-    "Stunned",
-    "Unconscious",
-];
-
 fn dc_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?<![*\w])DC\s?\d+(?![*\w])").expect("valid dc regex"))
@@ -151,26 +133,6 @@ pub fn cc_chat_tab_experience(cr: String) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn cc_chat_tab_leading_int(text: String) -> Option<i64> {
-    let norm = cc_chat_tab_normalize_minus(text);
-    let t = norm.trim();
-    let mut digits = String::new();
-    for (i, ch) in t.chars().enumerate() {
-        if i == 0 && (ch == '+' || ch == '-') {
-            digits.push(ch);
-            continue;
-        }
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else {
-            break;
-        }
-    }
-    let clean = digits.strip_prefix('+').unwrap_or(&digits);
-    clean.parse::<i64>().ok()
-}
-
-#[uniffi::export]
 pub fn cc_chat_tab_mastery(name: String) -> Option<CcChatTabMastery> {
     let t = name.trim();
     MASTERIES
@@ -180,16 +142,6 @@ pub fn cc_chat_tab_mastery(name: String) -> Option<CcChatTabMastery> {
             name: (*k).to_string(),
             help: (*v).to_string(),
         })
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_condition(name: String) -> String {
-    let t = name.trim();
-    CONDITIONS
-        .iter()
-        .find(|c| c.eq_ignore_ascii_case(t))
-        .map(|c| (*c).to_string())
-        .unwrap_or_else(|| t.to_string())
 }
 
 #[uniffi::export]
@@ -312,93 +264,6 @@ pub fn cc_chat_tab_dice_average(expr: CcChatTabDiceExpression) -> i64 {
 #[uniffi::export]
 pub fn cc_chat_tab_bold_dcs(text: String) -> String {
     dc_regex().replace_all(&text, "**$0**").into_owned()
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_sort_initiative_ids(
-    mut entries: Vec<CcChatTabInitiativeSortInput>,
-) -> Vec<String> {
-    entries.sort_by(|a, b| {
-        b.total
-            .unwrap_or(i64::MIN)
-            .cmp(&a.total.unwrap_or(i64::MIN))
-            .then_with(|| b.initiative_bonus.cmp(&a.initiative_bonus))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.index.cmp(&b.index))
-    });
-    entries.into_iter().map(|e| e.id).collect()
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_initiative_step_next(
-    ordered: Vec<CcChatTabInitiativeSortInput>,
-    current_id: Option<String>,
-    round: i64,
-) -> CcChatTabTurnStepResult {
-    if ordered.is_empty() {
-        return CcChatTabTurnStepResult { current_id, round };
-    }
-    let skips = |e: &CcChatTabInitiativeSortInput| e.is_down && e.is_enemy_or_neutral;
-    let mut i: isize = current_id
-        .as_deref()
-        .and_then(|cid| ordered.iter().position(|e| e.id == cid))
-        .map(|idx| idx as isize)
-        .unwrap_or(-1);
-    let mut next_round = round;
-    for _ in 0..ordered.len() {
-        i += 1;
-        if i >= ordered.len() as isize {
-            i = 0;
-            next_round += 1;
-        }
-        if !skips(&ordered[i as usize]) {
-            break;
-        }
-    }
-    CcChatTabTurnStepResult {
-        current_id: Some(ordered[i as usize].id.clone()),
-        round: next_round,
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_initiative_step_previous(
-    ordered: Vec<CcChatTabInitiativeSortInput>,
-    current_id: Option<String>,
-    round: i64,
-) -> CcChatTabTurnStepResult {
-    if ordered.is_empty() {
-        return CcChatTabTurnStepResult { current_id, round };
-    }
-    let skips = |e: &CcChatTabInitiativeSortInput| e.is_down && e.is_enemy_or_neutral;
-    let start_idx = current_id
-        .as_deref()
-        .and_then(|cid| ordered.iter().position(|e| e.id == cid))
-        .unwrap_or(0);
-    let mut i = start_idx;
-    let mut prev_round = round;
-    for _ in 0..ordered.len() {
-        if i == 0 {
-            if prev_round <= 1 {
-                break;
-            }
-            prev_round -= 1;
-            i = ordered.len() - 1;
-        } else {
-            i -= 1;
-        }
-        if !skips(&ordered[i]) {
-            break;
-        }
-    }
-    if skips(&ordered[i]) {
-        i = start_idx;
-        prev_round = round;
-    }
-    CcChatTabTurnStepResult {
-        current_id: Some(ordered[i].id.clone()),
-        round: prev_round,
-    }
 }
 
 #[uniffi::export]

@@ -699,68 +699,6 @@ pub fn kl_reader_format_timestamp(seconds: f64) -> String {
     format_timestamp(seconds)
 }
 
-#[uniffi::export]
-pub fn kl_reader_youtube_timestamp_url(
-    base_url: String,
-    video_id: String,
-    start_seconds: f64,
-) -> String {
-    youtube_timestamp_url(&base_url, &video_id, start_seconds)
-}
-
-#[uniffi::export]
-pub fn kl_reader_filter_transcript_lines(
-    lines: Vec<KlReaderTranscriptLine>,
-    query: String,
-) -> Vec<KlReaderTranscriptLine> {
-    let internal: Vec<TranscriptLine> = lines
-        .into_iter()
-        .map(|l| TranscriptLine {
-            start: l.start,
-            dur: l.dur,
-            text: l.text,
-            timestamp: l.timestamp,
-        })
-        .collect();
-    filter_transcript_lines(&internal, &query)
-        .into_iter()
-        .map(|l| KlReaderTranscriptLine {
-            start: l.start,
-            dur: l.dur,
-            text: l.text,
-            timestamp: l.timestamp,
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kl_reader_retrievability_percent(r: f64) -> String {
-    retrievability_percent(r)
-}
-
-#[uniffi::export]
-pub fn kl_reader_fsrs_format_interval(seconds: f64) -> String {
-    fsrs_format_interval(seconds)
-}
-
-#[uniffi::export]
-pub fn kl_reader_pdf_locator_json(page_index: i64, rects: Vec<Vec<f64>>) -> String {
-    let loc = pdf_locator(page_index, &rects);
-    serde_json::to_string(&loc).unwrap_or_else(|_| "{}".to_string())
-}
-
-#[uniffi::export]
-pub fn kl_reader_pdf_page_index(locator_json: String) -> Option<i64> {
-    let loc: Map<String, Value> = serde_json::from_str(&locator_json).ok()?;
-    pdf_page_index(&loc)
-}
-
-#[uniffi::export]
-pub fn kl_reader_pdf_rects(locator_json: String) -> Vec<Vec<f64>> {
-    let loc: Map<String, Value> = serde_json::from_str(&locator_json).unwrap_or_default();
-    pdf_rects(&loc)
-}
-
 // MARK: - Dispatch
 
 #[derive(Debug, Deserialize)]

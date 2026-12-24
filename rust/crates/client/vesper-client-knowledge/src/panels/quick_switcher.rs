@@ -368,19 +368,6 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
         .collect()
 }
 
-#[uniffi::export]
-pub fn kl_quick_switcher_parse_query(
-    raw: String,
-    selected_scope: KlQuickSwitcherScope,
-) -> KlQsParsedQuery {
-    parse_query(&raw, selected_scope)
-}
-
-#[uniffi::export]
-pub fn kl_quick_switcher_search(input: KlQsSearchInput) -> Vec<KlQsResultItem> {
-    search(&input)
-}
-
 #[cfg(test)]
 mod tests {
     use vesper_client_api::generated::domain_schemas::DomainInt;

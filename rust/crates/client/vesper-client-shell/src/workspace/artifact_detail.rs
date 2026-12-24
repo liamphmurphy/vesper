@@ -179,31 +179,6 @@ pub fn sh_ws_artifact_content_path(
     }
 }
 
-/// Picks the default comparison version ID: chosen if valid, else the version just before `primary`,
-/// else the first other version.
-#[uniffi::export]
-pub fn sh_ws_artifact_compare_version_id(
-    primary_id: String,
-    primary_seq: i64,
-    versions: Vec<ShWsArtifactVersionRef>,
-    chosen_id: Option<String>,
-) -> Option<String> {
-    let others: Vec<&ShWsArtifactVersionRef> =
-        versions.iter().filter(|v| v.id != primary_id).collect();
-    if others.is_empty() {
-        return None;
-    }
-    if let Some(chosen) = chosen_id
-        && let Some(found) = others.iter().find(|v| v.id == chosen)
-    {
-        return Some(found.id.clone());
-    }
-    if let Some(prev) = others.iter().find(|v| v.seq < primary_seq) {
-        return Some(prev.id.clone());
-    }
-    others.first().map(|v| v.id.clone())
-}
-
 #[uniffi::export]
 pub fn sh_ws_artifact_clamp_scale(scale: f64) -> f64 {
     scale.clamp(MIN_SCALE, MAX_SCALE)
@@ -234,26 +209,6 @@ pub fn sh_ws_artifact_fit_view(
         x: (viewport.width - drawing.width * scale) / 2.0,
         y: (viewport.height - drawing.height * scale) / 2.0,
         scale,
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_artifact_actual_view(
-    drawing: ShWsMockupSize,
-    viewport: ShWsMockupSize,
-    pad: f64,
-) -> ShWsMockupCamera {
-    let axis = |d: f64, v: f64| -> f64 {
-        if d <= v - 2.0 * pad {
-            (v - d) / 2.0
-        } else {
-            pad
-        }
-    };
-    ShWsMockupCamera {
-        x: axis(drawing.width, viewport.width),
-        y: axis(drawing.height, viewport.height),
-        scale: 1.0,
     }
 }
 

@@ -88,15 +88,6 @@ pub fn sh_ws_spaces_color_hex(color: String) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_ws_spaces_color_label(color: String) -> String {
-    let mut chars = color.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_spaces_initial(name: String) -> String {
     for ch in name.chars() {
         if ch.is_alphanumeric() {
@@ -218,15 +209,6 @@ pub fn sh_ws_spaces_sort_chat_ids(chats: Vec<ShWsSpaceChatSortInput>, sort: Stri
         }
     });
     keyed.into_iter().map(|(id, _)| id).collect()
-}
-
-#[uniffi::export]
-pub fn sh_ws_spaces_in_flight_chat_ids(chats: Vec<ShWsSpaceChatSortInput>) -> Vec<String> {
-    let filtered: Vec<ShWsSpaceChatSortInput> = chats
-        .into_iter()
-        .filter(|c| c.state == "running" || c.unread > 0)
-        .collect();
-    sh_ws_spaces_sort_chat_ids(filtered, "newest".to_string())
 }
 
 #[uniffi::export]

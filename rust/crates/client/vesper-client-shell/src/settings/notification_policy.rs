@@ -105,14 +105,6 @@ fn kind_label(kind: &str) -> &'static str {
         .unwrap_or("Vesper")
 }
 
-#[uniffi::export]
-pub fn sh_set_notif_count_needs_you(items: Vec<ShSetInboxItemInput>) -> i64 {
-    items
-        .iter()
-        .filter(|i| !i.resolved && !i.read && i.needs_you)
-        .count() as i64
-}
-
 /// `""` for <=0, the count, or `"99+"`.
 #[uniffi::export]
 pub fn sh_set_notif_format_dock_badge(count: i64) -> String {

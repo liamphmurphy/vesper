@@ -2,7 +2,7 @@
 //! (`OnboardingLogic.swift`).
 
 use crate::nav::nav_node::ShNavNode;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsOnboardingProfilePatch {
@@ -82,11 +82,6 @@ pub fn sh_ws_onboarding_wizard_mode(
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_initial_step(mode: String) -> i64 {
-    if mode == "harnessOnly" { 2 } else { 0 }
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_setup_progress(step: i64) -> f64 {
     let total = 4.0;
     let completed = (step - 1).clamp(0, 4) as f64;
@@ -112,24 +107,6 @@ pub fn sh_ws_onboarding_greeting(hour: i64) -> String {
         "Good afternoon".to_string()
     } else {
         "Good evening".to_string()
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_assistant_line(step: i64, mode: String, hour: i64) -> String {
-    if mode == "harnessOnly" {
-        return "Chats need a mind to run on again: connect Claude Code, Codex, Antigravity or any mix."
-            .to_string();
-    }
-    match step {
-        0 => format!(
-            "{}. I\u{2019}m your Assistant. Let\u{2019}s get Vesper ready for you; it takes about a minute.",
-            sh_ws_onboarding_greeting(hour)
-        ),
-        1 => "First, how should I address you, and what do you do? Every persona will know this from the first message.".to_string(),
-        2 => "Next, I need a mind to run on. Connect Claude Code, Codex, Antigravity or any mix.".to_string(),
-        3 => "Here\u{2019}s a quick tour of Vesper\u{2019}s built-in apps\u{2014}everything you can jump into from the sidebar.".to_string(),
-        _ => "Lastly, who else would you like to talk to? Describe them in your own words and I\u{2019}ll draft them.".to_string(),
     }
 }
 
@@ -194,19 +171,6 @@ pub fn sh_ws_onboarding_sidebar_nav_model(mode: String, step: i64) -> ShWsOnboar
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_step_from_nav(navigator_id: String, item_id: String) -> Option<i64> {
-    if navigator_id != "onboarding" {
-        return None;
-    }
-    let raw: i64 = item_id.strip_prefix("step:")?.parse().ok()?;
-    if (0..=4).contains(&raw) {
-        Some(raw)
-    } else {
-        None
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_profile_patch(
     name: String,
     role: String,
@@ -235,52 +199,6 @@ pub fn sh_ws_onboarding_profile_patch(
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_credential_placeholder(harness: String, kind: String) -> String {
-    match harness.as_str() {
-        "antigravity" => "Paste Antigravity login",
-        "codex" => {
-            if kind == "subscription" {
-                "Paste auth.json"
-            } else {
-                "OPENAI_API_KEY"
-            }
-        }
-        _ => {
-            if kind == "subscription" {
-                "Paste .credentials.json or setup-token"
-            } else {
-                "ANTHROPIC_API_KEY"
-            }
-        }
-    }
-    .to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_credential_help(harness: String, kind: String) -> String {
-    match harness.as_str() {
-        "antigravity" => {
-            "Sign in with Google Antigravity above, or paste a saved Antigravity login bundle."
-        }
-        "codex" => {
-            if kind == "subscription" {
-                "Sign in above, or run `codex login` and paste ~/.codex/auth.json."
-            } else {
-                "An OpenAI API key from platform.openai.com (starts with sk-)."
-            }
-        }
-        _ => {
-            if kind == "subscription" {
-                "Sign in above, or paste ~/.claude/.credentials.json from `claude auth login --claudeai` or a setup-token from `claude setup-token`."
-            } else {
-                "An Anthropic API key from console.anthropic.com (starts with sk-ant-)."
-            }
-        }
-    }
-    .to_string()
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_setup_harness(verified: Vec<String>) -> Option<String> {
     if verified.iter().any(|h| h == "claude-code") {
         Some("claude-code".to_string())
@@ -300,32 +218,6 @@ pub fn sh_ws_onboarding_harness_hint(verified: Vec<String>) -> String {
     } else {
         "Image generation stays off until Codex or Antigravity is connected.".to_string()
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_already_verified_harnesses(
-    groups: Vec<ShWsOnboardingHarnessGroupInput>,
-) -> HashMap<String, i64> {
-    let mut out = HashMap::new();
-    for g in groups {
-        if g.available && g.model_count > 0 {
-            out.insert(g.harness, g.model_count);
-        }
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_next_tour_index(current: i64, count: i64) -> Option<i64> {
-    if count <= 0 || current + 1 >= count {
-        return None;
-    }
-    Some((current + 1).max(0))
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_previous_tour_index(current: i64) -> Option<i64> {
-    if current > 0 { Some(current - 1) } else { None }
 }
 
 #[uniffi::export]

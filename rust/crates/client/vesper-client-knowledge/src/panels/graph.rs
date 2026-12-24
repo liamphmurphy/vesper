@@ -921,28 +921,6 @@ pub fn hit_test(
 // MARK: - UniFFI Exports
 
 #[uniffi::export]
-pub fn kl_graph_layout(
-    nodes: Vec<KlGraphInputNode>,
-    links: Vec<KlGraphInputLink>,
-    iterations: u32,
-) -> Vec<KlGraphPlacedNode> {
-    layout_graph(&nodes, &links, iterations as usize)
-}
-
-#[uniffi::export]
-pub fn kl_graph_neighborhood(
-    node_id: String,
-    edges: Vec<KlGraphInputLink>,
-    hops: u32,
-) -> Vec<String> {
-    let mut ids: Vec<String> = neighborhood(&node_id, &edges, hops as usize)
-        .into_iter()
-        .collect();
-    ids.sort();
-    ids
-}
-
-#[uniffi::export]
 pub fn kl_graph_build_snapshot(
     network: KnowledgeNetwork,
     filter: KlGraphFilterInput,
@@ -979,44 +957,6 @@ pub fn kl_graph_build_snapshot(
         viewport,
         iterations as usize,
     )
-}
-
-#[uniffi::export]
-pub fn kl_graph_node_radius(degree: i64, unit: f64) -> f64 {
-    node_radius(degree, unit)
-}
-
-#[uniffi::export]
-pub fn kl_graph_label_opacity(
-    scale: f64,
-    node_count: u32,
-    degree: i64,
-    is_focused: bool,
-    matches_search: bool,
-    has_search: bool,
-) -> f64 {
-    label_opacity(
-        scale,
-        node_count as usize,
-        degree,
-        is_focused,
-        matches_search,
-        has_search,
-    )
-}
-
-#[uniffi::export]
-pub fn kl_graph_relax_step(
-    mut nodes: Vec<KlGraphRenderNode>,
-    edges: Vec<KlGraphRenderEdge>,
-    pinned_node_id: Option<String>,
-    alpha: f64,
-) -> KlGraphRelaxResult {
-    let max_displacement = relax_step(&mut nodes, &edges, pinned_node_id.as_deref(), alpha);
-    KlGraphRelaxResult {
-        nodes,
-        max_displacement,
-    }
 }
 
 /// The empty graph shown before the network loads.

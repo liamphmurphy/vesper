@@ -864,22 +864,6 @@ pub fn em_gantt_parse_date(pattern: String, input: String) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn em_gantt_ticks(
-    lo: i64,
-    hi: i64,
-    width: f64,
-    fixed: Option<EmGanttStep>,
-    format: Option<String>,
-) -> EmGanttTicks {
-    gantt::compute_ticks(lo, hi, width, fixed.as_ref(), format.as_deref())
-}
-
-#[uniffi::export]
-pub fn em_gantt_weekday(day_number: i64) -> i64 {
-    gantt::weekday(day_number) as i64
-}
-
-#[uniffi::export]
 pub fn em_mermaid_parse_class(
     doc: EmMermaidSource,
 ) -> Result<class_diagram::EmClassParsed, EmMermaidError> {
@@ -902,15 +886,6 @@ pub fn em_mermaid_parse_class(
         boxes,
         relations: parsed.relations,
     })
-}
-
-#[uniffi::export]
-pub fn em_mermaid_class_cardinality_candidates(
-    text: String,
-    pts: Vec<EmMermaidPoint>,
-    at_end: bool,
-) -> EmClassCardinalityCandidates {
-    MermaidClass::cardinality_candidates(&text, &pts, at_end)
 }
 
 #[uniffi::export]

@@ -110,25 +110,6 @@ pub struct DsFaceMetrics {
 }
 
 #[uniffi::export]
-pub fn ds_face_metrics(weight: i32, italic: bool) -> DsFaceMetrics {
-    let f = metrics::face(weight, italic);
-    DsFaceMetrics {
-        advances: f.advances.clone(),
-        missing: f.missing,
-        asc: f.asc,
-        desc: f.desc,
-        underline: DsLineDecoMetrics {
-            pos: f.underline.pos,
-            thick: f.underline.thick,
-        },
-        strike: DsLineDecoMetrics {
-            pos: f.strike.pos,
-            thick: f.strike.thick,
-        },
-    }
-}
-
-#[uniffi::export]
 pub fn ds_measure_text(text: String, weight: i32, italic: bool, size: f64) -> f64 {
     metrics::measure(&text, weight, italic, size)
 }
@@ -714,15 +695,6 @@ pub fn ds_hug_h(design_json: String, node_json: String, w: f64) -> Result<f64, D
     Ok(engine.hug_h(&node, w))
 }
 
-#[uniffi::export]
-pub fn ds_height_of(design_json: String, node_json: String, w: f64) -> Result<f64, DsError> {
-    let doc = parse_document(&design_json).map_err(DsError::invalid)?;
-    let node: DesignNode =
-        serde_json::from_str(&node_json).map_err(|e| DsError::invalid(e.to_string()))?;
-    let engine = DesignLayoutEngine::new(&doc);
-    Ok(engine.height_of(&node, w))
-}
-
 // MARK: - Edit, Hit-Test, Merge, Review, Prototype, Inspect & Export Types & Exports
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -781,75 +753,6 @@ pub struct DsPrototypeScreen {
 }
 
 #[uniffi::export]
-pub fn ds_device_presets() -> Vec<DsDevicePreset> {
-    edit_export::device_presets()
-        .into_iter()
-        .map(|p| DsDevicePreset {
-            id: p.id,
-            label: p.label,
-            w: p.w,
-            h: p.h,
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ds_find_node(design_json: String, id: String) -> Option<DsFoundNode> {
-    let doc = parse_document(&design_json).ok()?;
-    let found = edit_export::find_node(&doc, &id)?;
-    let node_json = serde_json::to_string(&found.node).ok()?;
-    Some(DsFoundNode {
-        node_json,
-        parent_id: found.parent_id,
-        page_id: found.page_id,
-        index: found.index as i32,
-        depth: found.depth as i32,
-    })
-}
-
-#[uniffi::export]
-pub fn ds_ancestors(design_json: String, id: String) -> Vec<String> {
-    let Ok(doc) = parse_document(&design_json) else {
-        return Vec::new();
-    };
-    edit_export::ancestors(&doc, &id)
-        .into_iter()
-        .filter_map(|n| serde_json::to_string(&n).ok())
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ds_remove_nodes(design_json: String, ids: Vec<String>) -> Result<String, DsError> {
-    let doc = parse_document(&design_json).map_err(DsError::invalid)?;
-    let id_set: HashSet<String> = ids.into_iter().collect();
-    let out = edit_export::remove_nodes(&doc, &id_set);
-    encode_canonical(&out).map_err(DsError::invalid)
-}
-
-#[uniffi::export]
-pub fn ds_insert_nodes(
-    design_json: String,
-    parent: String,
-    nodes_json: String,
-    index: Option<i32>,
-) -> Result<String, DsError> {
-    let doc = parse_document(&design_json).map_err(DsError::invalid)?;
-    let nodes: Vec<DesignNode> =
-        serde_json::from_str(&nodes_json).map_err(|e| DsError::invalid(e.to_string()))?;
-    let idx = index.map(|i| i.max(0) as usize);
-    let out = edit_export::insert_nodes(&doc, &parent, &nodes, idx);
-    encode_canonical(&out).map_err(DsError::invalid)
-}
-
-#[uniffi::export]
-pub fn ds_clone_fresh(node_json: String) -> Result<String, DsError> {
-    let node: DesignNode =
-        serde_json::from_str(&node_json).map_err(|e| DsError::invalid(e.to_string()))?;
-    let cloned = edit_export::clone_fresh(&node);
-    serde_json::to_string(&cloned).map_err(|e| DsError::invalid(e.to_string()))
-}
-
-#[uniffi::export]
 pub fn ds_duplicate_nodes(
     design_json: String,
     ids: Vec<String>,
@@ -873,14 +776,6 @@ pub fn ds_reorder_nodes(
     let id_set: HashSet<String> = ids.into_iter().collect();
     let out = edit_export::reorder_nodes(&doc, &id_set, &op);
     encode_canonical(&out).map_err(DsError::invalid)
-}
-
-#[uniffi::export]
-pub fn ds_resize_node(node_json: String, to: DsBox) -> Result<String, DsError> {
-    let node: DesignNode =
-        serde_json::from_str(&node_json).map_err(|e| DsError::invalid(e.to_string()))?;
-    let out = edit_export::resize_node(&node, to.into());
-    serde_json::to_string(&out).map_err(|e| DsError::invalid(e.to_string()))
 }
 
 #[uniffi::export]
@@ -914,34 +809,11 @@ pub fn ds_connect_nodes(design_json: String, from: String, to: String) -> Option
 }
 
 #[uniffi::export]
-pub fn ds_path_from_points(points: Vec<DsPt>, closed: bool, name: String) -> Option<String> {
-    let raw: Vec<Pt2D> = points.into_iter().map(Into::into).collect();
-    let node = edit_export::path_from_points(&raw, closed, &name)?;
-    serde_json::to_string(&node).ok()
-}
-
-#[uniffi::export]
 pub fn ds_plain_text(paragraphs_json: String) -> String {
     let Ok(ps) = serde_json::from_str::<Vec<DesignParagraph>>(&paragraphs_json) else {
         return String::new();
     };
     edit_export::plain_text(&ps)
-}
-
-#[uniffi::export]
-pub fn ds_with_plain_text(paragraphs_json: String, text: String) -> Result<String, DsError> {
-    let ps: Vec<DesignParagraph> =
-        serde_json::from_str(&paragraphs_json).map_err(|e| DsError::invalid(e.to_string()))?;
-    let out = edit_export::with_plain_text(&ps, &text);
-    serde_json::to_string(&out).map_err(|e| DsError::invalid(e.to_string()))
-}
-
-#[uniffi::export]
-pub fn ds_label_of(node_json: String) -> String {
-    let Ok(node) = serde_json::from_str::<DesignNode>(&node_json) else {
-        return String::new();
-    };
-    edit_export::label_of(&node)
 }
 
 #[uniffi::export]
@@ -977,14 +849,6 @@ pub fn ds_merge_designs(
 
 fn parse_ops_json(ops_json: &str) -> Result<Vec<Map<String, Value>>, DsError> {
     serde_json::from_str(ops_json).map_err(|e| DsError::invalid(e.to_string()))
-}
-
-#[uniffi::export]
-pub fn ds_review_creates(op_json: String) -> Vec<String> {
-    let Ok(op) = serde_json::from_str::<Map<String, Value>>(&op_json) else {
-        return Vec::new();
-    };
-    edit_export::review_creates(&op)
 }
 
 #[uniffi::export]
@@ -1111,13 +975,6 @@ pub fn ds_prototype_screens(design_json: String) -> Vec<DsPrototypeScreen> {
             page_name: s.page_name,
         })
         .collect()
-}
-
-#[uniffi::export]
-pub fn ds_prototype_screen_of(design_json: String, node_id: String) -> Option<String> {
-    let doc = parse_document(&design_json).ok()?;
-    let n = edit_export::prototype_screen_of(&doc, &node_id)?;
-    serde_json::to_string(&n).ok()
 }
 
 #[uniffi::export]

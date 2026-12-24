@@ -76,11 +76,6 @@ pub fn en_tl_term_origin(
 }
 
 #[uniffi::export]
-pub fn en_tl_term_resize_message(cols: i64, rows: i64) -> String {
-    resize_message(cols, rows)
-}
-
-#[uniffi::export]
 pub fn en_tl_term_osc52_text(content: Vec<u8>) -> Option<String> {
     if content.is_empty() || content.len() > OSC52_MAX_PAYLOAD / 4 * 3 {
         return None;

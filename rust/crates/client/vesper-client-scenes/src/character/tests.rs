@@ -220,20 +220,6 @@ fn validates_rig_attributes_and_resolves_node_style() {
 }
 
 #[test]
-fn detects_states() {
-    let detected = detect_states(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g data-motion-idle="breathe" data-motion-coding="type"><path data-show="reading needs-you"/></g></svg>"#,
-    );
-    use ScCharacterState as S;
-    assert_eq!(detected, [S::Idle, S::Reading, S::Coding, S::NeedsYou]);
-    assert_eq!(
-        detect_states("DATA-MOTION-WORKING = 'x' data-show='working nope'"),
-        [S::Working]
-    );
-    assert_eq!(detect_states("xdata-motion-idle=1"), []);
-}
-
-#[test]
 fn render_html_includes_strict_csp_keyframes_and_escaping() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 10 10"><g data-motion-coding="type" data-show="coding"><circle fill="currentColor" cx="32" cy="32" r="10"/></g><text>1 &lt; 2</text><script>evil()</script></svg>"#;
     let html = html::render(svg, "#a3a6ff", ScCharacterState::Coding, true, false).expect("html");

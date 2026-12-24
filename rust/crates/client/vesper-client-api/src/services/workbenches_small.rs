@@ -3,11 +3,9 @@
 use std::sync::Arc;
 
 use crate::generated::domain_schemas::{
-    CaptureEvalChatBody, CommitWarRoomDecisionRequest, CreateEvalSuiteBody,
-    CreateWarRoomSessionRequest, EvalCaptureChatResponse, EvalRunComparison, EvalRunDetail,
-    EvalRunsResponse, EvalSuite, EvalSuitesResponse, ExecuteEvalRunBody,
-    RecordWarRoomOutcomeRequest, RunWarRoomDeliberationRequest, SuggestWarRoomPanelRequest,
-    SuggestWarRoomPanelResponse, UpdateEvalSuiteBody, WarRoomCalibrationStats,
+    CommitWarRoomDecisionRequest, CreateWarRoomSessionRequest, EvalRunComparison, EvalRunDetail,
+    EvalRunsResponse, ExecuteEvalRunBody, RecordWarRoomOutcomeRequest,
+    RunWarRoomDeliberationRequest, SuggestWarRoomPanelRequest, SuggestWarRoomPanelResponse,
     WarRoomDecisionEntry, WarRoomDecisionListResponse, WarRoomSessionDetail,
     WarRoomSessionListResponse,
 };
@@ -107,22 +105,6 @@ pub async fn api_war_room_run_session(
 }
 
 #[uniffi::export]
-pub async fn api_war_room_commit_decision(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    session_id: String,
-    body: CommitWarRoomDecisionRequest,
-) -> Result<WarRoomDecisionEntry, ApiTransportError> {
-    let path = format!(
-        "/api/v1/war-room/sessions/{}/commit",
-        percent_encode_component(&session_id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
 pub async fn api_war_room_list_decisions(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
@@ -177,16 +159,6 @@ pub async fn api_war_room_record_outcome(
 }
 
 #[uniffi::export]
-pub async fn api_war_room_get_calibration(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<WarRoomCalibrationStats, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/war-room/calibration", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
 pub async fn api_war_room_suggest_panel(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
@@ -207,57 +179,6 @@ pub async fn api_war_room_suggest_panel(
 // ============================================================================
 
 #[uniffi::export]
-pub async fn api_evals_list_suites(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<EvalSuitesResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/evals/suites", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_evals_create_suite(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: CreateEvalSuiteBody,
-) -> Result<EvalSuite, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .send_json(
-            "POST",
-            "/api/v1/evals/suites",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_evals_get_suite(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<EvalSuite, ApiTransportError> {
-    let path = format!("/api/v1/evals/suites/{}", percent_encode_component(&id));
-    ApiTransportClient::from_config(config, transport)
-        .get_json(&path, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_evals_update_suite(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: UpdateEvalSuiteBody,
-) -> Result<EvalSuite, ApiTransportError> {
-    let path = format!("/api/v1/evals/suites/{}", percent_encode_component(&id));
-    ApiTransportClient::from_config(config, transport)
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
 pub async fn api_evals_delete_suite(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
@@ -266,22 +187,6 @@ pub async fn api_evals_delete_suite(
     let path = format!("/api/v1/evals/suites/{}", percent_encode_component(&id));
     ApiTransportClient::from_config(config, transport)
         .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_evals_capture_from_chat(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    suite_id: String,
-    body: CaptureEvalChatBody,
-) -> Result<EvalCaptureChatResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/evals/suites/{}/capture-chat",
-        percent_encode_component(&suite_id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
         .await
 }
 
@@ -326,18 +231,6 @@ pub async fn api_evals_get_run(
     let path = format!("/api/v1/evals/runs/{}", percent_encode_component(&run_id));
     ApiTransportClient::from_config(config, transport)
         .get_json(&path, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_evals_delete_run(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    run_id: String,
-) -> Result<(), ApiTransportError> {
-    let path = format!("/api/v1/evals/runs/{}", percent_encode_component(&run_id));
-    ApiTransportClient::from_config(config, transport)
-        .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
         .await
 }
 

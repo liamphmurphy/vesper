@@ -277,17 +277,6 @@ pub fn sh_ws_mission_headline(
 }
 
 #[uniffi::export]
-pub fn sh_ws_mission_blocking_label(lane: String, actor_name: Option<String>) -> Option<String> {
-    if lane != "unblock" {
-        return None;
-    }
-    match actor_name {
-        Some(name) if !name.is_empty() => Some(format!("Blocking {name}")),
-        _ => Some("Blocking an agent".to_string()),
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_mission_primary_key(
     can_approve: bool,
     can_undo: bool,
@@ -305,130 +294,6 @@ pub fn sh_ws_mission_primary_key(
     }
     if has_open_href {
         Some("\u{21B5}".to_string())
-    } else {
-        None
-    }
-}
-
-#[uniffi::export]
-#[allow(clippy::too_many_arguments)]
-pub fn sh_ws_mission_why_here(
-    payload_kind: String,
-    summary: String,
-    actor_name: Option<String>,
-    needs_you: bool,
-    push_state: Option<String>,
-    change_count: i64,
-    mail_reason: String,
-    mail_source_folder: String,
-    mail_target_folder: String,
-    mail_action: String,
-    mail_dry_run: bool,
-    mail_undone: bool,
-    followup_is_waiting_for: bool,
-    followup_created_at: String,
-    followup_due_at: String,
-    now_epoch: f64,
-) -> String {
-    match payload_kind.as_str() {
-        "inbox" => {
-            let trimmed = summary.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-            let who = actor_name.unwrap_or_else(|| "An agent".to_string());
-            if needs_you {
-                format!("{who} is waiting on you to decide.")
-            } else {
-                format!("{who} shared this for your information.")
-            }
-        }
-        "pushRequest" => {
-            let who = actor_name.unwrap_or_else(|| "The agent".to_string());
-            match push_state.as_deref() {
-                Some("pending") => format!(
-                    "{who} finished the work and is waiting on you to approve the push. The pull request opens right after."
-                ),
-                Some("staging") => format!(
-                    "{who} is staging this branch. It moves to Unblock agents once the turn finishes."
-                ),
-                _ => {
-                    "Pushing to GitHub now. The pull request opens when the push lands.".to_string()
-                }
-            }
-        }
-        "knowledgeReview" => {
-            if change_count <= 0 {
-                "A suggested edit to this page is waiting on your review.".to_string()
-            } else {
-                format!(
-                    "An agent suggested {change_count} {} to this page.",
-                    if change_count == 1 { "edit" } else { "edits" }
-                )
-            }
-        }
-        "mailTriage" => {
-            let reason = mail_reason.trim();
-            let because = if reason.is_empty() {
-                String::new()
-            } else {
-                format!(" ({reason})")
-            };
-            if mail_undone {
-                return format!("You moved this back to {mail_source_folder}.");
-            }
-            if mail_action == "keep" {
-                return format!("Mail Butler kept this in {mail_source_folder}{because}.");
-            }
-            if mail_dry_run {
-                return format!(
-                    "Mail Butler would file this to {mail_target_folder}{because}. Dry-run only: nothing moved."
-                );
-            }
-            format!(
-                "Mail Butler filed this to {mail_target_folder}{because}. Undo if it belongs in your Inbox."
-            )
-        }
-        "followup" => {
-            if !followup_is_waiting_for {
-                return "You snoozed this thread and it's due again.".to_string();
-            }
-            let since = sh_nav_parse_rfc3339(followup_created_at)
-                .or_else(|| sh_nav_parse_rfc3339(followup_due_at))
-                .unwrap_or(now_epoch);
-            let days = (((now_epoch - since) / 86_400.0) as i64).max(0);
-            if days == 0 {
-                "Waiting on their reply since today.".to_string()
-            } else {
-                format!(
-                    "Waiting {days} {} on their reply.",
-                    if days == 1 { "day" } else { "days" }
-                )
-            }
-        }
-        _ => String::new(),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_mission_nav_command(
-    navigator_id: String,
-    item_id: String,
-) -> Option<ShWsMissionNavCommand> {
-    if navigator_id != "mission" {
-        return None;
-    }
-    if item_id == "mission:mail-rules" {
-        return Some(ShWsMissionNavCommand::OpenMailRules);
-    }
-    if item_id == "lane:all" {
-        return Some(ShWsMissionNavCommand::SelectLane { lane: None });
-    }
-    let lane = item_id.strip_prefix("lane:")?;
-    if matches!(lane, "unblock" | "review" | "mail" | "later") {
-        Some(ShWsMissionNavCommand::SelectLane {
-            lane: Some(lane.to_string()),
-        })
     } else {
         None
     }
@@ -1024,31 +889,6 @@ pub fn sh_ws_mission_filter_mail(
         })
         .map(|(i, _)| i as u32)
         .collect()
-}
-
-#[uniffi::export]
-pub fn sh_ws_mission_clear_confirmation_title(scope: String, total_count: i64) -> String {
-    let noun = if total_count == 1 { "item" } else { "items" };
-    match scope.as_str() {
-        "inbox" => format!("Clear {total_count} Inbox {noun}?"),
-        "pushes" => format!(
-            "Decline {total_count} pending PR {}?",
-            if total_count == 1 { "push" } else { "pushes" }
-        ),
-        "knowledge" => format!(
-            "Dismiss {total_count} Knowledge {}?",
-            if total_count == 1 {
-                "review"
-            } else {
-                "reviews"
-            }
-        ),
-        "mail" => format!(
-            "Clear {total_count} Mail Butler {}?",
-            if total_count == 1 { "entry" } else { "entries" }
-        ),
-        _ => format!("Clear {total_count} Mission Control {noun}?"),
-    }
 }
 
 #[uniffi::export]

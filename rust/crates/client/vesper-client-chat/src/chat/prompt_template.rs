@@ -67,46 +67,6 @@ pub fn cc_chat_prompt_template_normalize_slug(raw: String) -> String {
     out
 }
 
-#[uniffi::export]
-pub fn cc_chat_prompt_template_suggest_from_message(
-    body: String,
-) -> CcChatPromptTemplateSuggestion {
-    let first_line = body
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("Saved Prompt");
-    let clean_title: String = if first_line.chars().count() > 48 {
-        first_line
-            .chars()
-            .take(48)
-            .collect::<String>()
-            .trim()
-            .to_string()
-    } else {
-        first_line.to_string()
-    };
-    let words: String = clean_title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(3)
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug = cc_chat_prompt_template_normalize_slug(words);
-    CcChatPromptTemplateSuggestion {
-        title: if clean_title.is_empty() {
-            "Saved Prompt".into()
-        } else {
-            clean_title
-        },
-        slug: if slug.is_empty() {
-            "saved-prompt".into()
-        } else {
-            slug
-        },
-    }
-}
-
 fn specificity_score(tpl: &CcChatPromptTemplateInput) -> u8 {
     let mut score = 0;
     if tpl.persona_id.is_some() {
@@ -141,18 +101,6 @@ fn applicable_pool<'a>(
     let mut list: Vec<&'a CcChatPromptTemplateInput> = best.into_values().collect();
     list.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.title.cmp(&b.title)));
     list
-}
-
-#[uniffi::export]
-pub fn cc_chat_prompt_template_applicable_ids(
-    templates: Vec<CcChatPromptTemplateInput>,
-    persona_id: Option<String>,
-    space_id: Option<String>,
-) -> Vec<String> {
-    applicable_pool(&templates, persona_id.as_deref(), space_id.as_deref())
-        .into_iter()
-        .map(|t| t.id.clone())
-        .collect()
 }
 
 #[uniffi::export]

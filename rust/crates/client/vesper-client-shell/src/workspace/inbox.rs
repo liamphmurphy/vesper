@@ -235,16 +235,6 @@ pub fn sh_ws_inbox_approval_id(item_id: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_inbox_prefixed_non_empty_id(item_id: String, prefix: String) -> Option<String> {
-    let rest = item_id.strip_prefix(&prefix)?;
-    if rest.is_empty() {
-        None
-    } else {
-        Some(rest.to_string())
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_inbox_goal_paused_id(item_id: String) -> Option<String> {
     let rest = item_id.strip_prefix("goal_paused:")?;
     if rest.is_empty() {
@@ -308,36 +298,6 @@ pub fn sh_ws_inbox_nav_action(
 pub fn sh_ws_work_persona_hue(color_index: i64) -> String {
     let idx = color_index.rem_euclid(AGENT_HUES.len() as i64) as usize;
     AGENT_HUES[idx].to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_work_persona_match_id(
-    personas: Vec<ShWsWorkPersonaInput>,
-    id: Option<String>,
-    handle: Option<String>,
-    name: String,
-) -> Option<String> {
-    if personas.is_empty() {
-        return None;
-    }
-    if let Some(ref target_id) = id
-        && let Some(found) = personas.iter().find(|p| &p.id == target_id)
-    {
-        return Some(found.id.clone());
-    }
-    if let Some(ref target_handle) = handle
-        && let Some(found) = personas.iter().find(|p| &p.id == target_handle)
-    {
-        return Some(found.id.clone());
-    }
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return None;
-    }
-    personas
-        .iter()
-        .find(|p| p.name.trim().to_ascii_lowercase() == lower)
-        .map(|p| p.id.clone())
 }
 
 #[cfg(test)]

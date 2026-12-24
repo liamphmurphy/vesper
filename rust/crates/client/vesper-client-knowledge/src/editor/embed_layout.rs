@@ -145,59 +145,6 @@ pub fn ke_embed_layout_metrics(
     }
 }
 
-#[uniffi::export]
-pub fn ke_embed_layout_compute_frames(
-    items: Vec<KeEmbedFrameInput>,
-    container_width: f64,
-    origin_x: f64,
-    origin_y: f64,
-) -> Vec<KeEmbedFrame> {
-    let converted: Vec<_> = items
-        .into_iter()
-        .map(|i| EmbedFrameInput {
-            group_id: i.group_id,
-            frag_min_y: i.frag_min_y,
-            last_line_bottom: i.last_line_bottom,
-            top_gap: i.top_gap,
-            metrics_width: i.metrics_width,
-            metrics_height: i.metrics_height,
-            bottom_gap: i.bottom_gap,
-            fills_container_width: i.fills_container_width,
-        })
-        .collect();
-    compute_frames(&converted, container_width, origin_x, origin_y)
-        .into_iter()
-        .map(|f| KeEmbedFrame {
-            group_id: f.group_id,
-            x: f.x,
-            y: f.y,
-            width: f.width,
-            height: f.height,
-            bottom_gap: f.bottom_gap,
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_embed_layout_total_fitting_height(
-    usage_bounds_height: f64,
-    embed_frames: Vec<KeEmbedFrame>,
-    vertical_inset: f64,
-) -> f64 {
-    let converted: Vec<_> = embed_frames
-        .into_iter()
-        .map(|f| EmbedFrame {
-            group_id: f.group_id,
-            x: f.x,
-            y: f.y,
-            width: f.width,
-            height: f.height,
-            bottom_gap: f.bottom_gap,
-        })
-        .collect();
-    total_fitting_height(usage_bounds_height, &converted, vertical_inset)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

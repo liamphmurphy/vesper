@@ -127,19 +127,6 @@ fn parse_ymd_days(ymd: &str) -> Option<(i64, i64, i64, i64)> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_reports_utc_day(epoch: f64) -> String {
-    let days = (epoch / 86_400.0).floor() as i64;
-    let (y, m, d) = civil_from_days(days);
-    format_ymd(y, m, d)
-}
-
-#[uniffi::export]
-pub fn sh_ws_reports_parse_utc_day_epoch(ymd: String) -> Option<f64> {
-    let (_, _, _, days) = parse_ymd_days(&ymd)?;
-    Some((days as f64) * 86_400.0)
-}
-
-#[uniffi::export]
 pub fn sh_ws_reports_preset_range(days: i64, now_epoch: f64) -> ShWsReportsDateRange {
     let clamped = days.max(1);
     let today_days = (now_epoch / 86_400.0).floor() as i64;

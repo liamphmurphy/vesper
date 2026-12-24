@@ -234,59 +234,6 @@ pub fn sh_ws_landing_most_used_persona(
     best.map(|(id, _, _)| id).or(fallback)
 }
 
-fn percent_encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-                    | b'/'
-                    | b'?'
-            )
-        {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn sh_ws_landing_path(
-    needs_wizard: bool,
-    personas: Vec<ShWsLandingPersonaInput>,
-    default_persona_id: Option<String>,
-    prefer_chat: bool,
-) -> String {
-    if needs_wizard {
-        return "/chat?new".to_string();
-    }
-    if !prefer_chat {
-        return "/home".to_string();
-    }
-    if let Some(persona) = sh_ws_landing_most_used_persona(personas, default_persona_id) {
-        return format!("/chat?new&persona={}", percent_encode_query(&persona));
-    }
-    "/chat?new".to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

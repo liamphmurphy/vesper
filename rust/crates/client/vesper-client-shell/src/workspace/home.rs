@@ -449,39 +449,6 @@ pub fn sh_ws_home_sidebar_intent(
     }
 }
 
-#[uniffi::export]
-pub fn sh_ws_home_dismiss_card_path(id: String) -> String {
-    let mut encoded = String::with_capacity(id.len());
-    for &b in id.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-            )
-        {
-            encoded.push(b as char);
-        } else {
-            encoded.push_str(&format!("%{:02X}", b));
-        }
-    }
-    format!("/api/v1/home/cards/{encoded}/dismiss")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

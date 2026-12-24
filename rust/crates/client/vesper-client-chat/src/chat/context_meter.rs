@@ -103,24 +103,6 @@ pub fn cc_chat_context_clamped_slider_tokens(count: i64) -> i64 {
 }
 
 #[uniffi::export]
-pub fn cc_chat_context_initial_slider_tokens(
-    auto_rollover_tokens: Option<i64>,
-    effective_limit: Option<i64>,
-) -> i64 {
-    if let Some(explicit) = auto_rollover_tokens
-        && explicit > 0
-    {
-        return cc_chat_context_clamped_slider_tokens(explicit);
-    }
-    if let Some(effective) = effective_limit
-        && effective > 0
-    {
-        return cc_chat_context_clamped_slider_tokens(effective);
-    }
-    cc_chat_context_clamped_slider_tokens(DEFAULT_AUTO_ROLLOVER_TOKENS)
-}
-
-#[uniffi::export]
 pub fn cc_chat_context_format_tokens(count: i64) -> String {
     format_tokens(count)
 }
@@ -285,14 +267,6 @@ pub fn cc_chat_context_breakdown(
             share: (tokens as f64) / denom,
         })
         .collect()
-}
-
-#[uniffi::export]
-pub fn cc_chat_reply_folding_line_count(body_md: String) -> i64 {
-    if body_md.is_empty() {
-        return 0;
-    }
-    (body_md.chars().filter(|&c| c == '\n').count() + 1) as i64
 }
 
 #[uniffi::export]

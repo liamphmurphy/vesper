@@ -940,36 +940,6 @@ pub fn pe_cal_proposal_summary(
     }
 }
 
-#[uniffi::export]
-pub fn pe_cal_proposal_details(
-    kind: String,
-    payload: PeCalProposalPayload,
-    reason: String,
-    start_tz_offset_secs: i64,
-    end_tz_offset_secs: i64,
-    due_tz_offset_secs: i64,
-) -> PeCalProposalDetails {
-    let map = proposal_payload_to_map(payload);
-    let res = proposal_details(
-        &kind,
-        &map,
-        &reason,
-        start_tz_offset_secs,
-        end_tz_offset_secs,
-        due_tz_offset_secs,
-    );
-    PeCalProposalDetails {
-        title: res.title,
-        kind_label: res.kind_label,
-        date_time_text: res.date_time_text,
-        calendar_name: res.calendar_name,
-        location: res.location,
-        notes: res.notes,
-        reason: res.reason,
-        is_all_day: res.is_all_day,
-    }
-}
-
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "calendar.split_occurrence_external_id" => {

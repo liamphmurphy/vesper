@@ -755,62 +755,6 @@ pub fn ke_document_build_segments(markdown: String) -> Vec<KeSegmentDescriptor> 
         .collect()
 }
 
-#[uniffi::export]
-pub fn ke_document_serialized_utf16_range(
-    segment_texts: Vec<String>,
-    index: i64,
-) -> Option<crate::editor::utf16::KeUtf16Range> {
-    if index < 0 {
-        return None;
-    }
-    serialized_utf16_range(&segment_texts, index as usize).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_document_replace_prose(
-    text: String,
-    range: crate::editor::utf16::KeUtf16Range,
-    replacement: String,
-) -> Option<String> {
-    replace_prose(&text, range.into(), &replacement)
-}
-
-#[uniffi::export]
-pub fn ke_document_coalesce_prose(prev_text: String, next_text: String) -> String {
-    coalesce_prose(&prev_text, &next_text)
-}
-
-#[uniffi::export]
-pub fn ke_document_selected_markdown(
-    segments: Vec<KeDocSegmentInput>,
-    selection: KeDocSelection,
-) -> String {
-    let converted: Vec<DocSegmentInput> = segments.into_iter().map(Into::into).collect();
-    let sel = DocSelection {
-        anchor: selection.anchor.into(),
-        focus: selection.focus.into(),
-    };
-    selected_markdown(&converted, sel)
-}
-
-#[uniffi::export]
-pub fn ke_document_find_matches(
-    segments: Vec<KeDocSegmentInput>,
-    query: String,
-    case_sensitive: bool,
-) -> Vec<KeDocFindMatch> {
-    let converted: Vec<DocSegmentInput> = segments.into_iter().map(Into::into).collect();
-    find_matches(&converted, &query, case_sensitive)
-        .into_iter()
-        .map(|m| KeDocFindMatch {
-            position: m.position.into(),
-            range: m.range.into(),
-            matched_text: m.matched_text,
-            is_in_table: m.is_in_table,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

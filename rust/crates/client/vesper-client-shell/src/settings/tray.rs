@@ -109,12 +109,6 @@ pub(crate) fn clip_label_str(text: &str, max_chars: usize) -> String {
     format!("{}…", head.trim_end_matches(' '))
 }
 
-/// Parses an ISO-8601 timestamp into Unix epoch seconds, or `None` when unparseable.
-#[uniffi::export]
-pub fn sh_set_parse_iso_date_epoch(raw: String) -> Option<f64> {
-    parse_iso8601_epoch(&raw)
-}
-
 /// Returns indices of open, unread Needs-you items sorted newest-first (stable on ties).
 #[uniffi::export]
 pub fn sh_set_tray_newest_needs_you_indices(items: Vec<ShSetInboxItemInput>) -> Vec<u32> {

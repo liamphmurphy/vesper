@@ -1954,17 +1954,6 @@ pub fn ke_syntax_parse_embed_dimensions(raw: String) -> Option<KeEmbedDimensions
 }
 
 #[uniffi::export]
-pub fn ke_syntax_parse_wiki_target(raw: String) -> Option<KeWikiTarget> {
-    parse_wiki_target(&raw).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_wiki_target_embed_dimensions(target: KeWikiTarget) -> Option<KeEmbedDimensions> {
-    let t: WikiTarget = target.into();
-    t.embed_dimensions().map(Into::into)
-}
-
-#[uniffi::export]
 pub fn ke_syntax_wiki_target_display_label(
     target: KeWikiTarget,
     resolved_title: Option<String>,
@@ -1976,14 +1965,6 @@ pub fn ke_syntax_wiki_target_display_label(
 #[uniffi::export]
 pub fn ke_syntax_scan(markdown: String) -> Vec<KeSyntaxToken> {
     scan(&markdown).into_iter().map(Into::into).collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_scan_headings(markdown: String) -> Vec<KeSyntaxToken> {
-    scan_headings(&markdown)
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[uniffi::export]
@@ -2025,166 +2006,6 @@ pub fn ke_syntax_live_preview_tokens(
         active_find_match.map(Into::into),
     )
     .into()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_hit_test_link(
-    utf16_offset: i64,
-    markdown: String,
-    tokens: Option<Vec<KeSyntaxToken>>,
-) -> Option<KeWikiTarget> {
-    if utf16_offset < 0 {
-        return None;
-    }
-    let converted: Option<Vec<SyntaxToken>> =
-        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
-    hit_test_link(utf16_offset as usize, &markdown, converted.as_deref()).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_updating_embed_width(raw_token: String, width: Option<i64>) -> String {
-    updating_embed_width(&raw_token, width)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_resolve_inline_embeds(
-    markdown: String,
-    embeds: Vec<KeEmbedDescriptor>,
-) -> Vec<i64> {
-    let converted: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
-    resolve_inline_embeds(&markdown, &converted)
-        .into_iter()
-        .map(|i| i as i64)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_group_inline_embeds_by_paragraph(
-    markdown: String,
-    embeds: Vec<KeEmbedDescriptor>,
-    tokens: Option<Vec<KeSyntaxToken>>,
-) -> Vec<KeInlineEmbedParagraph> {
-    let converted_embeds: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
-    let converted_tokens: Option<Vec<SyntaxToken>> =
-        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
-    group_inline_embeds_by_paragraph(&markdown, &converted_embeds, converted_tokens.as_deref())
-        .into_iter()
-        .map(|g| KeInlineEmbedParagraph {
-            id: g.id,
-            group_index: g.group_index as i64,
-            line_content_range: g.line_content_range.into(),
-            line_range: g.line_range.into(),
-            is_standalone_line: g.is_standalone_line,
-            placements: g
-                .placements
-                .into_iter()
-                .map(|p| KeInlineEmbedPlacement {
-                    id: p.id,
-                    occurrence_index: p.occurrence_index as i64,
-                    token_range: p.token_range.into(),
-                    line_content_range: p.line_content_range.into(),
-                    line_range: p.line_range.into(),
-                    is_standalone_line: p.is_standalone_line,
-                    target: p.target.into(),
-                    embed_index: p.embed_index as i64,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_should_reveal_embed_source(
-    is_standalone_line: bool,
-    line_content_range: crate::editor::utf16::KeUtf16Range,
-    token_range: crate::editor::utf16::KeUtf16Range,
-    selection: Option<crate::editor::utf16::KeUtf16Range>,
-    is_focused: bool,
-    active_find_match: Option<crate::editor::utf16::KeUtf16Range>,
-) -> bool {
-    should_reveal_embed_source(
-        is_standalone_line,
-        line_content_range.into(),
-        token_range.into(),
-        selection.map(Into::into),
-        is_focused,
-        active_find_match.map(Into::into),
-    )
-}
-
-#[uniffi::export]
-pub fn ke_syntax_removing_embed(
-    token_range: crate::editor::utf16::KeUtf16Range,
-    line_content_range: crate::editor::utf16::KeUtf16Range,
-    line_range: crate::editor::utf16::KeUtf16Range,
-    markdown: String,
-) -> Option<KeEmbedRemovalEdit> {
-    removing_embed(
-        token_range.into(),
-        line_content_range.into(),
-        line_range.into(),
-        &markdown,
-    )
-    .map(|e| KeEmbedRemovalEdit {
-        replacement_range: e.replacement_range.into(),
-        replacement: e.replacement,
-        caret_utf16: e.caret_utf16 as i64,
-        resulting_text: e.resulting_text,
-    })
-}
-
-#[uniffi::export]
-pub fn ke_syntax_fitted_inline_image_size(
-    natural_width: f64,
-    natural_height: f64,
-    max_width: f64,
-    max_height: f64,
-    explicit_dimensions: Option<KeEmbedDimensions>,
-    container_max_width: Option<f64>,
-) -> KeSize2D {
-    let s = fitted_inline_image_size(
-        natural_width,
-        natural_height,
-        max_width,
-        max_height,
-        explicit_dimensions.map(Into::into),
-        container_max_width,
-    );
-    KeSize2D {
-        width: s.width,
-        height: s.height,
-    }
-}
-
-#[uniffi::export]
-pub fn ke_syntax_minimal_edit_delta(
-    old_text: String,
-    new_text: String,
-) -> Option<KeMinimalEditDelta> {
-    minimal_edit_delta(&old_text, &new_text).map(|d| KeMinimalEditDelta {
-        old_range: d.old_range.into(),
-        new_range: d.new_range.into(),
-    })
-}
-
-#[uniffi::export]
-pub fn ke_syntax_line_span(
-    range: crate::editor::utf16::KeUtf16Range,
-    text: String,
-) -> crate::editor::utf16::KeUtf16Range {
-    line_span(range.into(), &text).into()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_is_inside_code_region(
-    utf16_offset: i64,
-    markdown: String,
-    include_inline_code: bool,
-) -> bool {
-    if utf16_offset < 0 {
-        return false;
-    }
-    is_inside_code_region(utf16_offset as usize, &markdown, include_inline_code)
 }
 
 #[cfg(test)]

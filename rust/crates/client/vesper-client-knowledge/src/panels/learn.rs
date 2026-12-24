@@ -351,65 +351,8 @@ pub fn kl_learn_state_label(state: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_learn_state_pill_tone(state: String) -> String {
-    state_pill_tone(&state).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_learn_move_lesson(
-    units: Vec<KlLearnOutlineUnitOrder>,
-    key: String,
-    dir: i64,
-) -> Vec<KlLearnOutlineUnitOrder> {
-    move_lesson(&units, &key, dir)
-}
-
-#[uniffi::export]
 pub fn kl_learn_estimated_runs(known_flags_by_unit: Vec<Vec<bool>>) -> i64 {
     estimated_runs(&known_flags_by_unit)
-}
-
-#[uniffi::export]
-pub fn kl_learn_lesson_numbers(unit_lesson_keys: Vec<Vec<String>>) -> HashMap<String, String> {
-    lesson_numbers(&unit_lesson_keys)
-}
-
-#[uniffi::export]
-pub fn kl_learn_pick_lesson(
-    lessons: Vec<KlLearnPickLessonItem>,
-    requested: Option<String>,
-) -> Option<String> {
-    pick_lesson_key(&lessons, requested.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_learn_time_label(minutes: i64) -> String {
-    time_label(minutes)
-}
-
-#[uniffi::export]
-pub fn kl_learn_parts_estimate(minutes: i64) -> i64 {
-    parts_estimate(minutes)
-}
-
-#[uniffi::export]
-pub fn kl_learn_time_detail(minutes: i64) -> String {
-    time_detail(minutes)
-}
-
-#[uniffi::export]
-pub fn kl_learn_hours_tenths_label(minutes: i64) -> String {
-    hours_tenths_label(minutes)
-}
-
-#[uniffi::export]
-pub fn kl_learn_approve_limits_valid(sources: i64, minutes: i64, spend_text: String) -> bool {
-    approve_limits_valid(sources, minutes, &spend_text)
-}
-
-#[uniffi::export]
-pub fn kl_learn_citations_markdown(numbers: Option<Vec<i64>>) -> String {
-    citations_markdown(numbers.as_deref())
 }
 
 #[cfg(test)]

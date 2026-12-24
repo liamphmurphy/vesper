@@ -1,6 +1,6 @@
 //! Typed UniFFI exports for Knowledge Shell domain logic.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 use vesper_client_api::generated::domain_schemas::{
@@ -9,8 +9,7 @@ use vesper_client_api::generated::domain_schemas::{
 };
 
 use crate::core::shell::{
-    self, DuplicatePageInputArgs, EditorTargetInput, KnowledgeDestinationWire,
-    KnowledgeDragItemSwiftWire, KnowledgeExplorerRowKindWire, KnowledgeMovePlanWire,
+    self, KnowledgeDestinationWire, KnowledgeDragItemSwiftWire, KnowledgeMovePlanWire,
     KnowledgePageContentTargetWire, KnowledgeSearchFilterWire, KnowledgeSelectionWire,
     KnowledgeTreeFolderWire,
 };
@@ -124,15 +123,7 @@ pub enum KnSelectionModifier {
     Extend,
 }
 
-impl KnSelectionModifier {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Toggle => "toggle",
-            Self::Extend => "extend",
-        }
-    }
-}
+impl KnSelectionModifier {}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KnSelectionState {
@@ -603,22 +594,6 @@ pub struct KnEmbed {
 }
 
 impl KnEmbed {
-    fn to_wire(&self) -> KnowledgeEmbedWire {
-        KnowledgeEmbedWire {
-            ref_val: self.ref_val.clone(),
-            kind: self.kind.clone(),
-            title: self.title.clone(),
-            markdown: self.markdown.clone(),
-            url: self.url.clone(),
-            content_type: self.content_type.clone(),
-            available: self.available,
-            data: self
-                .data_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok()),
-        }
-    }
-
     fn from_wire(w: KnowledgeEmbedWire) -> Self {
         Self {
             ref_val: w.ref_val,
@@ -835,43 +810,6 @@ pub fn kn_shell_drag_as_embed(item: KnDragItem) -> Option<KnEmbed> {
 }
 
 #[uniffi::export]
-pub fn kn_shell_drag_encode(item: KnDragItem) -> String {
-    shell::drag_encode(&item.to_wire())
-}
-
-#[uniffi::export]
-pub fn kn_shell_selection_click(
-    state: KnSelectionState,
-    id: String,
-    ids: Vec<String>,
-    modifier: KnSelectionModifier,
-) -> KnSelectionState {
-    shell::selection_click(&state.into(), &id, &ids, modifier.as_str()).into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_selection_select_all(
-    state: KnSelectionState,
-    ids: Vec<String>,
-) -> KnSelectionState {
-    shell::selection_select_all(&state.into(), &ids).into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_selection_prune(state: KnSelectionState, ids: Vec<String>) -> KnSelectionState {
-    shell::selection_prune(&state.into(), &ids).into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_selection_targets(
-    state: KnSelectionState,
-    id: String,
-    ids: Vec<String>,
-) -> Vec<String> {
-    shell::selection_targets(&state.into(), &id, &ids)
-}
-
-#[uniffi::export]
 pub fn kn_shell_search_build_query(filter: KnSearchFilter) -> KnPageQuery {
     let q = shell::search_build_query(&filter.to_wire());
     KnPageQuery {
@@ -890,14 +828,6 @@ pub fn kn_shell_search_build_query(filter: KnSearchFilter) -> KnPageQuery {
 }
 
 #[uniffi::export]
-pub fn kn_shell_search_matches_client_side_property_key(
-    filter: KnSearchFilter,
-    row: KnPageRow,
-) -> bool {
-    shell::search_matches_client_side_property_key(&filter.to_wire(), &row.to_dto())
-}
-
-#[uniffi::export]
 pub fn kn_shell_import_filter_label(filter: KnImportFilter) -> String {
     shell::import_filter_label(filter.as_str()).to_string()
 }
@@ -910,16 +840,6 @@ pub fn kn_shell_destination(
     query: HashMap<String, String>,
 ) -> KnDestination {
     shell::destination(&screen, &path, &params, &query).into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_format_word_count(count: i64) -> String {
-    shell::format_word_count(count)
-}
-
-#[uniffi::export]
-pub fn kn_shell_format_word_count_tooltip(count: i64) -> String {
-    shell::format_word_count_tooltip(count)
 }
 
 #[uniffi::export]
@@ -938,74 +858,6 @@ pub fn kn_shell_build_tree(
         include_empty_attachments_folder,
     );
     flatten_folder_to_nodes(&tree)
-}
-
-#[uniffi::export]
-pub fn kn_shell_flatten_tree(
-    root_nodes: Vec<KnTreeFolderNode>,
-    expanded: Vec<String>,
-    show_all: Vec<String>,
-    active_attachment_id: Option<String>,
-    attachment_cap: i64,
-) -> Vec<KnExplorerRow> {
-    let root = unflatten_nodes_to_folder(&root_nodes);
-    let expanded_set: HashSet<String> = expanded.into_iter().collect();
-    let show_all_set: HashSet<String> = show_all.into_iter().collect();
-    shell::flatten_tree(
-        &root,
-        &expanded_set,
-        &show_all_set,
-        active_attachment_id.as_deref(),
-        attachment_cap,
-    )
-    .into_iter()
-    .map(|r| KnExplorerRow {
-        id: r.id,
-        depth: r.depth,
-        kind: match r.kind {
-            KnowledgeExplorerRowKindWire::Folder { folder } => KnExplorerRowKind::Folder {
-                folder_nodes: flatten_folder_to_nodes(&folder),
-            },
-            KnowledgeExplorerRowKindWire::Page { page } => KnExplorerRowKind::Page {
-                page: KnPageRow::from_dto(page),
-            },
-            KnowledgeExplorerRowKindWire::Attachment { attachment } => {
-                KnExplorerRowKind::Attachment {
-                    attachment: attachment_from_wire(attachment),
-                }
-            }
-            KnowledgeExplorerRowKindWire::ShowMore {
-                folder_path,
-                hidden_count,
-            } => KnExplorerRowKind::ShowMore {
-                folder_path,
-                hidden_count,
-            },
-        },
-    })
-    .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_explorer_decor(root_nodes: Vec<KnTreeFolderNode>) -> KnExplorerDecor {
-    let root = unflatten_nodes_to_folder(&root_nodes);
-    let decor = shell::explorer_decor(&root);
-    KnExplorerDecor {
-        title_prefixes: decor.title_prefixes.into_iter().collect(),
-        shared_folders: decor.shared_folders,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_filter_attachments(
-    attachments: Vec<KnowledgeAttachment>,
-    text: String,
-) -> Vec<KnowledgeAttachment> {
-    let wires: Vec<_> = attachments.iter().map(attachment_to_wire).collect();
-    shell::filter_attachments(&wires, &text)
-        .into_iter()
-        .map(attachment_from_wire)
-        .collect()
 }
 
 #[uniffi::export]
@@ -1032,11 +884,6 @@ pub fn kn_shell_page_href(id: String, title: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_page_href_for_row(row: KnPageRow) -> String {
-    shell::page_href_for_row(&row.to_dto())
-}
-
-#[uniffi::export]
 pub fn kn_shell_parent_of(path: String) -> String {
     shell::parent_of(&path)
 }
@@ -1053,146 +900,8 @@ pub fn kn_shell_folder_paths(root_nodes: Vec<KnTreeFolderNode>) -> Vec<String> {
 }
 
 #[uniffi::export]
-pub fn kn_shell_plan_page_rename(page: KnPageRow, new_name: String) -> Option<KnPageRenamePlan> {
-    shell::plan_page_rename(&page.to_dto(), &new_name).map(|p| KnPageRenamePlan {
-        title: p.title,
-        path: p.path,
-    })
-}
-
-#[uniffi::export]
-pub fn kn_shell_plan_folder_rename(
-    folder_path: String,
-    new_name: String,
-    expanded: Vec<String>,
-) -> Option<KnFolderRenamePlan> {
-    shell::plan_folder_rename(&folder_path, &new_name, &expanded).map(|p| KnFolderRenamePlan {
-        from: p.from,
-        to: p.to,
-        updated_expanded: p.updated_expanded,
-    })
-}
-
-#[uniffi::export]
-pub fn kn_shell_duplicate_page_input(
-    title: String,
-    path: Option<String>,
-    body_md: Option<String>,
-    properties_json: String,
-    audience: String,
-    existing_paths: Vec<String>,
-) -> KnPageInput {
-    let w = shell::duplicate_page_input(&DuplicatePageInputArgs {
-        title,
-        path,
-        body_md,
-        properties: parse_props_json(&properties_json),
-        audience,
-        existing_paths,
-    });
-    KnPageInput {
-        title: w.title,
-        path: w.path,
-        body_md: w.body_md,
-        properties_json: w.properties.map(|p| encode_props_json(&p)),
-        audience: w.audience,
-        base_version_id: w.base_version_id,
-        note: w.note,
-        template: w.template,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_next_untitled_path(
-    folder: String,
-    existing_paths: Vec<String>,
-    base_name: String,
-) -> String {
-    shell::next_untitled_path(&folder, &existing_paths, &base_name)
-}
-
-#[uniffi::export]
-pub fn kn_shell_minimal_delete_plan(
-    selected_row_ids: Vec<String>,
-    all_pages: Vec<KnPageRow>,
-) -> KnMinimalDeletePlan {
-    let dtos: Vec<_> = all_pages.iter().map(KnPageRow::to_dto).collect();
-    let p = shell::minimal_delete_plan(&selected_row_ids, &dtos);
-    KnMinimalDeletePlan {
-        folders: p.folders,
-        page_ids: p.page_ids,
-        affected_page_count: p.affected_page_count,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_bulk_move_plan(
-    selected_row_ids: Vec<String>,
-    destination_folder: String,
-    all_pages: Vec<KnPageRow>,
-) -> KnBulkMovePlan {
-    let dtos: Vec<_> = all_pages.iter().map(KnPageRow::to_dto).collect();
-    let p = shell::bulk_move_plan(&selected_row_ids, &destination_folder, &dtos);
-    KnBulkMovePlan {
-        folders: p
-            .folders
-            .into_iter()
-            .map(|f| KnFolderMove {
-                from: f.from,
-                to: f.to,
-            })
-            .collect(),
-        pages: p
-            .pages
-            .into_iter()
-            .map(|pg| KnPageMove {
-                id: pg.id,
-                path: pg.path,
-            })
-            .collect(),
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_bulk_audience_targets(
-    selected_row_ids: Vec<String>,
-    all_pages: Vec<KnPageRow>,
-    audience: String,
-) -> Vec<KnPageRow> {
-    let dtos: Vec<_> = all_pages.iter().map(KnPageRow::to_dto).collect();
-    shell::bulk_audience_targets(&selected_row_ids, &dtos, &audience)
-        .into_iter()
-        .map(KnPageRow::from_dto)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_parse_property_filter_value(raw: String) -> String {
-    let val = shell::parse_property_filter_value(&raw);
-    serde_json::to_string(&val).unwrap_or_else(|_| "null".to_string())
-}
-
-#[uniffi::export]
 pub fn kn_shell_tags_of(properties_json: String) -> Vec<String> {
     shell::tags_of(&parse_props_json(&properties_json))
-}
-
-#[uniffi::export]
-pub fn kn_shell_extract_tags(rows: Vec<KnPageRow>) -> Vec<KnTagCount> {
-    let dtos: Vec<_> = rows.iter().map(KnPageRow::to_dto).collect();
-    shell::extract_tags(&dtos)
-        .into_iter()
-        .map(|t| KnTagCount {
-            tag: t.tag,
-            count: t.count,
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_extract_property_keys(rows: Vec<KnPageRow>) -> Vec<String> {
-    let dtos: Vec<_> = rows.iter().map(KnPageRow::to_dto).collect();
-    shell::extract_property_keys(&dtos)
 }
 
 #[uniffi::export]
@@ -1223,109 +932,13 @@ pub fn kn_shell_iso_day(year: i32, month: i32, day: i32) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_relative_ago(
-    elapsed_seconds: f64,
-    is_same_day: bool,
-    is_yesterday: bool,
-    fallback_formatted: String,
-) -> String {
-    shell::relative_ago(
-        elapsed_seconds,
-        is_same_day,
-        is_yesterday,
-        &fallback_formatted,
-    )
-}
-
-#[uniffi::export]
 pub fn kn_shell_display_title(row: KnPageRow) -> String {
     shell::display_title(&row.to_dto())
 }
 
 #[uniffi::export]
-pub fn kn_shell_folder_display(path: String) -> String {
-    shell::folder_display(&path)
-}
-
-#[uniffi::export]
 pub fn kn_shell_page_symbol(kind: KnowledgePageKind, has_query: bool) -> String {
     shell::page_symbol(page_kind_wire(&kind), has_query).to_string()
-}
-
-#[uniffi::export]
-pub fn kn_shell_home_summary(
-    all_pages: Vec<KnPageRow>,
-    recent_pages: Vec<KnPageRow>,
-    inbox_pages: Vec<KnPageRow>,
-    proposal_pages: Vec<KnPageRow>,
-    network: Option<KnowledgeNetwork>,
-) -> KnHomeSummary {
-    let all_dtos: Vec<_> = all_pages.iter().map(KnPageRow::to_dto).collect();
-    let recent_dtos: Vec<_> = recent_pages.iter().map(KnPageRow::to_dto).collect();
-    let inbox_dtos: Vec<_> = inbox_pages.iter().map(KnPageRow::to_dto).collect();
-    let prop_dtos: Vec<_> = proposal_pages.iter().map(KnPageRow::to_dto).collect();
-    let net_wire = network.as_ref().map(network_to_wire);
-    let s = shell::home_summary(
-        &all_dtos,
-        &recent_dtos,
-        &inbox_dtos,
-        &prop_dtos,
-        net_wire.as_ref(),
-    );
-    KnHomeSummary {
-        pages_to_review: s
-            .pages_to_review
-            .into_iter()
-            .map(KnPageRow::from_dto)
-            .collect(),
-        inbox_captures: s
-            .inbox_captures
-            .into_iter()
-            .map(KnPageRow::from_dto)
-            .collect(),
-        agent_proposals: s
-            .agent_proposals
-            .into_iter()
-            .map(KnPageRow::from_dto)
-            .collect(),
-        latest_page: s.latest_page.map(KnPageRow::from_dto),
-        other_recent_pages: s
-            .other_recent_pages
-            .into_iter()
-            .map(KnPageRow::from_dto)
-            .collect(),
-        kind_counts: s.kind_counts.into_iter().collect(),
-        top_tags: s
-            .top_tags
-            .into_iter()
-            .map(|t| KnTagCount {
-                tag: t.tag,
-                count: t.count,
-            })
-            .collect(),
-        unresolved_count: s.unresolved_count,
-        orphan_count: s.orphan_count,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_is_resumable(row: KnPageRow) -> bool {
-    shell::is_resumable(&row.to_dto())
-}
-
-#[uniffi::export]
-pub fn kn_shell_recent_day_groups(
-    rows: Vec<KnPageRow>,
-    buckets: Vec<String>,
-) -> Vec<KnRecentGroup> {
-    let dtos: Vec<_> = rows.iter().map(KnPageRow::to_dto).collect();
-    shell::recent_day_groups(&dtos, &buckets)
-        .into_iter()
-        .map(|g| KnRecentGroup {
-            day: g.day,
-            rows: g.rows.into_iter().map(KnPageRow::from_dto).collect(),
-        })
-        .collect()
 }
 
 #[uniffi::export]
@@ -1344,68 +957,6 @@ pub fn kn_shell_unresolved_targets(network: KnowledgeNetwork) -> Vec<KnUnresolve
                 .collect(),
         })
         .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_split_outline(outline: String, title: String) -> KnSplitOutline {
-    let out = shell::split_outline(&outline, &title);
-    KnSplitOutline {
-        title: out.title,
-        slides: out.slides,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_capture_input(raw_text: String) -> Option<KnPageInput> {
-    shell::capture_input(&raw_text).map(|w| KnPageInput {
-        title: w.title,
-        path: w.path,
-        body_md: w.body_md,
-        properties_json: w.properties.map(|p| encode_props_json(&p)),
-        audience: w.audience,
-        base_version_id: w.base_version_id,
-        note: w.note,
-        template: w.template,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-#[uniffi::export]
-pub fn kn_shell_editor_target(
-    id: String,
-    title: String,
-    kind: String,
-    canvas_id: Option<String>,
-    sheet_workbook_id: Option<String>,
-    body_md: Option<String>,
-    embeds: Vec<KnEmbed>,
-    query: HashMap<String, String>,
-) -> KnPageContentTarget {
-    shell::editor_target(&EditorTargetInput {
-        id,
-        title,
-        kind,
-        canvas_id,
-        sheet_workbook_id,
-        body_md,
-        embeds: embeds.iter().map(KnEmbed::to_wire).collect(),
-        query,
-    })
-    .into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_import_step(state: Option<String>) -> KnImportStep {
-    match shell::import_step(state.as_deref()) {
-        1 => KnImportStep::Review,
-        2 => KnImportStep::Importing,
-        _ => KnImportStep::Upload,
-    }
-}
-
-#[uniffi::export]
-pub fn kn_shell_is_import_polling(state: Option<String>) -> bool {
-    shell::is_import_polling(state.as_deref())
 }
 
 #[cfg(test)]

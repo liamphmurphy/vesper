@@ -607,29 +607,6 @@ pub struct KlLibraryArtifactMetaInput {
 }
 
 #[uniffi::export]
-pub fn kl_library_source_href(source: String) -> String {
-    source_href(&source).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_library_check_upload(name: String, mime_type: String, size: i64) -> Option<String> {
-    check_upload(&name, &mime_type, size)
-}
-
-#[uniffi::export]
-pub fn kl_library_reference_badge(
-    reference: Option<String>,
-    persona_id: Option<String>,
-    persona_name: Option<String>,
-) -> Option<String> {
-    reference_badge(
-        reference.as_deref(),
-        persona_id.as_deref(),
-        persona_name.as_deref(),
-    )
-}
-
-#[uniffi::export]
 pub fn kl_library_reference_caption(
     reference: Option<String>,
     persona_id: Option<String>,
@@ -643,39 +620,8 @@ pub fn kl_library_reference_caption(
 }
 
 #[uniffi::export]
-pub fn kl_library_reference_choices(
-    reference: Option<String>,
-    persona_id: Option<String>,
-    personas: Vec<KlLibraryPersonaPair>,
-) -> Vec<KlLibraryReferenceChoice> {
-    reference_choices(reference.as_deref(), persona_id.as_deref(), &personas)
-}
-
-#[uniffi::export]
 pub fn kl_library_noun(kind: String) -> String {
     noun(&kind).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_library_remove_explanation(source: Option<String>) -> Option<String> {
-    remove_explanation(source.as_deref()).map(String::from)
-}
-
-#[uniffi::export]
-pub fn kl_library_bulk_delete_batches(ids: Vec<String>, max_batch_size: u32) -> Vec<Vec<String>> {
-    bulk_delete_batches(&ids, max_batch_size as usize)
-}
-
-#[uniffi::export]
-pub fn kl_library_remove_confirmation(
-    items: Vec<KlLibraryRemoveItem>,
-) -> Option<KlLibraryConfirmation> {
-    remove_confirmation(&items)
-}
-
-#[uniffi::export]
-pub fn kl_library_delete_moments_confirmation(count: i64) -> Option<KlLibraryConfirmation> {
-    delete_moments_confirmation(count)
 }
 
 #[uniffi::export]
@@ -693,42 +639,9 @@ pub fn kl_library_empty_text(kind: String) -> String {
     empty_text(&kind).to_string()
 }
 
-#[uniffi::export]
-pub fn kl_library_export_app(kind: String) -> KlLibraryExportApp {
-    let (label, href) = export_app(&kind);
-    KlLibraryExportApp {
-        label: label.to_string(),
-        href: href.to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn kl_library_export_source_note(status: String) -> String {
-    export_source_note(&status).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_library_is_knowledge_embeddable(kind: String, content_type: Option<String>) -> bool {
-    is_knowledge_embeddable(&kind, content_type.as_deref())
-}
-
 #[uniffi::export(default(title = None, filename = None))]
 pub fn kl_library_embed_ref(id: String, title: Option<String>, filename: Option<String>) -> String {
     embed_ref(&id, title.as_deref(), filename.as_deref())
-}
-
-#[uniffi::export(default(title = None, filename = None))]
-pub fn kl_library_embed_markdown(
-    id: String,
-    title: Option<String>,
-    filename: Option<String>,
-) -> String {
-    embed_markdown(&id, title.as_deref(), filename.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_library_item_id_from_url(raw: String) -> Option<String> {
-    library_item_id_from_url(&raw)
 }
 
 #[uniffi::export(default(download = false))]
@@ -764,25 +677,6 @@ pub fn kl_library_host(url: String) -> String {
 #[uniffi::export]
 pub fn kl_library_artifact_title(title: String, display_id: Option<String>) -> String {
     artifact_title(&title, display_id.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_library_artifact_meta(input: KlLibraryArtifactMetaInput) -> String {
-    artifact_meta(
-        &input.content_kind,
-        &input.content_type,
-        input.filename.as_deref(),
-        input.size_bytes,
-        input.sections,
-        &input.artifact_type,
-        &input.author_type,
-        input.version_label.as_deref(),
-    )
-}
-
-#[uniffi::export]
-pub fn kl_library_guess_type(name: String, mime: String) -> String {
-    guess_type(&name, &mime).to_string()
 }
 
 #[uniffi::export]

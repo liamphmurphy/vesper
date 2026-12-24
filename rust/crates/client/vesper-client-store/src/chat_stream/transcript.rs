@@ -948,24 +948,6 @@ fn parse_mentions_ref(text: &str, known_names: &[String]) -> Vec<String> {
 // MARK: - Transcript Load State & Tail Window
 
 #[uniffi::export]
-pub fn cs_transcript_effective_limit(
-    message_ids: Vec<String>,
-    visible_limit: i64,
-    target_message_id: Option<String>,
-    context_before: i64,
-) -> i64 {
-    let base = TRANSCRIPT_INITIAL_LIMIT.max(visible_limit);
-    let Some(target) = target_message_id.filter(|s| !s.is_empty()) else {
-        return base;
-    };
-    let Some(index) = message_ids.iter().position(|id| id == &target) else {
-        return base;
-    };
-    let start = (index as i64 - context_before.max(0)).max(0);
-    base.max(message_ids.len() as i64 - start)
-}
-
-#[uniffi::export]
 pub fn cs_transcript_visible_range(total_count: i64, visible_limit: i64) -> CsVisibleRange {
     if total_count <= 0 {
         return CsVisibleRange { start: 0, end: 0 };
@@ -1016,11 +998,6 @@ pub fn cs_transcript_earlier_button_label(hidden_count: i64, page_size: i64) -> 
 }
 
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
-
-#[uniffi::export]
-pub fn cs_scroll_is_near_bottom(distance_from_bottom: f64, threshold: f64) -> bool {
-    distance_from_bottom <= threshold.max(0.0)
-}
 
 #[uniffi::export]
 pub fn cs_scroll_jump_pill_label(unread_replies: i64, is_running: bool) -> String {

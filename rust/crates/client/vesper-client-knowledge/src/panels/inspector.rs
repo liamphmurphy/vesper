@@ -1,8 +1,6 @@
 //! Right-rail Knowledge Inspector logic: markdown heading extraction with UTF-16 offsets,
 //! word/char/reading-time stats, outline section builders, screen labels, and tab model builder.
 
-use vesper_client_api::generated::domain_schemas::{DomainInt, KnowledgeOutlineHeading};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KlOutlineHeading {
     pub index: i64,
@@ -336,61 +334,6 @@ pub fn build_inspector_tabs(
         active_tab_id: resolved_active_id,
         tabs,
     }
-}
-
-#[uniffi::export]
-pub fn kl_inspector_extract_headings(
-    segments: Vec<KlProseSegmentInput>,
-) -> Vec<KnowledgeOutlineHeading> {
-    extract_headings(&segments)
-        .into_iter()
-        .map(|h| KnowledgeOutlineHeading {
-            index: DomainInt(h.index),
-            level: DomainInt(h.level),
-            text: h.text,
-            segment_index: DomainInt(h.segment_index),
-            utf16_location: DomainInt(h.utf16_location),
-            utf16_length: DomainInt(h.utf16_length),
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kl_inspector_parse_heading_index(item_id: String) -> Option<i64> {
-    parse_heading_index(&item_id)
-}
-
-#[uniffi::export]
-pub fn kl_inspector_build_outline(
-    headings: Vec<KnowledgeOutlineHeading>,
-) -> KlOutlineSectionPayload {
-    let headings: Vec<KlOutlineHeading> = headings
-        .into_iter()
-        .map(|h| KlOutlineHeading {
-            index: h.index.0,
-            level: h.level.0,
-            text: h.text,
-            segment_index: h.segment_index.0,
-            utf16_location: h.utf16_location.0,
-            utf16_length: h.utf16_length.0,
-        })
-        .collect();
-    build_outline_section(&headings)
-}
-
-#[uniffi::export]
-pub fn kl_inspector_build_tabs(
-    is_page: bool,
-    show_outline: bool,
-    pending_reviews: u32,
-    active_tab_id: String,
-) -> KlInspectorModelSpec {
-    build_inspector_tabs(
-        is_page,
-        show_outline,
-        pending_reviews as usize,
-        &active_tab_id,
-    )
 }
 
 #[cfg(test)]

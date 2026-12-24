@@ -2,7 +2,7 @@
 //! descriptions, validation, run stats, and nav command decoding (`ScheduledLogic.swift`).
 
 use crate::nav::api_date::sh_nav_parse_rfc3339;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use vesper_client_api::generated::schemas::{ScheduledRun, ScheduledRunState};
 
 const DAY_NAMES: &[&str] = &[
@@ -107,14 +107,6 @@ pub fn sh_ws_scheduled_filter_ids(
         })
         .map(|t| t.id)
         .collect()
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_tasks_needing_you(tasks: Vec<ShWsScheduledTaskMetaInput>) -> i64 {
-    tasks
-        .iter()
-        .filter(|t| t.latest_run_state.as_deref() == Some("waiting"))
-        .count() as i64
 }
 
 #[uniffi::export]
@@ -332,25 +324,6 @@ pub fn sh_ws_scheduled_run_state_tone(state: String) -> String {
         _ => "neutral",
     }
     .to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_follow_up_counts(
-    messages: Vec<ShWsScheduledMessageInput>,
-) -> HashMap<String, i64> {
-    let mut counts: HashMap<String, i64> = HashMap::new();
-    let mut current_run_msg_id: Option<String> = None;
-    for msg in messages {
-        if msg.role == "user" && msg.has_scheduled_run {
-            current_run_msg_id = Some(msg.id.clone());
-            counts.insert(msg.id, 0);
-        } else if msg.role == "user"
-            && let Some(ref active) = current_run_msg_id
-        {
-            *counts.entry(active.clone()).or_insert(0) += 1;
-        }
-    }
-    counts
 }
 
 #[uniffi::export]

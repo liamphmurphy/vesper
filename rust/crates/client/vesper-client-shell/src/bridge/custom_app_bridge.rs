@@ -1362,35 +1362,6 @@ pub fn sh_br_ca_parse_bridge_message(
     }
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_with_context(
-    body: String,
-    slug: String,
-    name: String,
-    seq: i64,
-    active_nav: Option<String>,
-    error: Option<String>,
-) -> String {
-    let mut parts = vec![format!(
-        "Viewing Custom App \"{name}\" (/apps/{slug}, version v{seq})."
-    )];
-    if let Some(nav) = active_nav.as_deref().filter(|s| !s.is_empty()) {
-        parts.push(format!("Active nav view: {nav}."));
-    }
-    if let Some(err) = error.as_deref().filter(|s| !s.is_empty()) {
-        parts.push(format!("Latest runtime error in sandbox: {err}"));
-    }
-    let suffix = format!(
-        "\n\n<!-- vesper:custom-app-context -->\n{}",
-        parts.join("\n")
-    );
-    if body.ends_with(&suffix) {
-        body
-    } else {
-        format!("{body}{suffix}")
-    }
-}
-
 // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
 
 const TRUSTED_EMBED_FRAME_HOSTS: &[&str] = &["youtube-nocookie.com", "youtube.com", "twitch.tv"];

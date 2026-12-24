@@ -60,18 +60,6 @@ pub fn sh_set_media_capability_label(capability: String) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_set_media_capability_pill_label(capability: String) -> String {
-    match capability.as_str() {
-        "image" => "Image".into(),
-        "music" => "Music".into(),
-        "video" => "Video".into(),
-        "tts" => "TTS".into(),
-        "script" => "Script".into(),
-        _ => capability,
-    }
-}
-
-#[uniffi::export]
 pub fn sh_set_media_effective_settings(
     fields: Vec<ShSetMediaFieldSpec>,
     saved_settings: HashMap<String, String>,
@@ -101,14 +89,6 @@ fn effective_settings_ref(
         out.insert(k.clone(), v.clone());
     }
     out
-}
-
-#[uniffi::export]
-pub fn sh_set_media_is_field_visible(
-    show_when: Option<HashMap<String, String>>,
-    settings: HashMap<String, String>,
-) -> bool {
-    is_field_visible_ref(show_when.as_ref(), &settings)
 }
 
 fn is_field_visible_ref(

@@ -183,19 +183,6 @@ pub struct KlZipEntry {
     pub deflated: Option<Vec<u8>>,
 }
 
-#[uniffi::export]
-pub fn kl_zip_archive(entries: Vec<KlZipEntry>) -> Vec<u8> {
-    let raw_entries: Vec<ZipEntryBytes> = entries
-        .into_iter()
-        .map(|e| ZipEntryBytes {
-            path: e.path,
-            raw: e.raw,
-            deflated: e.deflated,
-        })
-        .collect();
-    build_zip(&raw_entries)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

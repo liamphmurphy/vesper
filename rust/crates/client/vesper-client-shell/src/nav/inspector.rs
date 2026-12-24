@@ -57,31 +57,6 @@ pub fn sh_nav_inspector_should_show_native(
     tabs.get(idx as usize).is_some_and(|t| t.kind != "web")
 }
 
-/// True when toggling the inspector should animate the native split view item directly.
-#[uniffi::export]
-pub fn sh_nav_inspector_handles_toggle_natively(
-    has_model: bool,
-    popped_out: bool,
-    tabs: Vec<ShNavInspectorTabRef>,
-    active_tab_id: Option<String>,
-) -> bool {
-    if popped_out || !has_model {
-        return false;
-    }
-    let Some(idx) = sh_nav_inspector_active_tab_index(tabs.clone(), active_tab_id) else {
-        return false;
-    };
-    tabs.get(idx as usize).is_some_and(|t| t.kind != "web")
-}
-
-/// True when `tab_id` exists in `tabs` and is not a `"web"` tab.
-#[uniffi::export]
-pub fn sh_nav_inspector_is_native_tab(tab_id: String, tabs: Vec<ShNavInspectorTabRef>) -> bool {
-    tabs.iter()
-        .find(|t| t.id == tab_id)
-        .is_some_and(|t| t.kind != "web")
-}
-
 /// Returns thickness bounds for `"regular"`, `"wide"`, or `"max"` (default `"regular"`).
 #[uniffi::export]
 pub fn sh_nav_inspector_thickness(width: Option<String>) -> ShNavInspectorThickness {
@@ -104,25 +79,6 @@ pub fn sh_nav_inspector_thickness(width: Option<String>) -> ShNavInspectorThickn
     }
 }
 
-/// Returns popout window dimensions for `"regular"`, `"wide"`, or `"max"`.
-#[uniffi::export]
-pub fn sh_nav_inspector_popout_size(width: Option<String>) -> ShNavInspectorPopoutSize {
-    match width.as_deref().unwrap_or("regular") {
-        "wide" => ShNavInspectorPopoutSize {
-            width: 560.0,
-            height: 740.0,
-        },
-        "max" => ShNavInspectorPopoutSize {
-            width: 740.0,
-            height: 780.0,
-        },
-        _ => ShNavInspectorPopoutSize {
-            width: 380.0,
-            height: 680.0,
-        },
-    }
-}
-
 /// Computes desired inspector width clamped to `[min, max]` while preserving `min_content_width`.
 #[uniffi::export]
 pub fn sh_nav_inspector_desired_width(
@@ -133,12 +89,6 @@ pub fn sh_nav_inspector_desired_width(
     let spec = sh_nav_inspector_thickness(width);
     let max_by_space = spec.min.max(available_width - min_content_width);
     spec.preferred.min(spec.max.min(max_by_space))
-}
-
-/// The `NSSplitView` divider index separating main content from the trailing inspector.
-#[uniffi::export]
-pub fn sh_nav_inspector_divider_index(has_sidebar: bool) -> i64 {
-    if has_sidebar { 1 } else { 0 }
 }
 
 #[cfg(test)]

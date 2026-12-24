@@ -58,40 +58,9 @@ const MEMORY_TYPES: &[&str] = &[
 ];
 const MEMORY_IMPORT_MAX: usize = 200;
 
-const MEMORY_IMPORT_PROMPT: &str = "\
-I'm moving to a new personal assistant called Vesper and want to bring over what you know about me. List everything you remember about me from our conversations and your saved memory: my preferences, facts about me, the people in my life, my work and projects, and anything else a personal assistant should know. Leave out passwords, API keys, tokens and other secrets.
-
-Reply with only one JSON code block in exactly this shape, one object per distinct thing:
-
-```json
-{\"memories\": [
-  {\"title\": \"Prefers metric units\", \"summary\": \"Uses kilometres and Celsius, not miles or Fahrenheit.\", \"body\": \"\", \"type\": \"preference\", \"tags\": [\"units\"]}
-]}
-```
-
-Rules:
-- title: a short name, under 80 characters.
-- summary: one sentence saying what to remember.
-- body: extra detail only when the summary isn't enough, otherwise \"\".
-- type: one of preference, fact, project, person, work, life, other.
-- tags: 1 to 4 lowercase keywords.
-- Keep unrelated things in separate entries. Don't invent anything.";
-
 #[uniffi::export]
 pub fn sh_set_memory_types() -> Vec<String> {
     MEMORY_TYPES.iter().map(|s| (*s).to_string()).collect()
-}
-
-#[uniffi::export]
-pub fn sh_set_memory_persona_types() -> Vec<String> {
-    let mut out = sh_set_memory_types();
-    out.push("moment".to_string());
-    out
-}
-
-#[uniffi::export]
-pub fn sh_set_memory_import_prompt() -> String {
-    MEMORY_IMPORT_PROMPT.to_string()
 }
 
 /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
@@ -358,24 +327,11 @@ pub enum ShSetRepoAddResult {
     Error { message: String },
 }
 
-const PERSONA_PRESET_COLORS: &[&str] = &[
-    "#8b8fff", "#4fd1c5", "#6fcf97", "#f0bf4c", "#f0a04c", "#f48a87", "#f472b6", "#7cbefd",
-];
-const PERSONA_AVATAR_MAX_BYTES: i64 = 1_048_576;
-const PERSONA_MAX_REPOS: usize = 10;
 const PERSONA_REPO_MAX_LEN: usize = 500;
 const CREDENTIALS_HINT: &str =
     "Don’t put a token in the URL. Store it in Settings → Credentials & API Secrets instead.";
 const REPO_FORMAT_HINT: &str =
     "Use https://host/owner/repo, ssh://git@host/owner/repo or git@host:owner/repo.";
-
-#[uniffi::export]
-pub fn sh_set_persona_preset_colors() -> Vec<String> {
-    PERSONA_PRESET_COLORS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
-}
 
 #[uniffi::export]
 pub fn sh_set_persona_tones() -> Vec<ShSetPersonaToneInfo> {
@@ -434,26 +390,6 @@ pub fn sh_set_persona_tones() -> Vec<ShSetPersonaToneInfo> {
 }
 
 #[uniffi::export]
-pub fn sh_set_persona_tone_label(tone: String) -> String {
-    sh_set_persona_tones()
-        .into_iter()
-        .find(|t| t.value == tone)
-        .map(|t| t.label)
-        .unwrap_or(tone)
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_unused_preset(used_colors: Vec<String>) -> String {
-    let used: HashSet<String> = used_colors.into_iter().map(|c| c.to_lowercase()).collect();
-    PERSONA_PRESET_COLORS
-        .iter()
-        .find(|&&c| !used.contains(c))
-        .copied()
-        .unwrap_or(PERSONA_PRESET_COLORS[0])
-        .to_string()
-}
-
-#[uniffi::export]
 pub fn sh_set_persona_contrast_warning(
     hex: String,
     bg: String,
@@ -472,35 +408,6 @@ pub fn sh_set_persona_contrast_warning(
         ratio: ratio_label,
         suggestion,
     })
-}
-
-/// Returns sorted indices (default persona first, then case-insensitive name ascending).
-#[uniffi::export]
-pub fn sh_set_persona_sort_indices(is_default: Vec<bool>, names: Vec<String>) -> Vec<u32> {
-    let len = is_default.len().min(names.len());
-    let mut indices: Vec<u32> = (0..len as u32).collect();
-    indices.sort_by(|&a, &b| {
-        let ai = a as usize;
-        let bi = b as usize;
-        b_is_default_cmp(is_default[ai], is_default[bi])
-            .then_with(|| names[ai].to_lowercase().cmp(&names[bi].to_lowercase()))
-    });
-    indices
-}
-
-fn b_is_default_cmp(a: bool, b: bool) -> std::cmp::Ordering {
-    b.cmp(&a)
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_delete_consequence(chat_count: i64) -> String {
-    if chat_count == 0 {
-        "It has no conversations.".to_string()
-    } else if chat_count == 1 {
-        "Its conversation is kept and continues with the built-in Assistant.".to_string()
-    } else {
-        format!("Its {chat_count} conversations are kept and continue with the built-in Assistant.")
-    }
 }
 
 #[uniffi::export]
@@ -549,53 +456,6 @@ pub fn sh_set_persona_check_repo_url(input: String) -> ShSetRepoCheckResult {
             message: REPO_FORMAT_HINT.into(),
         }
     }
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_add_repo(mut repos: Vec<String>, input: String) -> ShSetRepoAddResult {
-    match sh_set_persona_check_repo_url(input) {
-        ShSetRepoCheckResult::Error { message } => ShSetRepoAddResult::Error { message },
-        ShSetRepoCheckResult::Ok { url } => {
-            if repos.len() >= PERSONA_MAX_REPOS {
-                return ShSetRepoAddResult::Error {
-                    message: format!("Up to {PERSONA_MAX_REPOS} repositories."),
-                };
-            }
-            let lower = url.to_lowercase();
-            if repos.iter().any(|r| r.to_lowercase() == lower) {
-                return ShSetRepoAddResult::Error {
-                    message: "Already in the list.".into(),
-                };
-            }
-            repos.push(url);
-            ShSetRepoAddResult::Ok { repos }
-        }
-    }
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_validate_avatar(
-    byte_count: i64,
-    file_name: String,
-    content_type: Option<String>,
-) -> Option<String> {
-    if byte_count <= 0 {
-        return Some(format!("{file_name}: couldn't read this image."));
-    }
-    if let Some(ct) = content_type.as_deref()
-        && !ct.is_empty()
-    {
-        let lower = ct.to_lowercase();
-        if !matches!(lower.as_str(), "image/png" | "image/jpeg" | "image/webp") {
-            return Some(format!(
-                "{file_name}: type not supported. Use PNG, JPG or WebP."
-            ));
-        }
-    }
-    if byte_count > PERSONA_AVATAR_MAX_BYTES {
-        return Some(format!("{file_name} is too large. The limit is 1 MB."));
-    }
-    None
 }
 
 // MARK: - Provider & API Secrets helpers
@@ -701,11 +561,6 @@ fn connections_list() -> Vec<ShSetProviderConnection> {
 }
 
 #[uniffi::export]
-pub fn sh_set_provider_connections() -> Vec<ShSetProviderConnection> {
-    connections_list()
-}
-
-#[uniffi::export]
 pub fn sh_set_provider_sign_in_step(provider: String) -> Option<String> {
     let s = match provider.as_str() {
         "claude" => "Sign in to Claude, then paste the code it shows below.",
@@ -727,11 +582,6 @@ pub fn sh_set_provider_missing_connection_names(present_names: Vec<String>) -> V
         .filter(|c| c.required && !present.contains(&c.name))
         .map(|c| c.name)
         .collect()
-}
-
-#[uniffi::export]
-pub fn sh_set_provider_is_known_connection(name: String) -> bool {
-    connections_list().iter().any(|c| c.name == name)
 }
 
 #[uniffi::export]
@@ -771,53 +621,6 @@ pub fn sh_set_provider_sign_in_view(
         url,
         code: user_code,
         paste_back: needs_code,
-    }
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_oauth_presets() -> Vec<ShSetApiSecretOAuthPreset> {
-    vec![
-        ShSetApiSecretOAuthPreset {
-            value: "google".into(),
-            label: "Google".into(),
-            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
-            token_url: "https://oauth2.googleapis.com/token".into(),
-            hosts: vec!["www.googleapis.com".into()],
-            scopes_hint: "https://www.googleapis.com/auth/drive.readonly".into(),
-            scopes_required: true,
-        },
-        ShSetApiSecretOAuthPreset {
-            value: "custom".into(),
-            label: "Other provider".into(),
-            authorize_url: String::new(),
-            token_url: String::new(),
-            hosts: vec![],
-            scopes_hint: "read write".into(),
-            scopes_required: false,
-        },
-    ]
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_sent_as(placement: String, key: String, handle: String) -> String {
-    let ph = format!("‹{}›", if handle.is_empty() { "secret" } else { &handle });
-    match placement.as_str() {
-        "bearer" => format!("Authorization: Bearer {ph}"),
-        "header" => format!("{}: {ph}", if key.is_empty() { "X-Api-Key" } else { &key }),
-        "query" => format!("?{}={ph}", if key.is_empty() { "api_key" } else { &key }),
-        "basic" => format!("Authorization: Basic {ph}"),
-        _ => format!("{placement}: {ph}"),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_placement_label(placement: String, key: String) -> String {
-    match placement.as_str() {
-        "bearer" => "Authorization: Bearer".into(),
-        "header" => format!("{key} header"),
-        "query" => format!("{key} query parameter"),
-        "basic" => "Basic auth".into(),
-        _ => placement,
     }
 }
 
@@ -997,32 +800,6 @@ pub fn sh_set_api_secret_expiry_text(
     format!("{verb} {month_name} {day}, {year}")
 }
 
-#[uniffi::export]
-pub fn sh_set_api_secret_oauth_status(
-    signed_in_at: Option<String>,
-    error: String,
-) -> ShSetOAuthStatus {
-    if signed_in_at.as_deref().is_none_or(str::is_empty) {
-        return ShSetOAuthStatus {
-            label: "Not signed in".into(),
-            tone: "human".into(),
-            action: "Sign in".into(),
-        };
-    }
-    if !error.is_empty() {
-        return ShSetOAuthStatus {
-            label: "Sign in again".into(),
-            tone: "blocked".into(),
-            action: "Sign in again".into(),
-        };
-    }
-    ShSetOAuthStatus {
-        label: "Signed in".into(),
-        tone: "done".into(),
-        action: "Sign in again".into(),
-    }
-}
-
 // MARK: - Workspace Setup & Image Engine helpers
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1111,27 +888,6 @@ pub fn sh_set_image_engine_choices(
         });
     }
     out
-}
-
-#[uniffi::export]
-pub fn sh_set_active_image_engine_summary(
-    engine: String,
-    options: Vec<ShSetImageEngineOptionInput>,
-) -> String {
-    if engine == "auto" {
-        if let Some(first) = options.iter().find(|o| o.available) {
-            return format!("Using Auto ({})", first.label);
-        }
-        return "Not configured".into();
-    }
-    if let Some(chosen) = options.iter().find(|o| o.engine == engine) {
-        return if chosen.available {
-            format!("Using {}", chosen.label)
-        } else {
-            format!("{} (not configured)", chosen.label)
-        };
-    }
-    "Not configured".into()
 }
 
 #[uniffi::export]

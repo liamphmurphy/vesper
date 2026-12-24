@@ -638,11 +638,6 @@ pub fn kl_print_visible_property_keys(keys: Vec<String>) -> Vec<String> {
 }
 
 #[uniffi::export]
-pub fn kl_print_query_table(rows: Vec<KlPrintQueryRowInput>, has_more: bool) -> KlPrintQueryTable {
-    build_query_table(&rows, has_more)
-}
-
-#[uniffi::export]
 pub fn kl_print_is_printable_image_url(url: String) -> bool {
     is_printable_image_url(&url)
 }

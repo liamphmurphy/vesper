@@ -186,14 +186,6 @@ pub fn ng_viewport_clamp_scale(value: f64) -> f64 {
 }
 
 #[uniffi::export]
-pub fn ng_viewport_graph_to_screen(vp: NgViewport, point: NgPoint) -> NgPoint {
-    NgPoint::new(
-        point.x * vp.scale + vp.offset.x,
-        point.y * vp.scale + vp.offset.y,
-    )
-}
-
-#[uniffi::export]
 pub fn ng_viewport_screen_to_graph(vp: NgViewport, point: NgPoint) -> NgPoint {
     NgPoint::new(
         (point.x - vp.offset.x) / vp.scale,

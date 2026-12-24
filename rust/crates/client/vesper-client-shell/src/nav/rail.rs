@@ -161,40 +161,6 @@ fn is_path_active(pathname: &str, href: &str) -> bool {
     clean == href || clean.starts_with(&format!("{href}/"))
 }
 
-/// Builds the top rail dock items from inspector tabs.
-#[uniffi::export]
-pub fn sh_nav_rail_dock_items(
-    tabs: Vec<ShNavRailDockTabInput>,
-    open: bool,
-    popped_out: bool,
-    active_tab_id: Option<String>,
-) -> Vec<ShNavRailDockItemOut> {
-    if tabs.is_empty() {
-        return Vec::new();
-    }
-    let expanded = open || popped_out;
-    tabs.into_iter()
-        .map(|tab| {
-            let label = if tab.busy {
-                format!("{} (working)", tab.label)
-            } else if tab.unread {
-                format!("{} (unread)", tab.label)
-            } else {
-                tab.label
-            };
-            let active = expanded && active_tab_id.as_deref() == Some(tab.id.as_str());
-            ShNavRailDockItemOut {
-                id: format!("{DOCK_TAB_PREFIX}{}", tab.id),
-                label,
-                icon: tab.icon,
-                has_unread_badge: tab.unread,
-                is_busy_accent: tab.busy,
-                active,
-            }
-        })
-        .collect()
-}
-
 /// Dismiss marker for a GitHub review request.
 #[uniffi::export]
 pub fn sh_nav_rail_dismiss_marker(updated_at: String) -> String {
@@ -203,34 +169,6 @@ pub fn sh_nav_rail_dismiss_marker(updated_at: String) -> String {
     } else {
         updated_at
     }
-}
-
-/// Parses `ReviewFilterPrefs` JSON, defaulting both flags to `true`.
-#[uniffi::export]
-pub fn sh_nav_rail_parse_review_filter_prefs(raw: Option<String>) -> ShNavReviewFilterPrefs {
-    raw.and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(ShNavReviewFilterPrefs {
-            direct: true,
-            team: true,
-        })
-}
-
-/// Encodes `ReviewFilterPrefs` as JSON.
-#[uniffi::export]
-pub fn sh_nav_rail_encode_review_filter_prefs(prefs: ShNavReviewFilterPrefs) -> Option<String> {
-    serde_json::to_string(&prefs).ok()
-}
-
-/// Returns whether a review request is currently dismissed.
-#[uniffi::export]
-pub fn sh_nav_rail_is_dismissed(
-    id: String,
-    updated_at: String,
-    dismissed: HashMap<String, String>,
-) -> bool {
-    dismissed
-        .get(&id)
-        .is_some_and(|marker| *marker == sh_nav_rail_dismiss_marker(updated_at))
 }
 
 /// Filters active/visible review requests and computes direct/team/dismissed counts.

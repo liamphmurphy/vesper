@@ -395,33 +395,6 @@ pub fn en_tl_rf_split_path(path: String) -> EnTlSplitPath {
     }
 }
 
-#[uniffi::export]
-pub fn en_tl_rf_parse_hunk_header(line: String) -> Option<EnTlHunkHeader> {
-    parse_hunk_header(&line).map(|(old_start, new_start)| EnTlHunkHeader {
-        old_start,
-        new_start,
-    })
-}
-
-#[uniffi::export]
-pub fn en_tl_rf_parse_patch(patch: String) -> Vec<EnTlDiffRow> {
-    parse_patch(&patch)
-}
-
-#[uniffi::export]
-pub fn en_tl_rf_parse_hunks(patch: String) -> Vec<EnTlDiffHunk> {
-    parse_hunks(&patch)
-}
-
-#[uniffi::export]
-pub fn en_tl_rf_synthesize_edit_diff(
-    old_string: String,
-    new_string: String,
-    start_line: i64,
-) -> EnTlDiffHunk {
-    synthesize_edit_diff(&old_string, &new_string, start_line)
-}
-
 // MARK: - Wire DTOs & Dispatch
 
 #[derive(Deserialize)]

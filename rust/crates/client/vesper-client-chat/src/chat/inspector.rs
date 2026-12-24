@@ -116,37 +116,6 @@ pub fn cc_chat_inspector_workbench_mode(panel: String) -> Option<CcChatWorkbench
 }
 
 #[uniffi::export]
-pub fn cc_chat_inspector_pending_steer_ids(steers: Vec<CcChatSteerInput>) -> Vec<String> {
-    let mut pending: Vec<CcChatSteerInput> = steers.into_iter().filter(|s| s.is_pending).collect();
-    pending.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    pending.into_iter().map(|s| s.id).collect()
-}
-
-#[uniffi::export]
-pub fn cc_chat_inspector_steer_location_label(
-    file_path: Option<String>,
-    line_number: Option<i64>,
-    end_line_number: Option<i64>,
-) -> Option<String> {
-    let raw = file_path.as_deref()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let base = raw.rsplit('/').next().unwrap_or(raw);
-    let Some(line) = line_number.filter(|&n| n > 0) else {
-        return Some(base.to_string());
-    };
-    if let Some(end) = end_line_number.filter(|&e| e > line) {
-        return Some(format!("{base}:{line}-{end}"));
-    }
-    Some(format!("{base}:{line}"))
-}
-
-#[uniffi::export]
 pub fn cc_chat_inspector_model_labels(
     harness_raw: Option<String>,
     model: Option<String>,

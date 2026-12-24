@@ -269,12 +269,6 @@ pub fn sh_br_custom_app_os_decode_request(
     }
 }
 
-/// Extracts the custom app slug from an `/apps/<slug>` URL path, rejecting reserved slugs or nested paths.
-#[uniffi::export]
-pub fn sh_br_custom_app_os_slug_from_path(path: String) -> Option<String> {
-    slug_from_path_str(&path)
-}
-
 fn slug_from_path_str(path: &str) -> Option<String> {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if segments.len() != 2 || segments[0] != "apps" {
