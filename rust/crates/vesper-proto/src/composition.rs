@@ -73,7 +73,8 @@ enum Place {
     Container,
     /// Any container, holding nothing.
     Leaf,
-    /// Only inside the named parent, holding nothing.
+    /// Only inside the named parents (`A|B`), holding nothing unless
+    /// `permits` lists its children.
     In(&'static str),
     /// Holds only its own children (listed by `permits`).
     Owner,
@@ -101,12 +102,7 @@ use Place::{Container, In, Leaf, Owner};
 /// personas read are all generated from this table, so they cannot drift.
 const TAGS: &[Tag] = &[
     tag("Row", "", Container, "side by side, wraps when narrow"),
-    tag(
-        "Column",
-        "",
-        Container,
-        "vertical; Image then # heading becomes a media intro",
-    ),
+    tag("Column", "", Container, "vertical"),
     tag("Stack", "", Container, "vertical"),
     tag("Grid", "columns", Container, "columns 1-4"),
     tag(
@@ -143,9 +139,48 @@ const TAGS: &[Tag] = &[
     tag("Tab", "label", In("Tabs"), "any children"),
     tag(
         "Image",
-        "query aspect artist kind url fit",
+        "query url artist kind",
         Leaf,
-        "url is an https page, image or search link it shows, query names the subject; album cover: query + artist, kind album; aspect like 16:9; fit cover|contain",
+        "url is an https page or image it shows, query names the subject, kind picks the frame; album cover: query + artist, kind album",
+    ),
+    tag(
+        "Subject",
+        "title subtitle badge kind",
+        Owner,
+        "profile card: first Image beside title, Facts and text; more Images are spares",
+    ),
+    tag("Fact", "label value", In("Subject|Item"), ""),
+    tag(
+        "Gallery",
+        "title kind",
+        Owner,
+        "Images of one subject; tiles by count, the rest behind +N",
+    ),
+    tag(
+        "List",
+        "title kind",
+        Owner,
+        "rows: thumbnail, title, subtitle, text",
+    ),
+    tag("Shelf", "title kind", Owner, "sideways strip of tiles"),
+    tag(
+        "People",
+        "title",
+        Owner,
+        "round portraits with name and role",
+    ),
+    tag("Compare", "title kind", Owner, "2-4 columns, Facts aligned"),
+    tag(
+        "Item",
+        "title subtitle badge",
+        In("List|Shelf|People|Compare"),
+        "holds Image, Fact, text",
+    ),
+    tag(
+        "Mention",
+        "name subtitle kind url",
+        Owner,
+        "hover card on the first name in this block's text; holds Image, text",
     ),
     tag("Tracks", "album artist", Leaf, "album track list"),
     tag(
@@ -216,6 +251,34 @@ const TAGS: &[Tag] = &[
     ),
 ];
 
+/// What an image shows. Each kind has one frame and fit on every client, so
+/// a reply names what it shows and never sizes or crops a picture itself.
+pub const IMAGE_KINDS: &[&str] = &[
+    "person", "group", "place", "film", "show", "book", "album", "song", "podcast", "product",
+    "artwork", "food", "video", "logo",
+];
+
+/// Components whose `kind` is an image kind. Elsewhere `kind` means
+/// something else (a Stop's kind, or a tone alias).
+fn takes_image_kind(tag: &str) -> bool {
+    matches!(
+        tag,
+        "Image" | "Subject" | "Gallery" | "List" | "Shelf" | "Compare" | "Mention"
+    )
+}
+
+/// The kind a model wrote, with common synonyms folded in.
+fn image_kind(value: &str) -> Option<&'static str> {
+    let value = match value.trim().to_ascii_lowercase().as_str() {
+        "movie" | "poster" => "film",
+        "tv" | "series" => "show",
+        "track" => "song",
+        "band" => "group",
+        other => return IMAGE_KINDS.iter().copied().find(|k| *k == other),
+    };
+    Some(value)
+}
+
 fn find(tag: &str) -> Option<&'static Tag> {
     TAGS.iter().find(|t| t.name == tag)
 }
@@ -234,6 +297,10 @@ fn permits(parent: &str, tag: &str) -> bool {
         | ("Itinerary", "Day" | "#")
         | ("Day", "Stop")
         | ("Tabs", "Tab")
+        | ("Subject" | "Item", "Image" | "Fact" | "#")
+        | ("Mention", "Image" | "#")
+        | ("Gallery", "Image")
+        | ("List" | "Shelf" | "People" | "Compare", "Item")
         | ("Weather", "TemperatureChart" | "PrecipitationChart" | "Highlight") => true,
         ("Day", _) => false,
         _ => {
@@ -274,6 +341,9 @@ pub fn schema_card() -> String {
         }
         out.push('\n');
     }
+    out.push_str("kind: ");
+    out.push_str(&IMAGE_KINDS.join("|"));
+    out.push_str(". A template's Images share its kind.\n");
     out
 }
 
@@ -434,15 +504,22 @@ impl Parser<'_> {
                         ));
                         continue;
                     }
-                    // Album covers are the only catalog lookup left. Vesper
-                    // never searches for photos, posters or book covers.
-                    if (name, key) == ("Image", "kind") && value != "album" {
-                        self.note(format!(
-                            "Ignored kind '{}' on <Image>; allowed: album",
-                            clean(value)
-                        ));
-                        continue;
-                    }
+                    // The kind picks a frame and nothing else: album covers
+                    // are the only catalog lookup, and only with an artist.
+                    // Vesper never searches for photos, posters or book covers.
+                    let value = if key == "kind" && takes_image_kind(name) {
+                        let Some(kind) = image_kind(value) else {
+                            self.note(format!(
+                                "Ignored kind '{}' on <{name}>; allowed: {}",
+                                clean(value),
+                                IMAGE_KINDS.join("|")
+                            ));
+                            continue;
+                        };
+                        kind
+                    } else {
+                        value
+                    };
                     if node.props.contains_key(key) || value.len() > 2048 {
                         self.note(format!("Ignored repeated or oversized '{key}' on <{name}>"));
                         continue;
@@ -454,7 +531,7 @@ impl Parser<'_> {
                 }
                 if !raw.ends_with('/') {
                     if find(name).is_some_and(|t| matches!(t.place, Leaf | In(_)))
-                        && !matches!(name, "Tab" | "Day")
+                        && !matches!(name, "Tab" | "Day" | "Item")
                     {
                         // A leaf written with a body: parse the body to stay
                         // in sync, then drop it.
@@ -554,11 +631,12 @@ mod tests {
             ("1969-07-16", "Launch", "Florida")
         );
         let trip = parse(
-            r#"<Stack><Image url="https://example.org/park.jpg" aspect="16:9" fit="contain" /><Itinerary title="Ashland"><Day label="Day 1"><Stop time="09:00" label="Lithia Park" kind="sight" location="Ashland" lat={42.1913} lon={-122.7155} /></Day></Itinerary></Stack>"#,
+            r#"<Stack><Image url="https://example.org/park.jpg" kind="place" /><Itinerary title="Ashland"><Day label="Day 1"><Stop time="09:00" label="Lithia Park" kind="sight" location="Ashland" lat={42.1913} lon={-122.7155} /></Day></Itinerary></Stack>"#,
             false,
         )
         .unwrap();
-        assert_eq!(trip.root.children[0].children[0].get("fit"), "contain");
+        assert_eq!(trip.root.children[0].children[0].get("kind"), "place");
+        assert!(trip.notes.is_empty(), "{:?}", trip.notes);
         let stop = &trip.root.children[0].children[1].children[0].children[0];
         assert_eq!(
             (stop.get("title"), stop.get("place")),
@@ -589,15 +667,19 @@ mod tests {
                 "Ignored 'onclick'",
             ),
             ("<Tabs>text</Tabs>", "Dropped text inside <Tabs>"),
-            ("<Image onclick=\"x\"/>", "allowed: query aspect"),
+            ("<Image onclick=\"x\"/>", "allowed: query url artist kind"),
             ("<Image url=\"x\" url=\"y\"/>", "repeated"),
             (
-                "<Image query=\"Midsommar\" kind=\"movie\"/>",
-                "Ignored kind 'movie' on <Image>; allowed: album",
+                "<Image query=\"Lake\" aspect=\"16:9\" fit=\"contain\"/>",
+                "Ignored 'aspect' on <Image>",
+            ),
+            (
+                "<Image query=\"Lake\" fit=\"contain\"/>",
+                "Ignored 'fit' on <Image>",
             ),
             (
                 "<Image query=\"Dune\" kind=\"ebook\"/>",
-                "Ignored kind 'ebook'",
+                "Ignored kind 'ebook' on <Image>; allowed: person|group|place",
             ),
             (
                 "<Image query=\"Lake\" kind=\"photo\"/>",
@@ -626,8 +708,8 @@ mod tests {
         let movie = parse(r#"<Image query="Midsommar" kind="movie"/>"#, false).unwrap();
         assert_eq!(
             movie.root.children[0].get("kind"),
-            "",
-            "retired kinds are dropped"
+            "film",
+            "synonyms fold into a kind"
         );
         let album = parse(
             r#"<Image query="Future Nostalgia" artist="Dua Lipa" kind="album"/>"#,
@@ -642,6 +724,64 @@ mod tests {
         assert_eq!(row.children[0].tag, "Stack");
         assert!(row.children[0].props.is_empty());
         assert_eq!(row.children[0].children[0].get("url"), "https://a.b/c.png");
+    }
+
+    #[test]
+    fn templates_hold_only_their_own_parts() {
+        let source = r#"<Subject title="Dua Lipa" subtitle="Singer" badge="Grammy winner" kind="person"><Image url="https://a.example/1"/><Image url="https://a.example/2"/><Fact label="Born" value="1995"/>English singer.</Subject>
+<Gallery kind="group"><Image url="https://a.example/3"/></Gallery>
+<List title="Songs" kind="song"><Item title="Levitating" subtitle="2020"><Image url="https://a.example/4"/><Fact label="Peak" value="2"/>Longest-charting hit.</Item></List>
+<Shelf kind="album"><Item title="Future Nostalgia"><Image query="Future Nostalgia" artist="Dua Lipa" kind="album"/></Item></Shelf>
+<People title="Band"><Item title="Courtney LaPlante" subtitle="Vocals"/></People>
+<Compare kind="product"><Item title="A"/><Item title="B"/></Compare>
+<Mention name="Future Nostalgia" subtitle="2020 album" kind="album" url="https://a.example/fn"><Image url="https://a.example/5"/>Her second album.</Mention>
+She broke out with Future Nostalgia."#;
+        let doc = parse(source, false).unwrap();
+        assert!(doc.notes.is_empty(), "{:?}", doc.notes);
+        let tags: Vec<_> = doc.root.children.iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(
+            tags,
+            [
+                "Subject", "Gallery", "List", "Shelf", "People", "Compare", "Mention", "#"
+            ]
+        );
+        let item = &doc.root.children[2].children[0];
+        let parts: Vec<_> = item.children.iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(parts, ["Image", "Fact", "#"], "an Item keeps its body");
+        assert_eq!(doc.root.children[0].get("kind"), "person");
+        for (misplaced, note) in [
+            (
+                "<Row><Item title=\"x\"/></Row>",
+                "belongs in <List|Shelf|People|Compare>",
+            ),
+            (
+                "<Stack><Fact label=\"x\"/></Stack>",
+                "belongs in <Subject|Item>",
+            ),
+            (
+                "<List><Image url=\"https://a.example/1\"/></List>",
+                "Dropped <Image> inside List",
+            ),
+            (
+                "<Gallery>caption</Gallery>",
+                "Dropped text inside <Gallery>",
+            ),
+            (
+                "<Shelf kind=\"poster-ish\"><Item title=\"x\"/></Shelf>",
+                "Ignored kind 'poster-ish' on <Shelf>",
+            ),
+        ] {
+            let doc = parse(misplaced, false).unwrap();
+            assert!(
+                doc.notes.iter().any(|n| n.contains(note)),
+                "{misplaced}: {:?}",
+                doc.notes
+            );
+        }
+        // `kind` keeps its other meanings outside image templates.
+        let other = parse(r#"<Card kind="warning">Hi</Card><Itinerary><Day label="1"><Stop title="Walk" kind="sight"/></Day></Itinerary>"#, false).unwrap();
+        assert!(other.notes.is_empty(), "{:?}", other.notes);
+        assert_eq!(other.root.children[0].get("tone"), "warning");
     }
 
     #[test]
