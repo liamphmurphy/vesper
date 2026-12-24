@@ -629,14 +629,11 @@ fn previewable_extracts_gallery_product_and_sources_with_cap() {
     );
 
     let mut many = String::from("```gallery\n{\"items\":[");
-    for i in 0..20u8 {
+    for i in 0..MAX_PREVIEW_URLS_PER_MESSAGE + 8 {
         if i > 0 {
             many.push(',');
         }
-        many.push_str(&format!(
-            r#"{{"image":"https://img{}.example/x.png"}}"#,
-            (b'a' + i) as char
-        ));
+        many.push_str(&format!(r#"{{"image":"https://img{i}.example/x.png"}}"#));
     }
     many.push_str("]}\n```\n");
     assert_eq!(previewable(&many).len(), MAX_PREVIEW_URLS_PER_MESSAGE);

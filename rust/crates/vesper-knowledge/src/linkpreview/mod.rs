@@ -33,8 +33,10 @@ pub(crate) mod tests;
 /// Bounds the outbound fetches one reply's recommend fences can cause.
 pub const MAX_PER_MESSAGE: usize = 4;
 /// Bounds total outbound preview/image fetches across recommend, gallery,
-/// product, and citation sources in a single reply.
-pub const MAX_PREVIEW_URLS_PER_MESSAGE: usize = 12;
+/// product, picture templates and citation sources in a single reply. A
+/// templated answer (a subject with a spare, a shelf, a list and sources)
+/// needs about twenty, and a picture past the cap is drawn as a glyph tile.
+pub const MAX_PREVIEW_URLS_PER_MESSAGE: usize = 24;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_PAGE_BYTES: usize = 2 << 20;
 const MAX_IMAGE_BYTES: usize = 3 << 20;
