@@ -371,6 +371,58 @@ async fn chat_crud_messages_search_and_attachments() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
+fn text_upload(cookie: &str, size: usize) -> Request<Body> {
+    let boundary = "----VesperTestBoundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+    )
+    .into_bytes();
+    body.resize(body.len() + size, b'a');
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/chat-attachments")
+        .header(header::COOKIE, cookie)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// The upload route must accept files up to the attachment limit, not stop at
+/// axum's default 2 MB request body cap.
+#[tokio::test]
+async fn chat_attachment_upload_accepts_files_up_to_the_attachment_limit() {
+    let Some(f) = fixture().await else {
+        return;
+    };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+    let limit =
+        usize::try_from(vesper_runner::runs::attachments::MAX_CHAT_ATTACHMENT_BYTES).unwrap();
+
+    let resp = app
+        .clone()
+        .oneshot(text_upload(&cookie, 10 << 20))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(json_body(resp).await["size_bytes"], 10 << 20);
+
+    let resp = app
+        .clone()
+        .oneshot(text_upload(&cookie, limit))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // Just past the limit is the handler's explanatory 422, not a bare 413.
+    let resp = app.oneshot(text_upload(&cookie, limit + 1)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 #[tokio::test]
 async fn runs_list_get_events_cancel_and_costs() {
     let Some(f) = fixture().await else {

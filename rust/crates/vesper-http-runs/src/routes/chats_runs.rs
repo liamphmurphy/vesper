@@ -6,7 +6,7 @@ use std::io::Cursor;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -37,8 +37,8 @@ use vesper_runner::personas::service::{
 use vesper_runner::personas::store::Persona;
 use vesper_runner::policy::tool::{host_allow_key, host_approval_kind};
 use vesper_runner::runs::attachments::{
-    CHAT_ATTACHMENT_ZIP_TYPE, chat_attachment_key, chat_attachment_name, chat_upload_type,
-    check_chat_attachment_quota,
+    CHAT_ATTACHMENT_ZIP_TYPE, MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key, chat_attachment_name,
+    chat_upload_type, check_chat_attachment_quota,
 };
 use vesper_runner::runs::chat::{ChatContextRef, ChatInput, ChatMessageInput, ChatPatchInput};
 use vesper_runner::runs::chat_asides::AsideInput;
@@ -79,6 +79,11 @@ const ARTIFACT_BUCKET: &str = "artifacts";
 const RUN_LOGS_BUCKET: &str = "run-logs";
 const CHAT_PAGE_SIZE: i32 = 50;
 const CHAT_SEARCH_LIMIT: i32 = 30;
+/// Overrides axum's 2 MB default for the `Bytes` extractor, which otherwise
+/// 413s uploads long before `chat_upload_type` applies the real limit. The
+/// extra 1 MB covers multipart framing, so a file just over the limit gets the
+/// handler's 422 that names it.
+const CHAT_UPLOAD_BODY_LIMIT: usize = MAX_CHAT_ATTACHMENT_BYTES as usize + (1 << 20);
 const COST_MAX_DAYS: i64 = 366;
 const LIVE_RUN_STATES: &[&str] = &[
     "queued",
@@ -174,7 +179,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/chat-models/refresh", post(refresh_chat_models))
         .route("/api/v1/chat-suggestions", get(list_chat_suggestions))
         .route("/api/v1/chat-search", get(search_chats))
-        .route("/api/v1/chat-attachments", post(upload_chat_attachment))
+        .route(
+            "/api/v1/chat-attachments",
+            post(upload_chat_attachment).layer(DefaultBodyLimit::max(CHAT_UPLOAD_BODY_LIMIT)),
+        )
         .route(
             "/api/v1/chat-attachments/{attachmentId}/content",
             get(get_chat_attachment_content),
