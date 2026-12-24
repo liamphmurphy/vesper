@@ -204,15 +204,6 @@ pub fn pe_mail_provider_label(provider: String) -> String {
 }
 
 #[uniffi::export]
-pub fn pe_mail_folder_id(
-    folder_id: Option<String>,
-    account_id: Option<String>,
-    name: String,
-) -> String {
-    self::folder_id(folder_id.as_deref(), account_id.as_deref(), &name)
-}
-
-#[uniffi::export]
 pub fn pe_mail_followup_kind_label(kind: String) -> String {
     followup_kind_label(&kind)
 }
@@ -235,21 +226,6 @@ pub fn pe_mail_followup_is_overdue(status: String, due_at: String, now_epoch_sec
         0.0
     };
     followup_is_overdue(&status, &due_at, safe_now)
-}
-
-#[uniffi::export]
-pub fn pe_mail_sender_display_name(from_name: String, from_email: String) -> String {
-    sender_display_name(&from_name, &from_email)
-}
-
-#[uniffi::export]
-pub fn pe_mail_has_one_click_unsubscribe(url: String, post_header: String) -> bool {
-    has_one_click_unsubscribe(&url, &post_header)
-}
-
-#[uniffi::export]
-pub fn pe_mail_iso8601_string(epoch_secs: i64) -> String {
-    format_iso8601_utc(epoch_secs)
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

@@ -119,20 +119,6 @@ impl OqActionKind {
             _ => None,
         }
     }
-
-    fn category(self) -> OqActionCategory {
-        match self {
-            Self::QuickCapture => OqActionCategory::Capture,
-            Self::ChatDraft => OqActionCategory::Chat,
-            Self::CreateCalendarEvent
-            | Self::UpdateCalendarEvent
-            | Self::DeleteCalendarEvent
-            | Self::CreateCalendarReminder
-            | Self::UpdateCalendarReminder
-            | Self::DeleteCalendarReminder => OqActionCategory::Calendar,
-            Self::UpsertSavedPlace | Self::DeleteSavedPlace => OqActionCategory::Places,
-        }
-    }
 }
 
 /// Persistence/replay status of a queued offline action.
@@ -469,36 +455,6 @@ impl OqOfflineQueue {
         .flatten()
     }
 
-    /// Imports pre-existing records (e.g. migrated from a legacy JSON file) in FIFO order.
-    pub fn import_records(&self, records: Vec<OqActionRecord>) -> Result<u64, OqQueueError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut inserted = 0u64;
-        for rec in &records {
-            let rows = conn.execute(
-                "INSERT OR IGNORE INTO offline_actions(
-                    id, kind, category, target_id, local_id, label, text, payload_json,
-                    created_at_ms, retry_count, status, last_error
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12);",
-                params![
-                    rec.id,
-                    rec.kind.as_str(),
-                    rec.kind.category().as_str(),
-                    rec.target_id,
-                    rec.local_id,
-                    rec.label,
-                    rec.text,
-                    rec.payload_json,
-                    rec.created_at_ms,
-                    rec.retry_count as i64,
-                    rec.status.as_str(),
-                    rec.last_error,
-                ],
-            )?;
-            inserted += rows as u64;
-        }
-        Ok(inserted)
-    }
-
     // MARK: - Enqueue (Captures & Chat)
 
     pub fn enqueue_quick_capture(
@@ -789,48 +745,6 @@ impl OqOfflineQueue {
         };
         insert_record(&conn, &rec)?;
         Ok(rec)
-    }
-
-    pub fn enqueue_delete_calendar_reminder(
-        &self,
-        id: String,
-        reminder_id: String,
-        title: String,
-        now_ms: i64,
-    ) -> Result<Option<OqActionRecord>, OqQueueError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled_local = conn.execute(
-            "DELETE FROM offline_actions WHERE kind = ?1 AND local_id = ?2;",
-            params![OqActionKind::CreateCalendarReminder.as_str(), reminder_id],
-        )? > 0;
-        conn.execute(
-            "DELETE FROM offline_actions WHERE kind = ?1 AND target_id = ?2;",
-            params![OqActionKind::UpdateCalendarReminder.as_str(), reminder_id],
-        )?;
-        if cancelled_local || reminder_id.starts_with(OQ_LOCAL_ID_PREFIX) {
-            return Ok(None);
-        }
-        if let Some(existing) =
-            find_by_kind_and_target(&conn, OqActionKind::DeleteCalendarReminder, &reminder_id)?
-        {
-            return Ok(Some(existing));
-        }
-        let rec = OqActionRecord {
-            id,
-            kind: OqActionKind::DeleteCalendarReminder,
-            category: OqActionCategory::Calendar,
-            target_id: Some(reminder_id),
-            local_id: None,
-            label: Some(title),
-            text: None,
-            payload_json: None,
-            created_at_ms: now_ms,
-            retry_count: 0,
-            status: OqActionStatus::Pending,
-            last_error: None,
-        };
-        insert_record(&conn, &rec)?;
-        Ok(Some(rec))
     }
 
     // MARK: - Enqueue (Saved Places)
@@ -1843,7 +1757,8 @@ mod tests {
         let base = |id: &str, kind: OqActionKind| OqActionRecord {
             id: id.into(),
             kind,
-            category: kind.category(),
+            // The replay planner routes on `kind` alone.
+            category: OqActionCategory::Capture,
             target_id: None,
             local_id: None,
             label: None,

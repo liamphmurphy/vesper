@@ -221,24 +221,6 @@ pub fn sh_nav_rail_encode_review_filter_prefs(prefs: ShNavReviewFilterPrefs) -> 
     serde_json::to_string(&prefs).ok()
 }
 
-/// Parses the dismissed-reviews map JSON, dropping empty keys/values.
-#[uniffi::export]
-pub fn sh_nav_rail_parse_dismissed_reviews(raw: Option<String>) -> HashMap<String, String> {
-    let parsed: HashMap<String, String> = raw
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    parsed
-        .into_iter()
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .collect()
-}
-
-/// Encodes the dismissed-reviews map as JSON.
-#[uniffi::export]
-pub fn sh_nav_rail_encode_dismissed_reviews(dismissed: HashMap<String, String>) -> Option<String> {
-    serde_json::to_string(&dismissed).ok()
-}
-
 /// Returns whether a review request is currently dismissed.
 #[uniffi::export]
 pub fn sh_nav_rail_is_dismissed(

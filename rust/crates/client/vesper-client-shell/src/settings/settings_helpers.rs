@@ -94,15 +94,6 @@ pub fn sh_set_memory_import_prompt() -> String {
     MEMORY_IMPORT_PROMPT.to_string()
 }
 
-#[uniffi::export]
-pub fn sh_set_memory_type_label(t: String) -> String {
-    let mut chars = t.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "Other".to_string(),
-    }
-}
-
 /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
 #[uniffi::export]
 pub fn sh_set_memory_parse_tags(text: String) -> Vec<String> {
@@ -496,14 +487,6 @@ pub fn sh_set_persona_contrast_warning(
         ratio: ratio_label,
         suggestion,
     })
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_initial(name: String) -> String {
-    match name.trim().chars().next() {
-        Some(ch) => ch.to_uppercase().to_string(),
-        None => "?".to_string(),
-    }
 }
 
 /// Returns sorted indices (default persona first, then case-insensitive name ascending).

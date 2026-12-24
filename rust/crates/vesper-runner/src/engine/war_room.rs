@@ -1002,11 +1002,6 @@ impl Runner {
         self.war_rooms.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Whether any War Room deliberations are currently executing.
-    pub fn war_rooms_in_flight(&self) -> bool {
-        self.war_rooms.load(Ordering::SeqCst) > 0
-    }
-
     /// Marks in-flight War Room sessions left behind by a crashed or restarted
     /// runner as failed so the user can inspect and re-run them.
     pub async fn recover_war_room_sessions(&self, ctx: &Ctx) {

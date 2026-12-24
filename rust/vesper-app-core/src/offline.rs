@@ -52,10 +52,6 @@ impl OfflineQueueWorker {
         self.queue.count()
     }
 
-    pub fn list_pending(&self) -> Vec<OqActionRecord> {
-        self.queue.list()
-    }
-
     /// Sends a quick capture live or queues it in `OqOfflineQueue` when offline
     /// or facing a retryable server error (`429` / `5xx`).
     pub async fn send_or_queue_quick_capture(&self, text: &str) -> Result<OfflineMutationOutcome> {

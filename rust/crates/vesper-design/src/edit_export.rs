@@ -868,31 +868,6 @@ pub fn hit_path(
     go(&page.children, boxes, slop, &inside)
 }
 
-pub fn pick_hit(
-    path: &[DesignNode],
-    selected: &[String],
-    deeper: bool,
-    deep: bool,
-) -> Option<DesignNode> {
-    if path.is_empty() {
-        return None;
-    }
-    if deep {
-        return path.last().cloned();
-    }
-    if deeper && let Some(idx) = path.iter().position(|n| selected.contains(&n.id)) {
-        return Some(path[(idx + 1).min(path.len() - 1)].clone());
-    }
-    if let Some(sel) = path.iter().find(|n| selected.contains(&n.id)) {
-        return Some(sel.clone());
-    }
-    if path[0].node_type.is_board() && path.len() > 1 {
-        Some(path[1].clone())
-    } else {
-        Some(path[0].clone())
-    }
-}
-
 pub fn connect_target(path: &[DesignNode]) -> Option<DesignNode> {
     path.iter()
         .rev()

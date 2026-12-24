@@ -177,11 +177,6 @@ pub fn cc_chat_suggested_prompts_subtitle_preview(
 }
 
 #[uniffi::export]
-pub fn cc_chat_suggested_prompts_is_followups_fence(info: Option<String>) -> bool {
-    first_info_token(info.as_deref()) == "followups"
-}
-
-#[uniffi::export]
 pub fn cc_chat_suggested_prompts_has_interactive_fence(markdown: String) -> bool {
     has_interactive_prompt_fence(&markdown)
 }

@@ -28,16 +28,6 @@ pub const CLAUDE_AUTH_PATH: &str = ".claude/.credentials.json";
 /// The Codex login file, relative to the home.
 pub const CODEX_AUTH_PATH: &str = ".codex/auth.json";
 
-/// What a script run in a sandbox produced: its output and exit code are meaningful even when
-/// `error` is set.
-#[derive(Debug)]
-pub struct ScriptOutcome {
-    pub output: String,
-    /// The exit code; -1 when the script couldn't run.
-    pub code: i32,
-    pub error: Option<io::Error>,
-}
-
 /// An interactive terminal session inside a dev workspace.
 pub trait DevPty: AsyncRead + AsyncWrite + Unpin + Send {
     /// Resizes the terminal; a non-positive size is ignored.

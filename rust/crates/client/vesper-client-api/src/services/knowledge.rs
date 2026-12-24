@@ -1,6 +1,5 @@
 //! Knowledge Wiki REST API services (Wave 4b).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -65,10 +64,6 @@ fn default_octet_stream() -> String {
 
 fn default_empty_object() -> String {
     "{}".to_string()
-}
-
-fn default_level() -> i64 {
-    1
 }
 
 fn default_true() -> bool {
@@ -518,29 +513,6 @@ pub struct ApiKnAttachmentsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnAttachmentDeleteResponse {
-    #[serde(default)]
-    pub deleted: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnAssetSuggestion {
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default, rename = "ref")]
-    pub ref_val: String,
-    #[serde(default)]
-    pub content_type: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnAssetsResponse {
-    #[serde(default)]
-    pub images: Vec<ApiKnAssetSuggestion>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnUploadedAsset {
     pub id: String,
     #[serde(default, rename = "ref")]
@@ -558,31 +530,6 @@ pub struct ApiKnUploadedAsset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnHeadingRow {
-    pub page_id: String,
-    #[serde(default)]
-    pub page_title: String,
-    #[serde(default)]
-    pub page_path: String,
-    #[serde(default = "default_private")]
-    pub audience: String,
-    #[serde(default = "default_level")]
-    pub level: i64,
-    #[serde(default)]
-    pub anchor: String,
-    #[serde(default)]
-    pub heading: String,
-    #[serde(default)]
-    pub position: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnHeadingsResponse {
-    #[serde(default)]
-    pub headings: Vec<ApiKnHeadingRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnDeleteResponse {
     #[serde(default)]
     pub deleted: Vec<String>,
@@ -592,20 +539,6 @@ pub struct ApiKnDeleteResponse {
 pub struct ApiKnMoveFolderResponse {
     #[serde(default)]
     pub moved: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnTemplatesResponse {
-    #[serde(default)]
-    pub templates: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnLegacyResponse {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub url: String,
 }
 
 // MARK: - Vault Imports DTOs
@@ -691,54 +624,11 @@ pub struct ApiKnImportJob {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnImportsListResponse {
-    #[serde(default)]
-    pub imports: Vec<ApiKnImportJob>,
-}
-
 // MARK: - Internal Wire Request Bodies & Helpers
-
-#[derive(Serialize)]
-struct DailyNoteBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    date: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    template: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PageControlsBody {
-    direct: bool,
-    paused: bool,
-}
-
-#[derive(Serialize)]
-struct AttachChatBody {
-    chat_id: String,
-}
 
 #[derive(Serialize)]
 struct ResolveReviewBody {
     decisions: Vec<ApiKnReviewDecision>,
-}
-
-#[derive(Serialize)]
-struct FileCaptureBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    merge: Option<String>,
-}
-
-#[derive(Serialize)]
-struct FromCanvasBody {
-    chat_id: String,
-    canvas_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -752,11 +642,6 @@ struct MoveFolderBody {
 struct DeleteFolderBody {
     folder: String,
     agent: bool,
-}
-
-#[derive(Serialize)]
-struct RenameAttachmentBody {
-    filename: String,
 }
 
 #[derive(Serialize)]
@@ -1030,88 +915,6 @@ pub async fn api_kn_delete_page(
         .await
 }
 
-/// `POST /api/v1/knowledge/capture`
-#[uniffi::export]
-pub async fn api_kn_capture_note(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: ApiKnPageInput,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .send_json(
-            "POST",
-            "/api/v1/knowledge/capture",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-/// `POST /api/v1/knowledge/daily`
-#[uniffi::export]
-pub async fn api_kn_daily_note(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    date: Option<String>,
-    folder: Option<String>,
-    template: Option<String>,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = DailyNoteBody {
-        date,
-        folder,
-        template,
-    };
-    client
-        .send_json(
-            "POST",
-            "/api/v1/knowledge/daily",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-/// `PUT /api/v1/knowledge/pages/{id}/controls`
-#[uniffi::export]
-pub async fn api_kn_update_page_controls(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    direct: bool,
-    paused: bool,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/pages/{}/controls",
-        percent_encode_component(&id)
-    );
-    let body = PageControlsBody { direct, paused };
-    client
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `PUT /api/v1/knowledge/pages/{id}/chat`
-#[uniffi::export]
-pub async fn api_kn_attach_chat(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    chat_id: String,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/pages/{}/chat",
-        percent_encode_component(&id)
-    );
-    let body = AttachChatBody { chat_id };
-    client
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 // MARK: - Reviews & Versions Endpoints
 
 /// `GET /api/v1/knowledge/reviews`
@@ -1166,51 +969,6 @@ pub async fn api_kn_restore_version(
         .await
 }
 
-/// `POST /api/v1/knowledge/pages/{id}/file`
-#[uniffi::export]
-pub async fn api_kn_file_capture(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    folder: Option<String>,
-    merge: Option<String>,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/pages/{}/file",
-        percent_encode_component(&id)
-    );
-    let body = FileCaptureBody { folder, merge };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/knowledge/pages/from-canvas`
-#[uniffi::export]
-pub async fn api_kn_move_canvas_to_page(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    chat_id: String,
-    canvas_id: String,
-    folder: Option<String>,
-) -> Result<ApiKnPage, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = FromCanvasBody {
-        chat_id,
-        canvas_id,
-        folder,
-    };
-    client
-        .send_json(
-            "POST",
-            "/api/v1/knowledge/pages/from-canvas",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
 // MARK: - Folders Endpoints
 
 /// `POST /api/v1/knowledge/folders/move`
@@ -1256,21 +1014,6 @@ pub async fn api_kn_delete_folder(
 
 // MARK: - Saved Query, Graph, Templates, Headings & Assets Endpoints
 
-/// `GET /api/v1/knowledge/pages/{id}/query`
-#[uniffi::export]
-pub async fn api_kn_get_saved_query(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiKnPageTable, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/pages/{}/query",
-        percent_encode_component(&id)
-    );
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
 /// `GET /api/v1/knowledge/network[?include_agent=true]`
 #[uniffi::export]
 pub async fn api_kn_get_network(
@@ -1285,34 +1028,6 @@ pub async fn api_kn_get_network(
         "/api/v1/knowledge/network"
     };
     client.get_json(path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `GET /api/v1/knowledge/templates`
-#[uniffi::export]
-pub async fn api_kn_get_templates(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiKnTemplatesResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/knowledge/templates", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/knowledge/assets[?q=...]`
-#[uniffi::export]
-pub async fn api_kn_list_assets(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    q: Option<String>,
-) -> Result<ApiKnAssetsResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    if let Some(q) = q.as_deref().filter(|s| !s.is_empty()) {
-        append_query_param(&mut params, "q", q);
-    }
-    let path = with_query("/api/v1/knowledge/assets", &params);
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
 /// `GET /api/v1/knowledge/attachments[?q=...]`
@@ -1335,63 +1050,6 @@ pub async fn api_kn_list_attachments(
         .map(ApiKnAttachment::normalize)
         .collect();
     Ok(resp)
-}
-
-/// `PATCH /api/v1/knowledge/attachments/{id}`
-#[uniffi::export]
-pub async fn api_kn_rename_attachment(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    filename: String,
-) -> Result<ApiKnAttachment, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/attachments/{}",
-        percent_encode_component(&id)
-    );
-    let body = RenameAttachmentBody { filename };
-    let attachment: ApiKnAttachment = client
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await?;
-    Ok(attachment.normalize())
-}
-
-/// `DELETE /api/v1/knowledge/attachments/{id}`
-#[uniffi::export]
-pub async fn api_kn_delete_attachment(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiKnAttachmentDeleteResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/attachments/{}",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json::<(), _>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/knowledge/headings[?q=...&include_agent=true]`
-#[uniffi::export]
-pub async fn api_kn_list_headings(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    q: Option<String>,
-    include_agent: bool,
-) -> Result<ApiKnHeadingsResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    if let Some(q) = q.as_deref().filter(|s| !s.is_empty()) {
-        append_query_param(&mut params, "q", q);
-    }
-    if include_agent {
-        append_query_param(&mut params, "include_agent", "true");
-    }
-    let path = with_query("/api/v1/knowledge/headings", &params);
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
 /// `POST /api/v1/knowledge/assets[?filename=...]` (raw binary upload)
@@ -1418,48 +1076,7 @@ pub async fn api_kn_upload_asset(
     .await
 }
 
-/// `GET /api/v1/knowledge/legacy?path=...`
-#[uniffi::export]
-pub async fn api_kn_resolve_legacy(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    path: String,
-) -> Result<ApiKnLegacyResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    append_query_param(&mut params, "path", &path);
-    let url_path = with_query("/api/v1/knowledge/legacy", &params);
-    client.get_json(&url_path, DEFAULT_TIMEOUT_SECS).await
-}
-
 // MARK: - Vault Imports Endpoints
-
-/// `GET /api/v1/knowledge/imports`
-#[uniffi::export]
-pub async fn api_kn_list_imports(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiKnImportsListResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/knowledge/imports", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/knowledge/imports/{id}`
-#[uniffi::export]
-pub async fn api_kn_get_import(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiKnImportJob, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/imports/{}",
-        percent_encode_component(&id)
-    );
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
 
 /// `POST /api/v1/knowledge/imports[?folder=...]` (raw zip upload)
 #[uniffi::export]
@@ -1501,40 +1118,6 @@ pub async fn api_kn_confirm_import(
     let body = ConfirmImportBody { policy };
     client
         .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/knowledge/imports/{id}/cancel`
-#[uniffi::export]
-pub async fn api_kn_cancel_import(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiKnImportJob, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/imports/{}/cancel",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/knowledge/imports/{id}/undo`
-#[uniffi::export]
-pub async fn api_kn_undo_import(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiKnImportJob, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/knowledge/imports/{}/undo",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
         .await
 }
 

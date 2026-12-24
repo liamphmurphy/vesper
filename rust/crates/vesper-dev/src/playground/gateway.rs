@@ -155,12 +155,6 @@ impl Live {
         self.openapi.read().map(|g| g.clone()).unwrap_or_default()
     }
 
-    pub fn set_openapi(&self, r: OpenAPIRef) {
-        if let Ok(mut g) = self.openapi.write() {
-            *g = r;
-        }
-    }
-
     pub fn last_used(&self) -> DateTime<Utc> {
         let nanos = self.last_used_nanos.load(Ordering::Relaxed);
         DateTime::from_timestamp_nanos(nanos)

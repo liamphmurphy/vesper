@@ -22,12 +22,6 @@ pub struct CcChatSendModeMeta {
     pub send_button_system_image: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatDictationReleaseAction {
-    StopAndCommit,
-    KeepListening,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatDictationAnchor {
     pub prefix: String,
@@ -257,33 +251,6 @@ pub fn cc_chat_composer_text_only_validation_error(
 }
 
 #[uniffi::export]
-pub fn cc_chat_capability_mode_label(mode: CcChatSendMode, supports_steer: bool) -> String {
-    if mode == CcChatSendMode::Steer && !supports_steer {
-        "Redirect".into()
-    } else {
-        cc_chat_send_mode_meta(mode).label
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_capability_action_label(mode: CcChatSendMode, supports_steer: bool) -> String {
-    if mode == CcChatSendMode::Steer && !supports_steer {
-        "Interrupt & Steer".into()
-    } else {
-        cc_chat_send_mode_meta(mode).action_label
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_capability_mode_hint(mode: CcChatSendMode, supports_steer: bool) -> String {
-    if mode == CcChatSendMode::Steer && !supports_steer {
-        "This harness can\u{2019}t steer mid-turn; sending interrupts the current turn and redirects it".into()
-    } else {
-        cc_chat_send_mode_meta(mode).hint
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_capability_placeholder(
     mode: CcChatSendMode,
     persona_name: String,
@@ -303,18 +270,6 @@ pub fn cc_chat_capability_attachment_help(supports_vision: bool) -> String {
     } else {
         "Attach text/document files (image vision isn\u{2019}t supported on this offline harness)"
             .into()
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_capability_live_diff_status(is_running: bool, supports_steer: bool) -> String {
-    if !is_running {
-        return "Latest turn snapshot".into();
-    }
-    if supports_steer {
-        "Streaming live changes — click any diff line to steer".into()
-    } else {
-        "Streaming live changes — click any diff line to interrupt & steer".into()
     }
 }
 
@@ -365,20 +320,6 @@ pub fn cc_chat_capability_offline_tier_badge(
 }
 
 // MARK: - Dictation
-
-const HOLD_THRESHOLD_SECONDS: f64 = 0.28;
-
-#[uniffi::export]
-pub fn cc_chat_dictation_release_action(
-    elapsed_seconds: f64,
-    was_listening_before_press: bool,
-) -> CcChatDictationReleaseAction {
-    if was_listening_before_press || elapsed_seconds >= HOLD_THRESHOLD_SECONDS {
-        CcChatDictationReleaseAction::StopAndCommit
-    } else {
-        CcChatDictationReleaseAction::KeepListening
-    }
-}
 
 fn utf16_to_byte(text: &str, u16_offset: usize) -> usize {
     let mut pos = 0usize;

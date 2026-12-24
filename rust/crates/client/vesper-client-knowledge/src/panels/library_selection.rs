@@ -263,15 +263,6 @@ pub fn kl_selection_shows_bar(state: KlLibrarySelectionState, selecting: bool) -
     state.shows_bar(selecting)
 }
 
-#[uniffi::export]
-pub fn kl_selection_tap_modifier(
-    selecting: bool,
-    command: bool,
-    shift: bool,
-) -> KlSelectionModifier {
-    tap_modifier(selecting, command, shift)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -731,15 +731,6 @@ pub fn ng_workflow_can_publish(
 }
 
 #[uniffi::export]
-pub fn ng_workflow_publish_button_label(publishing: bool) -> String {
-    if publishing {
-        "Publishing…".into()
-    } else {
-        "Publish".into()
-    }
-}
-
-#[uniffi::export]
 pub fn ng_workflow_publish_help_text(
     published_version: i64,
     unpublished_changes: bool,

@@ -166,26 +166,6 @@ RETURNING j.id, j.run_id, j.op, j.params, j.status, j.result, j.error, j.created
     .await
 }
 
-/// `CancelPendingPRGateJobsForRun` (`pr_gates.sql`).
-pub async fn cancel_pending_pr_gate_jobs_for_run<'e>(
-    db: impl PgExecutor<'e>,
-    error: &str,
-    run_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE pr_gate_jobs
-SET status = 'canceled',
-    error = $1,
-    completed_at = now()
-WHERE run_id = $2 AND status IN ('queued', 'running')"#,
-    )
-    .bind(error)
-    .bind(run_id)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// `FailPRGateJob` (`pr_gates.sql`).
 pub async fn fail_pr_gate_job<'e>(
     db: impl PgExecutor<'e>,
@@ -200,26 +180,6 @@ SET status = 'failed',
 WHERE id = $2"#,
     )
     .bind(error)
-    .bind(id)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-/// `CompletePRGateJob` (`pr_gates.sql`).
-pub async fn complete_pr_gate_job<'e>(
-    db: impl PgExecutor<'e>,
-    result: &serde_json::Value,
-    id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE pr_gate_jobs
-SET status = 'completed',
-    result = $1,
-    completed_at = now()
-WHERE id = $2"#,
-    )
-    .bind(result)
     .bind(id)
     .execute(db)
     .await?;

@@ -541,45 +541,6 @@ pub fn cs_parse_transcript_segments(
     )
 }
 
-/// Returns `body_md` with suppressed ```` ```map ```` fences removed when inline maps are hidden.
-#[uniffi::export]
-pub fn cs_body_for_reply_folding(body_md: String, suppress_inline_maps: bool) -> String {
-    if !suppress_inline_maps {
-        return body_md;
-    }
-    let lines: Vec<&str> = body_md.split('\n').collect();
-    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
-    let mut i = 0;
-    while i < lines.len() {
-        if let Some(opener) = parse_fence_opener(lines[i]) {
-            let mut j = i + 1;
-            let mut code_lines: Vec<&str> = Vec::new();
-            while j < lines.len() {
-                if is_fence_closer(lines[j], opener.ch, opener.length) {
-                    break;
-                }
-                code_lines.push(lines[j]);
-                j += 1;
-            }
-            let next_index = if j < lines.len() { j + 1 } else { lines.len() };
-            let info_trimmed = trim_whitespaces(opener.info);
-            let info_opt = (!info_trimmed.is_empty()).then_some(info_trimmed);
-            if first_word(info_opt) == "map"
-                && parse_rb_map_canvas_overlay(code_lines.join("\n")).is_some()
-            {
-                i = next_index;
-                continue;
-            }
-            kept.extend_from_slice(&lines[i..next_index]);
-            i = next_index;
-            continue;
-        }
-        kept.push(lines[i]);
-        i += 1;
-    }
-    trim_ws_nl(&kept.join("\n")).to_string()
-}
-
 fn parse_segments_ref(
     markdown: &str,
     citation_numbers: &[i64],
@@ -1113,24 +1074,6 @@ pub fn cs_scroll_distance_from_bottom(
 #[uniffi::export]
 pub fn cs_scroll_is_near_bottom(distance_from_bottom: f64, threshold: f64) -> bool {
     distance_from_bottom <= threshold.max(0.0)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_on_new_message(
-    is_near_bottom: bool,
-    is_user_message: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && (is_user_message || is_near_bottom)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_on_running_start(
-    is_near_bottom: bool,
-    last_message_is_user: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && (is_near_bottom || last_message_is_user)
 }
 
 #[uniffi::export(default(is_active_tab = true))]

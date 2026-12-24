@@ -368,11 +368,6 @@ pub fn em_mermaid_theme(palette: EmVizPalette) -> EmMermaidTheme {
 }
 
 #[uniffi::export]
-pub fn em_mermaid_svg_num(v: f64) -> String {
-    svg::svg_num(v)
-}
-
-#[uniffi::export]
 pub fn em_mermaid_parse_source(source: String) -> Result<EmMermaidSource, EmMermaidError> {
     EmMermaidSource::parse(&source)
 }
@@ -869,11 +864,6 @@ pub fn em_gantt_parse_date(pattern: String, input: String) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn em_gantt_format_time(ms: i64, format: String) -> String {
-    gantt::format_time(ms, &format)
-}
-
-#[uniffi::export]
 pub fn em_gantt_ticks(
     lo: i64,
     hi: i64,
@@ -882,11 +872,6 @@ pub fn em_gantt_ticks(
     format: Option<String>,
 ) -> EmGanttTicks {
     gantt::compute_ticks(lo, hi, width, fixed.as_ref(), format.as_deref())
-}
-
-#[uniffi::export]
-pub fn em_gantt_day_number(ms: i64) -> i64 {
-    gantt::day_number(ms)
 }
 
 #[uniffi::export]

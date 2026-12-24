@@ -342,11 +342,6 @@ pub fn en_pr_cr_flatten_hunks(hunks: Vec<EnPrFlattenHunkInput>) -> Vec<EnPrFlatt
 }
 
 #[uniffi::export]
-pub fn en_pr_cr_content_fingerprint(text: Option<String>) -> u64 {
-    content_fingerprint(text.as_deref())
-}
-
-#[uniffi::export]
 pub fn en_pr_cr_comment_key(path: String, line: i64, side: EnPrCommentSide) -> String {
     comment_key(&path, line, side.as_str())
 }
@@ -375,21 +370,6 @@ pub fn en_pr_cr_grouped_files(paths: Vec<String>) -> Vec<EnPrFileGroupIndices> {
             indices: g.indices.into_iter().map(|i| i as i64).collect(),
         })
         .collect()
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_review_message(comments: Vec<EnPrLineComment>, branch: Option<String>) -> String {
-    let inputs: Vec<LineCommentInput> = comments
-        .into_iter()
-        .map(|c| LineCommentInput {
-            path: c.path,
-            line: c.line,
-            side: c.side.as_str().to_string(),
-            code: c.code,
-            body: c.body,
-        })
-        .collect();
-    review_message(&inputs, branch.as_deref())
 }
 
 #[uniffi::export]

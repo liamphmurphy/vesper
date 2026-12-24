@@ -60,20 +60,6 @@ pub fn sh_nav_find_should_search(query: String) -> bool {
     !query.is_empty()
 }
 
-/// Returns `"No matches"` when a non-empty search returned no hit, else `None`.
-#[uniffi::export]
-pub fn sh_nav_find_status_text(
-    query: String,
-    has_result: bool,
-    match_found: bool,
-) -> Option<String> {
-    if !query.is_empty() && has_result && !match_found {
-        Some("No matches".to_string())
-    } else {
-        None
-    }
-}
-
 fn fold_diacritic(c: char) -> char {
     match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',

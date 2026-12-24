@@ -192,14 +192,6 @@ pub fn sh_ws_reports_format_utc_weekday(ymd: String) -> String {
     )
 }
 
-#[uniffi::export]
-pub fn sh_ws_reports_format_utc_year_day(ymd: String) -> String {
-    let Some((y, m, d, _)) = parse_ymd_days(&ymd) else {
-        return ymd;
-    };
-    format!("{} {d}, {y:04}", SHORT_MONTHS[(m - 1) as usize])
-}
-
 fn format_grouped_two_decimals(value: f64) -> String {
     let neg = value < 0.0;
     let fixed = format!("{:.2}", value.abs());

@@ -162,20 +162,6 @@ SELECT {TURN_COLUMNS} FROM claimed
     .await
 }
 
-/// SetRunAssignedNode: binds or clears the compute node assigned to a run.
-pub async fn set_run_assigned_node<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    assigned_node_id: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE runs SET assigned_node_id = $2 WHERE id = $1")
-        .bind(id)
-        .bind(assigned_node_id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 /// ClaimQueuedRun: the oldest queued run whose agent has a free slot
 /// (max_concurrency from the frozen definition; waiting runs don't hold a
 /// slot).

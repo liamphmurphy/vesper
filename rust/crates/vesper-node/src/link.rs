@@ -1121,12 +1121,6 @@ impl NodeLinkClient {
         self
     }
 
-    #[must_use]
-    pub fn with_workload_registry(mut self, workloads: WorkloadRegistry) -> Self {
-        self.workloads = workloads;
-        self
-    }
-
     /// Returns a reference to this node's [`WorkloadRegistry`].
     #[must_use]
     pub fn workloads(&self) -> &WorkloadRegistry {

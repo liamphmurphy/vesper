@@ -16,45 +16,12 @@ pub(crate) struct ParsedUrl {
 }
 
 impl ParsedUrl {
-    pub(crate) fn is_web_url(&self) -> bool {
-        (self.scheme == "http" || self.scheme == "https") && !self.host.is_empty()
-    }
-
     pub(crate) fn host_without_brackets(&self) -> &str {
         if self.host.starts_with('[') && self.host.ends_with(']') && self.host.len() >= 2 {
             &self.host[1..self.host.len() - 1]
         } else {
             &self.host
         }
-    }
-
-    pub(crate) fn to_url_string(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&self.scheme);
-        if self.has_authority {
-            out.push_str("://");
-            if let Some(ref ui) = self.userinfo {
-                out.push_str(ui);
-                out.push('@');
-            }
-            out.push_str(&self.host);
-            if let Some(p) = self.port {
-                out.push(':');
-                out.push_str(&p.to_string());
-            }
-        } else {
-            out.push(':');
-        }
-        out.push_str(&self.path);
-        if let Some(ref q) = self.query {
-            out.push('?');
-            out.push_str(q);
-        }
-        if let Some(ref f) = self.fragment {
-            out.push('#');
-            out.push_str(f);
-        }
-        out
     }
 }
 
@@ -200,75 +167,6 @@ pub(crate) fn normalize_host(raw: &str) -> Option<String> {
     Some(host)
 }
 
-/// Normalizes a raw host or URL string without stripping `www.` and while preserving IPv6 literals.
-/// Matches `PublicSuffixList.normalizeHost`.
-pub(crate) fn normalize_host_psl(raw: &str) -> Option<String> {
-    let mut host = raw.trim().to_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-
-    if host.contains("://") {
-        let parsed = parse_url(&host)?;
-        let parsed_host = parsed.host_without_brackets().to_lowercase();
-        if parsed_host.is_empty() {
-            return None;
-        }
-        host = parsed_host;
-    } else if host.starts_with('[') {
-        let close = host.find(']')?;
-        let after = &host[close + 1..];
-        if !after.is_empty() {
-            let port_part = after.strip_prefix(':')?;
-            if port_part.is_empty() || !port_part.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-        }
-        host = host[1..close].to_string();
-    } else {
-        let first_colon = host.find(':');
-        let last_colon = host.rfind(':');
-        if let (Some(first), Some(last)) = (first_colon, last_colon)
-            && first == last
-        {
-            let port_part = &host[first + 1..];
-            if port_part.is_empty() || !port_part.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            host = host[..first].to_string();
-        }
-    }
-
-    while host.ends_with('.') {
-        host.pop();
-    }
-
-    if host.is_empty() || host.len() > 253 {
-        return None;
-    }
-    if host
-        .chars()
-        .any(|c| matches!(c, '/' | '?' | '#' | '@' | '\\' | '[' | ']') || c.is_whitespace())
-    {
-        return None;
-    }
-
-    if !host.contains(':') && (host.starts_with('.') || host.contains("..")) {
-        return None;
-    }
-    Some(host)
-}
-
-pub(crate) fn is_covered(host: &str, entry: &str) -> bool {
-    if host == entry {
-        return true;
-    }
-    if let Some(prefix) = host.strip_suffix(entry) {
-        return prefix.ends_with('.');
-    }
-    false
-}
-
 /// Percent-encodes a query parameter value matching Swift's `URLComponents.queryItems`.
 pub(crate) fn percent_encode_query_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -310,23 +208,6 @@ fn hex_upper(nibble: u8) -> char {
         10..=15 => (b'A' + (nibble - 10)) as char,
         _ => '0',
     }
-}
-
-pub(crate) fn is_ipv4_literal(host: &str) -> bool {
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|p| {
-            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u8>().is_ok()
-        })
-}
-
-pub(crate) fn is_ip_address(host: &str) -> bool {
-    if host.contains(':') {
-        return host
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
-    }
-    is_ipv4_literal(host)
 }
 
 #[cfg(test)]

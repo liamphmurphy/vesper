@@ -538,20 +538,6 @@ pub fn detect_persona_mention(
     })
 }
 
-pub fn sanitized_file_name(title: &str, ext: &str) -> String {
-    let bad_re = Regex::new(r#"[\\/:*?"<>|\x00-\x1f]+"#).unwrap();
-    let ws_re = Regex::new(r"\s+").unwrap();
-    let step1 = bad_re.replace_all(title, " ");
-    let step2 = ws_re.replace_all(&step1, " ");
-    let cleaned = step2.trim();
-    let stem: String = if cleaned.is_empty() {
-        "document".to_string()
-    } else {
-        cleaned.chars().take(120).collect()
-    };
-    format!("{stem}.{ext}")
-}
-
 // MARK: - HTML & DOCX Export
 
 fn escape_xml(s: &str) -> String {
@@ -1119,11 +1105,6 @@ pub fn kl_doc_review_base(versions: Vec<KlDocVersionInput>, reviewed_seq: i64) -
 }
 
 #[uniffi::export]
-pub fn kl_doc_split_markdown_blocks(markdown: String) -> Vec<String> {
-    split_markdown_blocks(&markdown)
-}
-
-#[uniffi::export]
 pub fn kl_doc_review_segments(base: String, head: String) -> Vec<KlDocReviewSegment> {
     review_segments(&base, &head)
 }
@@ -1155,11 +1136,6 @@ pub fn kl_doc_outline_of(body: String) -> Vec<KlDocHeadingItem> {
 }
 
 #[uniffi::export]
-pub fn kl_doc_strip_inline_markdown(md: String) -> String {
-    strip_inline_markdown(&md)
-}
-
-#[uniffi::export]
 pub fn kl_doc_locate_quote(
     markdown: String,
     quote: String,
@@ -1175,11 +1151,6 @@ pub fn kl_doc_detect_persona_mention(
     persona_name: String,
 ) -> Option<KlDocPersonaMention> {
     detect_persona_mention(&text, cursor_utf16, &persona_name)
-}
-
-#[uniffi::export]
-pub fn kl_doc_sanitized_file_name(title: String, ext: String) -> String {
-    sanitized_file_name(&title, &ext)
 }
 
 #[uniffi::export]

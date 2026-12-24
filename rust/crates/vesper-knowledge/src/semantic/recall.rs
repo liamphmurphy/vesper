@@ -504,17 +504,6 @@ impl Service {
         }
         Ok(out)
     }
-
-    /// The workspace's corpus IDF, cached until its vectors change.
-    #[allow(dead_code)]
-    pub(crate) fn workspace_idf(&self, ws: Uuid, entries: &[Entry]) -> Arc<CorpusIdf> {
-        if let Some(idf) = self.cached_idf(ws) {
-            return idf;
-        }
-        let idf = Arc::new(build_corpus_idf(entries.iter().map(|e| e.as_ref())));
-        self.store_idf(ws, idf.clone());
-        idf
-    }
 }
 
 fn recall_entry_visible(

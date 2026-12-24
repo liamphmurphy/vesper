@@ -6,12 +6,6 @@ use serde_json::{Map, Value};
 
 pub const DEFAULT_PLAYGROUND_PORTS: &[i64] = &[8090, 8091, 8092, 8093, 8094];
 
-/// Returns the default playground ports (`[8090, 8091, 8092, 8093, 8094]`).
-#[uniffi::export]
-pub fn sh_set_default_playground_ports() -> Vec<i64> {
-    DEFAULT_PLAYGROUND_PORTS.to_vec()
-}
-
 /// Normalizes a JSON array of playground ports: accepts integer numbers or numeric strings in
 /// `1..=65535`, deduplicating in order and falling back to defaults when empty or invalid.
 #[uniffi::export]

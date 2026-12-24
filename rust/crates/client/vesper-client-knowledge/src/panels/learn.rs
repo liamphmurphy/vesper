@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use regex::Regex;
 use serde_json::Value;
 
 pub const PART_MINUTES: i64 = 480;
@@ -232,117 +231,10 @@ pub fn citations_markdown(numbers: Option<&[i64]>) -> String {
         .collect()
 }
 
-pub fn code_fence_markdown(code: &str, lang: Option<&str>) -> String {
-    let mut max_run = 2usize;
-    let mut current = 0usize;
-    for ch in code.chars() {
-        if ch == '`' {
-            current += 1;
-            if current > max_run {
-                max_run = current;
-            }
-        } else {
-            current = 0;
-        }
-    }
-    let fence = "`".repeat(max_run + 1);
-    let info = lang.unwrap_or("").trim();
-    format!("{fence}{info}\n{code}\n{fence}")
-}
-
-pub fn svg_title(source: &str) -> Option<String> {
-    let re = Regex::new(r"(?i)<title[^>]*>([^<]+)</title>").ok()?;
-    let caps = re.captures(source)?;
-    let text = caps.get(1)?.as_str().trim();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum KlLearnTutorContentBlock {
     Markdown { text: String },
     Chart { json: String },
-}
-
-pub fn split_tutor_markdown(markdown: &str) -> Vec<KlLearnTutorContentBlock> {
-    let mut result: Vec<KlLearnTutorContentBlock> = Vec::new();
-    let mut markdown_buffer: Vec<String> = Vec::new();
-    let mut chart_buffer: Vec<String> = Vec::new();
-    let mut fence_char: Option<char> = None;
-    let mut fence_length = 0usize;
-    let mut in_chart_fence = false;
-
-    let flush_markdown = |buf: &mut Vec<String>, out: &mut Vec<KlLearnTutorContentBlock>| {
-        let joined = buf.join("\n");
-        buf.clear();
-        if !joined.trim().is_empty() {
-            out.push(KlLearnTutorContentBlock::Markdown { text: joined });
-        }
-    };
-
-    for line in markdown.split('\n') {
-        let trimmed = line.trim_start_matches(' ');
-        if let Some(active_char) = fence_char {
-            let closing_count = trimmed.chars().take_while(|&c| c == active_char).count();
-            let rest = &trimmed[closing_count..];
-            if closing_count >= fence_length && rest.chars().all(|c| c == ' ' || c == '\t') {
-                fence_char = None;
-                fence_length = 0;
-                if in_chart_fence {
-                    result.push(KlLearnTutorContentBlock::Chart {
-                        json: chart_buffer.join("\n"),
-                    });
-                    chart_buffer.clear();
-                    in_chart_fence = false;
-                } else {
-                    markdown_buffer.push(line.to_string());
-                }
-                continue;
-            }
-            if in_chart_fence {
-                chart_buffer.push(line.to_string());
-            } else {
-                markdown_buffer.push(line.to_string());
-            }
-            continue;
-        }
-
-        if let Some(first) = trimmed.chars().next()
-            && (first == '`' || first == '~')
-        {
-            let count = trimmed.chars().take_while(|&c| c == first).count();
-            if count >= 3 {
-                let info = trimmed[count..].trim();
-                let info_word = info.split_whitespace().next().unwrap_or("").to_lowercase();
-                let valid_backtick_info = first != '`' || !info.contains('`');
-                if valid_backtick_info {
-                    fence_char = Some(first);
-                    fence_length = count;
-                    if info_word == "chart" {
-                        flush_markdown(&mut markdown_buffer, &mut result);
-                        in_chart_fence = true;
-                        chart_buffer.clear();
-                        continue;
-                    }
-                }
-            }
-        }
-        markdown_buffer.push(line.to_string());
-    }
-
-    if in_chart_fence {
-        let fence = fence_char
-            .unwrap_or('`')
-            .to_string()
-            .repeat(fence_length.max(3));
-        markdown_buffer.push(format!("{fence}chart"));
-        markdown_buffer.extend(chart_buffer);
-    }
-    flush_markdown(&mut markdown_buffer, &mut result);
-    result
 }
 
 // MARK: - Charts
@@ -700,11 +592,6 @@ pub fn kl_learn_hours_tenths_label(minutes: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_learn_parsed_spend_limit(spend_text: String) -> Option<f64> {
-    parsed_spend_limit(&spend_text)
-}
-
-#[uniffi::export]
 pub fn kl_learn_approve_limits_valid(sources: i64, minutes: i64, spend_text: String) -> bool {
     approve_limits_valid(sources, minutes, &spend_text)
 }
@@ -712,41 +599,6 @@ pub fn kl_learn_approve_limits_valid(sources: i64, minutes: i64, spend_text: Str
 #[uniffi::export]
 pub fn kl_learn_citations_markdown(numbers: Option<Vec<i64>>) -> String {
     citations_markdown(numbers.as_deref())
-}
-
-#[uniffi::export(default(lang = None))]
-pub fn kl_learn_code_fence_markdown(code: String, lang: Option<String>) -> String {
-    code_fence_markdown(&code, lang.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_learn_svg_title(source: String) -> Option<String> {
-    svg_title(&source)
-}
-
-#[uniffi::export]
-pub fn kl_learn_split_tutor_markdown(markdown: String) -> Vec<KlLearnTutorContentBlock> {
-    split_tutor_markdown(&markdown)
-}
-
-#[uniffi::export]
-pub fn kl_learn_parse_chart(code: String) -> KlLearnChartParseResult {
-    parse_chart(&code)
-}
-
-#[uniffi::export]
-pub fn kl_learn_compact_number(value: f64) -> String {
-    compact_number(value)
-}
-
-#[uniffi::export]
-pub fn kl_learn_with_unit(value: String, unit: Option<String>) -> String {
-    with_unit(&value, unit.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_learn_format_chart_value(value: f64, unit: Option<String>) -> String {
-    format_chart_value(value, unit.as_deref())
 }
 
 #[cfg(test)]

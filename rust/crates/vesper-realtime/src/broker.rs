@@ -61,9 +61,6 @@ pub fn for_scope(scope: &str) -> Option<&'static dyn Action> {
     }
 }
 
-/// Every registered scope.
-pub const REGISTERED_SCOPES: &[&str] = &["db:migrate"];
-
 /// Applies SQL to the database in the `db:staging` secret, in one transaction
 /// with statement and lock timeouts.
 #[derive(Debug, Clone, Copy, Default)]

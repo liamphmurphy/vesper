@@ -59,14 +59,6 @@ pub fn cc_chat_pr_gate_parse_required_sections(raw: String) -> Vec<String> {
 }
 
 #[uniffi::export]
-pub fn cc_chat_pr_gate_format_required_sections(sections: Option<Vec<String>>) -> String {
-    match sections {
-        Some(list) if !list.is_empty() => list.join(", "),
-        _ => DEFAULT_REQUIRED_SECTIONS.join(", "),
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_pr_gate_detect_preset(g: CcChatPersonaPrGatesInput) -> CcChatPrGatePreset {
     let pr = g.pr_contract == Some(true);
     let cw = g.clean_worktree == Some(true);

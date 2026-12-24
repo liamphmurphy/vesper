@@ -48,12 +48,9 @@ pub const STATE_EXPIRED: &str = "expired";
 pub const SCOPE_ONCE: &str = "once";
 pub const SCOPE_REPO: &str = "repo";
 pub const SCOPE_SPACE: &str = "space";
-pub const SCOPE_ALWAYS: &str = "always";
 pub const SCOPE_CHAT: &str = "chat";
-pub const SCOPE_PERSONA: &str = "persona";
 pub const SCOPE_AUTO: &str = "auto";
 pub const SCOPE_TOOLBOX: &str = "toolbox";
-pub const SCOPE_DENY: &str = "deny";
 
 // Default pinned nixpkgs channel, verified fallback commit revision, and
 // auto-refresh policy shipped with Vesper so all microVMs resolve identical
@@ -72,7 +69,6 @@ pub const MAX_PREINSTALLED_PACKAGES: usize = 32;
 pub const MAX_SPACE_PACKAGES: usize = 64;
 pub const MAX_TOOLBOX_PACKAGES: usize = 100;
 pub const MAX_REQUEST_PACKAGES: usize = 16;
-pub const MAX_REASON_RUNES: usize = 500;
 
 /// NixOS's Hydra-backed channel publication host.
 /// `GET <base>/<channel>/git-revision` redirects to `releases.nixos.org` and
@@ -232,18 +228,6 @@ impl PersonaConfig {
             CAP_MAC => &self.mac,
             _ => CAP_MODE_OFF,
         }
-    }
-
-    /// Returns a copy of `self` with `capability` set to `allow`.
-    pub fn with_capability_allowed(&self, capability: &str) -> Self {
-        let mut out = self.clone();
-        match capability {
-            CAP_DOCKER => out.docker = CAP_MODE_ALLOW.to_owned(),
-            CAP_UNFREE => out.unfree = CAP_MODE_ALLOW.to_owned(),
-            CAP_MAC => out.mac = CAP_MODE_ALLOW.to_owned(),
-            _ => {}
-        }
-        out
     }
 }
 

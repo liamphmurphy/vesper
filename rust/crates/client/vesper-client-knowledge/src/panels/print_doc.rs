@@ -613,11 +613,6 @@ pub fn kl_print_format_property_value(value_json: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_print_strip_wiki_brackets(text: String) -> String {
-    strip_wiki_brackets(&text)
-}
-
-#[uniffi::export]
 pub fn kl_print_strip_duplicate_leading_heading(md: String, title: String) -> String {
     strip_duplicate_leading_heading(&md, &title)
 }

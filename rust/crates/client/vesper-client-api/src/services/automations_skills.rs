@@ -43,10 +43,6 @@ fn default_max_runs_per_hour() -> i32 {
     20
 }
 
-fn default_true() -> bool {
-    true
-}
-
 // MARK: - Automations DTOs
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -89,59 +85,10 @@ pub struct ApiWorkflowTrigger {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCreateTriggerRequest {
-    pub workflow_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    pub name: String,
-    pub kind: String,
-    pub filter: HashMap<String, String>,
-    pub enabled: bool,
-    pub cooldown_seconds: i32,
-    pub max_runs_per_hour: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiUpdateTriggerRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clear_space: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filter: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cooldown_seconds: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_runs_per_hour: Option<i32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiTriggerMutationResponse {
     pub trigger: ApiWorkflowTrigger,
     #[serde(default)]
     pub webhook_secret: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiTestTriggerResult {
-    #[serde(default)]
-    pub matched: bool,
-    #[serde(default = "default_true")]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub formatted_input: String,
-    #[serde(default)]
-    pub event_id: Option<String>,
-    #[serde(default)]
-    pub workflow_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -169,24 +116,6 @@ pub struct ApiAutomationEvent {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ApiAutomationTemplate {
-    pub slug: String,
-    pub name: String,
-    pub tagline: String,
-    pub description: String,
-    pub trigger_kind: String,
-    pub trigger_filter: HashMap<String, String>,
-    pub category: String,
-    pub graph_json: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ApiInstallTemplateResponse {
-    pub workflow_json: String,
-    pub trigger: ApiWorkflowTrigger,
-}
-
 #[derive(Deserialize)]
 struct WorkflowTriggersResponseWire {
     #[serde(default)]
@@ -197,50 +126,6 @@ struct WorkflowTriggersResponseWire {
 struct AutomationEventsResponseWire {
     #[serde(default)]
     events: Vec<ApiAutomationEvent>,
-}
-
-#[derive(Deserialize)]
-struct AutomationTemplateWire {
-    slug: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    tagline: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    trigger_kind: String,
-    #[serde(default)]
-    trigger_filter: HashMap<String, String>,
-    #[serde(default)]
-    category: String,
-    #[serde(default)]
-    graph: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-struct AutomationTemplatesResponseWire {
-    #[serde(default)]
-    templates: Vec<AutomationTemplateWire>,
-}
-
-#[derive(Deserialize)]
-struct InstallTemplateResponseWire {
-    workflow: serde_json::Value,
-    trigger: ApiWorkflowTrigger,
-}
-
-#[derive(Serialize)]
-struct TestTriggerBodyWire {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<serde_json::Value>,
-    dry_run: bool,
-}
-
-#[derive(Serialize)]
-struct InstallTemplateBodyWire {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    space_id: Option<String>,
 }
 
 // MARK: - Automations Endpoints
@@ -255,40 +140,6 @@ pub async fn api_automations_list_triggers(
         .get_json("/api/v1/automations/triggers", DEFAULT_TIMEOUT_SECS)
         .await?;
     Ok(res.triggers)
-}
-
-#[uniffi::export]
-pub async fn api_automations_create_trigger(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCreateTriggerRequest,
-) -> Result<ApiTriggerMutationResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .send_json(
-            "POST",
-            "/api/v1/automations/triggers",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_automations_update_trigger(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiUpdateTriggerRequest,
-) -> Result<ApiWorkflowTrigger, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/automations/triggers/{}",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
 }
 
 #[uniffi::export]
@@ -324,35 +175,6 @@ pub async fn api_automations_rotate_secret(
 }
 
 #[uniffi::export]
-pub async fn api_automations_test_trigger(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    payload_json: Option<String>,
-    dry_run: bool,
-) -> Result<ApiTestTriggerResult, ApiTransportError> {
-    let payload = match payload_json {
-        Some(raw) => Some(
-            serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
-                ApiTransportError::Encoding {
-                    message: e.to_string(),
-                }
-            })?,
-        ),
-        None => None,
-    };
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/automations/triggers/{}/test",
-        percent_encode_component(&id)
-    );
-    let body = TestTriggerBodyWire { payload, dry_run };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
 pub async fn api_automations_list_events(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
@@ -369,64 +191,6 @@ pub async fn api_automations_list_events(
     let path = append_query_params("/api/v1/automations/events", &params);
     let res: AutomationEventsResponseWire = client.get_json(&path, DEFAULT_TIMEOUT_SECS).await?;
     Ok(res.events)
-}
-
-#[uniffi::export]
-pub async fn api_automations_list_templates(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<Vec<ApiAutomationTemplate>, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let res: AutomationTemplatesResponseWire = client
-        .get_json("/api/v1/automations/templates", DEFAULT_TIMEOUT_SECS)
-        .await?;
-    res.templates
-        .into_iter()
-        .map(|t| {
-            let graph_json = match t.graph {
-                Some(v) => serde_json::to_string(&v).map_err(|e| ApiTransportError::Decoding {
-                    message: e.to_string(),
-                })?,
-                None => r#"{"edges":[],"nodes":[]}"#.to_string(),
-            };
-            Ok(ApiAutomationTemplate {
-                slug: t.slug,
-                name: t.name,
-                tagline: t.tagline,
-                description: t.description,
-                trigger_kind: t.trigger_kind,
-                trigger_filter: t.trigger_filter,
-                category: t.category,
-                graph_json,
-            })
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub async fn api_automations_install_template(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    slug: String,
-    space_id: Option<String>,
-) -> Result<ApiInstallTemplateResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/automations/templates/{}/install",
-        percent_encode_component(&slug)
-    );
-    let body = InstallTemplateBodyWire { space_id };
-    let res: InstallTemplateResponseWire = client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await?;
-    let workflow_json =
-        serde_json::to_string(&res.workflow).map_err(|e| ApiTransportError::Decoding {
-            message: e.to_string(),
-        })?;
-    Ok(ApiInstallTemplateResponse {
-        workflow_json,
-        trigger: res.trigger,
-    })
 }
 
 // MARK: - SkillProposals & ActiveSkills DTOs
@@ -533,35 +297,6 @@ pub struct ApiSkillMiningTriggerResponse {
     pub created: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSkillCuratorInput {
-    pub name: String,
-    pub description: String,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiActiveSkill {
-    pub id: String,
-    pub workspace_id: String,
-    pub scope: String,
-    pub target_id: String,
-    pub name: String,
-    pub description: String,
-    pub body: String,
-    pub enabled: bool,
-    #[serde(default)]
-    pub source_proposal_id: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiActiveSkillDisableResponse {
-    pub disabled: bool,
-    pub id: String,
-}
-
 #[derive(Deserialize)]
 struct SkillProposalListResponseWire {
     proposals: Vec<ApiSkillProposal>,
@@ -572,26 +307,9 @@ struct SkillProposalResolveResponseWire {
     proposal: ApiSkillProposal,
 }
 
-#[derive(Deserialize)]
-struct ActiveSkillListResponseWire {
-    skills: Vec<ApiActiveSkill>,
-}
-
-#[derive(Deserialize)]
-struct SkillMiningJobListResponseWire {
-    jobs: Vec<ApiSkillMiningJob>,
-}
-
 #[derive(Serialize)]
 struct RejectProposalBodyWire {
     reason: String,
-}
-
-#[derive(Serialize)]
-struct CuratorPassBodyWire {
-    scope: String,
-    target_id: String,
-    skills: Vec<ApiSkillCuratorInput>,
 }
 
 #[derive(Serialize)]
@@ -650,82 +368,6 @@ pub async fn api_skill_proposals_reject(
         .send_json("POST", &path, body.as_ref(), DEFAULT_TIMEOUT_SECS)
         .await?;
     Ok(res.proposal)
-}
-
-#[uniffi::export]
-pub async fn api_skill_proposals_run_curator_pass(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    scope: String,
-    target_id: String,
-    skills: Vec<ApiSkillCuratorInput>,
-) -> Result<Vec<ApiSkillProposal>, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = CuratorPassBodyWire {
-        scope,
-        target_id,
-        skills,
-    };
-    let res: SkillProposalListResponseWire = client
-        .send_json(
-            "POST",
-            "/api/v1/skill-proposals/curator-pass",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await?;
-    Ok(res.proposals)
-}
-
-#[uniffi::export]
-pub async fn api_active_skills_list(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    scope: Option<String>,
-    target_id: Option<String>,
-) -> Result<Vec<ApiActiveSkill>, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    if let Some(s) = scope {
-        params.push(("scope", s));
-    }
-    if let Some(tid) = target_id {
-        params.push(("target_id", tid));
-    }
-    let path = append_query_params("/api/v1/active-skills", &params);
-    let res: ActiveSkillListResponseWire = client.get_json(&path, DEFAULT_TIMEOUT_SECS).await?;
-    Ok(res.skills)
-}
-
-#[uniffi::export]
-pub async fn api_active_skills_delete(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiActiveSkillDisableResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!("/api/v1/active-skills/{}", percent_encode_component(&id));
-    client
-        .send_json::<(), _>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_skill_mining_jobs_list(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    chat_id: Option<String>,
-    limit: i32,
-) -> Result<Vec<ApiSkillMiningJob>, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    if let Some(cid) = chat_id {
-        params.push(("chat_id", cid));
-    }
-    params.push(("limit", limit.to_string()));
-    let path = append_query_params("/api/v1/skill-mining-jobs", &params);
-    let res: SkillMiningJobListResponseWire = client.get_json(&path, DEFAULT_TIMEOUT_SECS).await?;
-    Ok(res.jobs)
 }
 
 #[uniffi::export]

@@ -230,11 +230,6 @@ pub fn sh_ws_inbox_step(ids: Vec<String>, selected: Option<String>, by: i64) -> 
 }
 
 #[uniffi::export]
-pub fn sh_ws_inbox_is_external_href(href: String) -> bool {
-    href.starts_with("http://") || href.starts_with("https://")
-}
-
-#[uniffi::export]
 pub fn sh_ws_inbox_approval_id(item_id: String) -> Option<String> {
     item_id.strip_prefix("approval:").map(|s| s.to_string())
 }
@@ -259,16 +254,6 @@ pub fn sh_ws_inbox_chat_id_from_href(href: String) -> Option<String> {
     } else {
         None
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_push_request_id(item_id: String) -> Option<String> {
-    for prefix in ["pr_ci_failed:push:", "pr_review_comments:push:"] {
-        if let Some(rest) = item_id.strip_prefix(prefix) {
-            return Some(rest.to_string());
-        }
-    }
-    None
 }
 
 #[uniffi::export]
@@ -301,22 +286,6 @@ pub fn sh_ws_inbox_headline(kind: String, agent: String) -> Option<String> {
         _ => return None,
     };
     Some(s)
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_open_label(kind: String) -> String {
-    match kind.as_str() {
-        "workflow_gate" | "connector_approval" | "secret_approval" | "vm_dep_approval" => {
-            "Review \u{2197}"
-        }
-        "scheduled" => "Open result \u{2197}",
-        "goal_paused" => "Open goal \u{2197}",
-        "planning" => "Review drafts \u{2197}",
-        "suggestion" => "Review wiki edit \u{2197}",
-        "review" | "dispatch" | "mention" => "Open ticket \u{2197}",
-        _ => "Open \u{2197}",
-    }
-    .to_string()
 }
 
 fn is_word_char(ch: char) -> bool {

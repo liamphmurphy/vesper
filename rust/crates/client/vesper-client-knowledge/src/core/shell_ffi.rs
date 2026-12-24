@@ -19,7 +19,7 @@ use crate::core::types::{
     KnowledgeAttachmentUsageDto, KnowledgeAttachmentWire, KnowledgeEmbedWire,
     KnowledgeImportJobWire, KnowledgeImportResultWire, KnowledgeNetworkLinkWire,
     KnowledgeNetworkNodeWire, KnowledgeNetworkWire, KnowledgePageRowDto, KnowledgeVaultEntryWire,
-    KnowledgeVaultPlanWire, normalize_folder_path,
+    KnowledgeVaultPlanWire,
 };
 
 // MARK: - Helper Conversions for Dynamic JSON Properties
@@ -90,15 +90,6 @@ impl KnDragItemKind {
             Self::Attachment => "attachment",
         }
     }
-
-    fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "page" => Some(Self::Page),
-            "folder" => Some(Self::Folder),
-            "attachment" => Some(Self::Attachment),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -126,18 +117,6 @@ impl KnDragItem {
             content_type: self.content_type.clone(),
             url: self.url.clone(),
         }
-    }
-
-    fn from_wire(w: KnowledgeDragItemSwiftWire) -> Option<Self> {
-        Some(Self {
-            kind: KnDragItemKind::parse(&w.kind)?,
-            id: w.id,
-            path: w.path,
-            title: w.title,
-            r#ref: w.ref_val,
-            content_type: w.content_type,
-            url: w.url,
-        })
     }
 }
 
@@ -231,13 +210,6 @@ impl KnDestination {
     pub fn active_attachment_id(&self) -> Option<String> {
         match self {
             Self::Attachment { id } => Some(id.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn active_base_id(&self) -> Option<String> {
-        match self {
-            Self::Base { id } => Some(id.clone()),
             _ => None,
         }
     }
@@ -945,11 +917,6 @@ pub fn kn_shell_drag_encode(item: KnDragItem) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_drag_decode(raw: String) -> Option<KnDragItem> {
-    shell::drag_decode(&raw).and_then(KnDragItem::from_wire)
-}
-
-#[uniffi::export]
 pub fn kn_shell_selection_click(
     state: KnSelectionState,
     id: String,
@@ -1020,31 +987,6 @@ pub fn kn_shell_destination(
     query: HashMap<String, String>,
 ) -> KnDestination {
     shell::destination(&screen, &path, &params, &query).into()
-}
-
-#[uniffi::export]
-pub fn kn_shell_attachment_route(id: String) -> String {
-    shell::attachment_route(&id)
-}
-
-#[uniffi::export]
-pub fn kn_shell_base_route(id: String) -> String {
-    shell::base_route(&id)
-}
-
-#[uniffi::export]
-pub fn kn_shell_folder_base_route(folder: String) -> String {
-    shell::folder_base_route(&folder)
-}
-
-#[uniffi::export]
-pub fn kn_shell_markdown_embed_block(refs: Vec<String>) -> String {
-    shell::markdown_embed_block(&refs)
-}
-
-#[uniffi::export(default(option_held = false))]
-pub fn kn_shell_dropped_markdown(item: KnDragItem, option_held: bool) -> Option<String> {
-    shell::dropped_markdown(&item.to_wire(), option_held)
 }
 
 #[uniffi::export]
@@ -1122,16 +1064,6 @@ pub fn kn_shell_flatten_tree(
 }
 
 #[uniffi::export]
-pub fn kn_shell_shared_title_prefix(titles: Vec<String>) -> Option<String> {
-    shell::shared_title_prefix(&titles)
-}
-
-#[uniffi::export]
-pub fn kn_shell_explorer_title(title: String, dropping_prefix: Option<String>) -> String {
-    shell::explorer_title(&title, dropping_prefix.as_deref())
-}
-
-#[uniffi::export]
 pub fn kn_shell_explorer_decor(root_nodes: Vec<KnTreeFolderNode>) -> KnExplorerDecor {
     let root = unflatten_nodes_to_folder(&root_nodes);
     let decor = shell::explorer_decor(&root);
@@ -1171,11 +1103,6 @@ pub fn kn_shell_find_folder(
     shell::find_folder(&path, &root).map(|f| flatten_folder_to_nodes(&f))
 }
 
-#[uniffi::export]
-pub fn kn_shell_slug(title: String) -> String {
-    shell::slug(&title)
-}
-
 #[uniffi::export(default(title = ""))]
 pub fn kn_shell_page_href(id: String, title: String) -> String {
     shell::page_href(&id, &title)
@@ -1184,11 +1111,6 @@ pub fn kn_shell_page_href(id: String, title: String) -> String {
 #[uniffi::export]
 pub fn kn_shell_page_href_for_row(row: KnPageRow) -> String {
     shell::page_href_for_row(&row.to_dto())
-}
-
-#[uniffi::export]
-pub fn kn_shell_normalize_folder_path(path: String) -> String {
-    normalize_folder_path(&path)
 }
 
 #[uniffi::export]
@@ -1202,48 +1124,9 @@ pub fn kn_shell_name_of(path: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_join_path(folder: String, name: String) -> String {
-    shell::join_path(&folder, &name)
-}
-
-#[uniffi::export]
-pub fn kn_shell_ancestors(path: Option<String>) -> Vec<String> {
-    shell::ancestors(path.as_deref())
-}
-
-#[uniffi::export]
 pub fn kn_shell_folder_paths(root_nodes: Vec<KnTreeFolderNode>) -> Vec<String> {
     let root = unflatten_nodes_to_folder(&root_nodes);
     shell::folder_paths(&root)
-}
-
-#[uniffi::export]
-pub fn kn_shell_name_error(name: String) -> Option<String> {
-    shell::name_error(&name)
-}
-
-#[uniffi::export]
-pub fn kn_shell_moved_path(path: String, from: String, to: String) -> String {
-    shell::moved_path(&path, &from, &to)
-}
-
-#[uniffi::export(default(filter = ""))]
-pub fn kn_shell_move_targets(
-    folders: Vec<String>,
-    path: String,
-    is_folder: bool,
-    filter: String,
-) -> Vec<String> {
-    shell::move_targets(&folders, &path, is_folder, &filter)
-}
-
-#[uniffi::export]
-pub fn kn_shell_plan_drop(
-    item: KnDragItem,
-    destination_folder: String,
-    expanded: Vec<String>,
-) -> Option<KnMovePlan> {
-    shell::plan_drop(&item.to_wire(), &destination_folder, &expanded).map(KnMovePlan::from)
 }
 
 #[uniffi::export]
@@ -1412,18 +1295,8 @@ pub fn kn_shell_greeting(hour: i32) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_first_name(full_name: Option<String>) -> Option<String> {
-    shell::first_name(full_name.as_deref())
-}
-
-#[uniffi::export]
 pub fn kn_shell_iso_day(year: i32, month: i32, day: i32) -> String {
     shell::iso_day(year, month, day)
-}
-
-#[uniffi::export]
-pub fn kn_shell_is_iso_date(value: String) -> bool {
-    shell::is_iso_date(&value)
 }
 
 #[uniffi::export]
@@ -1439,11 +1312,6 @@ pub fn kn_shell_relative_ago(
         is_yesterday,
         &fallback_formatted,
     )
-}
-
-#[uniffi::export]
-pub fn kn_shell_is_untitled(title: String) -> bool {
-    shell::is_untitled(&title)
 }
 
 #[uniffi::export]
@@ -1518,11 +1386,6 @@ pub fn kn_shell_home_summary(
 }
 
 #[uniffi::export]
-pub fn kn_shell_is_default_kind_title(title: String) -> bool {
-    shell::is_default_kind_title(&title)
-}
-
-#[uniffi::export]
 pub fn kn_shell_is_resumable(row: KnPageRow) -> bool {
     shell::is_resumable(&row.to_dto())
 }
@@ -1561,32 +1424,12 @@ pub fn kn_shell_unresolved_targets(network: KnowledgeNetwork) -> Vec<KnUnresolve
 }
 
 #[uniffi::export]
-pub fn kn_shell_is_deck_brief(s: String) -> bool {
-    shell::is_deck_brief(&s)
-}
-
-#[uniffi::export]
-pub fn kn_shell_is_design_brief(s: String) -> bool {
-    shell::is_design_brief(&s)
-}
-
-#[uniffi::export]
-pub fn kn_shell_design_brief_title(s: String) -> String {
-    shell::design_brief_title(&s)
-}
-
-#[uniffi::export]
 pub fn kn_shell_split_outline(outline: String, title: String) -> KnSplitOutline {
     let out = shell::split_outline(&outline, &title);
     KnSplitOutline {
         title: out.title,
         slides: out.slides,
     }
-}
-
-#[uniffi::export]
-pub fn kn_shell_named_templates(templates: HashMap<String, String>) -> Vec<String> {
-    shell::named_templates(&templates)
 }
 
 #[uniffi::export]
@@ -1629,11 +1472,6 @@ pub fn kn_shell_editor_target(
 }
 
 #[uniffi::export]
-pub fn kn_shell_normalize_import_folder(raw: String) -> String {
-    normalize_folder_path(&raw)
-}
-
-#[uniffi::export]
 pub fn kn_shell_import_step(state: Option<String>) -> KnImportStep {
     match shell::import_step(state.as_deref()) {
         1 => KnImportStep::Review,
@@ -1645,17 +1483,6 @@ pub fn kn_shell_import_step(state: Option<String>) -> KnImportStep {
 #[uniffi::export]
 pub fn kn_shell_is_import_polling(state: Option<String>) -> bool {
     shell::is_import_polling(state.as_deref())
-}
-
-#[uniffi::export]
-pub fn kn_shell_classify_import_entry(entry: KnowledgeVaultEntry) -> KnImportEntryClassification {
-    let c = shell::classify_import_entry(&vault_entry_to_wire(&entry));
-    KnImportEntryClassification {
-        filter: KnImportFilter::parse(&c.filter),
-        note: c.note,
-        symbol: c.symbol,
-        tone: c.tone,
-    }
 }
 
 /// Entry counts per review filter; every filter is present (zero without a plan).
@@ -1723,11 +1550,6 @@ pub fn kn_shell_import_report_summary(
             })
             .collect(),
     }
-}
-
-#[uniffi::export]
-pub fn kn_shell_format_byte_count(bytes: i64) -> String {
-    shell::format_byte_count(bytes)
 }
 
 #[cfg(test)]

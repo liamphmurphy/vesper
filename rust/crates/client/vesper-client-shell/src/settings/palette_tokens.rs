@@ -773,12 +773,6 @@ fn is_opaque_hex_str(value: &str) -> bool {
     rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Returns true if `value` is `#RRGGBB` or `#RRGGBBAA`.
-#[uniffi::export]
-pub fn sh_set_palette_is_hex(value: String) -> bool {
-    is_hex_str(&value)
-}
-
 /// Returns true if `value` is opaque `#RRGGBB`.
 #[uniffi::export]
 pub fn sh_set_palette_is_opaque_hex(value: String) -> bool {

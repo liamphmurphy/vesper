@@ -7,8 +7,6 @@ use std::collections::HashSet;
 use regex::Regex;
 
 pub const UPLOAD_MAX_BYTES: i64 = 25 * 1024 * 1024;
-pub const BULK_DELETE_LIMIT: usize = 500;
-pub const SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 const UPLOAD_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const DENIED_EXTENSIONS: [&str; 19] = [
@@ -23,48 +21,6 @@ pub fn source_href(source: &str) -> &'static str {
     } else {
         "/library?source=projects"
     }
-}
-
-fn percent_encode_query_value(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    out
-}
-
-pub fn project_docs_href(
-    doc_type: Option<&str>,
-    q: Option<&str>,
-    project: Option<&str>,
-    id: Option<&str>,
-) -> String {
-    let mut pairs: Vec<(&str, String)> = vec![("source", "projects".to_string())];
-    if let Some(t) = doc_type.filter(|s| !s.is_empty() && *s != "all") {
-        pairs.push(("type", percent_encode_query_value(t)));
-    }
-    if let Some(qv) = q.filter(|s| !s.is_empty()) {
-        pairs.push(("q", percent_encode_query_value(qv)));
-    }
-    if let Some(p) = project.filter(|s| !s.is_empty()) {
-        pairs.push(("project", percent_encode_query_value(p)));
-    }
-    if let Some(i) = id.filter(|s| !s.is_empty()) {
-        pairs.push(("id", percent_encode_query_value(i)));
-    }
-    let query = pairs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("&");
-    format!("/library?{query}")
 }
 
 pub fn check_upload(name: &str, mime_type: &str, size: i64) -> Option<String> {
@@ -451,21 +407,6 @@ pub fn clock(ms: i64) -> String {
     }
 }
 
-pub fn audio_format(content_type: &str, filename: &str) -> String {
-    if filename.contains('.')
-        && let Some(ext) = filename.rsplit('.').next()
-    {
-        let up = ext.to_uppercase();
-        if up.chars().count() <= 4 {
-            return up;
-        }
-    }
-    content_type
-        .strip_prefix("audio/")
-        .unwrap_or(content_type)
-        .to_uppercase()
-}
-
 pub fn wave_bars(peaks: Option<&[i64]>, count: usize) -> Vec<f64> {
     let Some(peaks) = peaks.filter(|p| !p.is_empty()) else {
         return vec![0.08; count];
@@ -483,15 +424,6 @@ pub fn wave_bars(peaks: Option<&[i64]>, count: usize) -> Vec<f64> {
             ((top as f64) / 255.0).max(0.08)
         })
         .collect()
-}
-
-pub fn next_speed(rate: f64) -> f64 {
-    let idx = SPEEDS
-        .iter()
-        .position(|&s| (s - rate).abs() < 1e-9)
-        .map(|i| (i + 1) % SPEEDS.len())
-        .unwrap_or(0);
-    SPEEDS[idx]
 }
 
 pub fn summary_text(markdown: &str) -> String {
@@ -623,10 +555,6 @@ pub fn guess_type(name: &str, mime: &str) -> &'static str {
     "spec"
 }
 
-pub fn is_svg_file(name: &str, mime: &str) -> bool {
-    mime == "image/svg+xml" || name.to_lowercase().ends_with(".svg")
-}
-
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -681,21 +609,6 @@ pub struct KlLibraryArtifactMetaInput {
 #[uniffi::export]
 pub fn kl_library_source_href(source: String) -> String {
     source_href(&source).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_library_project_docs_href(
-    doc_type: Option<String>,
-    q: Option<String>,
-    project: Option<String>,
-    id: Option<String>,
-) -> String {
-    project_docs_href(
-        doc_type.as_deref(),
-        q.as_deref(),
-        project.as_deref(),
-        id.as_deref(),
-    )
 }
 
 #[uniffi::export]
@@ -795,18 +708,8 @@ pub fn kl_library_export_source_note(status: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_library_is_pdf(content_type: Option<String>) -> bool {
-    is_pdf(content_type.as_deref())
-}
-
-#[uniffi::export]
 pub fn kl_library_is_knowledge_embeddable(kind: String, content_type: Option<String>) -> bool {
     is_knowledge_embeddable(&kind, content_type.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_library_sanitized_embed_label(raw: String) -> String {
-    sanitized_embed_label(&raw)
 }
 
 #[uniffi::export(default(title = None, filename = None))]
@@ -849,23 +752,8 @@ pub fn kl_library_clock(ms: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_library_audio_format(content_type: String, filename: String) -> String {
-    audio_format(&content_type, &filename)
-}
-
-#[uniffi::export]
 pub fn kl_library_wave_bars(peaks: Option<Vec<i64>>, count: u32) -> Vec<f64> {
     wave_bars(peaks.as_deref(), count as usize)
-}
-
-#[uniffi::export]
-pub fn kl_library_next_speed(rate: f64) -> f64 {
-    next_speed(rate)
-}
-
-#[uniffi::export]
-pub fn kl_library_summary_text(markdown: String) -> String {
-    summary_text(&markdown)
 }
 
 #[uniffi::export]
@@ -876,11 +764,6 @@ pub fn kl_library_host(url: String) -> String {
 #[uniffi::export]
 pub fn kl_library_artifact_title(title: String, display_id: Option<String>) -> String {
     artifact_title(&title, display_id.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_library_file_kind(content_type: String, filename: Option<String>) -> String {
-    file_kind(&content_type, filename.as_deref())
 }
 
 #[uniffi::export]
@@ -900,11 +783,6 @@ pub fn kl_library_artifact_meta(input: KlLibraryArtifactMetaInput) -> String {
 #[uniffi::export]
 pub fn kl_library_guess_type(name: String, mime: String) -> String {
     guess_type(&name, &mime).to_string()
-}
-
-#[uniffi::export]
-pub fn kl_library_is_svg_file(name: String, mime: String) -> bool {
-    is_svg_file(&name, &mime)
 }
 
 #[uniffi::export]

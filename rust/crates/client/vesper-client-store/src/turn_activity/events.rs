@@ -117,16 +117,6 @@ pub enum TaTurnTier {
     RealWork,
 }
 
-pub fn is_quiet_tier_housekeeping(tool: &str) -> bool {
-    let bare = bare_tool(tool);
-    is_bookkeeping(&bare) || QUIET_TIER_HOUSEKEEPING.contains(&bare.as_str())
-}
-
-pub fn is_grounded_lookup_tool(tool: &str) -> bool {
-    let bare = bare_tool(tool);
-    GROUNDED_LOOKUP_TOOLS.contains(&bare.as_str())
-}
-
 /// Classifies a turn from canonical bare tool names and structural execution signals.
 /// Vendor-agnostic: never inspects harness provider IDs.
 #[uniffi::export]

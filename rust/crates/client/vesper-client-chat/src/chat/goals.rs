@@ -18,36 +18,6 @@ pub struct GlComposerPillState {
     pub tone: String,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct GlBannerInput {
-    pub status: String,
-    pub title: String,
-    pub current_iteration: i32,
-    pub max_iterations: i32,
-    pub criteria_met: i32,
-    pub criteria_total: i32,
-    pub tokens_used: i64,
-    pub max_tokens: i64,
-    pub spend_usd: f64,
-    pub max_spend_usd: f64,
-    pub elapsed_wall_sec: i32,
-    pub max_wall_clock_sec: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct GlBannerModel {
-    pub status_label: String,
-    pub status_tone: String,
-    pub criteria_label: String,
-    pub tokens_label: String,
-    pub spend_label: String,
-    pub wall_label: String,
-    pub can_pause: bool,
-    pub can_resume: bool,
-    pub is_active: bool,
-    pub is_terminal: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct GlIterationSummaryInput {
     pub id: String,
@@ -176,18 +146,6 @@ pub fn gl_countdown_label(remaining_secs: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn gl_is_active_status(status: String) -> bool {
-    matches!(
-        status.as_str(),
-        "running_worker"
-            | "running_verifier"
-            | "verdict_countdown"
-            | "awaiting_approval"
-            | "paused_needs_you"
-    )
-}
-
-#[uniffi::export]
 pub fn gl_composer_pill_state(input: GlComposerPillInput) -> GlComposerPillState {
     if input.has_active_goal {
         let (label, tone) = match input.goal_status.as_str() {
@@ -240,90 +198,6 @@ pub fn gl_composer_pill_state(input: GlComposerPillInput) -> GlComposerPillState
         active: false,
         has_suggestion_dot: input.has_pending_proposal,
         tone: "neutral".to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn gl_build_banner(input: GlBannerInput) -> GlBannerModel {
-    let iter = input.current_iteration.max(1);
-    let max_iter = input.max_iterations.max(1);
-    let (status_label, status_tone, can_pause, can_resume, is_active, is_terminal) =
-        match input.status.as_str() {
-            "running_worker" => (
-                format!("Working · Iter {iter}/{max_iter}"),
-                "accent",
-                true,
-                false,
-                true,
-                false,
-            ),
-            "running_verifier" => (
-                format!("Verifying · Iter {iter}/{max_iter}"),
-                "accent",
-                true,
-                false,
-                true,
-                false,
-            ),
-            "verdict_countdown" => (
-                format!("Auto-continuing · Iter {iter}/{max_iter}"),
-                "accent",
-                true,
-                false,
-                true,
-                false,
-            ),
-            "awaiting_approval" => (
-                format!("Awaiting approval · Iter {iter}/{max_iter}"),
-                "warning",
-                false,
-                true,
-                true,
-                false,
-            ),
-            "paused_needs_you" => (
-                "Paused · Needs you".to_string(),
-                "warning",
-                false,
-                true,
-                true,
-                false,
-            ),
-            "done" => (
-                format!("Done · {iter} iter{}", if iter == 1 { "" } else { "s" }),
-                "success",
-                false,
-                false,
-                false,
-                true,
-            ),
-            "stopped" => ("Stopped".to_string(), "neutral", false, false, false, true),
-            other => (other.to_string(), "neutral", false, false, false, false),
-        };
-
-    GlBannerModel {
-        status_label,
-        status_tone: status_tone.to_string(),
-        criteria_label: format!("{}/{} met", input.criteria_met, input.criteria_total),
-        tokens_label: format!(
-            "{} / {}",
-            gl_format_tokens(input.tokens_used),
-            gl_format_tokens(input.max_tokens)
-        ),
-        spend_label: format!(
-            "{} / {}",
-            gl_format_spend(input.spend_usd),
-            gl_format_spend(input.max_spend_usd)
-        ),
-        wall_label: format!(
-            "{} / {}",
-            gl_format_duration(i64::from(input.elapsed_wall_sec)),
-            gl_format_duration(i64::from(input.max_wall_clock_sec))
-        ),
-        can_pause,
-        can_resume,
-        is_active,
-        is_terminal,
     }
 }
 

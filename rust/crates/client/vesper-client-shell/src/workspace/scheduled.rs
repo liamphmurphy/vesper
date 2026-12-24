@@ -301,16 +301,6 @@ pub fn sh_ws_scheduled_run_duration_label(
 }
 
 #[uniffi::export]
-pub fn sh_ws_scheduled_trigger_label(raw_trigger: String) -> String {
-    match raw_trigger.as_str() {
-        "manual" => "Manual",
-        "catchup" => "Catch-up",
-        _ => "Scheduled",
-    }
-    .to_string()
-}
-
-#[uniffi::export]
 pub fn sh_ws_scheduled_money_label(micros: i64) -> String {
     format!("${:.2}", (micros as f64) / 1_000_000.0)
 }

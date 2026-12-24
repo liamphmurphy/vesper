@@ -18,40 +18,6 @@ pub struct CodegraphQuery {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-/// `CreateCodeGraphQuery` (`codegraph_queries.sql`): inserts a queued query.
-pub async fn create_code_graph_query<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-    op: &str,
-    params: &serde_json::Value,
-) -> sqlx::Result<CodegraphQuery> {
-    sqlx::query_as(
-        r#"INSERT INTO codegraph_queries (run_id, op, params)
-VALUES ($1, $2, $3)
-RETURNING id, run_id, op, params, status, result, error, created_at, completed_at"#,
-    )
-    .bind(run_id)
-    .bind(op)
-    .bind(params)
-    .fetch_one(db)
-    .await
-}
-
-/// `GetCodeGraphQuery` (`codegraph_queries.sql`).
-pub async fn get_code_graph_query<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-) -> sqlx::Result<Option<CodegraphQuery>> {
-    sqlx::query_as(
-        r#"SELECT id, run_id, op, params, status, result, error, created_at, completed_at
-FROM codegraph_queries
-WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await
-}
-
 /// `ClaimNextCodeGraphQuery` (`codegraph_queries.sql`): claims the run's oldest
 /// queued query and marks it running; `None` when none is queued.
 pub async fn claim_next_code_graph_query<'e>(

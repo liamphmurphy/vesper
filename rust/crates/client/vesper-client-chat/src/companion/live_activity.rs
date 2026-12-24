@@ -13,7 +13,6 @@ use super::time::{
 };
 
 pub const CHAT_GRACE_PERIOD_SECONDS: f64 = 4.0;
-pub const MAX_CONCURRENT_LOCAL_ACTIVITIES: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcCompApiCall {

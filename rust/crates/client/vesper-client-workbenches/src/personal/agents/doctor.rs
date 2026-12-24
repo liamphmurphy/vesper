@@ -57,11 +57,6 @@ struct ReportSummaryReq {
     statuses: Vec<String>,
 }
 
-#[uniffi::export]
-pub fn pe_doc_route_path(route: String) -> Option<String> {
-    api_route_path(&route).ok().map(str::to_string)
-}
-
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "doctor.route_path" => {

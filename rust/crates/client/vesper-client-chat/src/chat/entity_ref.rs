@@ -69,11 +69,6 @@ pub fn cc_chat_entity_ref_extract(markdown: String) -> Vec<CcChatEntityRef> {
     result
 }
 
-#[uniffi::export]
-pub fn cc_chat_entity_ref_parse_bracket(inner: String) -> Option<CcChatEntityRef> {
-    parse_bracket_ref(&inner)
-}
-
 fn parse_bracket_ref(inner: &str) -> Option<CcChatEntityRef> {
     let trimmed = inner.trim();
     if trimmed.is_empty() {

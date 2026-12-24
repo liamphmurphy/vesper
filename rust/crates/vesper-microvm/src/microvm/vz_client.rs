@@ -591,11 +591,6 @@ impl VzDriver {
         }
     }
 
-    pub fn with_boot_timeout(mut self, timeout: Duration) -> Self {
-        self.boot_timeout = timeout;
-        self
-    }
-
     pub fn socket_path(&self) -> &PathBuf {
         &self.socket_path
     }

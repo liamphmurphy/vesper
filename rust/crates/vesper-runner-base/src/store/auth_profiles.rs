@@ -89,23 +89,6 @@ pub async fn get_auth_profile<'e>(
     .await
 }
 
-pub async fn get_auth_profile_by_name<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    name: &str,
-) -> sqlx::Result<Option<AuthProfile>> {
-    sqlx::query_as::<_, AuthProfile>(
-        "SELECT id, workspace_id, name, display_name, kind, source, access_mode, config,
-                secret_id, egress_allow, discovered_from, created_by_user_id, created_at, updated_at
-           FROM auth_profiles
-          WHERE workspace_id = $1 AND name = $2",
-    )
-    .bind(workspace_id)
-    .bind(name)
-    .fetch_optional(db)
-    .await
-}
-
 pub async fn create_auth_profile<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateAuthProfileParams,

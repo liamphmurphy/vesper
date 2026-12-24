@@ -146,28 +146,8 @@ pub fn kn_print_style_meta(style: KnPrintStyle) -> KnPrintStyleMeta {
 }
 
 #[uniffi::export]
-pub fn kn_print_style_item_id(style: KnPrintStyle) -> String {
-    style_item_id(style)
-}
-
-#[uniffi::export]
-pub fn kn_print_style_from_menu_item_id(id: String) -> Option<KnPrintStyle> {
-    style_from_menu_item_id(&id)
-}
-
-#[uniffi::export]
 pub fn kn_print_menu_item() -> KnPrintMenuItem {
     menu_item()
-}
-
-#[uniffi::export]
-pub fn kn_print_path(page_id: String, style: KnPrintStyle) -> String {
-    print_path(&page_id, style)
-}
-
-#[uniffi::export]
-pub fn kn_print_persona_pdf_prompt(path: Option<String>, title: String) -> String {
-    persona_pdf_prompt(path.as_deref(), &title)
 }
 
 #[cfg(test)]

@@ -158,81 +158,6 @@ pub fn ds_canonicalize_document(json: String) -> Result<String, DsError> {
 
 // MARK: - Connector Router Exports
 
-#[uniffi::export]
-pub fn ds_anchor_point(b: DsBox, anchor: String) -> DsPt {
-    router::anchor_point(b.into(), &anchor).into()
-}
-
-#[uniffi::export]
-pub fn ds_auto_anchor(from: DsBox, to: DsBox) -> String {
-    router::auto_anchor(from.into(), to.into()).to_string()
-}
-
-#[uniffi::export]
-pub fn ds_simplify_points(pts: Vec<DsPt>) -> Vec<DsPt> {
-    let raw: Vec<Pt2D> = pts.into_iter().map(Into::into).collect();
-    router::simplify(&raw).into_iter().map(Into::into).collect()
-}
-
-#[uniffi::export]
-pub fn ds_simple_route(fb: DsBox, fa: String, tb: DsBox, ta: String) -> Vec<DsPt> {
-    router::simple_route(fb.into(), &fa, tb.into(), &ta)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export(default(obstacles = []))]
-pub fn ds_route_orthogonal(
-    fb: DsBox,
-    fa: String,
-    tb: DsBox,
-    ta: String,
-    obstacles: Vec<DsBox>,
-) -> Vec<DsPt> {
-    let obs: Vec<Box2D> = obstacles.into_iter().map(Into::into).collect();
-    router::route_orthogonal(fb.into(), &fa, tb.into(), &ta, &obs)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ds_clip_end(end: DsPt, prev: DsPt, b: DsBox, outline: String) -> DsPt {
-    router::clip_end(end.into(), prev.into(), b.into(), &outline).into()
-}
-
-#[allow(clippy::too_many_arguments)]
-#[uniffi::export(default(from_outline = "box", to_outline = "box", straight = false, stored_points = None, obstacles = []))]
-pub fn ds_connector_path(
-    fb: DsBox,
-    tb: DsBox,
-    from_anchor: Option<String>,
-    to_anchor: Option<String>,
-    from_outline: String,
-    to_outline: String,
-    straight: bool,
-    stored_points: Option<Vec<DsPt>>,
-    obstacles: Vec<DsBox>,
-) -> Vec<DsPt> {
-    let stored: Option<Vec<Pt2D>> = stored_points.map(|v| v.into_iter().map(Into::into).collect());
-    let obs: Vec<Box2D> = obstacles.into_iter().map(Into::into).collect();
-    router::connector_path(
-        fb.into(),
-        tb.into(),
-        from_anchor.as_deref(),
-        to_anchor.as_deref(),
-        &from_outline,
-        &to_outline,
-        straight,
-        stored.as_deref(),
-        &obs,
-    )
-    .into_iter()
-    .map(Into::into)
-    .collect()
-}
-
 // MARK: - Display List & Layout Types & Exports
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -728,11 +653,6 @@ pub fn ds_constrain_node(
 }
 
 #[uniffi::export]
-pub fn ds_dash_lengths(dash: Option<String>, sw: f64) -> Vec<f64> {
-    layout::dash_lengths(dash.as_deref(), sw)
-}
-
-#[uniffi::export]
 pub fn ds_resolve_color(
     design_json: String,
     color: Option<String>,
@@ -807,12 +727,6 @@ pub fn ds_height_of(design_json: String, node_json: String, w: f64) -> Result<f6
 pub fn ds_op_bounds(op: DsDrawOp) -> Option<DsBox> {
     let raw: DrawOp = op.into();
     layout::op_bounds(&raw).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ds_render_bounds(ops: Vec<DsDrawOp>, fallback: DsBox) -> DsBox {
-    let raw: Vec<DrawOp> = ops.into_iter().map(Into::into).collect();
-    layout::render_bounds(&raw, fallback.into()).into()
 }
 
 // MARK: - Edit, Hit-Test, Merge, Review, Prototype, Inspect & Export Types & Exports

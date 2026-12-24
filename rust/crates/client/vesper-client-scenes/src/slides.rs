@@ -25,9 +25,7 @@ pub use schema::{
     SlThemeFonts,
 };
 
-use schema::{
-    Slide, SlideDeck, SlideElement, SlideFill, SlideGroupElement, SlideParagraph, SlideTextBox,
-};
+use schema::{Slide, SlideDeck, SlideElement, SlideFill, SlideGroupElement, SlideTextBox};
 
 /// Result of duplicating or ungrouping elements (typed elements + resulting IDs).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -106,36 +104,6 @@ pub fn sl_gradient_line(angle: f64, x: f64, y: f64, w: f64, h: f64) -> SlGradien
     schema::gradient_line(angle, x, y, w, h)
 }
 
-#[uniffi::export(default(title = ""))]
-pub fn sl_placeholders(layout: SlLayoutKind, title: String) -> Vec<SlElement> {
-    schema::placeholders(layout, &title)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn sl_new_slide(layout: SlLayoutKind) -> SlSlide {
-    schema::new_slide(layout).into()
-}
-
-#[uniffi::export]
-pub fn sl_relayout(slide: SlSlide, layout: SlLayoutKind) -> SlSlide {
-    let s: Slide = slide.into();
-    schema::relayout(&s, layout).into()
-}
-
-#[uniffi::export]
-pub fn sl_slide_title(slide: SlSlide) -> String {
-    let s: Slide = slide.into();
-    schema::slide_title(&s)
-}
-
-#[uniffi::export]
-pub fn sl_contrast_ratio(a: String, b: String) -> f64 {
-    schema::contrast_ratio(&a, &b)
-}
-
 #[uniffi::export]
 pub fn sl_contrast_issues(theme: SlTheme) -> Vec<SlContrastIssue> {
     schema::contrast_issues(&theme)
@@ -148,20 +116,9 @@ pub fn sl_parse_hex_rgba(hex: String) -> SlRgba {
 
 // MARK: - Geometry & Arrange UniFFI Exports
 
-#[uniffi::export(default(radius = 24.0))]
-pub fn sl_shape_geometry(shape: SlShapeKind, frame: SlFrame, radius: f64) -> SlShapeGeom {
-    geometry::shape_geometry(shape, frame, radius)
-}
-
 #[uniffi::export]
 pub fn sl_svg_path(segs: Vec<SlPathSeg>) -> String {
     geometry::svg_path(&segs)
-}
-
-#[uniffi::export]
-pub fn sl_line_height(paragraph: SlParagraph) -> f64 {
-    let p: SlideParagraph = paragraph.into();
-    geometry::line_height(&p)
 }
 
 #[uniffi::export]
@@ -178,11 +135,6 @@ pub fn sl_image_source(
     asset_h: i64,
 ) -> SlFrame {
     geometry::image_source(frame, crop, asset_w, asset_h)
-}
-
-#[uniffi::export]
-pub fn sl_box_of(frame: SlFrame) -> SlBox {
-    geometry::box_of(frame)
 }
 
 #[uniffi::export]
@@ -246,12 +198,6 @@ pub fn sl_fit_group(group: SlGroupElement) -> SlGroupElement {
 }
 
 #[uniffi::export]
-pub fn sl_with_frame(element: SlElement, frame: SlFrame) -> SlElement {
-    let el: SlideElement = element.into();
-    geometry::with_frame(&el, frame).into()
-}
-
-#[uniffi::export]
 pub fn sl_group_elements(elements: Vec<SlElement>, ids: Vec<String>) -> Option<SlGroupResult> {
     let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
@@ -287,15 +233,6 @@ pub fn sl_remove_deep(elements: Vec<SlElement>, ids: Vec<String>) -> Vec<SlEleme
 pub fn sl_flatten(elements: Vec<SlElement>) -> Vec<SlElement> {
     let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     geometry::flatten(&els)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn sl_applying_plain_text(text: String, text_box: SlTextBox) -> Vec<SlParagraph> {
-    let tb: SlideTextBox = text_box.into();
-    geometry::applying_plain_text(&text, &tb)
         .into_iter()
         .map(Into::into)
         .collect()
@@ -381,7 +318,7 @@ mod tests {
     use super::*;
     use crate::slides::schema::{
         SLIDE_HEIGHT, SLIDE_WIDTH, SlideAsset, SlideBackground, SlideDeckSize, SlideImageElement,
-        SlideLineElement, SlideRun, SlideShapeElement, SlideTextElement,
+        SlideLineElement, SlideParagraph, SlideRun, SlideShapeElement, SlideTextElement,
     };
     use std::collections::BTreeMap;
 

@@ -63,14 +63,6 @@ impl DesktopDirs {
         Self::resolve_with_env_and_uid(DesktopOs::current(), uid, |k| std::env::var(k).ok())
     }
 
-    /// Pure resolver for unit testing across macOS and Linux/XDG environments.
-    pub fn resolve_with_env<F>(os: DesktopOs, env_fn: F) -> Result<Self, PathsError>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        Self::resolve_with_env_and_uid(os, current_uid(), env_fn)
-    }
-
     /// Pure resolver with explicit OS, UID, and environment lookup.
     pub fn resolve_with_env_and_uid<F>(
         os: DesktopOs,
@@ -155,10 +147,6 @@ impl DesktopDirs {
 
     pub fn log_file(&self) -> PathBuf {
         self.logs_dir().join("vesper-app.log")
-    }
-
-    pub fn secrets_dir(&self) -> PathBuf {
-        self.config_dir.join("secrets")
     }
 
     pub fn instance_lock_path(&self) -> PathBuf {

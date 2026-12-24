@@ -49,14 +49,6 @@ pub const DEFAULT_AUTH_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// How far ahead of access-token expiry the host refreshes proactively.
 pub const DEFAULT_AUTH_REFRESH_EARLY: Duration = Duration::from_secs(5 * 60);
 
-/// Default OAuth token endpoint and public PKCE client ID for Claude Code.
-pub const DEFAULT_CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
-pub const DEFAULT_CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-
-/// Default OAuth token endpoint and public PKCE client ID for Codex CLI.
-pub const DEFAULT_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-pub const DEFAULT_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-
 const HOST_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 const GUEST_SYNC_IO_TIMEOUT: Duration = Duration::from_secs(3);
 

@@ -165,11 +165,6 @@ pub struct PeEvalCatalog {
 }
 
 #[uniffi::export]
-pub fn pe_eval_route_path(route: String, id: Option<String>) -> Option<String> {
-    api_route_path(&route, id.as_deref()).ok()
-}
-
-#[uniffi::export]
 pub fn pe_eval_catalog() -> PeEvalCatalog {
     PeEvalCatalog {
         available_harnesses: AVAILABLE_HARNESSES
@@ -179,46 +174,6 @@ pub fn pe_eval_catalog() -> PeEvalCatalog {
         available_efforts: AVAILABLE_EFFORTS.iter().map(|s| (*s).to_string()).collect(),
         assertion_kinds: ASSERTION_KINDS.iter().map(|s| (*s).to_string()).collect(),
     }
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_percent(ratio: f64) -> String {
-    format_percent(ratio)
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_delta_percent(delta: f64) -> String {
-    format_delta_percent(delta)
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_latency(ms: i64) -> String {
-    format_latency(ms)
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_delta_latency(ms: i64) -> String {
-    format_delta_latency(ms)
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_cost_usd(cost: f64) -> String {
-    format_cost_usd(cost)
-}
-
-#[uniffi::export]
-pub fn pe_eval_format_delta_cost_usd(delta: f64) -> String {
-    format_delta_cost_usd(delta)
-}
-
-#[uniffi::export]
-pub fn pe_eval_comparison_tone(status: String) -> String {
-    comparison_tone(&status).to_string()
-}
-
-#[uniffi::export]
-pub fn pe_eval_assertion_kind_label(kind: String) -> String {
-    assertion_kind_label(&kind)
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

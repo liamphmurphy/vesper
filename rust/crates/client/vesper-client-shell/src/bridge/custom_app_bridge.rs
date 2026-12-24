@@ -332,11 +332,6 @@ pub fn sh_br_ca_theme_vars(
     ])
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_format_theme_vars_css(vars: HashMap<String, String>) -> String {
-    format_theme_vars_css_ref(&vars)
-}
-
 fn format_theme_vars_css_ref(vars: &HashMap<String, String>) -> String {
     let mut keys: Vec<&String> = vars.keys().filter(|k| k.starts_with("--")).collect();
     keys.sort();
@@ -1077,25 +1072,6 @@ pub fn sh_br_ca_resolve_video_embed(
     }
 
     None
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_external_link_label(provider: ShBrVideoProvider, external_url: String) -> String {
-    match provider {
-        ShBrVideoProvider::Youtube => return "Open on YouTube".to_string(),
-        ShBrVideoProvider::Twitch => return "Open on Twitch".to_string(),
-        ShBrVideoProvider::Local | ShBrVideoProvider::Hls => {}
-    }
-    if let Some(parsed) = parse_url(&external_url) {
-        let host = parsed.host.to_ascii_lowercase();
-        if host == "twitch.tv" || host.ends_with(".twitch.tv") {
-            return "Open on Twitch".to_string();
-        }
-        if host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be" {
-            return "Open on YouTube".to_string();
-        }
-    }
-    "Open link".to_string()
 }
 
 // MARK: - Bridge Message Parsing

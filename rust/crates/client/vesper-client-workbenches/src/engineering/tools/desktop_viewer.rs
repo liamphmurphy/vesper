@@ -38,14 +38,11 @@ const MSG_ERROR: u8 = 0x07;
 
 // Client -> Server message types.
 const MSG_CLIENT_HELLO: u8 = 0x81;
-const MSG_RESIZE: u8 = 0x82;
 const MSG_POINTER_MOVE: u8 = 0x83;
 const MSG_POINTER_BUTTON: u8 = 0x84;
 const MSG_POINTER_SCROLL: u8 = 0x85;
 const MSG_KEY_EVENT: u8 = 0x86;
 const MSG_MODIFIERS: u8 = 0x87;
-const MSG_CLIPBOARD_CLIENT: u8 = 0x88;
-const MSG_REQUEST_KEYFRAME: u8 = 0x89;
 const MSG_PING: u8 = 0x8A;
 
 /// Damaged rectangle updated inside [`DtDesktopDecoder`]'s backing BGRA8888 framebuffer.
@@ -581,15 +578,6 @@ pub fn dt_encode_client_hello_with_options(
 }
 
 #[uniffi::export]
-pub fn dt_encode_resize(width: u32, height: u32, scale_x100: u16) -> Vec<u8> {
-    let mut p = Vec::with_capacity(10);
-    p.extend_from_slice(&width.clamp(320, MAX_DISPLAY_DIMENSION).to_be_bytes());
-    p.extend_from_slice(&height.clamp(240, MAX_DISPLAY_DIMENSION).to_be_bytes());
-    p.extend_from_slice(&scale_x100.clamp(100, 300).to_be_bytes());
-    wrap_client_msg(MSG_RESIZE, &p)
-}
-
-#[uniffi::export]
 pub fn dt_encode_pointer_move(x: u32, y: u32, extent_w: u32, extent_h: u32) -> Vec<u8> {
     let mut p = Vec::with_capacity(16);
     p.extend_from_slice(&x.to_be_bytes());
@@ -632,24 +620,6 @@ pub fn dt_encode_modifiers(depressed: u32, latched: u32, locked: u32, group: u32
     p.extend_from_slice(&locked.to_be_bytes());
     p.extend_from_slice(&group.to_be_bytes());
     wrap_client_msg(MSG_MODIFIERS, &p)
-}
-
-#[uniffi::export]
-pub fn dt_encode_clipboard_set(mime_type: String, data: Vec<u8>) -> Vec<u8> {
-    let mime_bytes = mime_type.as_bytes();
-    let mime_len = u16::try_from(mime_bytes.len().min(256)).unwrap_or(256);
-    let data_len = u32::try_from(data.len()).unwrap_or(0);
-    let mut p = Vec::with_capacity(2 + usize::from(mime_len) + 4 + data.len());
-    p.extend_from_slice(&mime_len.to_be_bytes());
-    p.extend_from_slice(&mime_bytes[..usize::from(mime_len)]);
-    p.extend_from_slice(&data_len.to_be_bytes());
-    p.extend_from_slice(&data);
-    wrap_client_msg(MSG_CLIPBOARD_CLIENT, &p)
-}
-
-#[uniffi::export]
-pub fn dt_encode_request_keyframe() -> Vec<u8> {
-    wrap_client_msg(MSG_REQUEST_KEYFRAME, &[])
 }
 
 #[uniffi::export]

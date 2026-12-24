@@ -232,33 +232,6 @@ pub struct KnowledgeAttachmentUsageDto {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeAttachmentDto {
-    pub id: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub ref_str: String,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub content_type: String,
-    #[serde(default)]
-    pub size_bytes: i64,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub usage_count: i64,
-    #[serde(default)]
-    pub used_in: Vec<KnowledgeAttachmentUsageDto>,
-    #[serde(default = "default_true")]
-    pub is_owner: bool,
-}
-
 fn default_true() -> bool {
     true
 }

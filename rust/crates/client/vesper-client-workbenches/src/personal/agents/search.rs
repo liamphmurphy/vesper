@@ -309,21 +309,6 @@ pub fn pe_srch_kind_display_name(kind: String) -> String {
 }
 
 #[uniffi::export]
-pub fn pe_srch_kind_icon(kind: String) -> String {
-    kind_icon(&kind).to_string()
-}
-
-#[uniffi::export]
-pub fn pe_srch_similarity_badge(score: f64) -> String {
-    similarity_badge(score)
-}
-
-#[uniffi::export]
-pub fn pe_srch_model_display_name(model: String) -> String {
-    model_display_name(&model)
-}
-
-#[uniffi::export]
 pub fn pe_srch_pin_state(
     item_pinned: bool,
     item_pin_scope: Option<String>,

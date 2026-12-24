@@ -22,8 +22,7 @@ use vesper_harness::local::{
 };
 
 use super::locality::{
-    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality,
-    discover_mesh_local_models, validate_local_only_provider,
+    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality, discover_mesh_local_models,
 };
 
 /// Whether `kind` is a supported provider kind.
@@ -324,11 +323,6 @@ impl Service {
         .await
         .map_err(db)?;
         Ok(rows.into_iter().map(|r| r.split().0).collect())
-    }
-
-    /// One provider by ID within a workspace.
-    pub async fn get_provider(&self, ws: Uuid, id: Uuid) -> Result<Provider, AppError> {
-        Ok(self.get_provider_with_key(ws, id).await?.0)
     }
 
     async fn get_provider_with_key(
@@ -843,23 +837,5 @@ impl Service {
             .await
             .map_err(db)?;
         Ok(discover_mesh_local_models(&nodes, Utc::now()))
-    }
-
-    /// Enforces `effective_local_only` privacy locks against `provider`'s
-    /// [`LocalModelLocality`], rejecting non-local cloud URLs and (unless
-    /// `allow_mesh_on_private_tailnet` is `true`) non-loopback mesh providers.
-    pub async fn validate_provider_for_scope(
-        &self,
-        ws: Uuid,
-        provider: &Provider,
-        allow_mesh_on_private_tailnet: bool,
-        space_id: Option<Uuid>,
-        persona_id: Option<Uuid>,
-        session_id: Option<Uuid>,
-    ) -> Result<Option<LocalModelLocality>, AppError> {
-        let (locked, _) = self
-            .effective_local_only(ws, space_id, persona_id, session_id)
-            .await?;
-        validate_local_only_provider(provider, locked, allow_mesh_on_private_tailnet)
     }
 }

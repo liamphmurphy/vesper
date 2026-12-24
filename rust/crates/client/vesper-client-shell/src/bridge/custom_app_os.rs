@@ -353,11 +353,6 @@ pub fn sh_br_custom_app_os_approval_summary(request: ShBrCustomAppOsRequest) -> 
     }
 }
 
-#[uniffi::export]
-pub fn sh_br_custom_app_os_sanitize_extensions(raw: Vec<String>) -> Vec<String> {
-    sanitize_extensions_slice(&raw)
-}
-
 pub(crate) fn sanitize_extensions_slice(raw: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();

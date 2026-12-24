@@ -52,21 +52,6 @@ pub async fn chat_execution_settings<'e>(
     .await
 }
 
-/// The execution settings of several chats in a workspace.
-pub async fn chats_execution_settings<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    chat_ids: &[Uuid],
-) -> sqlx::Result<Vec<ChatExecutionSettings>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{SETTINGS_SELECT} WHERE c.workspace_id = $1 AND c.id = ANY($2::uuid[])"
-    )))
-    .bind(workspace_id)
-    .bind(chat_ids)
-    .fetch_all(db)
-    .await
-}
-
 /// The workspace's host-class runner nodes that aren't revoked, by name.
 pub async fn list_host_nodes<'e>(
     db: impl PgExecutor<'e>,
@@ -172,17 +157,6 @@ pub async fn clear_space_host_overrides<'e>(
     .execute(db)
     .await?
     .rows_affected())
-}
-
-/// The chat's host tool allowlist.
-pub async fn chat_host_tool_allows<'e>(
-    db: impl PgExecutor<'e>,
-    chat_id: Uuid,
-) -> sqlx::Result<Option<serde_json::Value>> {
-    sqlx::query_scalar("SELECT host_tool_allows FROM chat_sessions WHERE id = $1")
-        .bind(chat_id)
-        .fetch_optional(db)
-        .await
 }
 
 /// Replaces the chat's host tool allowlist.

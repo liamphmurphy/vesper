@@ -55,7 +55,6 @@ pub const CAP_WEBP: u32 = 1 << 3;
 pub const CAP_RESIZE: u32 = 1 << 4;
 pub const CAP_CLIPBOARD: u32 = 1 << 5;
 pub const CAP_AUDIO_OPUS: u32 = 1 << 6;
-pub const CAP_CURSOR_SHAPE: u32 = 1 << 7;
 
 // Server -> Client message types.
 pub const MSG_SERVER_HELLO: u8 = 0x01;

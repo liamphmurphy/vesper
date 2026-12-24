@@ -55,20 +55,8 @@ fn build_query_path(base: &str, params: &[(&str, String)]) -> String {
     out
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_one_f64() -> f64 {
-    1.0
-}
-
 fn default_50() -> i64 {
     50
-}
-
-fn default_60() -> i64 {
-    60
 }
 
 fn default_587() -> i64 {
@@ -83,24 +71,12 @@ fn default_page() -> String {
     "page".to_string()
 }
 
-fn default_pin() -> String {
-    "pin".to_string()
-}
-
-fn default_fresh() -> String {
-    "fresh".to_string()
-}
-
 fn default_stale() -> String {
     "stale".to_string()
 }
 
 fn default_open() -> String {
     "open".to_string()
-}
-
-fn default_icloud() -> String {
-    "icloud".to_string()
 }
 
 fn default_password() -> String {
@@ -200,70 +176,6 @@ pub struct ApiSemanticSearchStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSemanticPowerStateResponse {
-    #[serde(default)]
-    pub throttled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiContextPreference {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub chat_id: Option<String>,
-    #[serde(default = "default_page")]
-    pub kind: String,
-    #[serde(default)]
-    pub source_id: String,
-    #[serde(default = "default_pin")]
-    pub mode: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub subtitle: Option<String>,
-    #[serde(default)]
-    pub href: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiContextPreferencesResponse {
-    #[serde(default)]
-    pub preferences: Vec<ApiContextPreference>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiContextPreferenceMutationResponse {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub chat_id: Option<String>,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub source_id: String,
-    #[serde(default)]
-    pub mode: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMemoryFreshness {
-    #[serde(default = "default_one_f64")]
-    pub score: f64,
-    #[serde(default = "default_fresh")]
-    pub label: String,
-    #[serde(default)]
-    pub stale: bool,
-    #[serde(default)]
-    pub days_since_active: i64,
-    #[serde(default)]
-    pub threshold_days: i64,
-    #[serde(default)]
-    pub recall_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiMemoryInsightRef {
     #[serde(default)]
     pub kind: String,
@@ -309,86 +221,12 @@ pub struct ApiMemoryInsight {
     pub resolved_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMemoryInsightCounts {
-    #[serde(default)]
-    pub contradiction: i64,
-    #[serde(default)]
-    pub stale: i64,
-    #[serde(default)]
-    pub synthesis: i64,
-    #[serde(default)]
-    pub total: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMemoryInsightsResponse {
-    #[serde(default)]
-    pub insights: Vec<ApiMemoryInsight>,
-    #[serde(default)]
-    pub counts: ApiMemoryInsightCounts,
-    #[serde(default)]
-    pub freshness: HashMap<String, ApiMemoryFreshness>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSleepPassStats {
-    #[serde(default)]
-    pub contradictions: i64,
-    #[serde(default)]
-    pub stale: i64,
-    #[serde(default)]
-    pub synthesis: i64,
-    #[serde(default)]
-    pub upserted: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSleepPassResponse {
-    #[serde(default)]
-    pub stats: ApiSleepPassStats,
-    #[serde(default)]
-    pub insights: Vec<ApiMemoryInsight>,
-    #[serde(default)]
-    pub counts: ApiMemoryInsightCounts,
-    #[serde(default)]
-    pub freshness: HashMap<String, ApiMemoryFreshness>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiSemanticWorkspaceSearchResponse {
     #[serde(default)]
     pub items: Vec<ApiSemanticRelatedItem>,
     #[serde(default)]
     pub model: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSemanticSourceSetting {
-    #[serde(default)]
-    pub source_kind: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub local_only: bool,
-    #[serde(default)]
-    pub excluded_folders: Vec<String>,
-    #[serde(default)]
-    pub docs: i64,
-    #[serde(default)]
-    pub chunks: i64,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSemanticSourceSettingsResponse {
-    #[serde(default)]
-    pub sources: Vec<ApiSemanticSourceSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -402,30 +240,8 @@ pub struct ApiSemanticReindexResponse {
 }
 
 #[derive(Serialize)]
-struct SemanticPowerStateBody {
-    throttled: bool,
-}
-
-#[derive(Serialize)]
-struct SetContextPreferenceBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    chat_id: Option<String>,
-    kind: String,
-    id: String,
-    mode: String,
-}
-
-#[derive(Serialize)]
 struct ResolveMemoryInsightBody {
     action: String,
-}
-
-#[derive(Serialize)]
-struct UpdateSemanticSourceSettingBody {
-    source_kind: String,
-    enabled: bool,
-    local_only: bool,
-    excluded_folders: Vec<String>,
 }
 
 /// `GET /api/v1/search/related?kind=...&id=...&limit=...[&include_agent=true]`
@@ -447,80 +263,6 @@ pub async fn api_semantic_related(
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
-/// `GET /api/v1/search/status`
-#[uniffi::export]
-pub async fn api_semantic_status(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiSemanticSearchStatus, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/search/status", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/search/power-state`
-#[uniffi::export]
-pub async fn api_semantic_set_power_state(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    throttled: bool,
-) -> Result<ApiSemanticPowerStateResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = SemanticPowerStateBody { throttled };
-    client
-        .send_json(
-            "POST",
-            "/api/v1/search/power-state",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-/// `GET /api/v1/search/context-preferences[?chat_id=...]`
-#[uniffi::export]
-pub async fn api_semantic_context_preferences(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    chat_id: Option<String>,
-) -> Result<ApiContextPreferencesResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = Vec::new();
-    if let Some(cid) = chat_id.filter(|s| !s.is_empty()) {
-        params.push(("chat_id", cid));
-    }
-    let path = build_query_path("/api/v1/search/context-preferences", &params);
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `PUT /api/v1/search/context-preferences`
-#[uniffi::export]
-pub async fn api_semantic_set_context_preference(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    kind: String,
-    id: String,
-    mode: String,
-    chat_id: Option<String>,
-) -> Result<ApiContextPreferenceMutationResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = SetContextPreferenceBody {
-        chat_id,
-        kind,
-        id,
-        mode,
-    };
-    client
-        .send_json(
-            "PUT",
-            "/api/v1/search/context-preferences",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
 /// `DELETE /api/v1/search/context-preferences?kind=...&id=...[&chat_id=...]`
 #[uniffi::export]
 pub async fn api_semantic_delete_context_preference(
@@ -538,40 +280,6 @@ pub async fn api_semantic_delete_context_preference(
     let path = build_query_path("/api/v1/search/context-preferences", &params);
     client
         .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/memories/insights?status=...[&kind=...]`
-#[uniffi::export]
-pub async fn api_semantic_memory_insights(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    status: String,
-    kind: Option<String>,
-) -> Result<ApiMemoryInsightsResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut params = vec![("status", status)];
-    if let Some(k) = kind.filter(|s| !s.is_empty()) {
-        params.push(("kind", k));
-    }
-    let path = build_query_path("/api/v1/memories/insights", &params);
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `POST /api/v1/memories/insights/run`
-#[uniffi::export]
-pub async fn api_semantic_run_memory_sleep_pass(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiSleepPassResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .send_json::<(), _>(
-            "POST",
-            "/api/v1/memories/insights/run",
-            None,
-            DEFAULT_TIMEOUT_SECS,
-        )
         .await
 }
 
@@ -616,45 +324,6 @@ pub async fn api_semantic_workspace_search(
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
-/// `GET /api/v1/search/source-settings`
-#[uniffi::export]
-pub async fn api_semantic_source_settings(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiSemanticSourceSettingsResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/search/source-settings", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `PUT /api/v1/search/source-settings`
-#[uniffi::export]
-pub async fn api_semantic_update_source_setting(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    source_kind: String,
-    enabled: bool,
-    local_only: bool,
-    excluded_folders: Vec<String>,
-) -> Result<ApiSemanticSourceSetting, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let body = UpdateSemanticSourceSettingBody {
-        source_kind,
-        enabled,
-        local_only,
-        excluded_folders,
-    };
-    client
-        .send_json(
-            "PUT",
-            "/api/v1/search/source-settings",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
 /// `POST /api/v1/search/reindex`
 #[uniffi::export]
 pub async fn api_semantic_reindex(
@@ -697,99 +366,6 @@ pub struct ApiMailProviderPreset {
 pub struct ApiMailProvidersResponse {
     #[serde(default)]
     pub providers: Vec<ApiMailProviderPreset>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMailAccountSummary {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub display_name: String,
-    #[serde(default = "default_icloud")]
-    pub provider: String,
-    #[serde(default = "default_password")]
-    pub auth_mode: String,
-    #[serde(default)]
-    pub is_primary: bool,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub email: String,
-    #[serde(default)]
-    pub imap_host: String,
-    #[serde(default = "default_993")]
-    pub imap_port: i64,
-    #[serde(default)]
-    pub smtp_host: String,
-    #[serde(default = "default_587")]
-    pub smtp_port: i64,
-    #[serde(default)]
-    pub carddav_url: String,
-    #[serde(default)]
-    pub default_folder: String,
-    #[serde(default)]
-    pub allowed_folders: Vec<String>,
-    #[serde(default)]
-    pub triage_policy: String,
-    #[serde(default)]
-    pub pinned_model: String,
-    #[serde(default = "default_60")]
-    pub poll_interval_seconds: i64,
-    #[serde(default)]
-    pub signature_md: String,
-    #[serde(default)]
-    pub oauth_token_expires_at: Option<String>,
-    #[serde(default)]
-    pub last_synced_at: Option<String>,
-    #[serde(default)]
-    pub last_inbox_sync_at: Option<String>,
-    #[serde(default)]
-    pub last_contacts_synced_at: Option<String>,
-    #[serde(default)]
-    pub last_error: String,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMailAccountsResponse {
-    #[serde(default)]
-    pub accounts: Vec<ApiMailAccountSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMailCreateAccountInput {
-    pub display_name: String,
-    pub provider: String,
-    pub auth_mode: String,
-    pub is_primary: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dry_run: Option<bool>,
-    pub email: String,
-    pub password: String,
-    pub imap_host: String,
-    pub imap_port: i64,
-    pub smtp_host: String,
-    pub smtp_port: i64,
-    pub carddav_url: String,
-    pub default_folder: String,
-    pub allowed_folders: Vec<String>,
-    pub triage_policy: String,
-    pub pinned_model: String,
-    pub poll_interval_seconds: i64,
-    pub signature_md: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_token_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -852,16 +428,6 @@ pub struct ApiMailFollowup {
 pub struct ApiMailFollowupsResponse {
     #[serde(default)]
     pub followups: Vec<ApiMailFollowup>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMailUpdateFollowupInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -937,11 +503,6 @@ struct ApproveMailDraftBody {
     mode: String,
 }
 
-#[derive(Serialize)]
-struct RejectMailDraftBody {
-    reason: String,
-}
-
 /// `GET /api/v1/mail/providers`
 #[uniffi::export]
 pub async fn api_mail_providers(
@@ -951,36 +512,6 @@ pub async fn api_mail_providers(
     let client = ApiTransportClient::from_config(config, transport);
     client
         .get_json("/api/v1/mail/providers", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/mail/accounts`
-#[uniffi::export]
-pub async fn api_mail_list_accounts(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiMailAccountsResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/mail/accounts", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/mail/accounts`
-#[uniffi::export]
-pub async fn api_mail_create_account(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    input: ApiMailCreateAccountInput,
-) -> Result<ApiMailAccountSummary, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .send_json(
-            "POST",
-            "/api/v1/mail/accounts",
-            Some(&input),
-            DEFAULT_TIMEOUT_SECS,
-        )
         .await
 }
 
@@ -995,23 +526,6 @@ pub async fn api_mail_delete_account(
     let path = format!("/api/v1/mail/accounts/{}", percent_encode_component(&id));
     client
         .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/mail/accounts/{id}/primary`
-#[uniffi::export]
-pub async fn api_mail_set_primary_account(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiMailAccountSummary, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/mail/accounts/{}/primary",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
         .await
 }
 
@@ -1046,33 +560,6 @@ pub async fn api_mail_list_due_followups(
     }
     let path = build_query_path("/api/v1/mail/followups/due", &params);
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `PATCH /api/v1/mail/followups/{id}`
-#[uniffi::export]
-pub async fn api_mail_update_followup(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    input: ApiMailUpdateFollowupInput,
-) -> Result<ApiMailFollowup, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!("/api/v1/mail/followups/{}", percent_encode_component(&id));
-    client
-        .send_json("PATCH", &path, Some(&input), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/mail/smtp`
-#[uniffi::export]
-pub async fn api_mail_get_smtp_config(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiMailSmtpConfig, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/mail/smtp", DEFAULT_TIMEOUT_SECS)
-        .await
 }
 
 /// `PUT /api/v1/mail/smtp`
@@ -1132,25 +619,6 @@ pub async fn api_mail_approve_draft(
         percent_encode_component(&id)
     );
     let body = ApproveMailDraftBody { mode };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/mail/drafts/{id}/reject`
-#[uniffi::export]
-pub async fn api_mail_reject_draft(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    reason: String,
-) -> Result<ApiMailDraft, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/mail/drafts/{}/reject",
-        percent_encode_component(&id)
-    );
-    let body = RejectMailDraftBody { reason };
     client
         .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
         .await

@@ -457,8 +457,6 @@ pub struct PersonaProposalInput {
 
 /// Where a proposed persona's picture stands.
 pub const PROPOSAL_AVATAR_PENDING: &str = "pending";
-pub const PROPOSAL_AVATAR_READY: &str = "ready";
-pub const PROPOSAL_AVATAR_FAILED: &str = "failed";
 
 /// The picture of each proposal that asked for one, by proposal id.
 /// Proposals without a picture are absent.

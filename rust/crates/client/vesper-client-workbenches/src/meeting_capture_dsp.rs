@@ -32,13 +32,6 @@ pub struct WbRelabelPlan {
     pub changed: bool,
 }
 
-/// Clamped non-negative, monotonic transcript segment timestamps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct WbNormalizedTimestamp {
-    pub start_ms: i64,
-    pub end_ms: i64,
-}
-
 /// Maps linear RMS amplitude from roughly `-50...0 dBFS` into `0...1`.
 #[uniffi::export]
 pub fn wb_meeting_rms_loudness(linear_rms: f32) -> f32 {
@@ -138,18 +131,6 @@ pub fn wb_meeting_mix_mono_channel(mic_samples: Vec<f32>, remote_mono: Vec<f32>)
     out
 }
 
-/// Computes the bounded remote FIFO capacity (~2 seconds, minimum 16,000 samples).
-#[uniffi::export]
-pub fn wb_meeting_max_queued_remote_samples(sample_rate: f64) -> u64 {
-    let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
-        sample_rate
-    } else {
-        48_000.0
-    };
-    let two_seconds = (rate * 2.0).round();
-    (two_seconds.max(16_000.0)) as u64
-}
-
 /// Maps a local recording file extension to its upload MIME type.
 #[uniffi::export]
 pub fn wb_meeting_audio_mime_type(extension: String) -> String {
@@ -161,20 +142,6 @@ pub fn wb_meeting_audio_mime_type(extension: String) -> String {
         "webm" => "audio/webm".to_string(),
         "aac" => "audio/aac".to_string(),
         _ => "audio/mp4".to_string(),
-    }
-}
-
-/// Normalizes transcript segment timestamps to be non-negative and monotonic (`end_ms >= start_ms`).
-#[uniffi::export]
-pub fn wb_meeting_normalize_segment_timestamps(
-    start_ms: i64,
-    end_ms: i64,
-) -> WbNormalizedTimestamp {
-    let normalized_start = start_ms.max(0);
-    let normalized_end = end_ms.max(normalized_start);
-    WbNormalizedTimestamp {
-        start_ms: normalized_start,
-        end_ms: normalized_end,
     }
 }
 

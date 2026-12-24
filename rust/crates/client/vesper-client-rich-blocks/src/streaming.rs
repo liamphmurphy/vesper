@@ -680,15 +680,6 @@ impl RbStreamingDisplayBuffer {
         }
         inner.fence.prepare(&inner.raw)
     }
-
-    pub fn replace_and_prepare(&self, raw: String) -> RbStreamingMarkdownDisplay {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.raw = raw;
-        inner.fence.reset();
-        let inner_ref = &mut *inner;
-        inner_ref.fence.advance(&inner_ref.raw);
-        inner.fence.prepare(&inner.raw)
-    }
 }
 
 /// Incrementally peeks structural metadata (title, subtype, byte/line counts, and progressive

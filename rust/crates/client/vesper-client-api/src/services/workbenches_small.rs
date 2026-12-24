@@ -171,16 +171,6 @@ pub async fn api_war_room_create_standalone_decision(
 }
 
 #[uniffi::export]
-pub async fn api_war_room_list_due_decisions(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<WarRoomDecisionListResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/war-room/decisions/due", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
 pub async fn api_war_room_record_outcome(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
@@ -454,12 +444,6 @@ pub struct ApiLocalModelProviderResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalModelsProvidersResponse {
-    #[serde(default)]
-    pub providers: Vec<ApiLocalModelProvider>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiLocalModelsStatusResponse {
     #[serde(default)]
     pub providers: Vec<ApiLocalModelProvider>,
@@ -480,125 +464,9 @@ pub struct ApiLocalOnlyToggleResponse {
     pub local_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalPrivacyLockItem {
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub local_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalPrivacyLocksResponse {
-    #[serde(default)]
-    pub spaces: Vec<ApiLocalPrivacyLockItem>,
-    #[serde(default)]
-    pub personas: Vec<ApiLocalPrivacyLockItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCreateLocalModelProviderBody {
-    pub name: String,
-    pub kind: String,
-    pub base_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-    pub default_model: String,
-    pub fast_model: String,
-    pub deep_model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_fallback: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub background_tasks_local: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPatchLocalModelProviderBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fast_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deep_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_fallback: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub background_tasks_local: Option<bool>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct SetLocalOnlyBody {
     local_only: bool,
-}
-
-#[uniffi::export]
-pub async fn api_local_models_list_providers(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiLocalModelsProvidersResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/local-models/providers", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_create_provider(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCreateLocalModelProviderBody,
-) -> Result<ApiLocalModelProviderResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .send_json(
-            "POST",
-            "/api/v1/local-models/providers",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_patch_provider(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiPatchLocalModelProviderBody,
-) -> Result<ApiLocalModelProviderResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/local-models/providers/{}",
-        percent_encode_component(&id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_delete_provider(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<(), ApiTransportError> {
-    let path = format!(
-        "/api/v1/local-models/providers/{}",
-        percent_encode_component(&id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
 }
 
 #[uniffi::export]
@@ -640,50 +508,6 @@ pub async fn api_local_models_set_space_local_only(
     let body = SetLocalOnlyBody { local_only };
     ApiTransportClient::from_config(config, transport)
         .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_set_persona_local_only(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    persona_id: String,
-    local_only: bool,
-) -> Result<ApiLocalOnlyToggleResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/personas/{}/local-only",
-        percent_encode_component(&persona_id)
-    );
-    let body = SetLocalOnlyBody { local_only };
-    ApiTransportClient::from_config(config, transport)
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_set_chat_local_only(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    chat_id: String,
-    local_only: bool,
-) -> Result<ApiLocalOnlyToggleResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/chats/{}/local-only",
-        percent_encode_component(&chat_id)
-    );
-    let body = SetLocalOnlyBody { local_only };
-    ApiTransportClient::from_config(config, transport)
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_get_privacy_locks(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiLocalPrivacyLocksResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/local-models/privacy-locks", DEFAULT_TIMEOUT_SECS)
         .await
 }
 

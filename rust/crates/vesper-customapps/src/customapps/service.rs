@@ -820,39 +820,6 @@ impl Service {
         Ok(norm)
     }
 
-    pub async fn set_mounts(
-        &self,
-        ws: Uuid,
-        user_id: Uuid,
-        slug: &str,
-        mounts: Mounts,
-    ) -> Result<Mounts, AppError> {
-        let norm = normalize_mounts(&mounts)?;
-        let mounts_val = serde_json::to_value(&norm).map_err(AppError::internal)?;
-        let row: Option<(Uuid, Value)> = sqlx::query_as(
-            "UPDATE custom_apps
-             SET mounts = $4, updated_at = now()
-             WHERE workspace_id = $1 AND user_id = $2 AND slug = $3
-             RETURNING id, capabilities",
-        )
-        .bind(ws)
-        .bind(user_id)
-        .bind(slug)
-        .bind(&mounts_val)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(AppError::internal)?;
-
-        let (app_id, caps_val) = row.ok_or(AppError::NotFound)?;
-        if let Some(vm) = self.vm() {
-            let caps = decode_capabilities(&caps_val);
-            let _ = vm
-                .sync_app_vm_policy(vm_spec_for_app(app_id, slug, &norm, &caps))
-                .await;
-        }
-        Ok(norm)
-    }
-
     pub async fn delete(&self, ws: Uuid, user_id: Uuid, slug: &str) -> Result<(), AppError> {
         let app_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM custom_apps WHERE workspace_id = $1 AND user_id = $2 AND slug = $3",
@@ -1048,29 +1015,6 @@ impl Service {
             &app.summary.manifest.nix_packages,
         )
         .await
-    }
-
-    pub async fn list_mcp_servers(
-        &self,
-        ws: Uuid,
-        user_id: Uuid,
-    ) -> Result<Vec<McpServerApp>, AppError> {
-        let rows: Vec<McpServerRow> = sqlx::query_as(
-            "SELECT a.id, a.workspace_id, a.user_id, a.slug, a.name, a.description,
-                    a.manifest, a.capabilities, a.mounts, v.files, a.current_seq,
-                    v.bundle_mcp_js, v.mcp_tools
-             FROM custom_apps a
-             JOIN custom_app_versions v ON v.app_id = a.id AND v.seq = a.current_seq
-             WHERE a.workspace_id = $1 AND a.user_id = $2 AND v.bundle_mcp_js <> ''
-             ORDER BY a.slug ASC",
-        )
-        .bind(ws)
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(AppError::internal)?;
-
-        Ok(rows.into_iter().map(mcp_server_from_row).collect())
     }
 
     pub async fn get_mcp_server(

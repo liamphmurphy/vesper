@@ -929,16 +929,6 @@ pub fn kl_graph_layout(
     layout_graph(&nodes, &links, iterations as usize)
 }
 
-#[uniffi::export(default(margin = 60.0))]
-pub fn kl_graph_bounds(placed: Vec<KlGraphPlacedNode>, margin: f64) -> KlGraphBounds {
-    bounds_of(&placed, margin)
-}
-
-#[uniffi::export]
-pub fn kl_graph_group_name(path: String) -> String {
-    group_name(&path)
-}
-
 #[uniffi::export]
 pub fn kl_graph_neighborhood(
     node_id: String,
@@ -1030,16 +1020,6 @@ pub fn kl_graph_relax_step(
 }
 
 #[uniffi::export]
-pub fn kl_graph_hit_test(
-    world_x: f64,
-    world_y: f64,
-    nodes: Vec<KlGraphRenderNode>,
-    min_hit_radius: f64,
-) -> Option<KlGraphRenderNode> {
-    hit_test(world_x, world_y, &nodes, min_hit_radius)
-}
-
-#[uniffi::export]
 pub fn kl_graph_clamp_scale(value: f64) -> f64 {
     KlGraphViewport::clamp_scale(value)
 }
@@ -1061,16 +1041,6 @@ pub fn kl_graph_empty_snapshot() -> KlGraphSnapshot {
         unresolved_count: 0,
         total_link_count: 0,
     }
-}
-
-#[uniffi::export]
-pub fn kl_graph_viewport_ppu(
-    bounds: KlGraphBounds,
-    canvas_width: f64,
-    canvas_height: f64,
-    scale: f64,
-) -> f64 {
-    KlGraphViewport::pixels_per_world_unit(bounds, canvas_width, canvas_height, scale)
 }
 
 #[cfg(test)]

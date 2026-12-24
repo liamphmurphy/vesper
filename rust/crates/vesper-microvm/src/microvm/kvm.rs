@@ -62,14 +62,6 @@ impl KvmVmmKind {
     pub fn default_bin_name(self) -> &'static str {
         self.as_str()
     }
-
-    pub fn from_driver_name(name: &str) -> Option<Self> {
-        match name {
-            "cloud-hypervisor" => Some(Self::CloudHypervisor),
-            "firecracker" => Some(Self::Firecracker),
-            _ => None,
-        }
-    }
 }
 
 /// Configuration for [`KvmDriver`].

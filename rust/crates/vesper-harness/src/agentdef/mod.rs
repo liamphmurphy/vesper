@@ -444,11 +444,9 @@ pub const OPTION_EXPLORER_MODEL: &str = "explorer_model";
 pub const DEFAULT_EXPLORER_MODEL: &str = "haiku-5.5";
 /// The explorer's sub agent type.
 pub const EXPLORER_AGENT: &str = "explorer";
-pub const EXPLORER_DESCRIPTION: &str = "Read-only code search. Use it for any question that needs a broad grep or reading more than about three files, when you need the conclusion and not the file contents.";
 pub const EXPLORER_PROMPT: &str = "Answer the question from the code. Reply in at most 300 words with file:line references. Never paste whole files or long excerpts. Say what you could not find.";
 /// The general-purpose sub agent every run with sub agents gets.
 pub const HELPER_AGENT: &str = "helper";
-pub const HELPER_DESCRIPTION: &str = "General-purpose helper for a self-contained piece of work: research, a second-opinion review, or an independent task. Give it a complete brief; it returns a short report, not its transcript.";
 pub const HELPER_PROMPT: &str = "Do the task in your brief and nothing else. You can't ask follow-up questions, so make reasonable assumptions and say which. Finish with a short report: what you found or changed, with file:line references, and what you couldn't do. Never paste whole files.";
 /// ("false" disables tier routing for subagents).
 pub const OPTION_SUBAGENT_TIER_ROUTING: &str = "subagent_tier_routing";

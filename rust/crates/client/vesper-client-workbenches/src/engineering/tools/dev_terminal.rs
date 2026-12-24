@@ -81,31 +81,11 @@ pub fn en_tl_term_resize_message(cols: i64, rows: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn en_tl_term_is_fullscreen_shortcut(
-    key: String,
-    command: bool,
-    control: bool,
-    option: bool,
-    shift: bool,
-) -> bool {
-    is_fullscreen_shortcut(&key, command, control, option, shift)
-}
-
-#[uniffi::export]
 pub fn en_tl_term_osc52_text(content: Vec<u8>) -> Option<String> {
     if content.is_empty() || content.len() > OSC52_MAX_PAYLOAD / 4 * 3 {
         return None;
     }
     String::from_utf8(content).ok()
-}
-
-#[uniffi::export]
-pub fn en_tl_term_wants_secure_input(
-    enabled: bool,
-    terminal_focused: bool,
-    window_is_key: bool,
-) -> bool {
-    wants_secure_input(enabled, terminal_focused, window_is_key)
 }
 
 // MARK: - Wire DTOs & Dispatch

@@ -178,26 +178,6 @@ pub fn sh_nav_session_state_active_index(has_url: Vec<bool>, active_index: i64) 
     Some(before.min(saved_count - 1) as u32)
 }
 
-/// Computes horizontal overflow fade flags for `TabStripView`.
-#[uniffi::export(default(threshold = 4.0))]
-pub fn sh_nav_tab_strip_overflow(
-    content_width: f64,
-    container_width: f64,
-    content_offset_x: f64,
-    threshold: f64,
-) -> ShNavTabStripOverflow {
-    if content_width <= container_width + threshold {
-        return ShNavTabStripOverflow {
-            leading: false,
-            trailing: false,
-        };
-    }
-    ShNavTabStripOverflow {
-        leading: content_offset_x > threshold,
-        trailing: (content_offset_x + container_width) < (content_width - threshold),
-    }
-}
-
 /// Formats the tooltip for a tab given its activity status raw value.
 #[uniffi::export]
 pub fn sh_nav_tab_strip_tooltip(

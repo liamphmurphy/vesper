@@ -44,18 +44,6 @@ pub struct TableModel {
     pub is_editing_raw_markdown: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TabNavigationResult {
-    pub table: TableModel,
-    pub next: TableCellCoordinate,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BoolTableResult {
-    pub changed: bool,
-    pub table: TableModel,
-}
-
 fn fence_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})(.*)$").unwrap())

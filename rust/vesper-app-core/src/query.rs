@@ -89,15 +89,6 @@ impl QueryEngine {
         self.invalidation_tx.subscribe()
     }
 
-    /// Reads the raw cached bytes for a normalized query key, if present.
-    pub fn read_cached_bytes(&self, path: &str, template: &str, query: &str) -> Option<Vec<u8>> {
-        let key = qs_normalize_key(path.to_string(), template.to_string(), query.to_string());
-        self.cache
-            .as_ref()?
-            .load_for_key(key.canonical, key.segments)
-            .map(|snap| snap.data)
-    }
-
     /// Executes a GET query with `QsQueryCoordinator` generation gating and
     /// optional `QsSnapshotCache` stale-while-revalidate persistence.
     ///

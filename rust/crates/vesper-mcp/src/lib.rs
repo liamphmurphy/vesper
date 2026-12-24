@@ -334,12 +334,6 @@ impl Deps {
         self
     }
 
-    #[must_use]
-    pub fn with_web_search_endpoint(mut self, endpoint: impl Into<String>) -> Self {
-        self.web_search_endpoint = Some(endpoint.into());
-        self
-    }
-
     /// Attaches a live CodeGraph Explorer provider for `codegraph_blast_radius`
     /// and `codegraph_package_deps`.
     #[must_use]

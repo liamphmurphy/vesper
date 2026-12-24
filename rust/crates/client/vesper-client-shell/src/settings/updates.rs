@@ -27,7 +27,6 @@ pub struct ShSetUpdateInfo {
 
 pub const DMG_ASSET_NAME: &str = "Vesper-arm64.dmg";
 pub const DMG_SHA256_ASSET_NAME: &str = "Vesper-arm64.dmg.sha256";
-pub const RELEASE_REPO: &str = "liamphmurphy/vesper";
 
 const TRUSTED_ASSET_HOSTS: &[&str] = &[
     "github.com",
@@ -127,12 +126,6 @@ fn parse_url_scheme_host(raw: &str) -> Option<(String, String)> {
         return None;
     }
     Some((scheme, host))
-}
-
-/// True when `raw` is an HTTPS URL on GitHub's release asset hosts or `feed_host`.
-#[uniffi::export]
-pub fn sh_set_updates_is_trusted_asset_url(raw: String, feed_host: Option<String>) -> bool {
-    is_trusted_asset_url_str(&raw, feed_host.as_deref())
 }
 
 fn is_trusted_asset_url_str(raw: &str, feed_host: Option<&str>) -> bool {

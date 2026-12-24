@@ -1058,15 +1058,6 @@ pub fn kl_panels_find_unlinked_mentions(
 }
 
 #[uniffi::export]
-pub fn kl_panels_link_first_mention(
-    markdown: String,
-    term: String,
-    target_title: String,
-) -> Option<String> {
-    link_first_mention(&markdown, &term, &target_title)
-}
-
-#[uniffi::export]
 pub fn kl_panels_infer_property_type(value_json: String) -> KlPropertyType {
     match serde_json::from_str::<Value>(&value_json) {
         Ok(v) => infer_property_type(&v),
@@ -1127,11 +1118,6 @@ pub fn kl_panels_query_table_columns(
 }
 
 #[uniffi::export]
-pub fn kl_panels_unlink_wiki_text(text: String) -> String {
-    unlink_wiki_text(&text)
-}
-
-#[uniffi::export]
 pub fn kl_panels_format_query_cell(value_json: Option<String>) -> String {
     let val = value_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
     format_query_cell(val.as_ref())
@@ -1152,11 +1138,6 @@ pub fn kl_panels_filter_and_sort_query_rows(
         sort_property.as_deref(),
         ascending,
     )
-}
-
-#[uniffi::export]
-pub fn kl_panels_diff_lines(before: String, after: String) -> Vec<KlDiffLine> {
-    diff_lines(&before, &after)
 }
 
 #[uniffi::export]

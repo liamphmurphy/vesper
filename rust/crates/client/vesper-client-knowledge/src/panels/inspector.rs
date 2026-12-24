@@ -19,25 +19,6 @@ pub struct KlProseSegmentInput {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlDocumentStats {
-    pub words: u32,
-    pub characters: u32,
-    pub reading_minutes: u32,
-}
-
-/// Computes word count, character count, and estimated reading time (at 200 wpm, min 1 when non-empty).
-pub fn document_stats(markdown: &str) -> KlDocumentStats {
-    let words = markdown.split_whitespace().count();
-    let characters = markdown.chars().count();
-    let reading_minutes = if words == 0 { 0 } else { words.div_ceil(200) };
-    KlDocumentStats {
-        words: words as u32,
-        characters: characters as u32,
-        reading_minutes: reading_minutes as u32,
-    }
-}
-
 /// Scans ATX headings (`#` .. `######`) in a single prose segment, skipping YAML frontmatter
 /// and fenced code blocks, computing exact UTF-16 line offsets and lengths.
 fn scan_headings_in_text(
@@ -409,11 +390,6 @@ pub fn kl_inspector_build_outline(
 }
 
 #[uniffi::export]
-pub fn kl_inspector_parse_general_chat_id(payload_json: Option<String>) -> Option<String> {
-    parse_general_chat_id(payload_json.as_deref())
-}
-
-#[uniffi::export]
 pub fn kl_inspector_build_tabs(
     is_page: bool,
     show_outline: bool,
@@ -426,11 +402,6 @@ pub fn kl_inspector_build_tabs(
         pending_reviews as usize,
         &active_tab_id,
     )
-}
-
-#[uniffi::export]
-pub fn kl_inspector_stats(markdown: String) -> KlDocumentStats {
-    document_stats(&markdown)
 }
 
 #[cfg(test)]

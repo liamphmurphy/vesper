@@ -4,9 +4,6 @@
 use crate::nav::nav_node::ShNavNode;
 use std::collections::{HashMap, HashSet};
 
-pub const NAME_MAX: usize = 80;
-pub const ROLE_MAX: usize = 80;
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsOnboardingProfilePatch {
     pub emails: Option<Vec<String>>,
@@ -218,38 +215,6 @@ pub fn sh_ws_onboarding_initial_of(name: String) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_prefill_name(name: Option<String>) -> String {
-    let trimmed = name.as_deref().unwrap_or("").trim();
-    if trimmed.is_empty() || trimmed == "Local user" {
-        String::new()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_prefill_email(email: Option<String>) -> String {
-    let trimmed = email.as_deref().unwrap_or("").trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if trimmed.is_empty() || lower == "me@localhost" || lower == "me@localhost.com" {
-        String::new()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_is_valid_role(role: String) -> bool {
-    role.trim().chars().count() <= ROLE_MAX
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_is_valid_name(name: String) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= NAME_MAX
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_profile_patch(
     name: String,
     role: String,
@@ -275,16 +240,6 @@ pub fn sh_ws_onboarding_profile_patch(
         name: clean_name,
         role_title: clean_role,
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_should_save_work_memory(
-    role: String,
-    previous_role: Option<String>,
-) -> bool {
-    let clean = role.trim();
-    let prev = previous_role.as_deref().unwrap_or("").trim();
-    !clean.is_empty() && clean != prev
 }
 
 #[uniffi::export]
@@ -379,25 +334,6 @@ pub fn sh_ws_onboarding_next_tour_index(current: i64, count: i64) -> Option<i64>
 #[uniffi::export]
 pub fn sh_ws_onboarding_previous_tour_index(current: i64) -> Option<i64> {
     if current > 0 { Some(current - 1) } else { None }
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_draft_prompt(description: String) -> String {
-    let trimmed = description.trim();
-    format!(
-        "(Vesper setup) I\u{2019}m setting up Vesper and would like a new persona to talk to. In my words: \"{trimmed}\"\n\n\
-         Call propose_persona once now with a short, memorable name, a fitting tone and colour, instructions written to it in the second person \
-         (three or four short sentences on how it works and what it focuses on) and a one-sentence reason. Give it a profile picture with \
-         avatar_prompt only if you can make images. Then reply with one short sentence."
-    )
-}
-
-#[uniffi::export]
-pub fn sh_ws_onboarding_refine_prompt(change: String) -> String {
-    let trimmed = change.trim();
-    format!(
-        "(Vesper setup) Change the draft: \"{trimmed}\"\n\nCall propose_persona again with the whole updated persona, then reply with one short sentence."
-    )
 }
 
 #[uniffi::export]

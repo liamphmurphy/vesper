@@ -11,12 +11,6 @@ use std::collections::{HashMap, HashSet};
 pub const DONE_WINDOW_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsSpaceBoardStatus {
-    pub label: String,
-    pub tone: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsSpaceBoardAttentionStatus {
     pub label: String,
     pub tone: String,

@@ -647,11 +647,6 @@ pub fn en_tl_vm_format_hit_rate(hits: i64, misses: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn en_tl_vm_bucket_label(kind: String) -> String {
-    bucket_label(&kind)
-}
-
-#[uniffi::export]
 pub fn en_tl_vm_capability_info(capability: String) -> EnTlVmCapabilityInfo {
     let (label, short_badge, icon, description) = capability_info(&capability);
     EnTlVmCapabilityInfo {
@@ -660,16 +655,6 @@ pub fn en_tl_vm_capability_info(capability: String) -> EnTlVmCapabilityInfo {
         icon: icon.to_string(),
         description: description.to_string(),
     }
-}
-
-#[uniffi::export]
-pub fn en_tl_vm_normalize_nix_attr(raw: String) -> Option<String> {
-    normalize_nix_attr(&raw)
-}
-
-#[uniffi::export]
-pub fn en_tl_vm_short_flake_rev(flake_ref: String) -> String {
-    short_flake_rev(&flake_ref)
 }
 
 #[uniffi::export]
@@ -693,11 +678,6 @@ pub fn en_tl_vm_pin_status_summary(
 }
 
 #[uniffi::export]
-pub fn en_tl_vm_job_display_title(op: String, target: String) -> String {
-    job_display_title(&op, &target)
-}
-
-#[uniffi::export]
 pub fn en_tl_vm_scope_badge(scope: String) -> String {
     scope_badge(&scope)
 }
@@ -705,11 +685,6 @@ pub fn en_tl_vm_scope_badge(scope: String) -> String {
 #[uniffi::export]
 pub fn en_tl_vm_format_duration(ms: Option<i64>) -> Option<String> {
     format_duration(ms)
-}
-
-#[uniffi::export]
-pub fn en_tl_vm_parse_dismissed_receipt_ids(raw: Option<String>) -> Vec<String> {
-    parse_dismissed_receipt_ids(raw.as_deref())
 }
 
 #[uniffi::export]
@@ -749,11 +724,6 @@ pub fn en_tl_vm_place_settled_requests(
         live: out.live,
         trailing: out.trailing,
     }
-}
-
-#[uniffi::export]
-pub fn en_tl_vm_cache_state_label(raw: Option<String>) -> Option<String> {
-    cache_state_label(raw.as_deref()).map(str::to_string)
 }
 
 #[uniffi::export]

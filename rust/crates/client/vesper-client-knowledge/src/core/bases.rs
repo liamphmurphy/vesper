@@ -740,11 +740,6 @@ pub fn kn_base_view_type_meta(view_type: String) -> KnBaseViewTypeMeta {
 }
 
 #[uniffi::export]
-pub fn kn_base_build_path(route: String, id: Option<String>) -> Option<String> {
-    build_base_path(&route, id.as_deref())
-}
-
-#[uniffi::export]
 pub fn kn_base_is_editable_column(key: String, col_type: String) -> bool {
     let col = KnowledgeBaseColumnWire {
         key,

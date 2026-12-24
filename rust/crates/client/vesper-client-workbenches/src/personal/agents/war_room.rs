@@ -1241,11 +1241,6 @@ pub fn pe_wr_status_info(status: String) -> PeWrStatusInfo {
 }
 
 #[uniffi::export]
-pub fn pe_wr_format_model_spec(harness: String, model: String) -> String {
-    format_model_spec(&harness, &model)
-}
-
-#[uniffi::export]
 pub fn pe_wr_parse_model_spec(spec: String) -> Option<PeWrParsedModelSpec> {
     parse_model_spec(&spec).map(|p| PeWrParsedModelSpec {
         harness: p.harness,
@@ -1304,11 +1299,6 @@ pub fn pe_wr_decision_status_info(
 #[uniffi::export]
 pub fn pe_wr_brier_score_text(score: Option<f64>) -> String {
     brier_score_text(score)
-}
-
-#[uniffi::export]
-pub fn pe_wr_percent_text(value: f64) -> String {
-    percent_text(value)
 }
 
 #[uniffi::export]
@@ -1484,11 +1474,6 @@ pub fn pe_wr_default_commit_draft(
 #[uniffi::export]
 pub fn pe_wr_api_route_path(route: String, id: Option<String>) -> Option<String> {
     api_route_path(&route, id.as_deref()).ok()
-}
-
-#[uniffi::export]
-pub fn pe_wr_api_normalize_status_query(status: Option<String>) -> Option<String> {
-    non_empty_trimmed(status.as_deref())
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

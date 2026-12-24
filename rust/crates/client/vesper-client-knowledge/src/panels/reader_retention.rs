@@ -739,11 +739,6 @@ pub fn kl_reader_retrievability_percent(r: f64) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_reader_fsrs_retrievability(elapsed_days: f64, stability: f64) -> f64 {
-    fsrs_retrievability(elapsed_days, stability)
-}
-
-#[uniffi::export]
 pub fn kl_reader_fsrs_format_interval(seconds: f64) -> String {
     fsrs_format_interval(seconds)
 }
@@ -764,15 +759,6 @@ pub fn kl_reader_pdf_page_index(locator_json: String) -> Option<i64> {
 pub fn kl_reader_pdf_rects(locator_json: String) -> Vec<Vec<f64>> {
     let loc: Map<String, Value> = serde_json::from_str(&locator_json).unwrap_or_default();
     pdf_rects(&loc)
-}
-
-#[uniffi::export]
-pub fn kl_reader_ask_persona_prompt(
-    source_title: String,
-    quote: String,
-    note: Option<String>,
-) -> String {
-    ask_persona_prompt(&source_title, &quote, note.as_deref())
 }
 
 // MARK: - Dispatch

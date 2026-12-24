@@ -98,46 +98,6 @@ const MASTERIES: &[(&str, &str)] = &[
     ),
 ];
 
-const WEAPON_PROPERTIES: &[(&str, &str)] = &[
-    (
-        "Ammunition",
-        "Needs ammunition to make a ranged attack; you can recover half of what you spent after a fight.",
-    ),
-    (
-        "Finesse",
-        "Use Strength or Dexterity for the attack and damage rolls.",
-    ),
-    (
-        "Heavy",
-        "Disadvantage on attacks if your Strength (melee) or Dexterity (ranged) is below 13.",
-    ),
-    (
-        "Light",
-        "After attacking with it, you can make one extra attack with a different Light weapon as a Bonus Action; that attack adds no ability modifier to its damage unless the modifier is negative.",
-    ),
-    (
-        "Loading",
-        "Fires only one piece of ammunition per action, bonus action or reaction.",
-    ),
-    (
-        "Range",
-        "Ranged attacks: normal range, then long range at Disadvantage.",
-    ),
-    (
-        "Reach",
-        "Adds 5 feet to your reach when you attack with it.",
-    ),
-    (
-        "Thrown",
-        "Throw it to make a ranged attack, using the same ability as a melee attack.",
-    ),
-    ("Two-Handed", "Needs two hands to attack with."),
-    (
-        "Versatile",
-        "Can be used one- or two-handed; two-handed uses the larger damage die.",
-    ),
-];
-
 const CONDITIONS: &[&str] = &[
     "Blinded",
     "Charmed",
@@ -197,11 +157,6 @@ pub fn cc_chat_tab_normalize_minus(text: String) -> String {
 }
 
 #[uniffi::export]
-pub fn cc_chat_tab_cr_value(cr: String) -> Option<f64> {
-    tabletop::cr_value(&cr)
-}
-
-#[uniffi::export]
 pub fn cc_chat_tab_proficiency_bonus(cr: String) -> Option<i64> {
     tabletop::cr_proficiency_bonus(&cr)
 }
@@ -229,15 +184,6 @@ pub fn cc_chat_tab_leading_int(text: String) -> Option<i64> {
     }
     let clean = digits.strip_prefix('+').unwrap_or(&digits);
     clean.parse::<i64>().ok()
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_weapon_property_help(property: String) -> Option<String> {
-    let key = property.split([' ', '(']).next().unwrap_or(&property);
-    WEAPON_PROPERTIES
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| (*v).to_string())
 }
 
 #[uniffi::export]
@@ -447,66 +393,6 @@ pub fn cc_chat_tab_roll_segments(text: String, bare_bonuses: bool) -> Vec<CcChat
 #[uniffi::export]
 pub fn cc_chat_tab_bold_dcs(text: String) -> String {
     dc_regex().replace_all(&text, "**$0**").into_owned()
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_parse_markdown_blocks(markdown: String) -> Vec<CcChatTabMarkdownBlock> {
-    let mut out: Vec<CcChatTabMarkdownBlock> = Vec::new();
-    let mut paragraph: Vec<String> = Vec::new();
-    let flush = |paragraph: &mut Vec<String>, out: &mut Vec<CcChatTabMarkdownBlock>| {
-        if !paragraph.is_empty() {
-            out.push(CcChatTabMarkdownBlock::Paragraph {
-                text: paragraph.join("\n"),
-            });
-            paragraph.clear();
-        }
-    };
-
-    for raw_line in markdown.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            flush(&mut paragraph, &mut out);
-            continue;
-        }
-        if line.starts_with('#') {
-            let level = line.chars().take_while(|&c| c == '#').count();
-            let rest = &line[level..];
-            if level <= 6 && rest.starts_with(' ') {
-                flush(&mut paragraph, &mut out);
-                out.push(CcChatTabMarkdownBlock::Heading {
-                    level: level as i64,
-                    text: rest.trim().to_string(),
-                });
-                continue;
-            }
-        }
-        if matches!(line, "---" | "***" | "___") {
-            flush(&mut paragraph, &mut out);
-            out.push(CcChatTabMarkdownBlock::Rule);
-            continue;
-        }
-        if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
-            flush(&mut paragraph, &mut out);
-            out.push(CcChatTabMarkdownBlock::Bullet {
-                text: line[2..].to_string(),
-            });
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('>') {
-            flush(&mut paragraph, &mut out);
-            let text = rest.trim().to_string();
-            if let Some(CcChatTabMarkdownBlock::Quote { text: prior }) = out.last_mut() {
-                prior.push('\n');
-                prior.push_str(&text);
-            } else {
-                out.push(CcChatTabMarkdownBlock::Quote { text });
-            }
-            continue;
-        }
-        paragraph.push(line.to_string());
-    }
-    flush(&mut paragraph, &mut out);
-    out
 }
 
 #[uniffi::export]

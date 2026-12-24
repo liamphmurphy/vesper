@@ -48,26 +48,6 @@ ON CONFLICT (repo_url, branch) DO UPDATE SET
     .map(|_| ())
 }
 
-/// `MarkCheckpointRecovered` (`checkpoints.sql`).
-pub async fn mark_checkpoint_recovered<'e>(
-    db: impl PgExecutor<'e>,
-    recovered_by_run_id: Uuid,
-    repo_url: &str,
-    branch: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE run_checkpoints
-SET recovered_by_run_id = $1::uuid
-WHERE repo_url = $2 AND branch = $3 AND deleted_at IS NULL"#,
-    )
-    .bind(recovered_by_run_id)
-    .bind(repo_url)
-    .bind(branch)
-    .execute(db)
-    .await
-    .map(|_| ())
-}
-
 /// `OpenChatCheckpoints` (`checkpoints.sql`), reading only each row's id:
 /// the runner only asks whether there are any.
 pub async fn open_chat_checkpoint_ids<'e>(

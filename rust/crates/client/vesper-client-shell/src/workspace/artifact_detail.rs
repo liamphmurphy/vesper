@@ -376,15 +376,6 @@ pub fn sh_ws_artifact_zoom_at(
 }
 
 #[uniffi::export]
-pub fn sh_ws_artifact_pan_by(camera: ShWsMockupCamera, dx: f64, dy: f64) -> ShWsMockupCamera {
-    ShWsMockupCamera {
-        x: camera.x + dx,
-        y: camera.y + dy,
-        scale: camera.scale,
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_artifact_to_fraction(
     camera: ShWsMockupCamera,
     drawing: ShWsMockupSize,
@@ -412,11 +403,6 @@ pub fn sh_ws_artifact_from_fraction(
         x: camera.x + fraction.x * drawing.width * camera.scale,
         y: camera.y + fraction.y * drawing.height * camera.scale,
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_artifact_round4(n: f64) -> f64 {
-    (n * 10_000.0).round() / 10_000.0
 }
 
 #[uniffi::export]

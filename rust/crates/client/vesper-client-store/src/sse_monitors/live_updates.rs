@@ -17,22 +17,10 @@ pub struct SeQueryInvalidation {
 
 const DASHBOARD_ROOTS: &[&str] = &["dashboard", "epics", "agent-overviews"];
 
-/// Entity prefix of a hint type (`"ticket"` of `"ticket.updated"`).
-#[uniffi::export]
-pub fn se_live_update_entity(event_type: String) -> String {
-    extract_entity(&event_type).to_owned()
-}
-
 /// The query key roots a hint invalidates.
 #[uniffi::export]
 pub fn se_live_update_invalidated_roots(event_type: String) -> Vec<String> {
     invalidated_roots(&event_type)
-}
-
-/// Exact path prefixes invalidated by a hint (e.g. `run.events` with run IDs -> `[["runs", id], ...]`).
-#[uniffi::export]
-pub fn se_live_update_prefixes(event_type: String, ids: Vec<String>) -> Vec<Vec<String>> {
-    se_live_update_invalidation(event_type, ids).prefixes
 }
 
 /// Computes the full `SeQueryInvalidation` for one server event.

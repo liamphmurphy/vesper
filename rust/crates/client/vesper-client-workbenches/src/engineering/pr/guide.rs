@@ -358,26 +358,6 @@ pub fn en_pr_guide_progress_fraction(files: Vec<EnPrGuideFile>) -> f64 {
     progress_fraction(&files)
 }
 
-#[uniffi::export]
-pub fn en_pr_guide_level_tone(level: String) -> String {
-    level_tone(&level).to_string()
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_level_label(level: String) -> String {
-    level_label(&level).to_string()
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_evidence_tone(kind: String) -> String {
-    evidence_tone(&kind).to_string()
-}
-
-#[uniffi::export]
-pub fn en_pr_guide_evidence_symbol(kind: String) -> String {
-    evidence_symbol(&kind).to_string()
-}
-
 // --- Wire structs & dispatcher ---
 
 #[derive(Deserialize)]

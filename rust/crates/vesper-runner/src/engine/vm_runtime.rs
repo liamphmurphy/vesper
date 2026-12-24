@@ -20,7 +20,7 @@ use vesper_guest_proto::FileWrite;
 use super::disk;
 use super::microvm_hostfolders::ensure_safe_host_git_config;
 use super::microvm_trust::apply_trust_env;
-use crate::microvm::{DriveSpec, Egress, EgressConfig, VirtioFsSpec, Vm};
+use crate::microvm::{DriveSpec, Egress, VirtioFsSpec, Vm};
 
 /// Shared host runtime services extracted from [`super::microvm_backend::MicroVm`]
 /// so unified Desktop/Workspace VMs reuse the persona runner's hardened vsock
@@ -49,28 +49,6 @@ impl VmRuntimeServices {
         let mut env = self.shell_env.clone();
         apply_trust_env(&self.extra_ca_certs, &mut env);
         env
-    }
-}
-
-/// Convenience builder for a minimal [`VmRuntimeServices`] from an [`EgressConfig`].
-pub fn runtime_services_from_egress(egress_cfg: EgressConfig) -> VmRuntimeServices {
-    let factory: Arc<dyn Fn() -> Arc<Egress> + Send + Sync> = Arc::new(move || {
-        Arc::new(Egress::new(EgressConfig {
-            api_handler: egress_cfg.api_handler.clone(),
-            cache_handler: egress_cfg.cache_handler.clone(),
-            git_handler: egress_cfg.git_handler.clone(),
-            resolver: egress_cfg.resolver.clone(),
-            test_upstreams: egress_cfg.test_upstreams.clone(),
-            ..EgressConfig::default()
-        }))
-    });
-    VmRuntimeServices {
-        egress_factory: factory,
-        cache_drives: Vec::new(),
-        bootstrap_files: Vec::new(),
-        shell_env: HashMap::new(),
-        extra_ca_certs: Vec::new(),
-        start_nix_daemon: false,
     }
 }
 

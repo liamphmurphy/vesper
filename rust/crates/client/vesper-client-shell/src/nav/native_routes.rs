@@ -127,15 +127,6 @@ fn match_pattern(pattern: &str, segments: &[String]) -> Option<HashMap<String, S
     }
 }
 
-/// Matches a single route pattern against split path segments.
-#[uniffi::export]
-pub fn sh_nav_match_native_route(
-    pattern: String,
-    segments: Vec<String>,
-) -> Option<HashMap<String, String>> {
-    match_pattern(&pattern, &segments)
-}
-
 /// Resolves an in-app href (e.g. `"/tickets/PAY-1?tab=runs#x"`) against ordered routes and enabled screens.
 #[uniffi::export]
 pub fn sh_nav_resolve_native_route(

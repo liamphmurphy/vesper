@@ -330,11 +330,6 @@ pub fn ke_formatting_apply_link(
 }
 
 #[uniffi::export]
-pub fn ke_formatting_pastable_url(raw: String) -> Option<String> {
-    pastable_url(&raw)
-}
-
-#[uniffi::export]
 pub fn ke_formatting_paste_url_over_selection(
     text: String,
     selection: crate::editor::utf16::KeUtf16Range,

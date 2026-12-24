@@ -719,11 +719,6 @@ pub fn pe_auto_action_meta(kind: Option<String>) -> Option<PeAutoActionKindMeta>
 }
 
 #[uniffi::export]
-pub fn pe_auto_condition_op_label(op: Option<String>) -> String {
-    condition_op_label(op.as_deref())
-}
-
-#[uniffi::export]
 pub fn pe_auto_event_status_meta(status: String) -> PeAutoEventStatusMeta {
     let m = event_status_meta(&status);
     PeAutoEventStatusMeta {
@@ -731,11 +726,6 @@ pub fn pe_auto_event_status_meta(status: String) -> PeAutoEventStatusMeta {
         tone: m.tone,
         icon: m.icon,
     }
-}
-
-#[uniffi::export]
-pub fn pe_auto_sample_payload_json(kind: String) -> String {
-    default_sample_payload_json(&kind).to_string()
 }
 
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {

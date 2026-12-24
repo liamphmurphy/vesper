@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
-use serde_json::Value;
 
 const CONTEXT_MARKERS: &[&str] = &[
     "\n\n<!-- vesper:knowledge-context -->\n",
@@ -260,13 +259,6 @@ pub fn cc_chat_inspector_stripped_prompt_preview(body_md: String, limit: i64) ->
     }
     let prefix: String = collapsed.chars().take(lim).collect();
     format!("{}\u{2026}", prefix.trim())
-}
-
-#[uniffi::export]
-pub fn cc_chat_inspector_parse_design_review_toggle(payload_json: Option<String>) -> Option<bool> {
-    let json = payload_json?;
-    let val: Value = serde_json::from_str(&json).ok()?;
-    val.get("on")?.as_bool()
 }
 
 #[uniffi::export]

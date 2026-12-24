@@ -886,20 +886,6 @@ impl Runner {
         }
     }
 
-    /// Refreshes the nixpkgs pins in the background; nothing without a resolver.
-    pub fn refresh_nixpkgs_async(self: &Arc<Self>, ctx: &Ctx) {
-        if self.nixpkgs_resolver.is_none() {
-            return;
-        }
-        self.wg.add();
-        let r = Arc::clone(self);
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            r.refresh_nixpkgs_pins(&ctx).await;
-            r.wg.done();
-        });
-    }
-
     /// Keeps the backend's nixpkgs rev in step with Postgres and, for
     /// workspaces with `auto_update` whose pin is missing, legacy or older
     /// than `refresh_interval_days`, resolves the latest Hydra-built commit

@@ -52,19 +52,6 @@ pub fn sh_nav_animation_display_link_fps(
     }
 }
 
-/// Target display-link frame-rate profile for authored frame-based loops (WebP/GIF).
-#[uniffi::export(default(low_power_mode = false))]
-pub fn sh_nav_animation_target_fps(target_fps: f64, low_power_mode: bool) -> ShNavFrameRateProfile {
-    let cap: f32 = if low_power_mode { 30.0 } else { 60.0 };
-    let preferred = (target_fps.round() as f32).clamp(15.0, cap);
-    let minimum = preferred.min(15.0);
-    ShNavFrameRateProfile {
-        minimum,
-        maximum: cap,
-        preferred,
-    }
-}
-
 /// Whether an animation should tick given visibility, motion, and power state.
 #[uniffi::export]
 pub fn sh_nav_animation_should_animate(

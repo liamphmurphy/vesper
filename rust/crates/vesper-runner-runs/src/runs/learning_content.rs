@@ -6,7 +6,6 @@
 //! [`Service::learning_visuals`](super::Service).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -812,6 +811,3 @@ pub fn lesson_progress(
         _ => "new",
     }
 }
-
-/// The checker held by a [`Service`] (see [`LessonVisualChecker`]).
-pub type LearningVisuals = Arc<dyn LessonVisualChecker>;

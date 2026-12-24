@@ -1,7 +1,6 @@
 //! Command Palette query parsing, filtering, fuzzy/word matching, snippet highlighting,
 //! ranking, scope resolution, recents, and panel geometry (`CommandPaletteLogic.swift`).
 
-use crate::workspace::apps_and_setup::sh_ws_apps_validate_slug;
 use regex::Regex;
 use std::collections::HashMap;
 
@@ -244,15 +243,6 @@ pub fn sh_ws_cp_parse_filters(query: String) -> ShWsCpFilters {
 }
 
 #[uniffi::export]
-pub fn sh_ws_cp_remove_token(query: String, token: String) -> String {
-    query
-        .split_whitespace()
-        .filter(|&w| w != token)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[uniffi::export]
 pub fn sh_ws_cp_strip_type_filters(query: String) -> String {
     let mut q = query.trim();
     if let Some(rest) = q.strip_prefix('@').or_else(|| q.strip_prefix('#')) {
@@ -273,38 +263,6 @@ pub fn sh_ws_cp_strip_type_filters(query: String) -> String {
         .join(" ")
 }
 
-#[uniffi::export(default(project = None))]
-pub fn sh_ws_cp_ticket_key_from(query: String, project: Option<String>) -> Option<String> {
-    let text = query.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if let Some(proj) = project
-        && !proj.is_empty()
-        && text.chars().all(|c| c.is_ascii_digit())
-    {
-        return Some(format!("{}-{text}", proj.to_uppercase()));
-    }
-    let parts: Vec<&str> = text.split('-').collect();
-    if parts.len() != 2 {
-        return None;
-    }
-    let (prefix, num) = (parts[0], parts[1]);
-    let first_ok = prefix
-        .chars()
-        .next()
-        .map(|c| c.is_alphabetic())
-        .unwrap_or(false);
-    if !first_ok
-        || !prefix.chars().all(|c| c.is_alphanumeric())
-        || num.is_empty()
-        || !num.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(format!("{}-{num}", prefix.to_uppercase()))
-}
-
 #[uniffi::export]
 pub fn sh_ws_cp_parse_knowledge_query(raw: String) -> ShWsCpKnowledgeQuery {
     let trimmed = raw.trim();
@@ -318,16 +276,6 @@ pub fn sh_ws_cp_parse_knowledge_query(raw: String) -> ShWsCpKnowledgeQuery {
     let tag = split.next().unwrap_or("").to_string();
     let text = split.next().unwrap_or("").trim().to_string();
     ShWsCpKnowledgeQuery { text, tag }
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_knowledge_folder(path: String) -> String {
-    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() <= 1 {
-        "Top level".to_string()
-    } else {
-        parts[..parts.len() - 1].join(" / ")
-    }
 }
 
 #[uniffi::export]
@@ -494,116 +442,6 @@ pub fn sh_ws_cp_page_scope(raw_path: String, search: Option<String>) -> Option<S
     None
 }
 
-fn is_uuid(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() != 36 {
-        return false;
-    }
-    for (i, &ch) in b.iter().enumerate() {
-        if matches!(i, 8 | 13 | 18 | 23) {
-            if ch != b'-' {
-                return false;
-            }
-        } else if !ch.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_page_context(raw_path: String) -> Option<ShWsCpPageContext> {
-    let path = raw_path.split('?').next().unwrap_or(&raw_path);
-    if let Some(id) = path.strip_prefix("/artifacts/")
-        && is_uuid(id)
-    {
-        return Some(ShWsCpPageContext::Artifact { id: id.to_string() });
-    }
-    if let Some(rest) = path.strip_prefix("/knowledge/") {
-        let first_seg = rest.split('/').next().unwrap_or("");
-        if is_uuid(first_seg) {
-            return Some(ShWsCpPageContext::Knowledge {
-                id: first_seg.to_string(),
-            });
-        }
-    }
-    if let Some(rest) = path.strip_prefix("/wiki/")
-        && !rest.is_empty()
-    {
-        let decoded: Vec<String> = rest
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(percent_decode)
-            .collect();
-        return Some(ShWsCpPageContext::Wiki {
-            path: decoded.join("/"),
-        });
-    }
-    if let Some(rest) = path.strip_prefix("/apps/") {
-        let trimmed = rest.strip_suffix('/').unwrap_or(rest);
-        if !trimmed.contains('/') {
-            let slug = percent_decode(trimmed);
-            if sh_ws_apps_validate_slug(slug.clone()).is_none() {
-                return Some(ShWsCpPageContext::CustomApp { slug });
-            }
-        }
-    }
-    None
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_project_of_key(key: String) -> String {
-    match key.rfind('-') {
-        Some(idx) => key[..idx].to_string(),
-        None => key,
-    }
-}
-
-#[uniffi::export(default(search = None))]
-pub fn sh_ws_cp_project_from_route(path: String, search: Option<String>) -> Option<String> {
-    let inline_q = path.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let q = search.as_deref().unwrap_or(inline_q);
-    let items = parse_query_items(q);
-    items.get("project").filter(|s| !s.is_empty()).cloned()
-}
-
-fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b':') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_attach_query(
-    project: Option<String>,
-    kind: String,
-    id_or_key: String,
-    title: Option<String>,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(proj) = project
-        && !proj.is_empty()
-    {
-        parts.push(format!("project={}", encode_query_component(&proj)));
-    }
-    parts.push(format!(
-        "attach={}",
-        encode_query_component(&format!("{kind}:{id_or_key}"))
-    ));
-    if let Some(t) = title
-        && !t.is_empty()
-    {
-        parts.push(format!("attach_title={}", encode_query_component(&t)));
-    }
-    parts.join("&")
-}
-
 #[uniffi::export]
 pub fn sh_ws_cp_snippet_parts(snippet: String) -> Vec<ShWsCpTextPart> {
     let mut cleaned = snippet;
@@ -698,21 +536,6 @@ pub fn sh_ws_cp_match_parts(text: String, query: String) -> Vec<ShWsCpTextPart> 
 }
 
 #[uniffi::export]
-pub fn sh_ws_cp_found_in_body(snippet: String, title: String) -> bool {
-    let matches: Vec<ShWsCpTextPart> = sh_ws_cp_snippet_parts(snippet)
-        .into_iter()
-        .filter(|p| p.is_match)
-        .collect();
-    if matches.is_empty() {
-        return false;
-    }
-    let lower_title = title.to_lowercase();
-    !matches
-        .iter()
-        .any(|p| lower_title.contains(&p.text.to_lowercase()))
-}
-
-#[uniffi::export]
 pub fn sh_ws_cp_plain_excerpt(md: String, max_length: i64) -> String {
     let mut text = md;
     let rules: &[(&str, &str)] = &[
@@ -737,13 +560,6 @@ pub fn sh_ws_cp_plain_excerpt(md: String, max_length: i64) -> String {
     }
     let prefix: String = trimmed.chars().take(max_len - 1).collect();
     format!("{}\u{2026}", prefix.trim_end())
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_matches_words(text: String, query: String) -> bool {
-    let hay = text.to_lowercase();
-    let q = query.to_lowercase();
-    q.split_whitespace().all(|term| hay.contains(term))
 }
 
 #[uniffi::export]
@@ -976,28 +792,6 @@ pub fn sh_ws_cp_rank_group_order(mut groups: Vec<ShWsCpGroupScoreInput>) -> Vec<
         }
     });
     groups.into_iter().map(|g| g.index).collect()
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_facets(values: Vec<Option<String>>) -> Vec<ShWsCpFacet> {
-    let mut counts: HashMap<String, i64> = HashMap::new();
-    for v in values.into_iter().flatten() {
-        if !v.is_empty() {
-            *counts.entry(v).or_insert(0) += 1;
-        }
-    }
-    let mut out: Vec<ShWsCpFacet> = counts
-        .into_iter()
-        .map(|(value, count)| ShWsCpFacet { value, count })
-        .collect();
-    out.sort_by(|a, b| {
-        if a.count != b.count {
-            b.count.cmp(&a.count)
-        } else {
-            a.value.to_lowercase().cmp(&b.value.to_lowercase())
-        }
-    });
-    out
 }
 
 #[uniffi::export]

@@ -19,7 +19,6 @@ pub const GOAL_STATUS_WAITING_WAKE: &str = "waiting_wake";
 pub const GOAL_LIFETIME_BOUNDED: &str = "bounded";
 pub const GOAL_LIFETIME_STANDING: &str = "standing";
 
-pub const GOAL_SURFACE_CHAT: &str = "chat";
 pub const GOAL_SURFACE_WISP: &str = "wisp";
 
 pub const WAKE_SOURCE_SCHEDULE: &str = "schedule";
@@ -393,55 +392,6 @@ pub async fn roll_goal_budget_period<'e>(
     )
     .bind(id)
     .bind(period_started_at)
-    .fetch_one(db)
-    .await
-}
-
-#[derive(Debug, Clone)]
-pub struct StandingContractParams<'a> {
-    pub id: Uuid,
-    pub title: &'a str,
-    pub criteria_json: &'a Value,
-    pub notify_policy_json: &'a Value,
-    pub budget_period: &'a str,
-    pub max_spend_usd: f64,
-    pub worker_speed: &'a str,
-}
-
-/// Applies an accepted contract update to a standing goal.
-pub async fn update_standing_goal_contract<'e>(
-    db: impl PgExecutor<'e>,
-    arg: &StandingContractParams<'_>,
-) -> Result<GoalRun> {
-    sqlx::query_as(
-        "UPDATE goal_runs
-         SET title = $2,
-             criteria_json = $3,
-             notify_policy_json = $4,
-             budget_period = $5,
-             max_spend_usd = $6,
-             worker_speed = $7,
-             updated_at = now()
-         WHERE id = $1
-         RETURNING id, workspace_id, chat_id, status, title, original_prompt,
-            worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
-            verifier_effort, criteria_json, protected_paths, approved_protected_exceptions,
-            max_iterations, max_tokens, max_spend_usd, max_wall_clock_sec, stall_threshold,
-            auto_continue_sec, current_iteration, consecutive_no_progress, last_brief_hash,
-            start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
-            spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
-            pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
-            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
-    )
-    .bind(arg.id)
-    .bind(arg.title)
-    .bind(arg.criteria_json)
-    .bind(arg.notify_policy_json)
-    .bind(arg.budget_period)
-    .bind(arg.max_spend_usd)
-    .bind(arg.worker_speed)
     .fetch_one(db)
     .await
 }

@@ -14,8 +14,6 @@ pub const LV_PCM_BYTES_PER_SAMPLE: u32 = 2;
 pub const LV_DEFAULT_BATCH_MS: u32 = 50;
 /// Default bytes per batch handed to the audio player.
 pub const LV_DEFAULT_BATCH_BYTES: u32 = 2_400;
-/// Maximum error response body bytes to read from a failed speech stream.
-pub const LV_MAX_ERROR_BYTES: u32 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LvStreamStartKind {

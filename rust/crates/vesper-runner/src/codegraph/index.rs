@@ -31,12 +31,9 @@ pub const KIND_ACTOR: &str = "actor";
 pub const KIND_PROTOCOL: &str = "protocol";
 pub const KIND_EXTENSION: &str = "extension";
 pub const KIND_TYPE: &str = "type";
-pub const KIND_CONST: &str = "const";
-pub const KIND_VAR: &str = "var";
 
 // Reference kinds.
 pub const REF_KIND_CALL: &str = "call";
-pub const REF_KIND_TYPE_REF: &str = "type_ref";
 pub const REF_KIND_CONFORMANCE: &str = "conformance";
 
 // Languages.
@@ -44,9 +41,6 @@ pub const LANG_GO: &str = "go";
 pub const LANG_SWIFT: &str = "swift";
 pub const LANG_TS: &str = "ts";
 pub const LANG_JS: &str = "js";
-pub const LANG_KOTLIN: &str = "kotlin";
-pub const LANG_PYTHON: &str = "python";
-pub const LANG_RUST: &str = "rust";
 
 const DEFAULT_SYMBOLS_LIMIT: usize = 40;
 const MAX_SYMBOLS_LIMIT: usize = 200;

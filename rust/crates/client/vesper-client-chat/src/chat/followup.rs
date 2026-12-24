@@ -33,26 +33,6 @@ pub fn cc_chat_followup_is_held(
 }
 
 #[uniffi::export]
-pub fn cc_chat_followup_header(speaker_name: String, running: bool, held: bool) -> String {
-    if running {
-        return format!("Queued \u{00B7} sends when {speaker_name} finishes, in order");
-    }
-    if held {
-        return format!("Held \u{00B7} {speaker_name} stopped, so these wait for you");
-    }
-    format!("Queued \u{00B7} sends after {speaker_name}\u{2019}s next reply")
-}
-
-#[uniffi::export]
-pub fn cc_chat_followup_send_now_tooltip(speaker_name: String, running: bool) -> String {
-    if running {
-        format!("Stop {speaker_name} and send this now")
-    } else {
-        "Send this now".to_string()
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_followup_display_body(raw_body: String) -> String {
     let stripped = cs_strip_context(raw_body.clone());
     let typed = stripped.typed_body.trim();

@@ -53,19 +53,6 @@ pub struct CcChatJsonTreeRow {
     pub content: CcChatJsonTreeContent,
 }
 
-#[uniffi::export]
-pub fn cc_chat_script_default_expanded_id(
-    script_ids: Vec<String>,
-    focus_id: Option<String>,
-) -> Option<String> {
-    if let Some(focus) = focus_id
-        && script_ids.iter().any(|id| id == &focus)
-    {
-        return Some(focus);
-    }
-    script_ids.last().cloned()
-}
-
 /// "4 tool calls · 450 ms" for the section header.
 #[uniffi::export]
 pub fn cc_chat_script_header_summary(scripts: Vec<TaScriptRun>, now_epoch: f64) -> String {
@@ -93,38 +80,6 @@ pub fn cc_chat_script_card_meta(script: TaScriptRun, now_epoch: f64) -> String {
         Some(ms) => format!("{} · {calls}", format_ms(ms)),
         None => calls,
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_script_parallelism_label(peak_parallel: i64, max_parallel: Option<i64>) -> String {
-    let mut parts = vec![if peak_parallel > 1 {
-        format!("{peak_parallel} in parallel")
-    } else {
-        "one at a time".to_string()
-    }];
-    if let Some(cap) = max_parallel {
-        parts.push(format!("cap {cap}"));
-    }
-    parts.join(" · ")
-}
-
-#[uniffi::export]
-pub fn cc_chat_script_result_label(result_bytes: Option<i64>, truncated: bool) -> String {
-    let mut parts = Vec::new();
-    if let Some(bytes) = result_bytes {
-        parts.push(format_bytes(bytes));
-    }
-    parts.push(if truncated {
-        "truncated".to_string()
-    } else {
-        "not truncated".to_string()
-    });
-    parts.join(" · ")
-}
-
-#[uniffi::export]
-pub fn cc_chat_script_logs_label(count: i64) -> String {
-    format!("{count} {}", if count == 1 { "line" } else { "lines" })
 }
 
 #[uniffi::export]
@@ -206,17 +161,6 @@ fn format_ms(ms: i64) -> String {
         format!("{ms} ms")
     } else {
         format!("{:.1} s", (ms as f64) / 1000.0)
-    }
-}
-
-fn format_bytes(bytes: i64) -> String {
-    let b = bytes.max(0);
-    if b < 1024 {
-        format!("{b} B")
-    } else if b < 1024 * 1024 {
-        format!("{:.1} KB", (b as f64) / 1024.0)
-    } else {
-        format!("{:.1} MB", (b as f64) / (1024.0 * 1024.0))
     }
 }
 

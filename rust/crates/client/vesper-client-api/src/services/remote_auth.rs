@@ -292,43 +292,6 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[derive(Serialize)]
-struct CompanionPairBody<'a> {
-    code: &'a str,
-    device_name: &'a str,
-    platform: &'a str,
-}
-
-/// Redeemed companion device token returned by `POST /api/v1/companion/pair`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCompanionPairResult {
-    pub device_id: String,
-    pub device_name: String,
-    pub device_token: String,
-    pub host_name: String,
-}
-
-/// Redeems a one-time `vcp_` QR pairing code (`POST /api/v1/companion/pair`).
-#[uniffi::export]
-pub async fn api_redeem_companion_pairing_code(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    code: String,
-    device_name: String,
-    platform: String,
-    timeout_secs: f64,
-) -> Result<ApiCompanionPairResult, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let req = CompanionPairBody {
-        code: &code,
-        device_name: &device_name,
-        platform: &platform,
-    };
-    client
-        .send_json("POST", "/api/v1/companion/pair", Some(&req), timeout_secs)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -864,21 +864,6 @@ pub fn en_pr_wb_file_annotation_counts(
 }
 
 #[uniffi::export]
-pub fn en_pr_wb_angle_meta(angle: String) -> EnPrAngleMeta {
-    angle_meta(&angle)
-}
-
-#[uniffi::export]
-pub fn en_pr_wb_severity_meta(severity: String) -> EnPrSeverityMeta {
-    severity_meta(&severity)
-}
-
-#[uniffi::export]
-pub fn en_pr_wb_is_check_failure(conclusion: String) -> bool {
-    is_check_failure(&conclusion)
-}
-
-#[uniffi::export]
 pub fn en_pr_wb_ci_tone(state: String) -> String {
     ci_tone(&state).to_string()
 }

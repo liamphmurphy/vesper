@@ -23,7 +23,6 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
@@ -953,12 +952,6 @@ pub fn summarise_run_efficiency(evs: &[RunEfficiencyEventsRow]) -> RunEfficiency
     }
     end_batch(&mut batch, &mut out);
     out
-}
-
-/// Loads `run_efficiency_events` for `run_id` and summarizes them.
-pub async fn load_run_efficiency(pool: &PgPool, run_id: Uuid) -> Result<RunEfficiency, McpError> {
-    let rows = run_store::run_efficiency_events(pool, run_id).await?;
-    Ok(summarise_run_efficiency(&rows))
 }
 
 // ---------------------------------------------------------------------------

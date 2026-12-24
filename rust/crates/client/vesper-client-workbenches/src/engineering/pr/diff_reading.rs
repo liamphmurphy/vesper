@@ -607,11 +607,6 @@ pub fn en_pr_diff_next_unread_path(
 }
 
 #[uniffi::export]
-pub fn en_pr_diff_hunk_context(header: String) -> String {
-    hunk_context(&header)
-}
-
-#[uniffi::export]
 pub fn en_pr_diff_hidden_lines_before(hunks: Vec<EnPrDiffHunk>) -> Vec<EnPrIntPair> {
     hidden_lines_before(&hunks)
         .into_iter()
@@ -620,22 +615,8 @@ pub fn en_pr_diff_hidden_lines_before(hunks: Vec<EnPrDiffHunk>) -> Vec<EnPrIntPa
 }
 
 #[uniffi::export]
-pub fn en_pr_diff_notes_fit_in_margin(width: f64, split: bool) -> bool {
-    notes_fit_in_margin(width, split)
-}
-
-#[uniffi::export]
 pub fn en_pr_diff_anchor_key(side: String, line: i64) -> String {
     anchor_key(&side, line)
-}
-
-#[uniffi::export]
-pub fn en_pr_diff_stack_notes(
-    desired: Vec<Option<f64>>,
-    heights: Vec<f64>,
-    spacing: f64,
-) -> Vec<f64> {
-    stack_notes(&desired, &heights, spacing)
 }
 
 // --- Wire structs & dispatcher ---

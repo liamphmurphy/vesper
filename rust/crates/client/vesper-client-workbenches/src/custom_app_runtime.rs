@@ -2,7 +2,6 @@
 //! HLS/media relay URL selection, and nav/icon resolution for `CustomAppScreen`.
 
 use regex::Regex;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// Capability mode mirroring `API.CustomAppCapabilityMode`.
@@ -126,18 +125,6 @@ pub fn wb_custom_app_head_approval_id(
         .map(|item| item.id)
 }
 
-/// Returns `true` if a state record (`runtimeError`, `pendingDockPrompt`, etc.) belongs to the
-/// current app version and reload generation.
-#[uniffi::export]
-pub fn wb_custom_app_is_state_current(
-    state_seq: i64,
-    state_reload: i64,
-    app_seq: i64,
-    reload_key: i64,
-) -> bool {
-    state_seq == app_seq && state_reload == reload_key
-}
-
 /// Parses and validates comma/whitespace-separated Nix package names, returning `nix:<pkg>` capability keys.
 #[uniffi::export]
 pub fn wb_custom_app_parse_nix_packages(input: String) -> WbCustomAppNixParseResult {
@@ -181,39 +168,6 @@ pub fn wb_custom_app_parse_mount_input(input: String) -> WbCustomAppMountParseRe
     WbCustomAppMountParseResult::Ok {
         name: name.to_string(),
         path: path.to_string(),
-    }
-}
-
-/// Applies a mount update: removes `name` if `path` is empty/whitespace, otherwise sets `name -> trimmed path`.
-#[uniffi::export]
-pub fn wb_custom_app_apply_mount(
-    mut mounts: HashMap<String, String>,
-    name: String,
-    path: String,
-) -> HashMap<String, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        mounts.remove(&name);
-    } else {
-        mounts.insert(name, trimmed.to_string());
-    }
-    mounts
-}
-
-/// Formats the Nix profile sync status message for the Permissions inspector.
-#[uniffi::export]
-pub fn wb_custom_app_format_nix_sync_status(
-    materialized: bool,
-    package_count: u32,
-    pending_approval_count: u32,
-    message: Option<String>,
-) -> String {
-    if materialized {
-        format!("Materialized {package_count} package(s)")
-    } else if pending_approval_count > 0 {
-        format!("{pending_approval_count} package(s) awaiting approval")
-    } else {
-        message.unwrap_or_else(|| "Profile up to date".to_string())
     }
 }
 

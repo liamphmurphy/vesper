@@ -126,10 +126,6 @@ fn default_speaker() -> String {
     "Speaker".to_string()
 }
 
-fn default_unmatched() -> String {
-    "unmatched".to_string()
-}
-
 fn default_reminders() -> String {
     "Reminders".to_string()
 }
@@ -731,90 +727,6 @@ pub struct ApiPrDetailEnvelope {
     pub guide: Option<ApiPrReviewGuide>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrPreReviewFinding {
-    #[serde(default)]
-    pub path: String,
-    #[serde(default = "default_one")]
-    pub line: i64,
-    #[serde(default = "default_right")]
-    pub side: String,
-    #[serde(default)]
-    pub angle: String,
-    #[serde(default)]
-    pub severity: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrPreReviewResponse {
-    #[serde(default)]
-    pub run: ApiPrPreReviewRun,
-    #[serde(default)]
-    pub review: ApiPrReviewRecord,
-    #[serde(default)]
-    pub findings: Vec<ApiPrPreReviewFinding>,
-    #[serde(default)]
-    pub comments: Vec<ApiPrReviewCommentRecord>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrSubmittedGitHubReview {
-    #[serde(default)]
-    pub id: i64,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub html_url: String,
-    #[serde(default)]
-    pub commit_id: String,
-    #[serde(default)]
-    pub submitted_at: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrSubmitReviewResponse {
-    #[serde(default)]
-    pub review: ApiPrReviewRecord,
-    #[serde(default)]
-    pub github_review: ApiPrSubmittedGitHubReview,
-    #[serde(default)]
-    pub submitted_comments: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrResolveThreadResponse {
-    #[serde(default)]
-    pub thread_node_id: String,
-    #[serde(default)]
-    pub resolved: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrFixLoopResponse {
-    #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub message_id: Option<String>,
-    #[serde(default)]
-    pub linked_push_request_id: Option<String>,
-    #[serde(default)]
-    pub repository: String,
-    #[serde(default)]
-    pub pr_number: i64,
-    #[serde(default)]
-    pub branch: String,
-    #[serde(default)]
-    pub failing_checks: i64,
-    #[serde(default)]
-    pub unresolved_threads: i64,
-}
-
 // MARK: - PR Workbench Request Bodies
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -825,80 +737,9 @@ pub struct ApiPrFileViewedBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrDraftReviewBody {
-    pub event: String,
-    pub body: String,
-    pub head_sha: String,
-    pub base_sha: String,
-    pub title: String,
-    pub pr_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrAddCommentBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub review_id: Option<String>,
-    pub path: String,
-    pub line: i64,
-    pub side: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<i64>,
-    pub body: String,
-    pub head_sha: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrUpdateCommentBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub side: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrSubmitReviewBody {
-    pub event: String,
-    pub body: String,
-    pub commit_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrReplyThreadBody {
-    pub in_reply_to_id: i64,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrResolveThreadBody {
-    pub thread_node_id: String,
-    pub resolved: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiPrMergeBody {
     pub method: String,
     pub expected_head_sha: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiPrFixLoopBody {
-    pub mode: String,
-    pub extra_instructions: String,
-}
-
-#[derive(Serialize)]
-struct PrPreReviewBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    angles: Option<Vec<String>>,
-}
-
-#[derive(Serialize)]
-struct PrPromoteSuggestionBody {
-    body: String,
 }
 
 // MARK: - PR Workbench Service Functions
@@ -978,76 +819,6 @@ pub async fn api_pr_get_check_log(
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
-/// `POST /api/v1/github/prs/{owner}/{repo}/{number}/prereview`
-#[uniffi::export]
-pub async fn api_pr_run_prereview(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    angles: Option<Vec<String>>,
-) -> Result<ApiPrPreReviewResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/prereview");
-    let body = PrPreReviewBody { angles };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `PUT /api/v1/github/prs/{owner}/{repo}/{number}/review`
-#[uniffi::export]
-pub async fn api_pr_update_draft_review(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    body: ApiPrDraftReviewBody,
-) -> Result<ApiPrReviewRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/review");
-    client
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/{owner}/{repo}/{number}/comments`
-#[uniffi::export]
-pub async fn api_pr_add_comment(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    body: ApiPrAddCommentBody,
-) -> Result<ApiPrReviewCommentRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/comments");
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `PATCH /api/v1/github/prs/comments/{comment_id}`
-#[uniffi::export]
-pub async fn api_pr_update_comment(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    comment_id: String,
-    body: ApiPrUpdateCommentBody,
-) -> Result<ApiPrReviewCommentRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/github/prs/comments/{}",
-        percent_encode_component(&comment_id)
-    );
-    client
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 /// `DELETE /api/v1/github/prs/comments/{comment_id}`
 #[uniffi::export]
 pub async fn api_pr_delete_comment(
@@ -1065,111 +836,6 @@ pub async fn api_pr_delete_comment(
         .await
 }
 
-/// `POST /api/v1/github/prs/comments/{comment_id}/promote`
-#[uniffi::export]
-pub async fn api_pr_promote_suggestion(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    comment_id: String,
-    body: String,
-) -> Result<ApiPrReviewCommentRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/github/prs/comments/{}/promote",
-        percent_encode_component(&comment_id)
-    );
-    let payload = PrPromoteSuggestionBody { body };
-    client
-        .send_json("POST", &path, Some(&payload), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/comments/{comment_id}/dismiss`
-#[uniffi::export]
-pub async fn api_pr_dismiss_suggestion(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    comment_id: String,
-) -> Result<ApiPrReviewCommentRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/github/prs/comments/{}/dismiss",
-        percent_encode_component(&comment_id)
-    );
-    client
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/reviews/{review_id}/submit`
-#[uniffi::export]
-pub async fn api_pr_submit_review(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    review_id: String,
-    body: ApiPrSubmitReviewBody,
-) -> Result<ApiPrSubmitReviewResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/github/prs/reviews/{}/submit",
-        percent_encode_component(&review_id)
-    );
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/reviews/{review_id}/reject`
-#[uniffi::export]
-pub async fn api_pr_reject_review(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    review_id: String,
-) -> Result<ApiPrReviewRecord, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/github/prs/reviews/{}/reject",
-        percent_encode_component(&review_id)
-    );
-    client
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/{owner}/{repo}/{number}/threads/reply`
-#[uniffi::export]
-pub async fn api_pr_reply_to_thread(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    body: ApiPrReplyThreadBody,
-) -> Result<ApiPrReviewCommentItem, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/threads/reply");
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/{owner}/{repo}/{number}/threads/resolve`
-#[uniffi::export]
-pub async fn api_pr_resolve_thread(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    body: ApiPrResolveThreadBody,
-) -> Result<ApiPrResolveThreadResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/threads/resolve");
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 /// `POST /api/v1/github/prs/{owner}/{repo}/{number}/merge`
 #[uniffi::export]
 pub async fn api_pr_merge(
@@ -1182,23 +848,6 @@ pub async fn api_pr_merge(
 ) -> Result<ApiPrMergeResult, ApiTransportError> {
     let client = ApiTransportClient::from_config(config, transport);
     let path = pr_item_path(&owner, &repo, number, "/merge");
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/github/prs/{owner}/{repo}/{number}/fix-loop`
-#[uniffi::export]
-pub async fn api_pr_launch_fix_loop(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    owner: String,
-    repo: String,
-    number: i64,
-    body: ApiPrFixLoopBody,
-) -> Result<ApiPrFixLoopResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = pr_item_path(&owner, &repo, number, "/fix-loop");
     client
         .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
         .await
@@ -1385,72 +1034,6 @@ pub struct ApiRecordingSearchResponse {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiRecordingExportKnowledgeResponse {
-    #[serde(default)]
-    pub recording: ApiMeetingRecording,
-    #[serde(default)]
-    pub page_id: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub created: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLiveCopilotResult {
-    #[serde(default)]
-    pub recording_id: String,
-    #[serde(default)]
-    pub query: String,
-    #[serde(default)]
-    pub fresh_hints: Vec<ApiRecordingCopilotHint>,
-    #[serde(default)]
-    pub hints: Vec<ApiRecordingCopilotHint>,
-    #[serde(default)]
-    pub captured_at: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSpeakerClusterInput {
-    #[serde(default)]
-    pub cluster_label: String,
-    #[serde(default)]
-    pub embedding: Vec<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub explicit_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub save_voiceprint: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSpeakerMatchEntry {
-    #[serde(default)]
-    pub cluster_label: String,
-    #[serde(default)]
-    pub speaker_name: String,
-    #[serde(default = "default_unmatched")]
-    pub source: String,
-    #[serde(default)]
-    pub similarity: f64,
-    #[serde(default)]
-    pub voiceprint_id: String,
-    #[serde(default)]
-    pub enrolled: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMatchSpeakersResult {
-    #[serde(default)]
-    pub recording: ApiMeetingRecording,
-    #[serde(default)]
-    pub matches: Vec<ApiSpeakerMatchEntry>,
-    #[serde(default)]
-    pub speaker_map: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiExtractCommitmentsResult {
     #[serde(default)]
     pub recording: ApiMeetingRecording,
@@ -1458,20 +1041,6 @@ pub struct ApiExtractCommitmentsResult {
     pub extracted: Vec<ApiRecordingActionItem>,
     #[serde(default)]
     pub added_count: i64,
-    #[serde(default)]
-    pub reminders_created: Vec<ApiRecordingCalendarReminder>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiFuseExportResult {
-    #[serde(default)]
-    pub recording: ApiMeetingRecording,
-    #[serde(default)]
-    pub page_id: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub created: bool,
     #[serde(default)]
     pub reminders_created: Vec<ApiRecordingCalendarReminder>,
 }
@@ -1498,76 +1067,7 @@ pub struct ApiSpeakerVoiceprint {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSpeakerVoiceprintListResponse {
-    #[serde(default)]
-    pub voiceprints: Vec<ApiSpeakerVoiceprint>,
-}
-
 // MARK: - Recordings Request Bodies
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCreateRecordingBody {
-    pub title: String,
-    pub source_kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    pub has_system_audio: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub calendar_event_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes_md: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attendees: Option<Vec<ApiRecordingAttendee>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_detected: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diarization_status: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiUpdateRecordingBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary_md: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub action_items: Option<Vec<ApiRecordingActionItem>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker_map: Option<HashMap<String, String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiFetchCopilotContextBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recent_transcript: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiMatchSpeakersBody {
-    pub clusters: Vec<ApiSpeakerClusterInput>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attendee_hints: Option<Vec<ApiRecordingAttendee>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub threshold: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiFuseExportBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    pub sync_reminders: bool,
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiUpsertVoiceprintBody {
@@ -1575,18 +1075,6 @@ pub struct ApiUpsertVoiceprintBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     pub embedding: Vec<f64>,
-}
-
-#[derive(Serialize)]
-struct AppendRecordingSegmentsBody {
-    segments: Vec<ApiRecordingTranscriptSegment>,
-    replace: bool,
-}
-
-#[derive(Serialize)]
-struct ExportRecordingKnowledgeBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1630,85 +1118,6 @@ pub async fn api_recordings_list(
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
 }
 
-/// `POST /api/v1/recordings`
-#[uniffi::export]
-pub async fn api_recordings_create(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCreateRecordingBody,
-) -> Result<ApiMeetingRecording, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .send_json(
-            "POST",
-            "/api/v1/recordings",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-/// `GET /api/v1/recordings/{id}`
-#[uniffi::export]
-pub async fn api_recordings_get(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiMeetingRecording, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!("/api/v1/recordings/{}", percent_encode_component(&id));
-    client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `PATCH /api/v1/recordings/{id}`
-#[uniffi::export]
-pub async fn api_recordings_update(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiUpdateRecordingBody,
-) -> Result<ApiMeetingRecording, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!("/api/v1/recordings/{}", percent_encode_component(&id));
-    client
-        .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `DELETE /api/v1/recordings/{id}`
-#[uniffi::export]
-pub async fn api_recordings_delete(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<(), ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!("/api/v1/recordings/{}", percent_encode_component(&id));
-    client
-        .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/recordings/{id}/segments`
-#[uniffi::export]
-pub async fn api_recordings_append_segments(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    segments: Vec<ApiRecordingTranscriptSegment>,
-    replace: bool,
-) -> Result<ApiMeetingRecording, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/recordings/{}/segments",
-        percent_encode_component(&id)
-    );
-    let body = AppendRecordingSegmentsBody { segments, replace };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 /// `GET /api/v1/recordings/search?q=...[&limit=...]`
 #[uniffi::export]
 pub async fn api_recordings_search(
@@ -1724,25 +1133,6 @@ pub async fn api_recordings_search(
     }
     let path = append_query_params("/api/v1/recordings/search", &params);
     client.get_json(&path, DEFAULT_TIMEOUT_SECS).await
-}
-
-/// `POST /api/v1/recordings/{id}/export-knowledge`
-#[uniffi::export]
-pub async fn api_recordings_export_to_knowledge(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    folder: Option<String>,
-) -> Result<ApiRecordingExportKnowledgeResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/recordings/{}/export-knowledge",
-        percent_encode_component(&id)
-    );
-    let body = ExportRecordingKnowledgeBody { folder };
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
 }
 
 /// `PATCH /api/v1/recordings/{id}/notes`
@@ -1762,42 +1152,6 @@ pub async fn api_recordings_upsert_notes(
         .await
 }
 
-/// `POST /api/v1/recordings/{id}/copilot-context`
-#[uniffi::export]
-pub async fn api_recordings_fetch_copilot_context(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiFetchCopilotContextBody,
-) -> Result<ApiLiveCopilotResult, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/recordings/{}/copilot-context",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/recordings/{id}/match-speakers`
-#[uniffi::export]
-pub async fn api_recordings_match_speakers(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiMatchSpeakersBody,
-) -> Result<ApiMatchSpeakersResult, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/recordings/{}/match-speakers",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 /// `POST /api/v1/recordings/{id}/extract-commitments`
 #[uniffi::export]
 pub async fn api_recordings_extract_commitments(
@@ -1814,36 +1168,6 @@ pub async fn api_recordings_extract_commitments(
     let body = ExtractCommitmentsBody { create_reminders };
     client
         .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `POST /api/v1/recordings/{id}/fuse-export`
-#[uniffi::export]
-pub async fn api_recordings_fuse_export(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-    body: ApiFuseExportBody,
-) -> Result<ApiFuseExportResult, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let path = format!(
-        "/api/v1/recordings/{}/fuse-export",
-        percent_encode_component(&id)
-    );
-    client
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-/// `GET /api/v1/recordings/voiceprints`
-#[uniffi::export]
-pub async fn api_recordings_list_voiceprints(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiSpeakerVoiceprintListResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    client
-        .get_json("/api/v1/recordings/voiceprints", DEFAULT_TIMEOUT_SECS)
         .await
 }
 

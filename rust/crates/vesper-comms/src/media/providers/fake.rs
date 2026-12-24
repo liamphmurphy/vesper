@@ -65,44 +65,6 @@ impl Controller {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
-
-    pub fn set_video(&self, err_for: Option<VideoErrFn>, block: Option<Arc<Notify>>) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.video_err = err_for;
-        st.video_block = block;
-    }
-
-    pub fn video_requests(&self) -> Vec<VideoRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .video_calls
-            .clone()
-    }
-
-    pub fn speech_requests(&self) -> Vec<SpeechRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .speech_calls
-            .clone()
-    }
-
-    pub fn image_requests(&self) -> Vec<ImageRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .image_calls
-            .clone()
-    }
-
-    pub fn music_requests(&self) -> Vec<MusicRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .calls
-            .clone()
-    }
 }
 
 /// Registers the fake music provider on `reg`.

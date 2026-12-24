@@ -871,24 +871,6 @@ pub fn en_tl_http_inherited_enabled_header_count(
 }
 
 #[uniffi::export]
-pub fn en_tl_http_format_json(raw: String) -> Option<String> {
-    format_json(&raw)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_content_type(headers: HashMap<String, Vec<String>>) -> Option<String> {
-    content_type(&headers)
-}
-
-#[uniffi::export(default(content_type = None))]
-pub fn en_tl_http_format_body_preview(
-    raw: String,
-    content_type: Option<String>,
-) -> EnTlHttpBodyPreview {
-    format_body_preview(&raw, content_type.as_deref())
-}
-
-#[uniffi::export]
 pub fn en_tl_http_format_bytes(bytes: i64) -> String {
     format_bytes(bytes)
 }

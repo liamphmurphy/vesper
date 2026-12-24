@@ -7,7 +7,7 @@ use crate::core::types::{
     KnowledgeAttachmentWire, KnowledgeEmbedWire, KnowledgeImportJobWire, KnowledgeImportResultWire,
     KnowledgeNetworkWire, KnowledgePageInputWire, KnowledgePageRowDto, KnowledgeVaultEntryWire,
     KnowledgeVaultPlanWire, contains_folded, encode_query_items, fold_diacritics_lower,
-    natural_standard_cmp, normalize_folder_path, percent_encode_unreserved,
+    natural_standard_cmp, normalize_folder_path,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -68,20 +68,6 @@ pub struct KnowledgeExplorerRowWire {
 pub struct KnowledgeExplorerDecorWire {
     pub title_prefixes: BTreeMap<String, String>,
     pub shared_folders: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeDragItemWire {
-    pub kind: String,
-    pub id: String,
-    pub path: String,
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ref_val: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
 }
 
 /// Wire format matching Swift's `KnowledgeDragItem` (`Codable` synthesized keys).
@@ -349,23 +335,6 @@ pub fn destination(
         }
         _ => KnowledgeDestinationWire::Home,
     }
-}
-
-pub fn attachment_route(id: &str) -> String {
-    format!("/knowledge/attachments/{}", percent_encode_unreserved(id))
-}
-
-pub fn base_route(id: &str) -> String {
-    format!("/knowledge/bases/{}", percent_encode_unreserved(id))
-}
-
-pub fn folder_base_route(folder: &str) -> String {
-    let clean = normalize_folder_path(folder);
-    if clean.is_empty() {
-        return "/knowledge/bases".to_string();
-    }
-    let qs = encode_query_items(&[("folder".to_string(), clean)]);
-    format!("/knowledge/bases?{qs}")
 }
 
 pub fn markdown_embed_block(refs: &[String]) -> String {

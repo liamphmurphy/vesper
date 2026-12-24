@@ -327,11 +327,6 @@ pub fn en_pr_merge_blocking_first(runs: Vec<EnPrCheckRun>) -> Vec<i64> {
 }
 
 #[uniffi::export]
-pub fn en_pr_merge_method_label(method: String) -> String {
-    method_label(&method).to_string()
-}
-
-#[uniffi::export]
 pub fn en_pr_merge_ci_headline(ci: EnPrCiSummary) -> EnPrCiHeadline {
     ci_headline(&ci)
 }

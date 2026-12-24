@@ -66,11 +66,6 @@ pub fn cc_chat_tone_text_hex(
     Some(readable_hex(fill_rgb, ground_rgb))
 }
 
-#[uniffi::export]
-pub fn cc_chat_tone_readable(fill: String, ground: String) -> String {
-    readable_hex(&fill, &ground)
-}
-
 fn is_hex(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.first() != Some(&b'#') || (bytes.len() != 7 && bytes.len() != 9) {

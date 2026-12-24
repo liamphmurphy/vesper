@@ -37,23 +37,6 @@ pub struct CcChatCompareOption {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatCompareResolution {
-    Matched {
-        option: CcChatCompareOption,
-        question: String,
-    },
-    Error {
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatThinkingToggleResolution {
-    Set { enabled: bool },
-    Error { message: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatMentionCandidate {
     pub id: String,
@@ -354,132 +337,6 @@ pub fn cc_chat_composer_apply_command_completion(name: String, has_args: bool) -
     }
 }
 
-#[uniffi::export]
-pub fn cc_chat_composer_apply_argument_completion(
-    command_name: String,
-    argument: String,
-) -> String {
-    let suffix = if command_name == "compare" { " " } else { "" };
-    format!("/{command_name} {argument}{suffix}")
-}
-
-#[uniffi::export]
-pub fn cc_chat_composer_resolve_compare_target(
-    options: Vec<CcChatCompareOption>,
-    raw: String,
-) -> CcChatCompareResolution {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return CcChatCompareResolution::Error {
-            message: "Say which model: /compare <model> [question]".into(),
-        };
-    }
-    let lower = trimmed.to_lowercase();
-
-    let mut phrases: Vec<(&CcChatCompareOption, String)> = Vec::new();
-    for option in &options {
-        for phrase in [
-            option.name.to_lowercase(),
-            option.model_label.to_lowercase(),
-        ] {
-            if lower == phrase
-                || lower.starts_with(&format!("{phrase} "))
-                || lower.starts_with(&format!("{phrase}\t"))
-            {
-                phrases.push((option, phrase));
-            }
-        }
-    }
-    phrases.sort_by_key(|a| std::cmp::Reverse(a.1.chars().count()));
-    if let Some((best_opt, phrase)) = phrases.first() {
-        let drop_chars = phrase.chars().count();
-        let question: String = trimmed
-            .chars()
-            .skip(drop_chars)
-            .collect::<String>()
-            .trim()
-            .to_string();
-        return CcChatCompareResolution::Matched {
-            option: (*best_opt).clone(),
-            question,
-        };
-    }
-
-    let mut split = trimmed.splitn(2, char::is_whitespace);
-    let first = split.next().unwrap_or("");
-    let token = first.to_lowercase();
-    let question = split.next().unwrap_or("").trim().to_string();
-
-    if let Some(exact) = options
-        .iter()
-        .find(|o| o.model.to_lowercase() == token || o.model_label.to_lowercase() == token)
-    {
-        return CcChatCompareResolution::Matched {
-            option: exact.clone(),
-            question,
-        };
-    }
-    let exact_harness: Vec<&CcChatCompareOption> = options
-        .iter()
-        .filter(|o| o.harness.to_lowercase() == token || o.harness_label.to_lowercase() == token)
-        .collect();
-    if !exact_harness.is_empty() {
-        let picked = exact_harness
-            .iter()
-            .copied()
-            .find(|o| o.is_default)
-            .unwrap_or(exact_harness[0]);
-        return CcChatCompareResolution::Matched {
-            option: picked.clone(),
-            question,
-        };
-    }
-    if let Some(starts) = options.iter().find(|o| {
-        o.model.to_lowercase().starts_with(&token)
-            || o.model_label.to_lowercase().starts_with(&token)
-            || o.harness.to_lowercase().starts_with(&token)
-            || o.harness_label.to_lowercase().starts_with(&token)
-    }) {
-        return CcChatCompareResolution::Matched {
-            option: starts.clone(),
-            question,
-        };
-    }
-    if let Some(includes) = options.iter().find(|o| {
-        o.model.to_lowercase().contains(&token)
-            || o.model_label.to_lowercase().contains(&token)
-            || o.name.to_lowercase().contains(&token)
-    }) {
-        return CcChatCompareResolution::Matched {
-            option: includes.clone(),
-            question,
-        };
-    }
-
-    CcChatCompareResolution::Error {
-        message: format!("No model matches “{first}”."),
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_composer_resolve_thinking_toggle(
-    raw: String,
-    current: bool,
-) -> CcChatThinkingToggleResolution {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "toggle" => CcChatThinkingToggleResolution::Set { enabled: !current },
-        "on" | "true" | "1" | "show" | "enable" => {
-            CcChatThinkingToggleResolution::Set { enabled: true }
-        }
-        "off" | "false" | "0" | "hide" | "disable" => {
-            CcChatThinkingToggleResolution::Set { enabled: false }
-        }
-        _ => CcChatThinkingToggleResolution::Error {
-            message: "Usage: /thinking [on|off]".into(),
-        },
-    }
-}
-
 // MARK: - @mention
 
 fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> usize {
@@ -721,17 +578,6 @@ pub fn cc_chat_composer_attachment_mime_type(filename: String) -> String {
     .to_string()
 }
 
-#[uniffi::export]
-pub fn cc_chat_composer_direct_image_mime_type(uti: String) -> Option<String> {
-    match uti.to_ascii_lowercase().as_str() {
-        "public.png" => Some("image/png".into()),
-        "public.jpeg" => Some("image/jpeg".into()),
-        "com.compuserve.gif" => Some("image/gif".into()),
-        "org.webmproject.webp" => Some("image/webp".into()),
-        _ => None,
-    }
-}
-
 // MARK: - Wiki-link Trigger, Knowledge Context & Prefill
 
 #[uniffi::export]
@@ -822,18 +668,6 @@ pub fn cc_chat_composer_with_knowledge_context(
     } else {
         format!("{body}{suffix}")
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_composer_merge_prefill(prefill: String, draft: String) -> String {
-    let trimmed = prefill.trim();
-    if draft.trim().is_empty() {
-        return prefill;
-    }
-    if draft.contains(trimmed) {
-        return draft;
-    }
-    format!("{draft}\n\n{prefill}")
 }
 
 // MARK: - Roundtable
