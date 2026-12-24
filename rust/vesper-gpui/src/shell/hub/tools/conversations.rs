@@ -481,6 +481,14 @@ impl Workspace {
             "apps" => self.create_custom_app(w, cx),
             "designs" => self.organize_design(w, cx),
             "export" => self.export_studio("Release planning".into(), w, cx),
+            "new-module" => {
+                for (id, name) in [("judy", "Judy"), ("iris", "Iris")] {
+                    if let Ok(p) = serde_json::from_value(json!({"id":id,"name":name})) {
+                        self.personas.push(p)
+                    }
+                }
+                self.new_module(w, cx)
+            }
             _ => {}
         }
     }

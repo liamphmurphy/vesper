@@ -230,6 +230,42 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
     }
 }
 
+// Learn's "New module" hands off to a persona chat, so this tool is how the app
+// makes every module: it must start scoping under the chat's persona.
+#[tokio::test]
+async fn create_learning_module_starts_scoping_with_the_chat_persona_as_tutor() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let out = h
+        .call(
+            "create_learning_module",
+            json!({"topic": "Postgres MVCC", "goal": "Debug bloat", "level": "some"}),
+        )
+        .await
+        .unwrap();
+    let id: Uuid = out["module_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(out["state"], "scoping");
+    assert_eq!(out["href"], format!("/learn/{id}"));
+    assert!(
+        out["tell_the_person"]
+            .as_str()
+            .unwrap()
+            .contains("Don't describe the module as ready"),
+        "{out}"
+    );
+    let (minutes, tutor): (i32, Option<Uuid>) = sqlx::query_as(
+        "SELECT c.minutes_budget, s.persona_id FROM learning_courses c \
+         JOIN chat_sessions s ON s.id = c.chat_id WHERE c.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(minutes, 60, "an unset budget defaults to an hour");
+    assert_eq!(tutor, Some(h.persona));
+}
+
 #[tokio::test]
 async fn wisp_opt_in_applies_to_all_registered_harnesses() {
     let Some(h) = Harness::new().await else {
