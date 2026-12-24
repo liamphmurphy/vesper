@@ -92,6 +92,7 @@ pub fn tool_scopes(tool: &str, input: &Map<String, Value>) -> Option<Vec<String>
         "WebFetch" | "WebSearch" | "webfetch" | "websearch" | "web_search" => {
             return Some(vec!["web:read".into()]);
         }
+        t if CODEX_WEB_RUN.contains(&t) => return Some(vec!["web:read".into()]),
         "Bash" | "shell" | "exec_command" | "shell_command" => {
             let cmd = input
                 .get("command")
@@ -186,9 +187,15 @@ pub fn host_sudo_skipped_reason(command: &str, note: &str) -> String {
     msg
 }
 
+/// Codex's web tool in code mode, called from inside `exec`. Its PreToolUse
+/// hook has reported it as `webrun`; the dotted and namespaced spellings are
+/// the names Codex declares it under. Codex runs it in the `web_search` mode
+/// Vesper launched it with, so it needs no fetch allowlist of its own.
+const CODEX_WEB_RUN: [&str; 3] = ["webrun", "web.run", "web__run"];
+
 /// Reports a harness's built-in web search or page fetch tool.
 pub fn is_web_tool(tool: &str) -> bool {
-    matches!(tool, "WebSearch" | "WebFetch" | "web_search")
+    matches!(tool, "WebSearch" | "WebFetch" | "web_search") || CODEX_WEB_RUN.contains(&tool)
 }
 
 /// Lists the files a write tool call names (`Edit`, `Write`, `NotebookEdit`,
@@ -1427,9 +1434,24 @@ mod tests {
             "webfetch",
             "websearch",
             "web_search",
+            "webrun",
+            "web.run",
+            "web__run",
         ] {
             let got = tool_scopes(tool, &map_of(json!({"url": "https://example.com"})));
             assert_eq!(got, Some(vec!["web:read".to_string()]), "tool {tool}");
+        }
+    }
+
+    #[test]
+    fn codex_code_mode_web_run_is_a_web_tool() {
+        for tool in ["webrun", "web.run", "web__run", "WebSearch", "web_search"] {
+            assert!(is_web_tool(tool), "{tool}");
+        }
+        // agy's lowercase names reach the policy already mapped to Claude's
+        // (`antigravity_tool`), so they stay off the fetch-allowlist path.
+        for tool in ["webfetch", "websearch", "web", "run", "exec"] {
+            assert!(!is_web_tool(tool), "{tool}");
         }
     }
 
