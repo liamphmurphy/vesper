@@ -19,39 +19,23 @@ final class ChatExecutionDisplayTests: XCTestCase {
         XCTAssertEqual(ChatExecutionDisplay.nodeName(nil), "This Mac")
         XCTAssertEqual(ChatExecutionDisplay.proposalTitle(mac), "Switch this chat to run on your Mac?")
         XCTAssertEqual(ChatExecutionDisplay.proposalTitle(studio), "Switch this chat to run on Studio?")
-        XCTAssertEqual(ChatExecutionDisplay.runButtonLabel(studio), "Run on Studio")
-        XCTAssertEqual(ChatExecutionDisplay.runButtonLabel(mac), "Run on this Mac")
         XCTAssertEqual(ChatExecutionDisplay.liveApprovalTitle(persona: "Ada", node: mac), "Allow Ada to run this on your Mac?")
     }
 
-    func testPillAndMenu() {
+    func testPill() {
         var exec = API.ChatExecution(
             approvalMode: .prompt, backend: .microvm, containedRunIds: [], hostNodes: [], hostRunIds: [], hostToolAllows: [],
             locked: false, spaceDefault: .microvm, waitingForHost: false)
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec), .init(label: "microVM", isHost: false, isContained: false, locked: false))
-        var menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
-        XCTAssertEqual(menu.microvmSubtitle, "Isolated VM · Space default")
-        XCTAssertTrue(menu.hostEnabled)
-        XCTAssertFalse(menu.showsUseSpaceDefault)
-        XCTAssertFalse(menu.hostChecked)
 
         exec.locked = true
         XCTAssertTrue(ChatExecutionDisplay.pill(for: exec).locked)
-        menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
-        XCTAssertFalse(menu.hostEnabled)
-        XCTAssertEqual(menu.hostDisabledCaption, "Work never allows host")
-        XCTAssertEqual(menu.microvmSubtitle, "Isolated VM · required here")
-        XCTAssertTrue(menu.showsWhyLocked)
 
         exec.locked = false
         exec.backend = .host
         exec.override = .host
         exec.hostNode = API.HostNode(hostname: "m", id: "1", name: "This Mac", online: true, os: "darwin")
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac")
-        menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
-        XCTAssertTrue(menu.hostChecked)
-        XCTAssertTrue(menu.showsUseSpaceDefault)
-        XCTAssertEqual(menu.useSpaceDefaultTitle, "Use Space default (microVM)")
 
         exec.approvalMode = .yolo
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac · Allow all")
@@ -69,10 +53,6 @@ final class ChatExecutionDisplayTests: XCTestCase {
         let pill = ChatExecutionDisplay.pill(for: exec)
         XCTAssertEqual(pill.label, "Sandboxed · This Mac")
         XCTAssertTrue(pill.isHost && pill.isContained)
-        let menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
-        XCTAssertTrue(menu.containedChecked)
-        XCTAssertFalse(menu.hostChecked)
-        XCTAssertTrue(menu.showsAllows)
         XCTAssertTrue(ccChatExecIsContainedRun(runId: "ABC", containedRunIds: ["abc"]))
         XCTAssertFalse(ccChatExecIsContainedRun(runId: nil, containedRunIds: ["abc"]))
     }
@@ -125,16 +105,5 @@ final class ChatExecutionDisplayTests: XCTestCase {
             #","explanation_state":"ready","explanation":"Deletes Homebrew's download cache.","explanation_model":"llama3.2""#)))
         XCTAssertEqual(ready.body, "Deletes Homebrew's download cache.")
         XCTAssertEqual(ready.source, "AI summary \u{00b7} llama3.2")
-    }
-
-    func testMenuAllowances() {
-        let exec = API.ChatExecution(
-            approvalMode: .prompt, backend: .host, containedRunIds: [], hostNodes: [], hostRunIds: [],
-            hostToolAllows: [API.HostToolAllow(label: "npm test", program: "npm", subcommand: "test", tool: "Bash")],
-            locked: false, spaceDefault: .microvm, waitingForHost: false)
-        let menu = ChatExecutionDisplay.menuState(for: exec, spaceName: "Work")
-        XCTAssertTrue(menu.showsAllows)
-        XCTAssertEqual(menu.allows.map(\.label), ["npm test"])
-        XCTAssertTrue(menu.showsRemoveAll)
     }
 }

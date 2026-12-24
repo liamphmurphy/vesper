@@ -30,31 +30,6 @@ private func client(_ t: @escaping HTTPTransport, base: String = "http://localho
 }
 
 final class RunLogicTests: XCTestCase {
-    func testDetectFinishedRunsAlertsOncePerRunThatLeftLiveInATerminalState() {
-        var notified = Set<String>()
-        let prev = [mkRun("a"), mkRun("b"), mkRun("c") { $0.purpose = "chat" }, mkRun("d"), mkRun("e")]
-        let live = [mkRun("e")]
-        let recent = [
-            mkRun("a") { $0.state = "completed"; $0.outcome = "Opened PR #1" },
-            mkRun("b") { $0.state = "failed" },
-            mkRun("c") { $0.purpose = "chat"; $0.state = "completed" },
-            mkRun("d") { $0.state = "cancelled" },
-        ]
-        let alerts = RunLogic.detectFinishedRuns(previousLive: prev, currentLive: live, recent: recent, notified: &notified)
-        XCTAssertEqual(alerts.map(\.title), ["Run finished: Work a", "Run failed: Work b"])
-        XCTAssertEqual(alerts[0].href, "/runs/a")
-        XCTAssertEqual(alerts[0].kind, "run_finished")
-        XCTAssertTrue(alerts[0].body.contains("Opened PR #1"))
-        XCTAssertTrue(notified.contains("c") && notified.contains("d"), "chat and cancelled runs are marked so they never alert later")
-        XCTAssertEqual(RunLogic.detectFinishedRuns(previousLive: prev, currentLive: live, recent: recent, notified: &notified), [], "never twice")
-    }
-
-    func testDetectFinishedRunsWaitsWhenEndStateUnknown() {
-        var notified = Set<String>()
-        XCTAssertEqual(RunLogic.detectFinishedRuns(previousLive: [mkRun("a")], currentLive: [], recent: [], notified: &notified), [])
-        XCTAssertFalse(notified.contains("a"))
-    }
-
     func testIsActiveAndPausableRuns() {
         XCTAssertTrue(RunLogic.isActive(mkRun("a")))
         XCTAssertTrue(RunLogic.isActive(mkRun("chat-1") { $0.purpose = "chat"; $0.state = "running" }))

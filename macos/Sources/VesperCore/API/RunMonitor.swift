@@ -19,21 +19,6 @@ extension RunLogic {
     public static let liveStates: Set<String> = ["queued", "starting", "running", "waiting", "waiting_for_quota", "paused"]
     /// States a run that was live can end in.
     public static let terminalStates: Set<String> = ["completed", "failed", "blocked", "cancelled"]
-
-    /// Finds runs that were live at the previous poll and have now ended, and returns one alert per
-    /// run, never twice for the same run (`notified` is updated). Cancelled runs get no alert.
-    public static func detectFinishedRuns(
-        previousLive: [RunSummary], currentLive: [RunSummary], recent: [RunSummary], notified: inout Set<String>
-    ) -> [DesktopAlert] {
-        let result = seRunMonitorDetectFinishedRuns(
-            previousLive: previousLive.map(seRunSummary(from:)),
-            currentLive: currentLive.map(seRunSummary(from:)),
-            recent: recent.map(seRunSummary(from:)),
-            notified: Array(notified)
-        )
-        notified = Set(result.notified)
-        return result.alerts
-    }
 }
 
 /// Polls GET /api/v1/runs?state=live&include_chat=true (every 20 s while runs are live, backed off

@@ -4,9 +4,6 @@ import VesperClient
 /// A screen the Mac app draws natively instead of the web view. Each native-screen ticket adds its
 /// case and route; the placeholder only exists to prove the path end to end.
 extension NativeScreen {
-    public var hostGroup: NativeScreen {
-        NativeScreen(rawValue: shNavNativeScreenHostGroup(screen: rawValue)) ?? self
-    }
     public var area: AreaId? {
         shNavNativeScreenArea(screen: rawValue).flatMap(AreaId.init(rawValue:))
     }

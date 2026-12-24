@@ -37,7 +37,6 @@ final class ChatRichBlockContractTests: XCTestCase {
     func testEveryKindStreamsAsAPlaceholderAndAnnouncesItself() {
         for kind in ChatRichBlockKind.allCases {
             let tag = kind.rawValue
-            XCTAssertTrue(ChatStreamingMarkdownLogic.richFenceLanguages.contains(tag), tag)
             XCTAssertEqual(rbStreamingPlaceholderLabel(kind: tag), kind.placeholderLabel)
             XCTAssertFalse(kind.placeholderLabel.hasPrefix("Preparing \(tag)"), "\(tag) needs its own placeholder")
 
@@ -69,27 +68,5 @@ final class ChatRichBlockContractTests: XCTestCase {
         let segments = ChatTranscriptLogic.parseSegments(body)
         XCTAssertEqual(segments.count, 1)
         guard case .markdown = segments[0] else { return XCTFail("expected markdown, got \(segments[0])") }
-    }
-
-    func testKnowledgePathsFollowTheServersRules() {
-        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "Adopt C# for [[links]] | now^"), "Adopt C for links now")
-        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "a/b\\c\tnote.md"), "a b c note")
-        XCTAssertEqual(ccChatRichBlockKnowledgeSegment(raw: "  ..  "), "Untitled")
-        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: nil, defaultFolder: "Decisions", name: "Use C#"), "Decisions/Use C")
-        // A trailing slash names a folder; otherwise the path names the page.
-        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "Umbra/NPCs/", defaultFolder: "NPCs", name: "Wight"), "Umbra/NPCs/Wight")
-        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "Umbra/The #1 Wight", defaultFolder: "NPCs", name: "Wight"), "Umbra/The 1 Wight")
-        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: "  ", defaultFolder: "Items", name: ""), "Items/Untitled")
-        let deep = (1...12).map { "f\($0)" }.joined(separator: "/")
-        XCTAssertEqual(ccChatRichBlockKnowledgePath(explicit: deep, defaultFolder: "x", name: "y").split(separator: "/").count, 9)
-        XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 1), "Decisions/X")
-        XCTAssertEqual(ChatRichBlockKnowledgePath.candidate("Decisions/X", attempt: 3), "Decisions/X 3")
-    }
-
-    func testOnlyATakenPathIsRetried() {
-        let taken = APIError.http(status: 400, message: "path: a page called \"Decisions/X\" already exists; use mode replace or append")
-        XCTAssertTrue(ChatRichBlockKnowledgePath.isPathTaken(taken))
-        XCTAssertFalse(ChatRichBlockKnowledgePath.isPathTaken(APIError.http(status: 400, message: "path can't contain [ ] # | or ^")))
-        XCTAssertFalse(ChatRichBlockKnowledgePath.isPathTaken(APIError.timeout))
     }
 }

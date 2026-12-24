@@ -162,21 +162,6 @@ public struct NativeSettings: Sendable, Codable, Equatable {
     public static func defaults() -> NativeSettings { NativeSettings() }
 }
 
-// MARK: - Validation helpers (settings.ts)
-
-/// An app name for `open -a`: letters, digits, spaces and a little punctuation.
-public func isValidAppName(_ value: Any?) -> Bool {
-    guard let s = value as? String else { return false }
-    return shSetIsValidAppName(value: s)
-}
-
-/// A command for "Open in editor" run in Terminal: a program and plain arguments. No quotes, `$`,
-/// backtick, `;`, `|`, `&` or redirects, so it can't become more than one command.
-public func isValidTerminalCommand(_ value: Any?) -> Bool {
-    guard let s = value as? String else { return false }
-    return shSetIsValidTerminalCommand(value: s)
-}
-
 // MARK: - Normalisation
 
 private func encodeJSONString(_ raw: Any?) -> String {

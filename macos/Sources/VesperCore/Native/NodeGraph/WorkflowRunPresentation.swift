@@ -81,11 +81,6 @@ public struct WorkflowRunProgress: Sendable, Equatable {
 public extension WorkflowsLogic {
     static let runArtifactPrefix = "artifact:"
 
-    /// API path for a generated workflow run image.
-    static func imageContentPath(runId: String, imageId: String) -> String {
-        "/api/v1/workflow-runs/\(APIPath.escape(runId))/images/\(APIPath.escape(imageId))/content"
-    }
-
     /// Topologically orders nodes in execution order, breaking ties by canvas `x` position and original order.
     static func orderedNodes(in graph: API.WorkflowGraph) -> [API.WorkflowNode] {
         guard !graph.nodes.isEmpty else { return [] }
@@ -177,45 +172,6 @@ public extension WorkflowsLogic {
             }
         }
         return collected
-    }
-
-    /// Images relevant to a waiting approval gate (the gate's carried images, else upstream source steps' images, else run artifacts).
-    static func gateImages(
-        run: API.WorkflowRun,
-        gate: API.WorkflowNode,
-        step: API.WorkflowStep
-    ) -> [API.WorkflowImage] {
-        var seen: Set<String> = []
-        var result: [API.WorkflowImage] = []
-
-        func appendUnique(_ list: [API.WorkflowImage]?) {
-            for img in list ?? [] where seen.insert(img.id).inserted {
-                result.append(img)
-            }
-        }
-
-        appendUnique(step.images)
-        if result.isEmpty {
-            let sourceIds = gateSources(in: run.graph, gate: gate)
-            for srcId in sourceIds {
-                if let srcStep = run.steps.first(where: { $0.nodeId == srcId }) {
-                    appendUnique(srcStep.images)
-                }
-            }
-        }
-        if result.isEmpty {
-            let all = runArtifacts(for: run)
-            let latestByNode = Dictionary(
-                run.steps.map { ($0.nodeId, $0.attempt) },
-                uniquingKeysWith: { _, latest in latest }
-            )
-            let latestOnly = all.filter { img in
-                guard let latest = latestByNode[img.nodeId] else { return true }
-                return img.attempt == latest
-            }
-            appendUnique(latestOnly.isEmpty ? all : latestOnly)
-        }
-        return result
     }
 
     /// Computes live step progress, active step, waiting gate details, and check verdicts for a workflow run.
@@ -324,61 +280,6 @@ public extension WorkflowsLogic {
             failedGateCheck: failedCheck,
             elapsedSeconds: elapsedSeconds
         )
-    }
-
-    /// Selects the highest-priority active workflow run to surface in the pinned top-of-chat status strip.
-    /// Prefers any run waiting for human approval over a running workflow; returns `nil` when none are active.
-    static func bannerRun(in runs: [API.WorkflowRun]) -> API.WorkflowRun? {
-        if let waiting = runs.last(where: { $0.state == .waiting }) {
-            return waiting
-        }
-        return runs.last(where: { $0.state == .running })
-    }
-
-    /// Runs that started in this chat (for example via `/workflow` with `messageId == nil`) and are not
-    /// already rendered by an inline ```workflow-run card on a visible message.
-    static func unanchoredRuns(
-        in runs: [API.WorkflowRun],
-        anchoredRunIds: Set<String>
-    ) -> [API.WorkflowRun] {
-        runs.filter { !anchoredRunIds.contains($0.id) }
-    }
-
-    /// Human-readable elapsed clock ("0:42", "2:15", "1h 04m").
-    static func formatElapsed(_ seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        if clamped >= 3600 {
-            let h = clamped / 3600
-            let m = (clamped % 3600) / 60
-            return String(format: "%dh %02dm", h, m)
-        }
-        let m = clamped / 60
-        let s = clamped % 60
-        return String(format: "%d:%02d", m, s)
-    }
-
-    /// Library delivery status label for an artifact inside the inspector.
-    static func artifactLibraryStatus(run: API.WorkflowRun) -> (label: String, tone: Tone) {
-        let hasLibraryNode = run.graph.nodes.contains { $0.type == .library }
-        guard hasLibraryNode else {
-            return ("Run artifact", .neutral)
-        }
-        let librarySteps = run.steps.filter { step in
-            run.graph.nodes.first(where: { $0.id == step.nodeId })?.type == .library
-        }
-        if librarySteps.contains(where: { $0.state == .done }) {
-            return ("Saved to Library", .done)
-        }
-        if librarySteps.contains(where: { $0.state == .failed }) {
-            return ("Save failed", .blocked)
-        }
-        if run.state == .waiting {
-            return ("Saves on approval", .human)
-        }
-        if run.state == .running {
-            return ("Queued for Library", .accent)
-        }
-        return ("Not saved", .neutral)
     }
 
     private static func parseWorkflowDate(_ raw: String) -> Date? {

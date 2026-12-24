@@ -94,20 +94,6 @@ public typealias SandboxPrepState = ShBrSandboxPrepState
 
 extension ShBrSandboxPrepState {
     public typealias Stage = ShBrSandboxPrepStage
-
-    public var percentInt: Int? {
-        shBrStackSandboxPrepPercent(fraction: fraction).map(Int.init)
-    }
-
-    public var rateText: String? {
-        guard stage == .downloading, let rate = bytesPerSecond, rate > 0 else { return nil }
-        return shBrStackFormatRate(bytesPerSecond: rate)
-    }
-
-    public var etaText: String? {
-        guard stage == .downloading else { return nil }
-        return shBrStackFormatEta(downloadedBytes: downloadedBytes, totalBytes: totalBytes, bytesPerSecond: bytesPerSecond)
-    }
 }
 
 private extension StackPhase {

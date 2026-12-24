@@ -105,11 +105,6 @@ extension NgDocument {
         )
     }
 
-    public mutating func selectNode(_ id: String?) {
-        selectedNodeId = id
-        selectedEdgeId = nil
-    }
-
     /// Returns true if connecting `from -> to` is valid and does not introduce a cycle.
     public func canConnect(from: String, to: String) -> Bool {
         ngDocumentCanConnect(doc: self, from: from, to: to)

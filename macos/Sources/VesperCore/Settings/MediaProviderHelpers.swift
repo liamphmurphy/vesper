@@ -17,11 +17,6 @@ public enum MediaProviderHelpers {
         )
     }
 
-    /// Human-readable label for a capability pill or heading.
-    public static func capabilityLabel(_ cap: API.MediaCapability) -> String {
-        shSetMediaCapabilityLabel(capability: cap.rawValue)
-    }
-
     /// All providers advertising `capability`, in server registration order.
     public static func providers(
         for capability: API.MediaCapability,

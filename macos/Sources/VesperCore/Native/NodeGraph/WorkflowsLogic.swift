@@ -101,10 +101,6 @@ public enum WorkflowsLogic {
         ngWorkflowRunStateTone(state: state.rawValue)
     }
 
-    public static func gateSources(in graph: API.WorkflowGraph, gate: API.WorkflowNode) -> [String] {
-        ngWorkflowGateSources(graph: projectGraph(graph), gateId: gate.id, gateShow: gate.config.show ?? [])
-    }
-
     public static func parentChecks(in graph: API.WorkflowGraph, of id: String) -> [API.WorkflowNode] {
         let ids = Set(ngWorkflowParentChecks(graph: projectGraph(graph), id: id))
         return graph.nodes.filter { ids.contains($0.id) }
@@ -290,32 +286,6 @@ public enum WorkflowsLogic {
             sections: sections,
             selectedId: selectedId
         )
-    }
-
-    public enum WorkflowRunNavAction: Sendable, Equatable {
-        case back
-        case openWorkflow
-        case selectNode(String)
-        case selectArtifact(String)
-    }
-
-    public static func workflowRunNavAction(for command: NativeCommand) -> WorkflowRunNavAction? {
-        switch command {
-        case .navAction(workflowRunNavId, runBackAction, _, _):
-            return .back
-        case .navAction(workflowRunNavId, runOpenWorkflowAction, _, _):
-            return .openWorkflow
-        case .navActivate(workflowRunNavId, let itemId, _):
-            if itemId.hasPrefix(runStepPrefix) {
-                return .selectNode(String(itemId.dropFirst(runStepPrefix.count)))
-            }
-            if itemId.hasPrefix(runArtifactPrefix) {
-                return .selectArtifact(String(itemId.dropFirst(runArtifactPrefix.count)))
-            }
-            return nil
-        default:
-            return nil
-        }
     }
 
     public static func buildWorkflowInspectorSections(

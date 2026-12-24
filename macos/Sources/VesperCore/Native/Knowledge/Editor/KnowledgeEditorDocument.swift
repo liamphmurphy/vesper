@@ -28,11 +28,6 @@ public enum KnowledgeDocumentSegment: Sendable, Equatable, Hashable, Identifiabl
         case .richBlock(let b): return b.serialize()
         }
     }
-
-    public var isTable: Bool {
-        if case .table = self { return true }
-        return false
-    }
 }
 
 // MARK: - Unified Position, Selection & Find Match
@@ -57,11 +52,6 @@ public enum DocumentPosition: Sendable, Equatable, Hashable, Comparable {
 
     public var isInTable: Bool {
         if case .tableCell = self { return true }
-        return false
-    }
-
-    public var isInRichBlock: Bool {
-        if case .richBlock = self { return true }
         return false
     }
 
@@ -108,31 +98,6 @@ public struct DocumentSelection: Sendable, Equatable, Hashable {
     public var start: DocumentPosition { min(anchor, focus) }
     public var end: DocumentPosition { max(anchor, focus) }
     public var isCollapsed: Bool { anchor == focus }
-
-    /// `true` when the selection crosses between at least one prose segment and at least one table segment.
-    public var spansProseAndTable: Bool {
-        guard !isCollapsed else { return false }
-        if start.isInTable != end.isInTable { return true }
-        return start.segmentIndex != end.segmentIndex
-    }
-}
-
-/// A single `⌘F` find match located in prose, a table cell, or a rich block, ordered in document order.
-public struct DocumentFindMatch: Sendable, Equatable, Hashable {
-    public let position: DocumentPosition
-    /// UTF-16 range of the match within that prose segment, table cell, or rich block body.
-    public let range: NSRange
-    public let matchedText: String
-    public let isInTable: Bool
-
-    public var isInRichBlock: Bool { position.isInRichBlock }
-
-    public init(position: DocumentPosition, range: NSRange, matchedText: String, isInTable: Bool) {
-        self.position = position
-        self.range = range
-        self.matchedText = matchedText
-        self.isInTable = isInTable
-    }
 }
 
 // MARK: - Undo / Redo History
@@ -195,46 +160,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
 
     // MARK: Typed FFI Adapters
 
-    private static func toKeSegmentInput(_ seg: KnowledgeDocumentSegment) -> KeDocSegmentInput {
-        switch seg {
-        case .prose(let p):
-            .prose(text: p.text)
-        case .table(let t):
-            .table(
-                id: t.id,
-                headers: t.headers,
-                rows: t.rows,
-                alignments: t.alignments,
-                lineEnding: t.lineEnding,
-                serialized: t.serialize()
-            )
-        case .richBlock(let b):
-            .richBlock(body: b.body, serialized: b.serialize())
-        }
-    }
-
-    private static func toKePosition(_ p: DocumentPosition) -> KeDocPosition {
-        switch p {
-        case .prose(let seg, let off):
-            .prose(segmentIndex: Int64(max(0, seg)), utf16Offset: Int64(max(0, off)))
-        case .tableCell(let seg, let r, let c, let off):
-            .tableCell(segmentIndex: Int64(max(0, seg)), row: Int64(max(0, r)), column: Int64(max(0, c)), utf16Offset: Int64(max(0, off)))
-        case .richBlock(let seg, let off):
-            .richBlock(segmentIndex: Int64(max(0, seg)), utf16Offset: Int64(max(0, off)))
-        }
-    }
-
-    private static func fromKePosition(_ p: KeDocPosition) -> DocumentPosition {
-        switch p {
-        case .prose(let seg, let off):
-            .prose(segmentIndex: Int(seg), utf16Offset: Int(off))
-        case .tableCell(let seg, let r, let c, let off):
-            .tableCell(segmentIndex: Int(seg), row: Int(r), column: Int(c), utf16Offset: Int(off))
-        case .richBlock(let seg, let off):
-            .richBlock(segmentIndex: Int(seg), utf16Offset: Int(off))
-        }
-    }
-
     private static func buildSegments(from markdown: String) -> [KnowledgeDocumentSegment] {
         let descriptors = keDocumentBuildSegments(markdown: markdown)
         guard !descriptors.isEmpty else {
@@ -268,11 +193,6 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         return segments.map(\.serializedText).joined()
     }
 
-    /// Indices of all `.table` segments in `segments`.
-    public var tableSegmentIndices: [Int] {
-        segments.indices.filter { segments[$0].isTable }
-    }
-
     /// Returns the `MarkdownTableModel` at `segmentIndex`, if that segment is a table.
     public func table(at segmentIndex: Int) -> MarkdownTableModel? {
         guard segmentIndex >= 0, segmentIndex < segments.count else { return nil }
@@ -287,80 +207,7 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         return nil
     }
 
-    // MARK: Surgical Prose & Table Edits (with Unified Undo/Redo)
-
-    /// Replaces UTF-16 `range` inside prose segment `segmentIndex` with `replacement`.
-    @discardableResult
-    public mutating func replaceProse(
-        in segmentIndex: Int,
-        range: NSRange,
-        with replacement: String,
-        newSelection: DocumentSelection? = nil
-    ) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              range.location >= 0, range.length >= 0,
-              case .prose(var prose) = segments[segmentIndex] else {
-            return false
-        }
-        guard let updated = keDocumentReplaceProse(
-            text: prose.text,
-            range: KeUtf16Range(location: Int64(range.location), length: Int64(range.length)),
-            replacement: replacement
-        ) else {
-            return false
-        }
-
-        pushUndo(kind: .proseEdit(segmentIndex: segmentIndex))
-        prose.text = updated
-        segments[segmentIndex] = .prose(prose)
-        if let newSelection {
-            selection = newSelection
-        }
-        return true
-    }
-
-    /// Applies an arbitrary mutation to the table at `segmentIndex`, recording an undo entry only if the table changed.
-    @discardableResult
-    public mutating func editTable(
-        at segmentIndex: Int,
-        description: String = "Edit table",
-        _ mutate: (inout MarkdownTableModel) -> Void
-    ) -> Bool {
-        guard segmentIndex >= 0, segmentIndex < segments.count,
-              case .table(var table) = segments[segmentIndex] else {
-            return false
-        }
-        let before = table
-        mutate(&table)
-        guard table != before else { return false }
-
-        pushUndo(kind: .tableEdit(segmentIndex: segmentIndex, description: description))
-        segments[segmentIndex] = .table(table)
-        return true
-    }
-
-    /// Edits a single cell of the table at `segmentIndex`.
-    @discardableResult
-    public mutating func editTableCell(
-        at segmentIndex: Int,
-        row: Int,
-        column: Int,
-        text: String
-    ) -> Bool {
-        editTable(at: segmentIndex, description: "Edit cell (\(row),\(column))") { table in
-            table.setCellText(text, at: TableCellCoordinate(row: row, column: column))
-        }
-    }
-
     // MARK: Undo / Redo
-
-    private mutating func pushUndo(kind: DocumentEditKind) {
-        undoStack.append(DocumentUndoEntry(segments: segments, selection: selection, kind: kind))
-        if undoStack.count > maxUndoDepth {
-            undoStack.removeFirst(undoStack.count - maxUndoDepth)
-        }
-        redoStack.removeAll(keepingCapacity: true)
-    }
 
     /// Undoes the most recent prose or table edit in exact chronological order.
     @discardableResult
@@ -380,40 +227,5 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
         segments = entry.segments
         selection = entry.selection
         return true
-    }
-
-    // MARK: Hard Case 1 & 4 — Unified Cross-Boundary Selection & Copy as Markdown
-
-    /// Produces valid markdown for any `DocumentSelection`, including selections that span
-    /// prose and embedded table cells (for Copy / `⌘C`).
-    public func selectedMarkdown(for selection: DocumentSelection) -> String {
-        guard !selection.isCollapsed else { return "" }
-        return keDocumentSelectedMarkdown(
-            segments: segments.map(Self.toKeSegmentInput),
-            selection: KeDocSelection(
-                anchor: Self.toKePosition(selection.anchor),
-                focus: Self.toKePosition(selection.focus)
-            )
-        )
-    }
-
-    // MARK: Hard Case 2 — Unified Find (`⌘F`) Across Prose & Table Cells
-
-    /// Finds all occurrences of `query` across both prose segments and embedded table cells
-    /// in strict document order.
-    public func findMatches(query: String, caseSensitive: Bool = false) -> [DocumentFindMatch] {
-        guard shNavFindShouldSearch(query: query) else { return [] }
-        return keDocumentFindMatches(
-            segments: segments.map(Self.toKeSegmentInput),
-            query: query,
-            caseSensitive: caseSensitive
-        ).map { m in
-            DocumentFindMatch(
-                position: Self.fromKePosition(m.position),
-                range: NSRange(location: Int(m.range.location), length: Int(m.range.length)),
-                matchedText: m.matchedText,
-                isInTable: m.isInTable
-            )
-        }
     }
 }

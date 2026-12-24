@@ -5,7 +5,6 @@ import VesperClient
 /// `PrintDocument`: the header fields, a saved query's rows and the body split into markdown,
 /// callouts and embeds. Core parsing & segmentation delegated to Rust (`domains::knowledge::panels::print_doc`).
 public enum PrintDocumentBuilder {
-
     // MARK: - Callout Tones & Print Segments
 
     public typealias CalloutTone = KlCalloutTone
@@ -77,54 +76,6 @@ public enum PrintDocumentBuilder {
         }
     }
 
-    /// A Knowledge page in one of its four paper styles. Metadata (the folder and properties) only
-    /// when asked for; a saved query's rows print above the body, as they show on the page.
-    public static func knowledgeDocument(
-        page: KnowledgePage,
-        style: KnowledgePrintStyle,
-        showMetadata: Bool = false,
-        savedQuery: KnowledgePageTable? = nil
-    ) -> PrintDocument {
-        let title = page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled" : page.title
-        let crumbs = (page.path ?? title).split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        var header = PrintHeader(title: title)
-        if showMetadata {
-            if crumbs.count > 1 { header.folder = crumbs.dropLast().joined(separator: " / ") }
-            header.properties = visibleProperties(page.properties).map { key, value in
-                if key == "tags", case .array(let tags) = value {
-                    return PrintProperty(key: key, value: .tags(tags.map(formatPropertyValue).filter { !$0.isEmpty }))
-                }
-                let formatted = formatPropertyValue(value)
-                return PrintProperty(key: key, value: .text(formatted.isEmpty ? "—" : formatted))
-            }
-        }
-        let query = savedQuery.flatMap { $0.rows.isEmpty ? nil : queryTable($0) }
-        let segments = prepareKnowledgePrint(body: page.bodyMd ?? "", title: title, embeds: page.embeds)
-        return PrintDocument(title: title, style: style, header: header, query: query, body: blocks(segments))
-    }
-
-    /// An artifact version in the Clean style. When the body opens with the title as its own `#`
-    /// heading, that heading is the title and the header doesn't repeat it.
-    public static func artifactDocument(
-        title: String,
-        versionLabel: String,
-        authorName: String,
-        createdAt: String,
-        summary: String,
-        bodyMarkdown: String
-    ) -> PrintDocument {
-        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled" : title
-        let ownTitle = klPrintStripDuplicateLeadingHeading(md: bodyMarkdown, title: displayTitle) != bodyMarkdown
-        let metaLine = [versionLabel, authorName, createdAt].filter { !$0.isEmpty }.joined(separator: " · ")
-        let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let header = PrintHeader(
-            title: ownTitle ? nil : displayTitle,
-            metaLine: metaLine.isEmpty ? nil : metaLine,
-            summary: trimmedSummary.isEmpty ? nil : trimmedSummary
-        )
-        return PrintDocument(title: displayTitle, style: .clean, header: header, body: [.markdown(MarkdownParser.parse(bodyMarkdown))])
-    }
-
     static func blocks(_ segments: [PrintSegment]) -> [PrintBlock] {
         segments.map { segment -> PrintBlock in
             switch segment {
@@ -163,19 +114,6 @@ public enum PrintDocumentBuilder {
         }
         return .reference(kind: kind, name: e.title ?? fallbackLabel)
     }
-
-    /// The saved query's table as the page shows it: Name, its four most-used properties, Tags
-    /// (the first three) and Audience.
-    static func queryTable(_ table: KnowledgePageTable) -> PrintQueryTable {
-        let rustRows = table.rows.map {
-            KlPrintQueryRowInput(
-                title: $0.title,
-                audience: $0.audience.rawValue,
-                propertiesJson: encodeJSON($0.properties, fallback: "{}")
-            )
-        }
-        return klPrintQueryTable(rows: rustRows, hasMore: table.hasMore)
-    }
 }
 
 extension KlCalloutTone: RawRepresentable {
@@ -202,81 +140,6 @@ extension KlCalloutTone: RawRepresentable {
 }
 
 // MARK: - Model
-
-/// A printable document: what is printed and in which order, without fonts or colours.
-public struct PrintDocument: Sendable, Equatable {
-    /// The print job's name and the running header on every page.
-    public var title: String
-    public var style: KnowledgePrintStyle
-    public var header: PrintHeader
-    public var query: PrintQueryTable?
-    public var body: [PrintBlock]
-
-    public init(title: String, style: KnowledgePrintStyle, header: PrintHeader, query: PrintQueryTable? = nil, body: [PrintBlock]) {
-        self.title = title
-        self.style = style
-        self.header = header
-        self.query = query
-        self.body = body
-    }
-
-    /// Every image the body shows, in order and without repeats, to fetch before laying it out.
-    public var imageURLs: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        func visit(_ blocks: [PrintBlock]) {
-            for block in blocks {
-                switch block {
-                case .markdown(let doc), .callout(_, _, let doc):
-                    for url in doc.imageURLs where klPrintIsPrintableImageUrl(url: url) && seen.insert(url).inserted { out.append(url) }
-                case .image(let url, _):
-                    if seen.insert(url).inserted { out.append(url) }
-                case .page(_, let nested):
-                    visit(nested)
-                case .reference, .notice:
-                    break
-                }
-            }
-        }
-        visit(body)
-        return out
-    }
-}
-
-/// The block above the body. `title` is nil when the body opens with its own title heading.
-public struct PrintHeader: Sendable, Equatable {
-    public var folder: String?
-    public var title: String?
-    public var metaLine: String?
-    public var summary: String?
-    public var properties: [PrintProperty]
-
-    public init(folder: String? = nil, title: String?, metaLine: String? = nil, summary: String? = nil, properties: [PrintProperty] = []) {
-        self.folder = folder
-        self.title = title
-        self.metaLine = metaLine
-        self.summary = summary
-        self.properties = properties
-    }
-}
-
-public struct PrintProperty: Sendable, Equatable {
-    public enum Value: Sendable, Equatable {
-        case text(String)
-        case tags([String])
-    }
-
-    public var key: String
-    public var value: Value
-
-    public init(key: String, value: Value) {
-        self.key = key
-        self.value = value
-    }
-}
-
-/// A saved query's rows as plain strings, one per column, header included in `columns`.
-public typealias PrintQueryTable = KlPrintQueryTable
 
 public indirect enum PrintBlock: Sendable, Equatable {
     case markdown(MarkdownDocument)

@@ -154,7 +154,3 @@ public enum TrayModel {
     }
 }
 
-/// Parses the API's ISO-8601 timestamps (with or without fractional seconds). Unparseable → distantPast.
-public func parseISODate(_ s: String) -> Date {
-    shSetParseIsoDateEpoch(raw: s).map { Date(timeIntervalSince1970: $0) } ?? .distantPast
-}

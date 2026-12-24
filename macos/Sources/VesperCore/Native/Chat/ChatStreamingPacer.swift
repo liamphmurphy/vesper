@@ -100,37 +100,6 @@ public struct StreamingFadeTimeline: Sendable, Equatable {
 
     public var hasActiveRuns: Bool { !activeRuns.isEmpty }
 
-    /// Records a newly rendered string at `now`.
-    /// - Parameter fadeIfInitial: When `false` and `lastText` is empty, seeds `lastText` at full
-    ///   opacity (used when mounting onto an already-streaming chat so existing text never replays).
-    public mutating func recordRenderedText(_ newText: String, at now: TimeInterval, fadeIfInitial: Bool) {
-        let next = csFadeRecordRenderedText(
-            state: rustState,
-            newText: newText,
-            now: now,
-            fadeIfInitial: fadeIfInitial
-        )
-        apply(next)
-    }
-
-    /// Returns `(run, alpha)` pairs for all currently fading ranges at `now`, after pruning
-    /// completed runs. Alpha is clamped to `[0, 1]` via `easeOutCubic`.
-    public mutating func activeAlphas(at now: TimeInterval) -> [(run: StreamingFadeRun, alpha: Double)] {
-        let result = csFadeActiveAlphas(state: rustState, now: now)
-        apply(result.state)
-        return result.alphas.map { item in
-            (
-                run: StreamingFadeRun(
-                    location: Int(item.run.location),
-                    length: Int(item.run.length),
-                    startedAt: item.run.startedAt,
-                    duration: item.run.duration
-                ),
-                alpha: item.alpha
-            )
-        }
-    }
-
     /// Clears all active fade runs while optionally retaining or resetting `lastText`.
     public mutating func clear(resetText: Bool = false) {
         apply(csFadeClear(state: rustState, resetText: resetText))

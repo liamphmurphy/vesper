@@ -17,11 +17,6 @@ public struct PCMChunkFramer: Sendable {
         max(2, Int((Double(max(1, sampleRate)) * seconds).rounded()) * 2)
     }
 
-    /// Duration in seconds of all complete samples decoded so far.
-    public var decodedDuration: Double {
-        Double(totalSamples) / Double(sampleRate)
-    }
-
     /// Decodes the next raw byte chunk into normalized mono Float32 samples.
     public mutating func decode(_ data: Data) -> [Float] {
         guard !data.isEmpty else { return [] }

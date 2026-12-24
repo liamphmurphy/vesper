@@ -5,14 +5,12 @@ import VesperClient
 /// `rust/crates/client/vesper-client-chat/src/chat/execution_display.rs`.
 public enum ChatExecutionDisplay {
     public typealias Pill = CcChatExecPill
-    public typealias MenuState = CcChatExecMenuState
 
     public static func labels(_ node: API.HostNode?, persona: String? = nil) -> CcChatExecHostLabels {
         ccChatExecHostLabels(nodeName: node?.name, persona: persona)
     }
 
     public static func nodeName(_ node: API.HostNode?) -> String { labels(node).nodeName }
-    public static func runButtonLabel(_ node: API.HostNode?) -> String { labels(node).runButton }
     public static func proposalTitle(_ node: API.HostNode?) -> String { labels(node).proposalTitle }
     public static func liveApprovalTitle(persona: String?, node: API.HostNode?) -> String {
         labels(node, persona: persona).liveApprovalTitle
@@ -28,10 +26,6 @@ public enum ChatExecutionDisplay {
 
     /// The header pill for where the next turn runs.
     public static func pill(for exec: API.ChatExecution) -> Pill { ccChatExecPill(input: input(exec)) }
-
-    public static func menuState(for exec: API.ChatExecution, spaceName: String) -> MenuState {
-        ccChatExecMenuState(input: input(exec), spaceName: spaceName)
-    }
 
     // MARK: Host approval cards (install / sudo / ordinary)
 

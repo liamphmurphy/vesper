@@ -50,24 +50,4 @@ final class AppleMapsHandoffTests: XCTestCase {
     func testNoStopsMeansNoURL() {
         XCTAssertNil(AppleMapsHandoff.directionsURL(through: [], mode: .driving))
     }
-
-    func testRemainingStopsDropsEventsThatAlreadyEnded() {
-        let now = APIDate.parse("2026-12-06T20:00:00Z")!
-        let stops = [
-            AppleMapsHandoff.TimedStop(coordinate: pearl, endISO: "2026-12-06T17:00:00Z", allDay: false),
-            AppleMapsHandoff.TimedStop(coordinate: powells, endISO: "2026-12-06T20:00:00Z", allDay: false),
-            AppleMapsHandoff.TimedStop(coordinate: airport, endISO: "2026-12-06T23:30:00Z", allDay: false),
-        ]
-        XCTAssertEqual(AppleMapsHandoff.remainingStops(stops, now: now), [airport])
-    }
-
-    func testRemainingStopsKeepsAllDayAndUndatedStopsInOrder() {
-        let now = APIDate.parse("2026-12-06T20:00:00Z")!
-        let stops = [
-            AppleMapsHandoff.TimedStop(coordinate: pearl, endISO: "2026-12-06T00:00:00Z", allDay: true),
-            AppleMapsHandoff.TimedStop(coordinate: powells, endISO: "", allDay: false),
-            AppleMapsHandoff.TimedStop(coordinate: airport, endISO: "2026-12-07T01:00:00Z", allDay: false),
-        ]
-        XCTAssertEqual(AppleMapsHandoff.remainingStops(stops, now: now), [pearl, powells, airport])
-    }
 }

@@ -5,7 +5,6 @@ import VesperClient
 /// Welcome Wizard. Backed by Rust core (`shell/workspace/onboarding.rs`).
 public enum OnboardingLogic {
     public static let navId = "onboarding"
-    public static let nameMax = 80
 
     /// Which onboarding flow to present:
     /// - `.full`: until the user completes onboarding (`onboarded_at == nil`), or when re-run via `?setup`.

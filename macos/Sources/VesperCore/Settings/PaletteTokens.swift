@@ -20,17 +20,6 @@ extension AppearanceTextSize {
     public var scale: Double {
         shSetTextSizeScale(size: rawValue)
     }
-    public var percentLabel: String {
-        shSetTextSizePercentLabel(size: rawValue)
-    }
-    public var canStepIn: Bool { self != Self.allCases.last }
-    public var canStepOut: Bool { self != Self.allCases.first }
-    public func steppedIn() -> AppearanceTextSize {
-        AppearanceTextSize(rawValue: shSetTextSizeStepIn(size: rawValue)) ?? self
-    }
-    public func steppedOut() -> AppearanceTextSize {
-        AppearanceTextSize(rawValue: shSetTextSizeStepOut(size: rawValue)) ?? self
-    }
 }
 
 extension CustomPaletteOverrides {
@@ -99,22 +88,6 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         self.custom = CustomPaletteOverrides(ffi: ffi.custom)
     }
 
-    /// Percentage label for `contentTextScale` (e.g. "100%", "125%").
-    public var contentTextPercentLabel: String {
-        shSetContentTextPercentLabel(value: contentTextScale)
-    }
-
-    /// The resolved color mode for a given system color scheme.
-    public func effectiveColorMode(system: ColorMode) -> ColorMode {
-        let resolved = shSetEffectiveColorMode(mode: mode.rawValue, systemMode: system == .dark ? "dark" : "light")
-        return resolved == "dark" ? .dark : .light
-    }
-
-    /// Exports palette settings (`{ version: 1, palette, custom }`) matching `appearance-section.tsx`.
-    public func exportPaletteJSON() throws -> Data {
-        Data(shSetExportPaletteJson(pref: ffiValue).utf8)
-    }
-
     public enum ImportError: Error, LocalizedError, Equatable {
         case tooLarge
         case invalidFormat
@@ -124,19 +97,6 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
             case .tooLarge: return "Use a palette JSON file smaller than 40 KB."
             case .invalidFormat: return "This file is not a Vesper palette."
             }
-        }
-    }
-
-    /// Parses an imported `vesper-palette.json` file with the 40 KB cap, preserving `mode`
-    /// and `textSize` from `preserving`.
-    public static func importPaletteJSON(_ data: Data, preserving current: AppearancePreference) throws -> AppearancePreference {
-        switch shSetImportPaletteJson(rawBytes: data, preserving: current.ffiValue) {
-        case .ok(let preference):
-            return AppearancePreference(ffi: preference)
-        case .tooLarge:
-            throw ImportError.tooLarge
-        case .invalidFormat:
-            throw ImportError.invalidFormat
         }
     }
 
@@ -161,32 +121,4 @@ extension ShSetContrastWarning: Identifiable {
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
 public enum PaletteTokens {
     public static let presets: [PalettePreset] = shSetPalettePresets()
-
-    public static func resolvedRawTokens(
-        for preference: AppearancePreference,
-        mode: ColorMode,
-        systemAccent: String? = nil
-    ) -> [String: String] {
-        shSetPaletteResolvedRawTokens(
-            preference: preference.ffiValue,
-            mode: mode == .dark ? "dark" : "light",
-            systemAccent: systemAccent
-        )
-    }
-
-    public static func themeTokens(
-        for preference: AppearancePreference,
-        systemColorMode: ColorMode,
-        systemAccent: String? = nil
-    ) -> ThemeTokens {
-        let mode = preference.effectiveColorMode(system: systemColorMode)
-        let raw = resolvedRawTokens(for: preference, mode: mode, systemAccent: systemAccent)
-        return ThemeTokens(
-            mode: mode,
-            colors: shSetPaletteColorTokens(tokens: raw),
-            textSize: preference.textSize.rawValue,
-            contentTextScale: preference.contentTextScale,
-            chatAvatarSize: preference.chatAvatarSize
-        )
-    }
 }

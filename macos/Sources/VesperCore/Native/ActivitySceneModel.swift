@@ -87,9 +87,6 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
         .designView: .design,
     ]
 
-    /// Unique base scenes: every kind but the split aliases.
-    public static let uniqueSceneKinds: [ActivitySceneKind] = allCases.filter { splitAliases[$0] == nil }
-
     /// Resolves split aliases (`writing-reply`, `image-view`, `design-view`) to their backing scene.
     public var resolvedScene: ActivitySceneKind {
         Self.splitAliases[self] ?? self

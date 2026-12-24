@@ -26,20 +26,7 @@ extension ShSetUpdateInfo {
     }
 }
 
-public enum VersionTransition: Equatable, Sendable { case firstRun, same, upgrade, downgrade }
-
 public enum Updates {
-    public static func parseVersion(_ raw: String?) -> ParsedVersion? {
-        shSetUpdatesParseVersion(raw: raw).map {
-            ParsedVersion(major: Int($0.major), minor: Int($0.minor), patch: Int($0.patch), pre: $0.pre)
-        }
-    }
-
-    /// Semver-style compare; a pre-release sorts before its release. Unparseable versions compare equal.
-    public static func compareVersions(_ a: String, _ b: String) -> Int {
-        Int(shSetUpdatesCompareVersions(a: a, b: b))
-    }
-
     /// Reads a GitHub "latest release" response. Drafts and pre-releases are ignored; the page URL
     /// must be https on github.com or on the feed's host.
     public static func pickUpdate(currentVersion: String, feedURL: String, release: Any?) -> UpdateInfo? {
@@ -67,17 +54,6 @@ public enum Updates {
             hasDmgUrl: update.dmgURL != nil,
             hasSha256Url: update.sha256URL != nil
         )
-    }
-
-    /// Compares this build with the one that last opened the data directory. A downgrade can leave
-    /// the database at a newer schema than this build knows; the app warns before starting the stack.
-    public static func versionTransition(lastVersion: String?, currentVersion: String) -> VersionTransition {
-        switch shSetUpdatesVersionTransition(lastVersion: lastVersion, currentVersion: currentVersion) {
-        case "same": return .same
-        case "upgrade": return .upgrade
-        case "downgrade": return .downgrade
-        default: return .firstRun
-        }
     }
 
     /// Checks at most once a day. Times are milliseconds since the epoch.

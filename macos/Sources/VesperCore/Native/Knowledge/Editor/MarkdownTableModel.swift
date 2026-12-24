@@ -33,51 +33,7 @@ public typealias MarkdownTableModel = KeTableModel
 
 extension KeTableModel: Identifiable {
     public var columnCount: Int { headers.count }
-    public var totalRowCount: Int { 1 + rows.count }
 
     /// `originalRawText` verbatim until edited, then Tiptap-padded GFM (Rust `ke_table_serialize`).
     public func serialize() -> String { keTableSerialize(table: self) }
-
-    // MARK: Cell Access & Editing
-
-    public func isValidCoordinate(_ coord: TableCellCoordinate) -> Bool {
-        coord.row >= 0 && coord.row < totalRowCount && coord.column >= 0 && coord.column < columnCount
-    }
-
-    public func cellText(at coord: TableCellCoordinate) -> String {
-        guard isValidCoordinate(coord) else { return "" }
-        if coord.row == 0 {
-            return headers[coord.column]
-        }
-        return rows[coord.row - 1][coord.column]
-    }
-
-    public mutating func setCellText(_ text: String, at coord: TableCellCoordinate) {
-        guard isValidCoordinate(coord) else { return }
-        self = keTableSetCellText(table: self, text: text, coord: coord.ke)
-    }
-
-    // MARK: Tab / Shift-Tab Navigation
-
-    /// Navigates `Tab` / `⇧Tab` across cells. Pressing `Tab` on the last cell of the last row
-    /// appends a new empty body row, marks the table dirty, and moves to its first cell.
-    @discardableResult
-    public mutating func navigateTab(from coord: TableCellCoordinate, backwards: Bool = false) -> TableCellCoordinate {
-        let res = keTableNavigateTab(table: self, coord: coord.ke, backwards: backwards)
-        self = res.table
-        return TableCellCoordinate(row: Int(res.next.row), column: Int(res.next.column))
-    }
-
-    // MARK: Edit as Markdown Round-Trip
-
-    /// Applies edited raw pipe markdown back into the structured table model.
-    /// Returns `false` and leaves the table unchanged if `raw` is not a valid GFM table.
-    @discardableResult
-    public mutating func applyRawMarkdown(_ raw: String) -> Bool {
-        let res = keTableApplyRawMarkdown(table: self, raw: raw)
-        if res.changed {
-            self = res.table
-        }
-        return res.changed
-    }
 }

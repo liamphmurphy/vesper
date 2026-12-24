@@ -213,18 +213,6 @@ public final class QueryStore {
         }
     }
 
-    /// Releases every observation owned by this scope (safe to call on tab teardown).
-    public func releaseScope() {
-        guard isScoped, !scopeObserved.isEmpty else { return }
-        let held = scopeObserved
-        scopeObserved.removeAll()
-        for (key, count) in held where count > 0 {
-            for _ in 0..<count {
-                backing.coordinator.removeObserver(key: key.description, active: scopeActive)
-            }
-        }
-    }
-
     /// Switches the session.
     ///
     /// On cold start (hydrating from the local SQLite snapshot cache before the first live client

@@ -38,9 +38,6 @@ public typealias ChatTurnWindow = TaTurnWindow
 /// How a finished turn ended: with a reply, an error, or the person stopping/interrupting it.
 public typealias ChatTurnOutcome = TaTurnOutcome
 
-/// One completed reasoning (`kind == "thinking"`) block emitted during a turn.
-public typealias ChatThinkingBlock = TaThinkingBlock
-
 extension TaThinkingBlock: Identifiable {
     public var id: Int64 { seq }
 }

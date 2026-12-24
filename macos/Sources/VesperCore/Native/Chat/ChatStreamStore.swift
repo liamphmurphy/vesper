@@ -72,7 +72,6 @@ extension RbStreamingMarkdownDisplay {
 /// visualization fences (`chart`, `diff`, `mermaid`, `app`, etc.) render as a stable placeholder
 /// until their closing delimiter arrives.
 public enum ChatStreamingMarkdownLogic {
-    public static let richFenceLanguages: Set<String> = Set(rbStreamingRichFenceLanguages())
 }
 
 /// Live streaming state for one chat's currently writing turn.

@@ -64,19 +64,3 @@ extension CcChatRichBlock {
 
 // MARK: - Saving to Knowledge
 
-/// Page paths for cards that save themselves to Knowledge (decision, statblock). It follows the
-/// server's rules (artifacts.NoteSegment, ValidNotePath), so a title with `#` or `[` in it saves
-/// instead of being refused.
-public enum ChatRichBlockKnowledgePath {
-    /// The path to try on the given attempt when the first is taken: "Decisions/Name 2", " 3"…
-    public static func candidate(_ path: String, attempt: Int) -> String {
-        ccChatRichBlockKnowledgeCandidate(path: path, attempt: Int64(attempt))
-    }
-
-    /// Whether a create failed only because a page already has that path, so the next candidate
-    /// may work.
-    public static func isPathTaken(_ error: Error) -> Bool {
-        guard case APIError.http(let status, let message)? = error as? APIError else { return false }
-        return ccChatRichBlockIsPathTaken(statusCode: Int64(status), message: message)
-    }
-}
