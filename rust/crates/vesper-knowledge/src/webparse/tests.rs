@@ -298,6 +298,14 @@ async fn start_test_server() -> String {
 </body></html>"#
                             .to_string(),
                     ),
+                    // A search engine's redirect link, as Antigravity's
+                    // grounded search returns them.
+                    "/grounding-api-redirect/abc" => {
+                        let resp = "HTTP/1.1 302 Found\r\nLocation: /page.html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                        return;
+                    }
                     "/redirect-http" => {
                         let resp = "HTTP/1.1 302 Found\r\nLocation: http://example.com/insecure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = sock.write_all(resp.as_bytes()).await;
@@ -487,4 +495,28 @@ async fn fetch_and_parse_json_rss_csv_html_and_ssrf() {
     .await
     .unwrap_err();
     assert!(matches!(err, WebParseError::Blocked(_)), "{err:?}");
+}
+
+/// fetch_url's description promises agents that a search redirect link
+/// resolves to the publisher's page: the URL it landed on, its timestamp and
+/// its OpenGraph photo.
+#[tokio::test]
+async fn search_redirect_links_report_the_publisher_page_they_resolve_to() {
+    let base = start_test_server().await;
+    let res = fetch_and_parse(&FetchOptions {
+        url: format!("{base}/grounding-api-redirect/abc"),
+        allow_insecure: true,
+        allow_local: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(res.url, format!("{base}/grounding-api-redirect/abc"));
+    assert_eq!(res.final_url, format!("{base}/page.html"));
+    assert_eq!(res.canonical_url, format!("{base}/canonical"));
+    assert_eq!(res.published_at, "2026-11-29T08:00:00Z");
+    assert_eq!(
+        res.open_graph.get("title").map(String::as_str),
+        Some("OG Example")
+    );
 }
