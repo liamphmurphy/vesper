@@ -10,7 +10,11 @@ impl Workspace {
         let search = std::env::var("VESPER_GPUI_PANE").as_deref() == Ok("search");
         let mut native = self.desktop.preferences.clone();
         native["appearance"]["palette"] = json!("dusk");
-        if search {
+        let editor = std::env::var("VESPER_GPUI_PERSONA_EDITOR").unwrap_or_default();
+        if editor == "large" {
+            native["appearance"]["palette"] = json!("high-contrast");
+        }
+        if search || editor == "large" {
             native["appearance"]["textSize"] = json!("xxxlarge");
         }
         native["tray"]["enabled"] = json!(true);
@@ -132,6 +136,28 @@ impl Workspace {
             self.focus_palette(w, cx);
         } else {
             match prefs.page {
+                "personas" if !editor.is_empty() => {
+                    if editor == "large" {
+                        self.hub.appearance.contrast = true;
+                        self.hub.appearance.still = true;
+                    }
+                    self.resource_form("personas", json!({
+                        "id":"sample","name":"Robin","color":"#8b1e3f","tone":"playful","revision":1,
+                        "character_svg":r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="currentColor"/><path d="M6 43 Q10 8 31 12 Q46 13 49 29 L60 33 L49 37 Q39 61 6 43" fill="#f5b671"/><circle cx="37" cy="25" r="4" fill="#312432"/><path d="M9 41 Q16 24 31 34 Q28 47 9 41" fill="#cd554c"/></svg>"##,
+                        "custom_instructions":"You’re Robin. You’re warm, observant, and a little mischievous.\n\nHow you show up\n• Lead with curiosity. Ask one good question at a time.\n• Be playful when it fits. Know when to let a moment breathe.\n• Give an honest opinion, even if it means disagreeing.\n\nHow you write\nKeep it conversational. Use short paragraphs and specific details.\nSkip the pep talk unless I ask for one."
+                    }), w, cx);
+                    if let Some(form) = &mut self.hub.tools.form {
+                        form.advanced = editor == "tools";
+                        for (name, field) in &form.fields {
+                            if let ("Instructions", Editor::Area(input)) = (*name, field) {
+                                input.update(cx, |i, cx| i.focus(w, cx));
+                            }
+                        }
+                    }
+                    if editor == "full" {
+                        self.toggle_instructions(w, cx);
+                    }
+                }
                 "you" => prefs.personal.upload_error = Some("Image too large.".into()),
                 "sign-in" => {
                     self.init_owner_fields(w, cx);

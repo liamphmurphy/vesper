@@ -251,6 +251,7 @@ pub(super) type Submit =
     dyn Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String>;
 type FieldValidator = fn(&str, &str) -> Option<&'static str>;
 struct Form {
+    persona: Option<settings::PersonaEditor>,
     execution: Option<Value>,
     request_tab: usize,
     request_id: String,
@@ -369,6 +370,7 @@ impl Workspace {
             .collect();
         self.hub.confirmation = None;
         self.hub.tools.form = Some(Form {
+            persona: None,
             execution: None,
             request_tab: 1,
             request_id: String::new(),
@@ -448,7 +450,27 @@ impl Workspace {
         }
         cx.notify()
     }
+    fn form_header(&self, f: &Form, cx: &Cx) -> Div {
+        row()
+            .w_full()
+            .flex_wrap()
+            .child(heading(f.title.clone()))
+            .child(
+                link("close-form", "Cancel", cx, |s, _, _| {
+                    s.hub.tools.form = None
+                })
+                .disabled(self.hub.busy),
+            )
+            .child(
+                link("save-form", f.action, cx, Self::submit_form)
+                    .primary()
+                    .disabled(self.hub.busy),
+            )
+    }
     fn form_view(&self, f: &Form, cx: &Cx) -> Div {
+        if let Some(editor) = &f.persona {
+            return self.persona_editor(editor, f, cx);
+        }
         let request = matches!(f.title.as_str(), "New request" | "Saved request");
         let mut d = if request {
             stack()
@@ -463,24 +485,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .items_center()
-                .child(
-                    row()
-                        .w_full()
-                        .max_w(px(760.))
-                        .flex_wrap()
-                        .child(heading(f.title.clone()))
-                        .child(
-                            link("close-form", "Cancel", cx, |s, _, _| {
-                                s.hub.tools.form = None
-                            })
-                            .disabled(self.hub.busy),
-                        )
-                        .child(
-                            link("save-form", f.action, cx, Self::submit_form)
-                                .primary()
-                                .disabled(self.hub.busy),
-                        ),
-                )
+                .child(self.form_header(f, cx).max_w(px(760.)))
         };
         if let Some(err) = &f.error {
             d = d.child(muted(err.clone()).text_color(rgb(RED)))
