@@ -100,12 +100,6 @@ fn is_valid_terminal_command_str(s: &str) -> bool {
     re.is_match(s)
 }
 
-/// Normalizes an absolute folder path, or `""` for none.
-#[uniffi::export]
-pub fn sh_set_normalize_folder(value: String, fallback: String) -> String {
-    normalize_folder_str(&value, &fallback)
-}
-
 fn normalize_folder_str(s: &str, fallback: &str) -> String {
     if s.is_empty() {
         return String::new();
@@ -838,16 +832,6 @@ mod tests {
         ] {
             assert!(!sh_set_is_valid_terminal_command(bad.into()), "{bad}");
         }
-
-        assert_eq!(
-            sh_set_normalize_folder("/Users/liam/Backups/".into(), "".into()),
-            "/Users/liam/Backups"
-        );
-        assert_eq!(sh_set_normalize_folder("".into(), "/x".into()), "");
-        assert_eq!(
-            sh_set_normalize_folder("~/Backups".into(), "/x".into()),
-            "/x"
-        );
 
         let migrated: Value = serde_json::from_str(&sh_set_normalize_native_settings_json(
             json!({"stack": {"extraCaFile": "/Users/me/zscaler-root.pem"}}).to_string(),

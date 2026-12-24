@@ -329,21 +329,3 @@ pub struct KnowledgeVaultEntryWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported: Option<bool>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeVaultPlanWire {
-    #[serde(default)]
-    pub entries: Vec<KnowledgeVaultEntryWire>,
-    #[serde(default)]
-    pub notes: i64,
-    #[serde(default)]
-    pub attachments: i64,
-    #[serde(default)]
-    pub resolved: i64,
-    #[serde(default)]
-    pub unresolved: Vec<String>,
-    #[serde(default)]
-    pub folders: Vec<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
-}

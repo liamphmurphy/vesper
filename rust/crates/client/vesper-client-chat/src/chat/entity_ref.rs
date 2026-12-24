@@ -105,17 +105,6 @@ fn parse_bracket_ref(inner: &str) -> Option<CcChatEntityRef> {
 }
 
 #[uniffi::export]
-pub fn cc_chat_entity_ref_compact_tokens(total: i64) -> String {
-    if total >= 1_000_000 {
-        format!("{:.1}M tok", (total as f64) / 1_000_000.0)
-    } else if total >= 1_000 {
-        format!("{:.1}k tok", (total as f64) / 1_000.0)
-    } else {
-        format!("{total} tok")
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_entity_ref_folder_path(page_path: Option<String>) -> Option<String> {
     let path = page_path?;
     let slash = path.rfind('/')?;
@@ -252,7 +241,6 @@ Real ref: [[Visible/Page]].";
 
     #[test]
     fn formats_tokens_cost_and_folder_path() {
-        assert_eq!(cc_chat_entity_ref_compact_tokens(14_200), "14.2k tok");
         assert_eq!(
             cc_chat_entity_ref_folder_path(Some("Architecture/ADR/Chat".into())),
             Some("Architecture/ADR".into())

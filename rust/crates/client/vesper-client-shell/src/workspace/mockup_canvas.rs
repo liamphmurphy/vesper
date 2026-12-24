@@ -41,36 +41,6 @@ pub fn sh_ws_mockup_point(view_box: ShWsRect, zoom: f64, p: ShWsPoint) -> ShWsPo
     }
 }
 
-/// Maps a rect in root user space to canvas view points.
-#[uniffi::export]
-pub fn sh_ws_mockup_rect(view_box: ShWsRect, zoom: f64, r: ShWsRect) -> ShWsRect {
-    let origin = sh_ws_mockup_point(view_box, zoom, ShWsPoint { x: r.x, y: r.y });
-    ShWsRect {
-        x: origin.x,
-        y: origin.y,
-        width: r.width * zoom,
-        height: r.height * zoom,
-    }
-}
-
-/// Maps a canvas view point back into root user space.
-#[uniffi::export]
-pub fn sh_ws_mockup_user(view_box: ShWsRect, zoom: f64, p: ShWsPoint) -> ShWsPoint {
-    ShWsPoint {
-        x: p.x / zoom + view_box.x,
-        y: p.y / zoom + view_box.y,
-    }
-}
-
-/// Returns the scaled canvas size for a viewBox and zoom.
-#[uniffi::export]
-pub fn sh_ws_mockup_size(view_box: ShWsRect, zoom: f64) -> ShWsSize {
-    ShWsSize {
-        width: view_box.width * zoom,
-        height: view_box.height * zoom,
-    }
-}
-
 /// Returns the anchor point of a resize handle on a normalized rectangle.
 #[uniffi::export]
 pub fn sh_ws_mockup_handle_anchor(handle: ShWsResizeHandle, r: ShWsRect) -> ShWsPoint {
@@ -153,7 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapping_round_trips() {
+    fn maps_user_point_to_screen() {
         let vb = ShWsRect {
             x: -10.0,
             y: 20.0,
@@ -162,38 +132,8 @@ mod tests {
         };
         let zoom = 1.5;
         assert_eq!(
-            sh_ws_mockup_size(vb, zoom),
-            ShWsSize {
-                width: 300.0,
-                height: 150.0
-            }
-        );
-        assert_eq!(
             sh_ws_mockup_point(vb, zoom, ShWsPoint { x: -10.0, y: 20.0 }),
             ShWsPoint { x: 0.0, y: 0.0 }
-        );
-        let p = ShWsPoint { x: 42.0, y: 77.0 };
-        assert_eq!(
-            sh_ws_mockup_user(vb, zoom, sh_ws_mockup_point(vb, zoom, p)),
-            p
-        );
-        assert_eq!(
-            sh_ws_mockup_rect(
-                vb,
-                zoom,
-                ShWsRect {
-                    x: 0.0,
-                    y: 20.0,
-                    width: 10.0,
-                    height: 10.0
-                }
-            ),
-            ShWsRect {
-                x: 15.0,
-                y: 0.0,
-                width: 15.0,
-                height: 15.0
-            }
         );
     }
 

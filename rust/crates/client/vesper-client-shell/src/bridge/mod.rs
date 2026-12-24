@@ -11,7 +11,6 @@ pub mod deep_links;
 pub mod diagnostics;
 pub mod drop;
 pub mod inbox_tray;
-pub mod login;
 pub mod protocol;
 pub mod quit_coordinator;
 pub mod stack_health;

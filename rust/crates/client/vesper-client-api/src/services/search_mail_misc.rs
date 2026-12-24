@@ -158,18 +158,6 @@ pub async fn api_owner_auth_login(
     submit_owner_auth(config, transport, "login", login, password, timeout_secs).await
 }
 
-/// `POST /api/v1/auth/password`
-#[uniffi::export]
-pub async fn api_owner_auth_change_password(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    login: String,
-    password: String,
-    timeout_secs: f64,
-) -> ApiOwnerCredentialsResult {
-    submit_owner_auth(config, transport, "password", login, password, timeout_secs).await
-}
-
 // ============================================================================
 // MARK: - Home
 // ============================================================================
@@ -310,33 +298,6 @@ mod tests {
                 message: "That username and password don't match.".into(),
                 field: None,
             }
-        );
-
-        let fake_pw = FakeTransport::ok(
-            200,
-            br#"{"claimed":true,"password_set":true,"signed_in":true,"login":"liam"}"#,
-        );
-        let pw_res = block_ready(api_owner_auth_change_password(
-            test_config(),
-            fake_pw.clone(),
-            "liam".into(),
-            "longenough".into(),
-            15.0,
-        ));
-        assert_eq!(
-            pw_res,
-            ApiOwnerCredentialsResult::Success {
-                status: OwnerAuthStatus {
-                    claimed: true,
-                    password_set: true,
-                    signed_in: true,
-                    login: Some("liam".into()),
-                }
-            }
-        );
-        assert_eq!(
-            fake_pw.captured().url,
-            "http://127.0.0.1:8080/api/v1/auth/password"
         );
 
         let fake_unreachable = FakeTransport::err(ApiTransportError::Unreachable {

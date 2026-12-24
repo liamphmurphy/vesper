@@ -1331,35 +1331,6 @@ pub fn minimal_edit_delta(old_text: &str, new_text: &str) -> Option<MinimalEditD
     })
 }
 
-pub fn line_span(range: Utf16Range, text: &str) -> Utf16Range {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let len = units.len();
-    if len == 0 {
-        return Utf16Range::new(0, 0);
-    }
-    let clamped_start = range.location.min(len);
-    let clamped_end = range.location.saturating_add(range.length).min(len);
-
-    let mut line_start = clamped_start;
-    while line_start > 0 && units[line_start - 1] != 0x0A {
-        line_start -= 1;
-    }
-
-    let mut line_end = clamped_end;
-    let ends_after_newline =
-        clamped_end > clamped_start && clamped_end > 0 && units[clamped_end - 1] == 0x0A;
-    if !ends_after_newline {
-        while line_end < len {
-            let ch = units[line_end];
-            line_end += 1;
-            if ch == 0x0A {
-                break;
-            }
-        }
-    }
-    Utf16Range::new(line_start, line_end - line_start)
-}
-
 pub fn is_inside_fenced_code_or_frontmatter(utf16_offset: usize, markdown: &str) -> bool {
     is_inside_code_region(utf16_offset, markdown, false)
 }
@@ -1902,14 +1873,13 @@ mod tests {
     }
 
     #[test]
-    fn minimal_edit_delta_and_line_span() {
+    fn minimal_edit_delta_finds_changed_range() {
         assert!(minimal_edit_delta("same", "same").is_none());
         let old = "First line\nSecond line\nThird line";
         let new = "First line\nSecond X line\nThird line";
         let delta = minimal_edit_delta(old, new).unwrap();
         assert_eq!(delta.old_range.length, 0);
         assert_eq!(delta.new_range.length, 2);
-        let span = line_span(delta.new_range, new);
-        assert_eq!(utf16_slice(new, span), "Second X line\n");
+        assert_eq!(utf16_slice(new, delta.new_range), "X ");
     }
 }

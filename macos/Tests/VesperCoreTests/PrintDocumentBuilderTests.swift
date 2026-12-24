@@ -4,34 +4,6 @@ import Testing
 
 @Suite("PrintDocumentBuilder")
 struct PrintDocumentBuilderTests {
-    @Test func stripDuplicateLeadingHeadingMatchesIgnoringCaseAndTrailingHashes() {
-        let md = "\n# Project Plan ##\n\nBody text here."
-        #expect(klPrintStripDuplicateLeadingHeading(md: md, title: "project plan") == "Body text here.")
-        #expect(klPrintStripDuplicateLeadingHeading(md: "# Different\n\nBody", title: "Project Plan") == "# Different\n\nBody")
-        #expect(klPrintStripDuplicateLeadingHeading(md: "## Project Plan\n\nBody", title: "Project Plan") == "## Project Plan\n\nBody")
-    }
-
-    @Test func embedFallbackLabelStripsLibraryUUIDPrefix() {
-        #expect(klPrintEmbedFallbackLabel(raw: "![[library:11111111-2222-4333-8444-555555555555/Harbour map]]") == "Harbour map")
-        #expect(klPrintEmbedFallbackLabel(raw: "![[library:Harbour map]]") == "Harbour map")
-    }
-
-    @Test func stripObsidianBlockIdsSkipsCodeBlocksAndInlineCode() {
-        let md = """
-        Regular paragraph ^abc-123
-        Keep `inline ^keep-1` literal ^drop-2
-        ```
-        fenced ^keep-3
-        ```
-        """
-        let got = klPrintStripObsidianBlockIds(md: md)
-        #expect(got.contains("Regular paragraph"))
-        #expect(!got.contains("^abc-123"))
-        #expect(got.contains("`inline ^keep-1`"))
-        #expect(!got.contains("^drop-2"))
-        #expect(got.contains("fenced ^keep-3"))
-    }
-
     @Test func prepareKnowledgePrintExtractsCalloutsAndEmbeds() {
         let body = """
         # Architecture

@@ -16,12 +16,6 @@ pub struct CcChatPromptTemplateInput {
     pub space_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatParsedHashCommand {
-    pub name: String,
-    pub arg: String,
-}
-
 fn input_placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\{\{\s*input\s*\}\}").expect("valid regex"))
@@ -30,35 +24,6 @@ fn input_placeholder_re() -> &'static Regex {
 fn clipboard_placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\{\{\s*clipboard\s*\}\}").expect("valid regex"))
-}
-
-#[uniffi::export]
-pub fn cc_chat_prompt_template_normalize_slug(raw: String) -> String {
-    let mut s = raw.trim().to_lowercase();
-    while s.starts_with('/') || s.starts_with('#') {
-        s.remove(0);
-    }
-    let mut out = String::new();
-    let mut prev_hyphen = false;
-    for ch in s.chars() {
-        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            if out.is_empty() && !ch.is_ascii_lowercase() {
-                continue;
-            }
-            out.push(ch);
-            prev_hyphen = false;
-        } else if !out.is_empty() && !prev_hyphen {
-            out.push('-');
-            prev_hyphen = true;
-        }
-        if out.len() >= 48 {
-            break;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    out
 }
 
 fn specificity_score(tpl: &CcChatPromptTemplateInput) -> u8 {
@@ -127,43 +92,6 @@ pub fn cc_chat_prompt_template_matching_ids(
 }
 
 #[uniffi::export]
-pub fn cc_chat_prompt_template_parse_hash_trigger(text: String) -> Option<CcChatParsedHashCommand> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('#') || trimmed.starts_with("##") || trimmed.contains('\n') {
-        return None;
-    }
-    let rest = &trimmed[1..];
-    let first = rest.chars().next()?;
-    if !first.is_ascii_alphabetic() {
-        return None;
-    }
-    let mut end = 0usize;
-    for (idx, ch) in rest.char_indices() {
-        if ch.is_ascii_alphanumeric() || ch == '-' {
-            end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let name = rest[..end].to_ascii_lowercase();
-    if name.is_empty() {
-        return None;
-    }
-    if end == rest.len() {
-        return Some(CcChatParsedHashCommand {
-            name,
-            arg: String::new(),
-        });
-    }
-    let sep = rest[end..].chars().next()?;
-    if sep != ' ' && sep != '\t' {
-        return None;
-    }
-    let arg = rest[end..].trim().to_string();
-    Some(CcChatParsedHashCommand { name, arg })
-}
-
-#[uniffi::export]
 pub fn cc_chat_prompt_template_has_input_placeholder(body: String) -> bool {
     input_placeholder_re().is_match(&body)
 }
@@ -204,25 +132,6 @@ pub fn cc_chat_prompt_template_scope_label(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalizes_slugs_and_parses_hash_triggers() {
-        assert_eq!(
-            cc_chat_prompt_template_normalize_slug("/Code Review!".into()),
-            "code-review"
-        );
-        assert_eq!(
-            cc_chat_prompt_template_normalize_slug("#123_my_macro".into()),
-            "my-macro"
-        );
-        assert_eq!(
-            cc_chat_prompt_template_parse_hash_trigger("#review check locks".into()),
-            Some(CcChatParsedHashCommand {
-                name: "review".into(),
-                arg: "check locks".into(),
-            })
-        );
-    }
 
     #[test]
     fn expands_placeholders_and_appends_trailing_input() {

@@ -39,62 +39,6 @@ pub struct CcChatSuggestedPromptsQuery {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct CcChatSuggestedPromptsSizes {
-    pub header_font_size: f64,
-    pub title_font_size: f64,
-    pub title_font_size_compact: f64,
-    pub subtitle_font_size: f64,
-    pub subtitle_font_size_compact: f64,
-    pub action_label_font_size: f64,
-    pub icon_font_size: f64,
-    pub action_badge_size: f64,
-    pub min_column_width: f64,
-}
-
-#[uniffi::export]
-pub fn cc_chat_suggested_prompts_effective_scale(type_scale: f64, content_scale: f64) -> f64 {
-    let safe_type = if type_scale.is_finite() && type_scale > 0.0 {
-        type_scale
-    } else {
-        1.0
-    };
-    let safe_content = if content_scale.is_finite() && content_scale > 0.0 {
-        content_scale
-    } else {
-        1.0
-    };
-    let type_custom = (safe_type - 1.0).abs() >= 0.001;
-    let content_custom = (safe_content - 1.0).abs() >= 0.001;
-    if !content_custom {
-        return safe_type;
-    }
-    if !type_custom {
-        return safe_content;
-    }
-    if safe_type < 1.0 && safe_content < 1.0 {
-        safe_type.min(safe_content)
-    } else {
-        safe_type.max(safe_content)
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_suggested_prompts_sizes(scale: f64) -> CcChatSuggestedPromptsSizes {
-    let half = |base: f64| (base * scale * 2.0).round() / 2.0;
-    CcChatSuggestedPromptsSizes {
-        header_font_size: half(11.5),
-        title_font_size: half(13.5),
-        title_font_size_compact: half(13.0),
-        subtitle_font_size: half(12.0),
-        subtitle_font_size_compact: half(11.5),
-        action_label_font_size: half(11.0),
-        icon_font_size: half(11.0).max(10.0),
-        action_badge_size: (24.0 * scale).round().max(22.0),
-        min_column_width: (195.0 * scale.clamp(0.85, 1.35)).round(),
-    }
-}
-
 #[uniffi::export]
 pub fn cc_chat_suggested_prompts_active(
     query: CcChatSuggestedPromptsQuery,
@@ -228,15 +172,6 @@ fn compact_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn effective_scale_and_sizes() {
-        assert!((cc_chat_suggested_prompts_effective_scale(1.0, 1.35) - 1.35).abs() < 0.001);
-        assert!((cc_chat_suggested_prompts_effective_scale(0.92, 0.85) - 0.85).abs() < 0.001);
-        let sizes = cc_chat_suggested_prompts_sizes(1.0);
-        assert_eq!(sizes.title_font_size, 13.5);
-        assert_eq!(sizes.subtitle_font_size, 12.0);
-    }
 
     #[test]
     fn active_caps_to_three_and_suppresses_choices_fence() {

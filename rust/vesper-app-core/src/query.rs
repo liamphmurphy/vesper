@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::de::DeserializeOwned;
 use tokio::sync::broadcast;
 use tracing::debug;
 use vesper_client_store::query_offline::{
@@ -189,27 +188,6 @@ impl QueryEngine {
                 }
             }
         }
-    }
-
-    /// Typed JSON convenience wrapper over [`Self::fetch_bytes`].
-    pub async fn fetch_json<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        template: &str,
-        query: &str,
-        force_refresh: bool,
-    ) -> Result<QueryFetchResult<T>> {
-        let raw = self
-            .fetch_bytes(path, template, query, force_refresh)
-            .await?;
-        let value = serde_json::from_slice(&raw.value)?;
-        Ok(QueryFetchResult {
-            key: raw.key,
-            value,
-            from_cache: raw.from_cache,
-            stale: raw.stale,
-            accepted_live_write: raw.accepted_live_write,
-        })
     }
 
     /// Marks an entry as having an active UI observer (so invalidation includes

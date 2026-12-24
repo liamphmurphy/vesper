@@ -207,37 +207,6 @@ pub fn ng_viewport_zoom(mut vp: NgViewport, factor: f64, around: NgPoint) -> NgV
 }
 
 #[uniffi::export]
-pub fn ng_viewport_fit_to_view(
-    mut vp: NgViewport,
-    content_bounds: NgRect,
-    viewport_size: NgSize,
-    padding: f64,
-    max_fit_scale: f64,
-) -> NgViewport {
-    if content_bounds.size.width <= 0.0
-        || content_bounds.size.height <= 0.0
-        || viewport_size.width <= padding * 2.0
-        || viewport_size.height <= padding * 2.0
-    {
-        return vp;
-    }
-    let avail_w = viewport_size.width - padding * 2.0;
-    let avail_h = viewport_size.height - padding * 2.0;
-    let fit = (avail_w / content_bounds.size.width)
-        .min(avail_h / content_bounds.size.height)
-        .min(max_fit_scale);
-    vp.scale = ng_viewport_clamp_scale(fit);
-    let scaled_w = content_bounds.size.width * vp.scale;
-    let scaled_h = content_bounds.size.height * vp.scale;
-    vp.offset = NgPoint::new(
-        (viewport_size.width - scaled_w) * 0.5 - content_bounds.min_x() * vp.scale,
-        (viewport_size.height - scaled_h) * 0.5 - content_bounds.min_y() * vp.scale,
-    );
-    vp.velocity = NgPoint::ZERO;
-    vp
-}
-
-#[uniffi::export]
 pub fn ng_distance_to_segment(point: NgPoint, a: NgPoint, b: NgPoint) -> f64 {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
@@ -372,7 +341,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn viewport_zoom_momentum_and_fit() {
+    fn viewport_zoom_keeps_anchor_fixed() {
         let vp = NgViewport {
             offset: NgPoint::new(10.0, 20.0),
             scale: 1.0,
@@ -385,20 +354,6 @@ mod tests {
         let after = ng_viewport_screen_to_graph(zoomed, anchor);
         assert!((before.x - after.x).abs() < 1e-6);
         assert!((before.y - after.y).abs() < 1e-6);
-
-        let moving = NgViewport {
-            velocity: NgPoint::new(120.0, 0.0),
-            ..zoomed
-        };
-
-        let fitted = ng_viewport_fit_to_view(
-            moving,
-            NgRect::new(0.0, 0.0, 800.0, 400.0),
-            NgSize::new(472.0, 472.0),
-            36.0,
-            1.15,
-        );
-        assert!((fitted.scale - 0.5).abs() < 1e-6);
     }
 
     #[test]

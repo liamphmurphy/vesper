@@ -339,7 +339,10 @@ mod tests {
             Some(TaGateLiveness::StuckRed { seconds_ago: 400 })
         );
         let red = TaGateLiveness::StuckRed { seconds_ago: 400 };
-        assert_eq!(red.badge_label(), "Quiet 6m 40s · may be stuck");
+        assert_eq!(
+            crate::turn_activity::timing::liveness_badge_label(red),
+            "Quiet 6m 40s · may be stuck"
+        );
         assert_eq!(
             state(vec![check("lint", 1, TaPrGateCheckStatus::Pending)])
                 .structural_animation_token(),

@@ -32,24 +32,6 @@ pub fn sh_nav_inspector_active_tab_index(
     Some(0)
 }
 
-/// True when the native inspector split pane should be expanded.
-#[uniffi::export]
-pub fn sh_nav_inspector_should_show_native(
-    has_model: bool,
-    open: bool,
-    popped_out: bool,
-    tabs: Vec<ShNavInspectorTabRef>,
-    active_tab_id: Option<String>,
-) -> bool {
-    if popped_out || !has_model || !open {
-        return false;
-    }
-    let Some(idx) = sh_nav_inspector_active_tab_index(tabs.clone(), active_tab_id) else {
-        return false;
-    };
-    tabs.get(idx as usize).is_some_and(|t| t.kind != "web")
-}
-
 /// Returns thickness bounds for `"regular"`, `"wide"`, or `"max"` (default `"regular"`).
 #[uniffi::export]
 pub fn sh_nav_inspector_thickness(width: Option<String>) -> ShNavInspectorThickness {
@@ -72,24 +54,12 @@ pub fn sh_nav_inspector_thickness(width: Option<String>) -> ShNavInspectorThickn
     }
 }
 
-/// Computes desired inspector width clamped to `[min, max]` while preserving `min_content_width`.
-#[uniffi::export]
-pub fn sh_nav_inspector_desired_width(
-    width: Option<String>,
-    available_width: f64,
-    min_content_width: f64,
-) -> f64 {
-    let spec = sh_nav_inspector_thickness(width);
-    let max_by_space = spec.min.max(available_width - min_content_width);
-    spec.preferred.min(spec.max.min(max_by_space))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn inspector_sizing_and_tabs() {
+    fn inspector_active_tab_index() {
         let tabs = vec![
             ShNavInspectorTabRef {
                 id: "chat".into(),
@@ -103,24 +73,6 @@ mod tests {
         assert_eq!(
             sh_nav_inspector_active_tab_index(tabs.clone(), Some("missing".into())),
             Some(0)
-        );
-        assert!(sh_nav_inspector_should_show_native(
-            true,
-            true,
-            false,
-            tabs.clone(),
-            Some("chat".into())
-        ));
-        assert!(!sh_nav_inspector_should_show_native(
-            true,
-            true,
-            false,
-            tabs,
-            Some("web".into())
-        ));
-        assert_eq!(
-            sh_nav_inspector_desired_width(Some("wide".into()), 800.0, 380.0),
-            420.0
         );
     }
 }

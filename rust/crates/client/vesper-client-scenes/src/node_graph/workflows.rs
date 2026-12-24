@@ -631,43 +631,6 @@ pub fn ng_workflow_to_document(
     }
 }
 
-#[uniffi::export]
-pub fn ng_workflow_can_publish(
-    issues_count: i64,
-    publishing: bool,
-    preview: bool,
-    unpublished_changes: bool,
-) -> bool {
-    issues_count == 0 && !publishing && !preview && unpublished_changes
-}
-
-#[uniffi::export]
-pub fn ng_workflow_publish_help_text(
-    published_version: i64,
-    unpublished_changes: bool,
-    first_issue: Option<String>,
-    publishing: bool,
-    preview: bool,
-) -> String {
-    if publishing {
-        return "Publishing workflow…".into();
-    }
-    if preview {
-        return "Apply or discard the suggested changes before publishing.".into();
-    }
-    if let Some(issue) = first_issue {
-        return format!("Fix before publishing: {issue}");
-    }
-    if !unpublished_changes {
-        return format!("Published version v{published_version} is up to date.");
-    }
-    if published_version == 0 {
-        "Publish this draft so you can run it from chat.".into()
-    } else {
-        format!("Publish your draft changes as v{}.", published_version + 1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,8 +756,5 @@ mod tests {
             ng_workflow_new_node_id(vec!["gate_1".into()], "gate".into()),
             "gate_2"
         );
-        assert!(ng_workflow_can_publish(0, false, false, true));
-        assert!(!ng_workflow_can_publish(1, false, false, true));
-        assert!(ng_workflow_publish_help_text(2, true, None, false, false).contains("v3"));
     }
 }

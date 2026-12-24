@@ -75,14 +75,6 @@ pub fn en_tl_term_origin(
     origin(scheme.as_deref(), host.as_deref(), port)
 }
 
-#[uniffi::export]
-pub fn en_tl_term_osc52_text(content: Vec<u8>) -> Option<String> {
-    if content.is_empty() || content.len() > OSC52_MAX_PAYLOAD / 4 * 3 {
-        return None;
-    }
-    String::from_utf8(content).ok()
-}
-
 // MARK: - Wire DTOs & Dispatch
 
 #[derive(Deserialize)]
@@ -218,11 +210,6 @@ mod tests {
         assert!(!is_fullscreen_shortcut("f", true, false, false, true));
 
         assert_eq!(osc52_text_from_base64("aGVsbG8=").as_deref(), Some("hello"));
-        assert_eq!(
-            en_tl_term_osc52_text(b"hello".to_vec()).as_deref(),
-            Some("hello")
-        );
-        assert_eq!(en_tl_term_osc52_text(Vec::new()), None);
 
         assert!(wants_secure_input(true, true, true));
         assert!(!wants_secure_input(true, false, true));

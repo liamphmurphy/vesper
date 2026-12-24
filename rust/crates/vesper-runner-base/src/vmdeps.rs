@@ -277,34 +277,6 @@ pub fn normalize_space_config(input: SpaceConfig) -> Result<SpaceConfig, AppErro
 }
 
 impl SpaceConfig {
-    /// Merges `pkgs` into `self.nix_packages` without duplicates, returning the
-    /// updated config and the list of newly added package names.
-    pub fn add_packages(&self, pkgs: &[String]) -> Result<(SpaceConfig, Vec<String>), AppError> {
-        let clean = normalize_nix_package_list(pkgs, MAX_SPACE_PACKAGES)?;
-        let mut existing = self.nix_packages.clone();
-        let mut added = Vec::new();
-        for p in clean {
-            if existing.contains(&p) {
-                continue;
-            }
-            if existing.len() >= MAX_SPACE_PACKAGES {
-                return Err(AppError::invalid(
-                    "packages",
-                    format!("space toolchain is full (max {MAX_SPACE_PACKAGES} packages)"),
-                ));
-            }
-            existing.push(p.clone());
-            added.push(p);
-        }
-        existing.sort();
-        Ok((
-            SpaceConfig {
-                nix_packages: existing,
-            },
-            added,
-        ))
-    }
-
     /// Applies an add/remove or replace update to `self.nix_packages` and
     /// reports whether the resulting package list changed and which packages
     /// were newly added.
@@ -1112,14 +1084,11 @@ mod tests {
     }
 
     #[test]
-    fn space_config_normalize_add_and_apply_patch() {
+    fn space_config_normalize_and_apply_patch() {
         let cfg = parse_space_config(&[]);
         assert!(cfg.nix_packages.is_empty());
 
-        let (cfg, added) = cfg
-            .add_packages(&ss(&["nixpkgs#rustc", "cargo", "rustc"]))
-            .unwrap();
-        assert_eq!(added, ss(&["cargo", "rustc"]));
+        let cfg = parse_space_config(br#"{"nix_packages":["nixpkgs#rustc","cargo","rustc"]}"#);
         assert_eq!(cfg.nix_packages, ss(&["cargo", "rustc"]));
 
         // Merge add + remove

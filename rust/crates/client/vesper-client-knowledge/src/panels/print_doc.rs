@@ -515,21 +515,6 @@ pub fn kl_print_format_property_value(value_json: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kl_print_strip_duplicate_leading_heading(md: String, title: String) -> String {
-    strip_duplicate_leading_heading(&md, &title)
-}
-
-#[uniffi::export]
-pub fn kl_print_strip_obsidian_block_ids(md: String) -> String {
-    strip_obsidian_block_ids(&md)
-}
-
-#[uniffi::export]
-pub fn kl_print_embed_fallback_label(raw: String) -> String {
-    embed_fallback_label(&raw)
-}
-
-#[uniffi::export]
 pub fn kl_print_prepare_knowledge_print(
     body: String,
     title: String,

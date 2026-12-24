@@ -517,16 +517,6 @@ mod tests {
         let ids: HashSet<String> = ["e_a".into(), "e_b".into()].into_iter().collect();
         let (grouped_els, gid) = geometry::group_elements(&[a.clone(), b.clone()], &ids).unwrap();
         assert_eq!(grouped_els.len(), 1);
-        let scaled = geometry::with_frame(
-            &grouped_els[0],
-            SlFrame {
-                x: 0.0,
-                y: 0.0,
-                w: 1200.0,
-                h: 600.0,
-            },
-        );
-        assert_eq!(scaled.frame().w, 1200.0);
 
         let g_ids: HashSet<String> = [gid].into_iter().collect();
         let (ungrouped, freed) = geometry::ungroup_elements(&grouped_els, &g_ids);
@@ -561,28 +551,6 @@ mod tests {
         assert_eq!(duped.len(), 3);
         assert_eq!(dup_ids.len(), 1);
         assert_eq!(duped[1].frame().x, 40.0);
-    }
-
-    #[test]
-    fn remove_deep_and_applying_plain_text() {
-        let a = shape_el("e_a", 0.0, 0.0, 100.0, 100.0, SlShapeKind::Rect);
-        let b = shape_el("e_b", 200.0, 0.0, 100.0, 100.0, SlShapeKind::Rect);
-        let (grouped, _) =
-            geometry::group_elements(&[a, b], &["e_a".into(), "e_b".into()].into_iter().collect())
-                .unwrap();
-        // Removing one child from a 2-child group dissolves the group
-        let after = geometry::remove_deep(&grouped, &["e_a".into()].into_iter().collect());
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].id(), "e_b");
-
-        let empty_box = SlideTextBox {
-            paragraphs: vec![],
-            valign: Some("top".into()),
-        };
-        let next = geometry::applying_plain_text("Line 1\nLine 2", &empty_box);
-        assert_eq!(next.len(), 2);
-        assert_eq!(next[0].runs[0].text, "Line 1");
-        assert_eq!(next[1].runs[0].text, "Line 2");
     }
 
     #[test]
@@ -741,19 +709,18 @@ mod tests {
         assert!(layout::merge_decks(&base, &mine, &theirs_conflict).is_none());
 
         // Review changes + reject reverts back to base
-        let changes = layout::deck_changes(&base, &mine).unwrap();
+        let changes = layout::deck_changes_typed(&base, &mine);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, SlReviewChangeKind::Modified);
-        let resolved = layout::resolve_deck(
+        let resolved = layout::resolve_deck_typed(
             &base,
             &mine,
             &changes,
             &[SlReviewDecisionEntry {
-                id: changes[0].id,
+                id: changes[0].id_raw,
                 decision: SlReviewDecision::Reject,
             }],
-        )
-        .unwrap();
+        );
         assert_eq!(resolved.slides[0].notes, None);
     }
 

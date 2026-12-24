@@ -866,26 +866,6 @@ impl Runner {
         }
     }
 
-    /// Loads the persisted workspace nixpkgs config and pushes the resolved
-    /// (or self-healed) commit to the backend so spares, playgrounds, dev
-    /// workspaces and custom apps use it at once.
-    pub async fn sync_nixpkgs_rev_from_db(&self, ctx: &Ctx) {
-        let Some(d) = &self.caps.run_deps else { return };
-        let rows = match control(ctx, qv::list_workspaces_vm_deps_config(&self.pool)).await {
-            Ok(rows) => rows,
-            Err(err) => {
-                if !ctx.is_cancelled() {
-                    tracing::warn!(%err, "load workspace nixpkgs pin");
-                }
-                return;
-            }
-        };
-        if let Some(row) = rows.first() {
-            let cfg = vmdeps::parse_workspace_config(&raw(&row.vm_deps_config));
-            d.set_nixpkgs_rev(&cfg.nixpkgs_rev);
-        }
-    }
-
     /// Keeps the backend's nixpkgs rev in step with Postgres and, for
     /// workspaces with `auto_update` whose pin is missing, legacy or older
     /// than `refresh_interval_days`, resolves the latest Hydra-built commit

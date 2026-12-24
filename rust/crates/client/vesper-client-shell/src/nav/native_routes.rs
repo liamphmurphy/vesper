@@ -18,19 +18,6 @@ pub struct ShNavRouteMatch {
     pub query: HashMap<String, String>,
 }
 
-/// Screens sharing one SwiftUI root host so navigating between them preserves sidebar & chrome state.
-#[uniffi::export]
-pub fn sh_nav_native_screen_host_group(screen: String) -> String {
-    match screen.as_str() {
-        "knowledge" | "knowledgeGraph" | "knowledgePage" => "knowledge".to_string(),
-        "chat" | "chatDetail" => "chat".to_string(),
-        "prWorkbench" | "prWorkbenchDetail" => "prWorkbench".to_string(),
-        "warRoom" | "warRoomDetail" => "warRoom".to_string(),
-        "desktops" | "desktopDetail" => "desktops".to_string(),
-        _ => screen,
-    }
-}
-
 /// The sidebar area raw value (`AreaId`) this screen belongs to, or `None`.
 #[uniffi::export]
 pub fn sh_nav_native_screen_area(screen: String) -> Option<String> {
@@ -171,13 +158,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_group_and_area() {
-        assert_eq!(
-            sh_nav_native_screen_host_group("knowledgePage".into()),
-            "knowledge"
-        );
-        assert_eq!(sh_nav_native_screen_host_group("chatDetail".into()), "chat");
-        assert_eq!(sh_nav_native_screen_host_group("home".into()), "home");
+    fn native_screen_area() {
         assert_eq!(
             sh_nav_native_screen_area("http".into()),
             Some("home".into())

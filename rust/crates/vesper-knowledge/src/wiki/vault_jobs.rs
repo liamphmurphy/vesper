@@ -1169,9 +1169,10 @@ mod tests {
             let (welcome, version) = open_page(&mut c, e.ws, "Imported/Welcome")
                 .await
                 .expect("welcome");
-            let embeds = crate::wiki::embeds::resolve_embeds(
+            let embeds = crate::wiki::embeds::resolve_page_embeds(
                 &mut c,
                 e.ws,
+                Uuid::nil(),
                 version.body_md.as_deref().unwrap_or(""),
             )
             .await

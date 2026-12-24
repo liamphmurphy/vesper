@@ -47,10 +47,6 @@ pub fn is_waiting_for(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("waiting_for")
 }
 
-pub fn is_snooze(kind: &str) -> bool {
-    kind.eq_ignore_ascii_case("snooze")
-}
-
 pub fn followup_kind_label(kind: &str) -> String {
     if is_waiting_for(kind) {
         "Waiting For".to_string()
@@ -337,7 +333,6 @@ mod tests {
     #[test]
     fn followup_labels_tones_and_overdue() {
         assert!(is_waiting_for("waiting_for"));
-        assert!(is_snooze("snooze"));
         assert_eq!(followup_kind_label("waiting_for"), "Waiting For");
         assert_eq!(followup_kind_label("snooze"), "Snoozed");
 

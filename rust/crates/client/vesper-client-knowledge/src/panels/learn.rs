@@ -1,7 +1,6 @@
 //! Guided Learning domain logic: build stepper, outline ordering, lesson picking,
 //! time budget math, approval limits, citation/markdown helpers, and lesson chart parsing.
 
-pub const PART_MINUTES: i64 = 480;
 pub const CHART_MAX_SERIES: usize = 8;
 pub const CHART_MAX_CATEGORIES: usize = 60;
 
@@ -100,42 +99,6 @@ pub fn estimated_runs(known_flags_by_unit: &[Vec<bool>]) -> i64 {
         .filter(|unit| unit.contains(&false))
         .count()
         * 3) as i64
-}
-
-pub fn time_label(minutes: i64) -> String {
-    if minutes < 60 {
-        return format!("{minutes} min");
-    }
-    let h = minutes as f64 / 60.0;
-    let whole = minutes % 60 == 0;
-    let num = if whole {
-        (minutes / 60).to_string()
-    } else {
-        format!("{h:.1}")
-    };
-    let unit = if (h - 1.0).abs() < f64::EPSILON {
-        "hour"
-    } else {
-        "hours"
-    };
-    format!("{num} {unit}")
-}
-
-pub fn parts_estimate(minutes: i64) -> i64 {
-    if minutes > PART_MINUTES {
-        ((minutes + 120) / 240).clamp(2, 6)
-    } else {
-        1
-    }
-}
-
-pub fn hours_tenths_label(minutes: i64) -> String {
-    let tenths = ((minutes as f64) / 6.0).round() as i64;
-    if tenths % 10 == 0 {
-        format!("{}h", tenths / 10)
-    } else {
-        format!("{}h", (tenths as f64) / 10.0)
-    }
 }
 
 pub fn parsed_spend_limit(spend_text: &str) -> Option<f64> {
@@ -243,7 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn move_lesson_and_time_helpers() {
+    fn move_lesson_across_units() {
         let units = vec![
             KlLearnOutlineUnitOrder {
                 title: "A".into(),
@@ -257,14 +220,6 @@ mod tests {
         let down = move_lesson(&units, "b", 1);
         assert_eq!(down[0].lessons, vec!["a"]);
         assert_eq!(down[1].lessons, vec!["b", "c"]);
-
-        assert_eq!(time_label(30), "30 min");
-        assert_eq!(time_label(60), "1 hour");
-        assert_eq!(time_label(90), "1.5 hours");
-        assert_eq!(time_label(1200), "20 hours");
-        assert_eq!(parts_estimate(1200), 5);
-        assert_eq!(hours_tenths_label(30), "0.5h");
-        assert_eq!(hours_tenths_label(600), "10h");
     }
 
     #[test]

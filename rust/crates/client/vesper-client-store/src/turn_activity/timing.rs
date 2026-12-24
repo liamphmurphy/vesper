@@ -31,10 +31,6 @@ impl TaGateLiveness {
             | Self::StuckRed { seconds_ago } => seconds_ago,
         }
     }
-
-    pub fn badge_label(&self) -> String {
-        liveness_badge_label(*self)
-    }
 }
 
 pub fn evaluate_liveness(

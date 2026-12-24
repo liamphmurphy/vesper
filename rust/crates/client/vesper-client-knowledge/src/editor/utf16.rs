@@ -106,17 +106,6 @@ pub fn utf16_slice(s: &str, range: Utf16Range) -> &str {
     }
 }
 
-/// Slices `s` from UTF-16 `start` to UTF-16 `end`, clamping safely.
-pub fn utf16_substring(s: &str, start: usize, end: usize) -> &str {
-    let total = utf16_len(s);
-    let clamped_start = start.min(total);
-    let clamped_end = end.min(total).max(clamped_start);
-    utf16_slice(
-        s,
-        Utf16Range::new(clamped_start, clamped_end - clamped_start),
-    )
-}
-
 /// Replaces UTF-16 `range` in `s` with `replacement`. Returns `None` if out of bounds.
 pub fn utf16_replace(s: &str, range: Utf16Range, replacement: &str) -> Option<String> {
     let total = utf16_len(s);

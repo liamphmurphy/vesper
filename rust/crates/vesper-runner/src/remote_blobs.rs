@@ -114,12 +114,6 @@ impl RemoteBlobCache {
         }
     }
 
-    /// Rotates the bearer token used for subsequent Plane 1 blob requests.
-    pub fn set_bearer_token(&self, token: impl Into<String>) {
-        let mut guard = self.bearer_token.write().unwrap_or_else(|e| e.into_inner());
-        *guard = token.into();
-    }
-
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
@@ -995,11 +989,8 @@ mod tests {
         let cache = RemoteBlobCache::new(RemoteBlobCacheConfig::new(
             cache_dir.path(),
             &h.server_url,
-            "vsp_wrong_initial_token",
+            "vsp_runner_secret",
         ));
-
-        // Rotate to the valid token before making requests.
-        cache.set_bearer_token("vsp_runner_secret");
 
         let key = "chats/c-1/hello world+attachment?.txt";
         let payload = b"zero-blob-dir-remote-attachment-bytes".to_vec();

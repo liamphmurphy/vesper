@@ -63,16 +63,6 @@ pub fn sh_br_inbox_is_open(resolved: bool, read: bool) -> bool {
 }
 
 #[uniffi::export]
-pub fn sh_br_inbox_should_mark_read(
-    resolved: bool,
-    read: bool,
-    needs_you: bool,
-    kind: String,
-) -> bool {
-    !resolved && !read && (!needs_you || kind == "mention")
-}
-
-#[uniffi::export]
 pub fn sh_br_inbox_partition_items(
     items: Vec<ShBrInboxItemMeta>,
     updates_limit: i64,
@@ -251,19 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn actions_href_and_read_rules() {
-        assert!(sh_br_inbox_should_mark_read(
-            false,
-            false,
-            true,
-            "mention".into()
-        ));
-        assert!(!sh_br_inbox_should_mark_read(
-            false,
-            false,
-            true,
-            "approval".into()
-        ));
+    fn read_request_path() {
         assert_eq!(
             sh_br_inbox_read_request("x".into()).path,
             "/api/v1/inbox/read"

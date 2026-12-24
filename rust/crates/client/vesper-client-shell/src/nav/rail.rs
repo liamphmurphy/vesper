@@ -4,8 +4,6 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-const DOCK_TAB_PREFIX: &str = "dock.tab:";
-const PR_ITEM_ID: &str = "pr";
 const PR_SETUP_ID: &str = "pr.setup";
 const PR_OPEN_PREFIX: &str = "pr:";
 const PR_DISMISS_PREFIX: &str = "pr.dismiss:";
@@ -14,9 +12,6 @@ const PR_RESTORE_ID: &str = "pr.restore";
 const PR_REFRESH_ID: &str = "pr.refresh";
 const PR_DIRECT_ID: &str = "pr.direct";
 const PR_TEAM_ID: &str = "pr.team";
-const NEEDS_YOU_ITEM_ID: &str = "needsYou";
-const CUSTOMIZATION_ITEM_ID: &str = "customization";
-const SETTINGS_ITEM_ID: &str = "settings";
 const MAX_LISTED_PRS: usize = 15;
 
 fn default_true() -> bool {
@@ -102,20 +97,6 @@ pub struct ShNavRailChromePresentation {
     pub settings_active: bool,
     pub needs_label: String,
     pub needs_badge: Option<ShNavRailBadge>,
-}
-
-/// Resolved action from clicking a right-rail item or menu entry.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShNavRailAction {
-    DockTab { tab_id: String },
-    OpenSettings { pane: Option<String> },
-    OpenExternalUrl { url: String },
-    RefreshReviews,
-    ClearReviews,
-    DismissReview { id: String },
-    RestoreReviews,
-    ToggleReviewPref { key: String },
-    Navigate { path: String },
 }
 
 fn badge_count(n: i64) -> String {
@@ -430,101 +411,12 @@ pub fn sh_nav_rail_build_chrome(
     }
 }
 
-/// Routes a right-rail item or menu click to a typed action.
-#[uniffi::export]
-pub fn sh_nav_rail_resolve_action(
-    item_id: String,
-    menu_item_id: Option<String>,
-    resolved_review_url: Option<String>,
-) -> Option<ShNavRailAction> {
-    if menu_item_id.is_none()
-        && let Some(tab_id) = item_id.strip_prefix(DOCK_TAB_PREFIX)
-        && !tab_id.is_empty()
-    {
-        return Some(ShNavRailAction::DockTab {
-            tab_id: tab_id.to_string(),
-        });
-    }
-
-    match item_id.as_str() {
-        SETTINGS_ITEM_ID if menu_item_id.is_none() => {
-            Some(ShNavRailAction::OpenSettings { pane: None })
-        }
-        CUSTOMIZATION_ITEM_ID if menu_item_id.is_none() => Some(ShNavRailAction::OpenSettings {
-            pane: Some("memory".to_string()),
-        }),
-        NEEDS_YOU_ITEM_ID if menu_item_id.is_none() => Some(ShNavRailAction::Navigate {
-            path: "/inbox".to_string(),
-        }),
-        PR_ITEM_ID => {
-            let mid = menu_item_id?;
-            match mid.as_str() {
-                PR_SETUP_ID => Some(ShNavRailAction::OpenSettings {
-                    pane: Some("secrets".to_string()),
-                }),
-                PR_REFRESH_ID => Some(ShNavRailAction::RefreshReviews),
-                PR_CLEAR_ID => Some(ShNavRailAction::ClearReviews),
-                PR_RESTORE_ID => Some(ShNavRailAction::RestoreReviews),
-                PR_DIRECT_ID => Some(ShNavRailAction::ToggleReviewPref {
-                    key: "direct".to_string(),
-                }),
-                PR_TEAM_ID => Some(ShNavRailAction::ToggleReviewPref {
-                    key: "team".to_string(),
-                }),
-                other => {
-                    if let Some(id) = other.strip_prefix(PR_DISMISS_PREFIX) {
-                        return if id.is_empty() {
-                            None
-                        } else {
-                            Some(ShNavRailAction::DismissReview { id: id.to_string() })
-                        };
-                    }
-                    if let Some(id) = other.strip_prefix(PR_OPEN_PREFIX) {
-                        if id.is_empty() {
-                            return None;
-                        }
-                        let url = resolved_review_url?;
-                        let lower = url.to_ascii_lowercase();
-                        if lower.starts_with("https://") || lower.starts_with("http://") {
-                            return Some(ShNavRailAction::OpenExternalUrl { url });
-                        }
-                    }
-                    None
-                }
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Returns the keyboard shortcut hint for a right-rail item tooltip.
-#[uniffi::export]
-pub fn sh_nav_rail_tooltip_hint(
-    item_id: String,
-    active: bool,
-    outline_tab_id: String,
-    default_companion_tab_id: String,
-) -> Option<String> {
-    if item_id == SETTINGS_ITEM_ID {
-        return Some("⌘,".to_string());
-    }
-    if item_id == format!("{DOCK_TAB_PREFIX}{outline_tab_id}") {
-        return Some("⌘⇧O".to_string());
-    }
-    if item_id.starts_with(DOCK_TAB_PREFIX)
-        && (active || item_id == format!("{DOCK_TAB_PREFIX}{default_companion_tab_id}"))
-    {
-        return Some("⌘\\".to_string());
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn review_summary_and_actions() {
+    fn review_summary() {
         let items = vec![
             ShNavReviewItemInput {
                 id: "1".into(),
@@ -555,40 +447,16 @@ mod tests {
         assert_eq!(summary.visible_indices, vec![0]);
         assert_eq!(summary.counts, ShNavReviewCounts { direct: 1, team: 0 });
         assert_eq!(summary.dismissed_count, 1);
-
-        assert_eq!(
-            sh_nav_rail_resolve_action("settings".into(), None, None),
-            Some(ShNavRailAction::OpenSettings { pane: None })
-        );
-        assert_eq!(
-            sh_nav_rail_resolve_action(
-                "pr".into(),
-                Some("pr:1".into()),
-                Some("https://github.com/org/repo/pull/42".into())
-            ),
-            Some(ShNavRailAction::OpenExternalUrl {
-                url: "https://github.com/org/repo/pull/42".into()
-            })
-        );
     }
 
     #[test]
-    fn chrome_and_tooltip_hints() {
+    fn build_chrome() {
         let chrome = sh_nav_rail_build_chrome("/settings/secrets".into(), 120, 0, true);
         assert!(chrome.settings_active);
         assert_eq!(chrome.needs_label, "Needs you, 120 waiting");
         assert_eq!(
             chrome.needs_badge.and_then(|b| b.text).as_deref(),
             Some("99+")
-        );
-        assert_eq!(
-            sh_nav_rail_tooltip_hint(
-                "settings".into(),
-                false,
-                "outline".into(),
-                "companion".into()
-            ),
-            Some("⌘,".into())
         );
     }
 }

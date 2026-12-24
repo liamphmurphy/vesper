@@ -9,7 +9,6 @@ import Testing
 struct RustExportDefaultsTests {
     @Test("omitted arguments take the Rust-declared default")
     func omittedArgumentsTakeTheDeclaredDefault() {
-        #expect(knShellPageHref(id: "p1") == knShellPageHref(id: "p1", title: ""))
         #expect(
             ccChatRichBlockKnowledgeSegment(raw: "   ")
                 == ccChatRichBlockKnowledgeSegment(raw: "   ", fallback: "Untitled")

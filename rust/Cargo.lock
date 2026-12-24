@@ -8098,7 +8098,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
  "vesper-client-rich-blocks",
  "vesper-client-store",
  "vesper-transport",

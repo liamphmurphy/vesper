@@ -611,74 +611,6 @@ impl Service {
         Ok(rows)
     }
 
-    /// Loads all enabled `active_skills` applicable to a chat turn
-    /// (`workspace ∪ space ∪ persona`), merged with narrower scope winning on
-    /// name collision (`persona > space > workspace`) and capped at `MAX_SKILLS`.
-    pub async fn resolve_chat_skills(
-        &self,
-        ws_id: Uuid,
-        space_id: Option<Uuid>,
-        persona_targets: &[&str],
-    ) -> Result<Vec<Skill>, AppError> {
-        let Some(pool) = &self.pool else {
-            return Ok(Vec::new());
-        };
-        let space_target = space_id
-            .filter(|id| !id.is_nil())
-            .map(|id| id.to_string())
-            .unwrap_or_default();
-        let persona_ids = lower_strings(persona_targets);
-
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-            r#"
-            SELECT scope, name, description, body
-            FROM active_skills
-            WHERE workspace_id = $1 AND enabled = true AND (
-                scope = 'workspace'
-                OR (scope = 'space' AND $2 <> '' AND target_id = $2)
-                OR (scope = 'persona' AND cardinality($3::text[]) > 0 AND lower(target_id) = ANY($3::text[]))
-            )
-            ORDER BY
-                CASE scope WHEN 'workspace' THEN 0 WHEN 'space' THEN 1 WHEN 'persona' THEN 2 ELSE 3 END,
-                updated_at ASC,
-                name ASC
-            "#,
-        )
-        .bind(ws_id)
-        .bind(&space_target)
-        .bind(&persona_ids)
-        .fetch_all(pool)
-        .await
-        .map_err(AppError::internal)?;
-
-        let mut by_name: HashMap<String, Skill> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
-        for (_scope, name, description, body) in rows {
-            if !by_name.contains_key(&name) {
-                order.push(name.clone());
-            }
-            by_name.insert(
-                name.clone(),
-                Skill {
-                    name,
-                    description,
-                    body,
-                },
-            );
-        }
-
-        let mut out = Vec::with_capacity(order.len().min(MAX_SKILLS));
-        for name in order {
-            if out.len() >= MAX_SKILLS {
-                break;
-            }
-            if let Some(sk) = by_name.remove(&name) {
-                out.push(sk);
-            }
-        }
-        Ok(out)
-    }
-
     pub async fn record_usage(
         &self,
         ws_id: Uuid,
@@ -845,17 +777,4 @@ impl Service {
         }
         Ok(created)
     }
-}
-
-fn lower_strings(in_slice: &[&str]) -> Vec<String> {
-    let mut out = Vec::with_capacity(in_slice.len());
-    let mut seen = HashSet::new();
-    for s in in_slice {
-        let l = s.trim().to_lowercase();
-        if l.is_empty() || !seen.insert(l.clone()) {
-            continue;
-        }
-        out.push(l);
-    }
-    out
 }

@@ -14,9 +14,7 @@ use vesper_db::models::{MediaProviderConfig, WorkspaceMediaDefault};
 
 use super::descriptor::{Descriptor, FieldOption, ResolvedConfig};
 use super::errors::{ErrorKind, ProviderError, classify_error};
-use super::provider::{
-    Capability, ImageGenerator, MusicGenerator, Provider, SpeechGenerator, VideoGenerator,
-};
+use super::provider::{Capability, ImageGenerator, MusicGenerator, Provider, SpeechGenerator};
 use super::registry::{Entry, Registry};
 use super::speech_quota::SpeechQuota;
 
@@ -601,29 +599,6 @@ impl Service {
         let generator = prov.as_music().ok_or_else(|| {
             ResolveError::Provider(ProviderError::unavailable(
                 "provider does not implement MusicGenerator",
-            ))
-        })?;
-        Ok((generator, desc))
-    }
-
-    pub async fn resolve_video(
-        &self,
-        ws: Uuid,
-        provider_id_override: &str,
-    ) -> Result<(Arc<dyn VideoGenerator>, Descriptor), ResolveError> {
-        let (prov, desc) = self
-            .resolve_capability(
-                ws,
-                Capability::Video,
-                provider_id_override,
-                "does not support video generation",
-                "No Video provider is configured. Add a Gemini API key in Settings → Workspace → Media providers.",
-                |p| p.as_video().is_some(),
-            )
-            .await?;
-        let generator = prov.as_video().ok_or_else(|| {
-            ResolveError::Provider(ProviderError::unavailable(
-                "provider does not implement VideoGenerator",
             ))
         })?;
         Ok((generator, desc))

@@ -151,11 +151,6 @@ impl TaScriptRun {
         Some(split_error_line(error).message)
     }
 
-    /// Whether a call to `tool` returned outside content, which the agent must treat as data.
-    pub fn is_untrusted(&self, tool: String) -> bool {
-        self.taint_sources.contains(&bare_tool(&tool))
-    }
-
     /// Milliseconds the script has run: its reported duration once finished, else since it started.
     pub fn elapsed_ms(&self, now_epoch: f64) -> Option<i64> {
         elapsed_ms(self.duration_ms, self.started_at, now_epoch)

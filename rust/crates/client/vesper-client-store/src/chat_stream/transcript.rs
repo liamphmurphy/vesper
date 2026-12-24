@@ -22,8 +22,6 @@ const MARKER_CUSTOM_APP: &str = "\n\n<!-- vesper:custom-app-context -->\n";
 const MARKER_MAPS: &str = "\n\n<!-- vesper:maps-context -->\n";
 const SCHEDULED_PROMPT_NOTE: &str = "\n\n(Vesper: this is a scheduled task and nobody is watching it run. Don't ask questions: do the work and end with the result, which goes to the person's Inbox.)";
 
-const TRANSCRIPT_INITIAL_LIMIT: i64 = 30;
-
 /// Context lines stripped from a user message body.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CsStrippedContext {
@@ -437,19 +435,6 @@ fn link_citations_ref(markdown: &str, known: &HashSet<i64>) -> String {
         .join("\n")
 }
 
-/// Formats the source count breakdown label (`"2 in Vesper · 3 from the web"`, etc.).
-#[uniffi::export]
-pub fn cs_source_split_label(vesper: i64, web: i64) -> String {
-    if vesper > 0 && web > 0 {
-        return format!("{vesper} in Vesper · {web} from the web");
-    }
-    if vesper > 0 {
-        "in Vesper".to_string()
-    } else {
-        "from the web".to_string()
-    }
-}
-
 // MARK: - Message & Segment Parsing
 
 /// Coarse single-call message parser: strips context, splits sources, extracts mentions, and
@@ -831,13 +816,6 @@ fn parse_segments_ref(
 
 // MARK: - Multi-Persona @Mention Parsing
 
-/// Extracts `@mentions` outside code fences and inline code, matching known multi-word persona
-/// names first.
-#[uniffi::export(default(known_names = []))]
-pub fn cs_parse_mentions(text: String, known_names: Vec<String>) -> Vec<String> {
-    parse_mentions_ref(&text, &known_names)
-}
-
 fn parse_mentions_ref(text: &str, known_names: &[String]) -> Vec<String> {
     let mut sorted_known: Vec<(String, Vec<char>)> = known_names
         .iter()
@@ -952,59 +930,7 @@ pub fn cs_transcript_visible_range(total_count: i64, visible_limit: i64) -> CsVi
     }
 }
 
-#[uniffi::export]
-pub fn cs_transcript_hidden_count(total_count: i64, visible_limit: i64) -> i64 {
-    cs_transcript_visible_range(total_count, visible_limit).start
-}
-
-#[uniffi::export]
-pub fn cs_transcript_expanded_limit(current_limit: i64, total_count: i64, page_size: i64) -> i64 {
-    let next = TRANSCRIPT_INITIAL_LIMIT.max(current_limit) + page_size.max(1);
-    total_count.max(TRANSCRIPT_INITIAL_LIMIT).min(next)
-}
-
-#[uniffi::export]
-pub fn cs_transcript_adjusted_limit_for_append(
-    current_limit: i64,
-    previous_count: i64,
-    new_count: i64,
-) -> i64 {
-    if current_limit <= TRANSCRIPT_INITIAL_LIMIT || new_count <= previous_count {
-        return current_limit;
-    }
-    current_limit + (new_count - previous_count)
-}
-
-#[uniffi::export]
-pub fn cs_transcript_earlier_button_label(hidden_count: i64, page_size: i64) -> String {
-    if hidden_count <= 0 {
-        return String::new();
-    }
-    let batch = hidden_count.min(page_size.max(1));
-    let unit = if batch == 1 { "message" } else { "messages" };
-    if hidden_count > batch {
-        format!("Show {batch} earlier {unit} ({hidden_count} hidden)")
-    } else {
-        format!("Show {batch} earlier {unit}")
-    }
-}
-
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
-
-#[uniffi::export]
-pub fn cs_scroll_jump_pill_label(unread_replies: i64, is_running: bool) -> String {
-    if unread_replies > 1 {
-        return format!("{unread_replies} new replies");
-    }
-    if unread_replies == 1 {
-        return "New reply".to_string();
-    }
-    if is_running {
-        "Follow reply".to_string()
-    } else {
-        "Latest".to_string()
-    }
-}
 
 // MARK: - Private Helpers
 
@@ -1434,8 +1360,6 @@ mod tests {
         let linked = cs_link_citations(split.body, vec![1]);
         assert!(linked.contains("Answer [1](cite:1) and `[1]` and [9]."));
         assert!(linked.contains("array[1]"));
-
-        assert_eq!(cs_source_split_label(2, 3), "2 in Vesper · 3 from the web");
     }
 
     #[test]
@@ -1487,9 +1411,9 @@ Two premiere looks:
     #[test]
     fn parses_mentions_ignoring_emails_inline_code_and_fences() {
         let text = "Hey @Tech Lead and @Meow, check foo@bar.com and `@Dr. Mara`!\n```\n@IgnoredInFence\n```\nAlso ping @Dr. Mara please.";
-        let mentions = cs_parse_mentions(
-            text.to_string(),
-            vec![
+        let mentions = parse_mentions_ref(
+            text,
+            &[
                 "Tech Lead".to_string(),
                 "Dr. Mara".to_string(),
                 "Meow".to_string(),
@@ -1577,7 +1501,7 @@ Sources:
     }
 
     #[test]
-    fn transcript_window_and_scroll_lock_rules() {
+    fn transcript_visible_range_shows_the_latest_messages() {
         assert_eq!(
             cs_transcript_visible_range(100, 30),
             CsVisibleRange {
@@ -1585,15 +1509,6 @@ Sources:
                 end: 100
             }
         );
-        assert_eq!(cs_transcript_hidden_count(100, 30), 70);
-        assert_eq!(cs_transcript_expanded_limit(30, 100, 30), 60);
-        assert_eq!(cs_transcript_adjusted_limit_for_append(60, 80, 82), 62);
-        assert_eq!(
-            cs_transcript_earlier_button_label(70, 30),
-            "Show 30 earlier messages (70 hidden)"
-        );
-        assert_eq!(cs_scroll_jump_pill_label(3, true), "3 new replies");
-        assert_eq!(cs_scroll_jump_pill_label(0, true), "Follow reply");
     }
 
     #[test]

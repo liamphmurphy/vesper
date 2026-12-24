@@ -573,26 +573,18 @@ async fn approvals() {
         .unwrap()
         .unwrap();
 
+    let mut tx = pool.begin().await.unwrap();
     assert_eq!(
-        get_approval(pool, a.id, e.ws).await.unwrap(),
+        lock_approval(&mut *tx, a.id, e.ws).await.unwrap(),
         Some(a.clone())
     );
     assert!(
-        get_approval(pool, a.id, Uuid::new_v4())
+        lock_approval(&mut *tx, a.id, Uuid::new_v4())
             .await
             .unwrap()
             .is_none()
     );
-    let mut tx = pool.begin().await.unwrap();
-    assert_eq!(
-        lock_approval(&mut *tx, a.id, e.ws)
-            .await
-            .unwrap()
-            .map(|x| x.id),
-        Some(a.id)
-    );
     tx.commit().await.unwrap();
-    assert_eq!(count_pending_approvals(pool, e.ws).await.unwrap(), Some(3));
     let ids: Vec<_> = list_approvals_for_run(pool, run.id)
         .await
         .unwrap()
@@ -608,7 +600,6 @@ async fn approvals() {
         3
     );
 
-    let before = chrono::Utc::now() - chrono::Duration::minutes(1);
     let decided = decide_approval(pool, a.id, "approved", Some(e.me), "ok")
         .await
         .unwrap()
@@ -622,54 +613,7 @@ async fn approvals() {
             .unwrap()
             .is_none()
     );
-    let since = decided_approvals_since(pool, run.id, Some(before))
-        .await
-        .unwrap();
-    assert_eq!(since.len(), 1);
-    assert!(
-        decided_approvals_since(pool, run.id, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    let claimed = claim_approval_execution(pool, a.id, run.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(claimed.executed_at.is_some());
-    assert!(
-        claim_approval_execution(pool, a.id, run.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    release_approval_execution(pool, a.id).await.unwrap();
-    let marked = mark_approval_executed(pool, a.id, Some(&json!({"status": 200})))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(marked.result, Some(json!({"status": 200})));
-    assert!(
-        mark_approval_executed(pool, a.id, None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    set_approval_result(pool, a.id, Some(&json!({"status": 500})))
-        .await
-        .unwrap();
-    // A result means it ran: release is a no-op.
-    release_approval_execution(pool, a.id).await.unwrap();
-    let got = get_approval(pool, a.id, e.ws).await.unwrap().unwrap();
-    assert_eq!(got.result, Some(json!({"status": 500})));
-    assert!(got.executed_at.is_some());
-
-    expire_approval_by_id(pool, b.id).await.unwrap();
-    expire_approval_by_id(pool, a.id).await.unwrap();
-    assert_eq!(count_pending_approvals(pool, e.ws).await.unwrap(), Some(1));
     expire_run_approvals(pool, run.id).await.unwrap();
-    assert_eq!(count_pending_approvals(pool, e.ws).await.unwrap(), Some(0));
     let states: Vec<_> = list_approvals_for_run(pool, run.id)
         .await
         .unwrap()

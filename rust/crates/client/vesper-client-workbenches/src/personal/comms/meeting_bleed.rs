@@ -9,16 +9,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Minimal transcript segment projection passed across FFI for premature `"Me"` retraction.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PeBleedSegment {
-    pub id: String,
-    pub speaker: String,
-    pub text: String,
-    pub start_ms: i64,
-    pub end_ms: i64,
-}
-
 #[derive(Debug, Clone)]
 struct EnergySample {
     at_ms: i64,
@@ -52,8 +42,6 @@ pub struct PeBleedSuppressor {
     inner: Mutex<BleedState>,
     remote_active_rms_threshold: f32,
     remote_activity_window_ms: i64,
-    bleed_ratio_threshold: f32,
-    barge_in_mic_rms_threshold: f32,
     transcript_overlap_lag_ms: i64,
     transcript_overlap_lead_ms: i64,
 }
@@ -64,8 +52,6 @@ impl PeBleedSuppressor {
     pub fn new(
         remote_active_rms_threshold: f32,
         remote_activity_window_ms: i64,
-        bleed_ratio_threshold: f32,
-        barge_in_mic_rms_threshold: f32,
         transcript_overlap_lag_ms: i64,
         transcript_overlap_lead_ms: i64,
     ) -> Arc<Self> {
@@ -73,8 +59,6 @@ impl PeBleedSuppressor {
             inner: Mutex::new(BleedState::default()),
             remote_active_rms_threshold,
             remote_activity_window_ms: remote_activity_window_ms.max(50),
-            bleed_ratio_threshold,
-            barge_in_mic_rms_threshold,
             transcript_overlap_lag_ms: transcript_overlap_lag_ms.max(500),
             transcript_overlap_lead_ms: transcript_overlap_lead_ms.max(500),
         })
@@ -85,71 +69,6 @@ impl PeBleedSuppressor {
         st.energy_samples.clear();
         st.remote_segments.clear();
         st.remote_partial = None;
-    }
-
-    /// Records the linear RMS energy (`0...1`) of an incoming remote system-audio PCM buffer.
-    pub fn record_remote_audio_rms(&self, rms: f32, at_ms: i64) {
-        if !rms.is_finite() {
-            return;
-        }
-        let clamped = rms.max(0.0);
-        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(last) = st.energy_samples.last_mut()
-            && at_ms >= last.at_ms
-            && at_ms.saturating_sub(last.at_ms) < 40
-        {
-            last.rms = last.rms.max(clamped);
-            last.at_ms = at_ms;
-        } else {
-            st.energy_samples.push(EnergySample {
-                at_ms,
-                rms: clamped,
-            });
-        }
-
-        let cutoff = at_ms.saturating_sub(12_000);
-        if st.energy_samples.len() > 64
-            && let Some(first_keep) = st.energy_samples.iter().position(|s| s.at_ms >= cutoff)
-            && first_keep > 0
-        {
-            st.energy_samples.drain(..first_keep);
-        }
-    }
-
-    /// Returns `true` when the microphone buffer's energy looks like low-level speaker bleed
-    /// during active remote playback and should be muted before reaching the mic speech analyzer.
-    pub fn should_gate_mic_buffer(&self, rms: f32, at_ms: i64) -> bool {
-        if !rms.is_finite() || rms < 0.002 || rms >= self.barge_in_mic_rms_threshold {
-            return false;
-        }
-        let peak_remote_rms = {
-            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut peak: f32 = 0.0;
-            for sample in st.energy_samples.iter().rev() {
-                let age = at_ms.saturating_sub(sample.at_ms);
-                if age > self.remote_activity_window_ms {
-                    break;
-                }
-                if age >= -100 && sample.rms > peak {
-                    peak = sample.rms;
-                }
-            }
-            peak
-        };
-        if peak_remote_rms < self.remote_active_rms_threshold {
-            return false;
-        }
-        rms < peak_remote_rms * self.bleed_ratio_threshold
-    }
-
-    pub fn update_remote_partial(&self, text: String, at_ms: i64) {
-        let tokens = normalized_tokens(&text);
-        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if tokens.is_empty() {
-            st.remote_partial = None;
-        } else {
-            st.remote_partial = Some(RemotePartialRecord { at_ms, tokens });
-        }
     }
 
     pub fn record_remote_final(&self, text: String, start_ms: i64, end_ms: i64) {
@@ -171,63 +90,6 @@ impl PeBleedSuppressor {
             let excess = st.remote_segments.len() - 32;
             st.remote_segments.drain(..excess);
         }
-    }
-
-    pub fn should_suppress_mic_partial(&self, text: String, at_ms: i64) -> bool {
-        let mic_tokens = normalized_tokens(&text);
-        if mic_tokens.is_empty() {
-            return false;
-        }
-
-        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let has_telemetry = !st.energy_samples.is_empty();
-        let remote_active = remote_audio_was_active(
-            &st.energy_samples,
-            at_ms,
-            at_ms,
-            self.remote_active_rms_threshold,
-            self.remote_activity_window_ms,
-        );
-
-        if let Some(partial) = &st.remote_partial
-            && at_ms.abs_diff(partial.at_ms) <= 4_000
-            && is_bleed_match(
-                &mic_tokens,
-                &partial.tokens,
-                at_ms,
-                at_ms,
-                partial.at_ms.saturating_sub(1_500),
-                partial.at_ms,
-                has_telemetry,
-                remote_active,
-                self.transcript_overlap_lag_ms,
-                self.transcript_overlap_lead_ms,
-            )
-        {
-            return true;
-        }
-
-        for seg in st.remote_segments.iter().rev() {
-            if at_ms > seg.end_ms.saturating_add(self.transcript_overlap_lag_ms) {
-                continue;
-            }
-            if is_bleed_match(
-                &mic_tokens,
-                &seg.tokens,
-                at_ms,
-                at_ms,
-                seg.start_ms,
-                seg.end_ms,
-                has_telemetry,
-                remote_active,
-                self.transcript_overlap_lag_ms,
-                self.transcript_overlap_lead_ms,
-            ) {
-                return true;
-            }
-        }
-
-        false
     }
 
     pub fn should_suppress_mic_final(&self, text: String, start_ms: i64, end_ms: i64) -> bool {
@@ -331,75 +193,6 @@ impl PeBleedSuppressor {
         }
 
         false
-    }
-
-    /// Identifies recent `"Me"` segments in `segments` that were prematurely emitted from speaker
-    /// bleed before the remote channel finalized the same utterance.
-    pub fn retractable_mic_segment_ids(
-        &self,
-        remote_text: String,
-        start_ms: i64,
-        end_ms: i64,
-        segments: Vec<PeBleedSegment>,
-    ) -> Vec<String> {
-        let remote_tokens = normalized_tokens(&remote_text);
-        if remote_tokens.is_empty() {
-            return Vec::new();
-        }
-        let normalized_end = start_ms.max(end_ms);
-
-        let energy_snapshot = {
-            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.energy_samples.clone()
-        };
-        let has_telemetry = !energy_snapshot.is_empty();
-
-        let mut ids = Vec::new();
-        let stop_before = start_ms
-            .saturating_sub(self.transcript_overlap_lead_ms)
-            .saturating_sub(2_000);
-        for seg in segments.iter().rev() {
-            if seg.end_ms < stop_before {
-                break;
-            }
-            if !seg.speaker.trim().eq_ignore_ascii_case("me") {
-                continue;
-            }
-            if seg.start_ms > normalized_end.saturating_add(self.transcript_overlap_lag_ms)
-                || seg.end_ms < start_ms.saturating_sub(self.transcript_overlap_lead_ms)
-            {
-                continue;
-            }
-
-            let mic_tokens = normalized_tokens(&seg.text);
-            if mic_tokens.is_empty() {
-                continue;
-            }
-
-            let remote_active = remote_audio_was_active(
-                &energy_snapshot,
-                seg.start_ms,
-                seg.end_ms,
-                self.remote_active_rms_threshold,
-                self.remote_activity_window_ms,
-            );
-
-            if is_bleed_match(
-                &mic_tokens,
-                &remote_tokens,
-                seg.start_ms,
-                seg.end_ms,
-                start_ms,
-                normalized_end,
-                has_telemetry,
-                remote_active,
-                self.transcript_overlap_lag_ms,
-                self.transcript_overlap_lead_ms,
-            ) {
-                ids.push(seg.id.clone());
-            }
-        }
-        ids
     }
 }
 
@@ -514,52 +307,12 @@ mod tests {
     use super::*;
 
     fn default_suppressor() -> Arc<PeBleedSuppressor> {
-        PeBleedSuppressor::new(0.015, 450, 0.65, 0.14, 3_500, 2_500)
+        PeBleedSuppressor::new(0.015, 450, 3_500, 2_500)
     }
 
     #[test]
-    fn layer1_gating_barge_in_and_window_expiry() {
+    fn layer2_suppresses_mic_finals_when_remote_leads() {
         let sup = default_suppressor();
-
-        // Remote audio actively playing (~0.14 RMS at t=1000ms).
-        sup.record_remote_audio_rms(0.14, 1_000);
-        // Coalescing within 40ms keeps max RMS.
-        sup.record_remote_audio_rms(0.05, 1_020);
-
-        // Low-level bleed is gated.
-        assert!(sup.should_gate_mic_buffer(0.045, 1_080));
-        // Below noise floor (0.002) is not gated.
-        assert!(!sup.should_gate_mic_buffer(0.001, 1_080));
-        // Strong close-mic barge-in (>= 0.14) passes through.
-        assert!(!sup.should_gate_mic_buffer(0.18, 1_080));
-        // Non-finite values are safely ignored.
-        assert!(!sup.should_gate_mic_buffer(f32::NAN, 1_080));
-        // After activity window expires (450ms), quiet local speech passes through.
-        assert!(!sup.should_gate_mic_buffer(0.03, 1_700));
-    }
-
-    #[test]
-    fn layer1_energy_pruning_caps_stale_samples() {
-        let sup = default_suppressor();
-        for i in 0..80 {
-            sup.record_remote_audio_rms(0.10, i * 200);
-        }
-        // Latest is at t = 15_800; cutoff is 3_800. Old samples pruned, recent still gates.
-        assert!(sup.should_gate_mic_buffer(0.03, 15_900));
-        sup.reset();
-        assert!(!sup.should_gate_mic_buffer(0.03, 15_900));
-    }
-
-    #[test]
-    fn layer2_suppresses_mic_partials_and_finals_when_remote_leads() {
-        let sup = default_suppressor();
-        sup.record_remote_audio_rms(0.16, 10_200);
-
-        sup.update_remote_partial("We should ship the migration script".to_string(), 11_500);
-        assert!(sup.should_suppress_mic_partial(
-            "we should ship the migration script".to_string(),
-            11_650
-        ));
 
         sup.record_remote_final(
             "We should ship the migration script by Friday.".to_string(),
@@ -577,20 +330,6 @@ mod tests {
             "migration script by friday".to_string(),
             11_400,
             13_600
-        ));
-    }
-
-    #[test]
-    fn layer2_suppresses_mic_final_matching_active_remote_partial() {
-        let sup = default_suppressor();
-        sup.update_remote_partial(
-            "Let's review the deployment checklist together".to_string(),
-            7_200,
-        );
-        assert!(sup.should_suppress_mic_final(
-            "lets review the deployment checklist together".to_string(),
-            5_100,
-            7_350
         ));
     }
 
@@ -617,7 +356,6 @@ mod tests {
     #[test]
     fn layer2_preserves_genuine_speech_and_post_pause_backchannels() {
         let sup = default_suppressor();
-        sup.record_remote_audio_rms(0.15, 40_500);
         sup.record_remote_final(
             "Okay, let's ship the migration script by Friday.".to_string(),
             40_000,
@@ -632,46 +370,9 @@ mod tests {
         ));
 
         // Short backchannel "Okay" spoken after a pause when remote is silent -> preserved.
-        sup.record_remote_audio_rms(0.001, 45_200);
         assert!(!sup.should_suppress_mic_final("Okay".to_string(), 45_000, 45_400));
 
         // Short "Okay" spoken directly during active remote speech -> suppressed.
         assert!(sup.should_suppress_mic_final("Okay".to_string(), 40_200, 40_600));
-    }
-
-    #[test]
-    fn layer2_retracts_premature_me_segment_on_late_remote_final() {
-        let sup = default_suppressor();
-        let segments = vec![
-            PeBleedSegment {
-                id: "seg-old".to_string(),
-                speaker: "Me".to_string(),
-                text: "Can you walk us through the API benchmarks?".to_string(),
-                start_ms: 1_000,
-                end_ms: 3_000,
-            },
-            PeBleedSegment {
-                id: "seg-other".to_string(),
-                speaker: "Speaker 1".to_string(),
-                text: "Can you walk us through the API benchmarks?".to_string(),
-                start_ms: 20_000,
-                end_ms: 22_500,
-            },
-            PeBleedSegment {
-                id: "seg-me-bleed".to_string(),
-                speaker: " Me ".to_string(),
-                text: "Can you walk us through the API benchmarks?".to_string(),
-                start_ms: 20_000,
-                end_ms: 22_800,
-            },
-        ];
-
-        let retracted = sup.retractable_mic_segment_ids(
-            "Can you walk us through the API benchmarks?".to_string(),
-            20_100,
-            23_000,
-            segments,
-        );
-        assert_eq!(retracted, vec!["seg-me-bleed".to_string()]);
     }
 }

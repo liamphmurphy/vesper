@@ -49,13 +49,6 @@ pub struct ShBrCustomAppBridgeOrigin {
     pub port: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrNavigationDecision {
-    Allow,
-    Cancel,
-    OpenExternally { url: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrSqlStatement {
     pub query: String,
@@ -1358,8 +1351,6 @@ pub fn sh_br_ca_parse_bridge_message(
 
 // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
 
-const TRUSTED_EMBED_FRAME_HOSTS: &[&str] = &["youtube-nocookie.com", "youtube.com", "twitch.tv"];
-
 fn sanitize_ask_dock_prompt_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1427,133 +1418,6 @@ pub fn sh_br_ca_parse_bridge_origin_parts(
         host: h,
         port: effective_port,
     })
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_trusted_bridge_frame(
-    is_main_frame: bool,
-    origin_protocol: String,
-    origin_host: String,
-    origin_port: i64,
-    frame_url: Option<String>,
-    expected_app_url: Option<String>,
-) -> bool {
-    if !is_main_frame {
-        return false;
-    }
-    let Some(expected_str) = expected_app_url.as_deref() else {
-        return false;
-    };
-    let Some(expected_origin) = bridge_origin_from_url(expected_str) else {
-        return false;
-    };
-    let Some(actual_origin) =
-        sh_br_ca_parse_bridge_origin_parts(origin_protocol, origin_host, origin_port)
-    else {
-        return false;
-    };
-    if actual_origin != expected_origin {
-        return false;
-    }
-    if let Some(furl) = frame_url.as_deref() {
-        let Some(frame_origin) = bridge_origin_from_url(furl) else {
-            return false;
-        };
-        if frame_origin != expected_origin {
-            return false;
-        }
-    }
-    true
-}
-
-fn normalized_path(path: &str) -> &str {
-    if path.len() > 1 && path.ends_with('/') {
-        &path[..path.len() - 1]
-    } else {
-        path
-    }
-}
-
-fn urls_match_app_host(url: &str, expected: &str) -> bool {
-    let Some(actual_origin) = bridge_origin_from_url(url) else {
-        return false;
-    };
-    let Some(expected_origin) = bridge_origin_from_url(expected) else {
-        return false;
-    };
-    if actual_origin != expected_origin {
-        return false;
-    }
-    let Some(actual_parsed) = parse_url(url) else {
-        return false;
-    };
-    let Some(expected_parsed) = parse_url(expected) else {
-        return false;
-    };
-    normalized_path(&actual_parsed.path) == normalized_path(&expected_parsed.path)
-}
-
-fn is_trusted_video_embed_frame_url(url: &str) -> bool {
-    let Some(parsed) = parse_url(url) else {
-        return false;
-    };
-    if parsed.scheme != "https" || parsed.host.is_empty() {
-        return false;
-    }
-    let host = parsed.host.to_ascii_lowercase();
-    TRUSTED_EMBED_FRAME_HOSTS
-        .iter()
-        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_navigation_decision(
-    url: Option<String>,
-    is_main_frame: bool,
-    is_new_window: bool,
-    is_link_activated: bool,
-    expected_app_url: Option<String>,
-) -> ShBrNavigationDecision {
-    if is_new_window {
-        if is_link_activated
-            && let Some(safe) = parse_safe_url_str(url.as_deref(), &["https", "http"])
-        {
-            return ShBrNavigationDecision::OpenExternally { url: safe };
-        }
-        return ShBrNavigationDecision::Cancel;
-    }
-
-    if is_main_frame {
-        if is_link_activated {
-            if let Some(safe) = parse_safe_url_str(url.as_deref(), &["https", "http"]) {
-                return ShBrNavigationDecision::OpenExternally { url: safe };
-            }
-            return ShBrNavigationDecision::Cancel;
-        }
-        let Some(u) = url.as_deref() else {
-            return ShBrNavigationDecision::Cancel;
-        };
-        if u.eq_ignore_ascii_case("about:blank") {
-            return ShBrNavigationDecision::Allow;
-        }
-        if let Some(expected) = expected_app_url.as_deref()
-            && urls_match_app_host(u, expected)
-        {
-            return ShBrNavigationDecision::Allow;
-        }
-        return ShBrNavigationDecision::Cancel;
-    }
-
-    let Some(u) = url.as_deref() else {
-        return ShBrNavigationDecision::Cancel;
-    };
-    if u.eq_ignore_ascii_case("about:srcdoc") || u.eq_ignore_ascii_case("about:blank") {
-        return ShBrNavigationDecision::Allow;
-    }
-    if is_trusted_video_embed_frame_url(u) {
-        return ShBrNavigationDecision::Allow;
-    }
-    ShBrNavigationDecision::Cancel
 }
 
 #[cfg(test)]
@@ -1642,7 +1506,7 @@ mod tests {
     }
 
     #[test]
-    fn bridge_message_and_security_guards() {
+    fn bridge_message_requires_matching_token() {
         let msg = sh_br_ca_parse_bridge_message(
             r#"{"channel":"vesper:custom-app","id":"r1","type":"sql","payload":{"query":"SELECT 1","params":[1,"a"]},"bridgeToken":"tok"}"#.into(),
             Some("tok".into()),
@@ -1661,66 +1525,6 @@ mod tests {
                 Some("tok".into()),
             ),
             None
-        );
-
-        let app_url = Some("http://127.0.0.1:8000/apps/budget".to_string());
-        assert!(sh_br_ca_is_trusted_bridge_frame(
-            true,
-            "http".into(),
-            "127.0.0.1".into(),
-            8000,
-            app_url.clone(),
-            app_url.clone()
-        ));
-        assert!(!sh_br_ca_is_trusted_bridge_frame(
-            false,
-            "http".into(),
-            "127.0.0.1".into(),
-            8000,
-            app_url.clone(),
-            app_url.clone()
-        ));
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("http://127.0.0.1:8000/apps/budget/".into()),
-                true,
-                false,
-                false,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::Allow
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://evil.example/".into()),
-                true,
-                false,
-                false,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::Cancel
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://example.com/docs".into()),
-                true,
-                false,
-                true,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::OpenExternally {
-                url: "https://example.com/docs".into()
-            }
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ".into()),
-                false,
-                false,
-                false,
-                app_url
-            ),
-            ShBrNavigationDecision::Allow
         );
     }
 }

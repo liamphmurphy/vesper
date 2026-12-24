@@ -752,11 +752,6 @@ pub fn kn_shell_find_folder(
     shell::find_folder(&path, &root).map(|f| flatten_folder_to_nodes(&f))
 }
 
-#[uniffi::export(default(title = ""))]
-pub fn kn_shell_page_href(id: String, title: String) -> String {
-    shell::page_href(&id, &title)
-}
-
 #[uniffi::export]
 pub fn kn_shell_parent_of(path: String) -> String {
     shell::parent_of(&path)

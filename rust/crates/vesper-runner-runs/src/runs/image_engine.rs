@@ -62,16 +62,6 @@ pub fn image_engine_label(engine: &str) -> &'static str {
     }
 }
 
-/// Chooses the engine and model that make an image without Gemini API status
-/// (equivalent to [`pick_image_engine_with`] with an unconfigured Gemini
-/// provider). `Err` is the reason none can, worded for the person.
-pub fn pick_image_engine(
-    catalog: &[Harness],
-    preference: &str,
-) -> Result<(String, String), String> {
-    pick_image_engine_with(catalog, &GeminiImageInfo::default(), preference)
-}
-
 /// Chooses the engine and model that make an image. `preference` is an engine,
 /// [`ENGINE_AUTO`] or "" (auto). The `Err` is why none can, worded for the
 /// person; it names the engine they asked for, or each candidate when auto.

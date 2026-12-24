@@ -326,65 +326,6 @@ pub fn cs_fade_ease_out_cubic(progress: f64) -> f64 {
     1.0 - inv * inv * inv
 }
 
-fn common_utf16_prefix_len(lhs: &str, rhs: &str) -> usize {
-    lhs.encode_utf16()
-        .zip(rhs.encode_utf16())
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-/// Records a newly rendered string at `now`.
-#[uniffi::export]
-pub fn cs_fade_record_rendered_text(
-    mut state: CsFadeTimelineState,
-    new_text: String,
-    now: f64,
-    fade_if_initial: bool,
-) -> CsFadeTimelineState {
-    prune_expired_in_place(&mut state, now);
-    let new_length = new_text.encode_utf16().count() as i64;
-
-    if state.last_text.is_empty() && !fade_if_initial {
-        state.last_text = new_text;
-        state.active_runs.clear();
-        return state;
-    }
-
-    if new_text == state.last_text {
-        return state;
-    }
-
-    let prefix_len = common_utf16_prefix_len(&state.last_text, &new_text) as i64;
-    state.last_text = new_text;
-
-    // Clip or discard any existing runs that extend past the unchanged prefix.
-    let mut clipped = Vec::with_capacity(state.active_runs.len() + 1);
-    for mut run in state.active_runs.drain(..) {
-        if run.location >= prefix_len {
-            continue;
-        }
-        if run.location + run.length > prefix_len {
-            run.length = prefix_len - run.location;
-        }
-        if run.length > 0 {
-            clipped.push(run);
-        }
-    }
-    state.active_runs = clipped;
-
-    let added_length = new_length - prefix_len;
-    if added_length > 0 && state.fade_duration > 0.0 {
-        state.active_runs.push(CsFadeRun {
-            location: prefix_len,
-            length: added_length,
-            started_at: now,
-            duration: state.fade_duration,
-        });
-    }
-
-    state
-}
-
 fn prune_expired_in_place(state: &mut CsFadeTimelineState, now: f64) {
     state
         .active_runs
@@ -521,56 +462,37 @@ mod tests {
     }
 
     #[test]
-    fn fade_timeline_preserves_in_flight_prefix_and_handles_rewrites() {
-        let mut state = CsFadeTimelineState {
-            last_text: String::new(),
-            active_runs: Vec::new(),
+    fn fade_timeline_reports_in_flight_alphas_and_prunes_expired_runs() {
+        let run = |location, length, started_at| CsFadeRun {
+            location,
+            length,
+            started_at,
+            duration: 0.20,
+        };
+        let state = CsFadeTimelineState {
+            last_text: "Hello world".to_string(),
+            active_runs: vec![run(0, 6, 1.0)],
             fade_duration: 0.20,
         };
 
-        state = cs_fade_record_rendered_text(state, "Hello ".to_string(), 1.0, true);
         let r1 = cs_fade_active_alphas(state, 1.0);
-        state = r1.state;
+        let mut state = r1.state;
         assert_eq!(r1.alphas.len(), 1);
         assert_eq!(r1.alphas[0].run.location, 0);
         assert_eq!(r1.alphas[0].run.length, 6);
         assert!((r1.alphas[0].alpha - 0.0).abs() < 0.001);
 
-        state = cs_fade_record_rendered_text(state, "Hello world".to_string(), 1.10, true);
+        state.active_runs.push(run(6, 5, 1.10));
         let r2 = cs_fade_active_alphas(state, 1.10);
-        state = r2.state;
+        let state = r2.state;
         assert_eq!(r2.alphas.len(), 2);
         assert!((r2.alphas[0].alpha - cs_fade_ease_out_cubic(0.5)).abs() < 0.001);
         assert_eq!(r2.alphas[1].run.location, 6);
         assert_eq!(r2.alphas[1].run.length, 5);
         assert!((r2.alphas[1].alpha - 0.0).abs() < 0.001);
 
-        state = cs_fade_record_rendered_text(state, "Hello bold".to_string(), 1.15, true);
-        let r3 = cs_fade_active_alphas(state, 1.15);
-        state = r3.state;
-        assert_eq!(r3.alphas.len(), 2);
-        assert_eq!(r3.alphas[0].run.length, 6);
-        assert_eq!(r3.alphas[1].run.location, 6);
-        assert_eq!(r3.alphas[1].run.length, 4);
-
-        let r4 = cs_fade_active_alphas(state, 1.50);
-        assert!(r4.alphas.is_empty());
-        assert!(r4.state.active_runs.is_empty());
-
-        // Mid-stream seed leaves existing text crisp
-        let seeded = CsFadeTimelineState {
-            last_text: String::new(),
-            active_runs: Vec::new(),
-            fade_duration: 0.20,
-        };
-        let seeded =
-            cs_fade_record_rendered_text(seeded, "Already streamed".to_string(), 5.0, false);
-        assert!(seeded.active_runs.is_empty());
-        let seeded =
-            cs_fade_record_rendered_text(seeded, "Already streamed more".to_string(), 5.1, true);
-        let seeded_alphas = cs_fade_active_alphas(seeded, 5.1);
-        assert_eq!(seeded_alphas.alphas.len(), 1);
-        assert_eq!(seeded_alphas.alphas[0].run.location, 16);
-        assert_eq!(seeded_alphas.alphas[0].run.length, 5);
+        let r3 = cs_fade_active_alphas(state, 1.50);
+        assert!(r3.alphas.is_empty());
+        assert!(r3.state.active_runs.is_empty());
     }
 }

@@ -105,18 +105,6 @@ fn kind_label(kind: &str) -> &'static str {
         .unwrap_or("Vesper")
 }
 
-/// `""` for <=0, the count, or `"99+"`.
-#[uniffi::export]
-pub fn sh_set_notif_format_dock_badge(count: i64) -> String {
-    if count <= 0 {
-        String::new()
-    } else if count > 99 {
-        "99+".into()
-    } else {
-        count.to_string()
-    }
-}
-
 #[uniffi::export]
 pub fn sh_set_notif_item_signature(id: String, created_at: String) -> String {
     format!("{id}:{created_at}")
@@ -316,11 +304,7 @@ mod tests {
     const APPROVAL: &str = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
     #[test]
-    fn badge_quiet_hours_and_decision_routing() {
-        assert_eq!(sh_set_notif_format_dock_badge(0), "");
-        assert_eq!(sh_set_notif_format_dock_badge(99), "99");
-        assert_eq!(sh_set_notif_format_dock_badge(140), "99+");
-
+    fn quiet_hours_and_decision_routing() {
         let overnight = ShSetQuietHours {
             enabled: true,
             start: "22:00".into(),

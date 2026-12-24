@@ -662,16 +662,6 @@ impl RbStreamingDisplayBuffer {
         inner.raw.clear();
         inner.fence.reset();
     }
-
-    pub fn append_and_prepare(&self, chunk: String) -> RbStreamingMarkdownDisplay {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !chunk.is_empty() {
-            inner.raw.push_str(&chunk);
-            let inner_ref = &mut *inner;
-            inner_ref.fence.advance(&inner_ref.raw);
-        }
-        inner.fence.prepare(&inner.raw)
-    }
 }
 
 /// Incrementally peeks structural metadata (title, subtype, byte/line counts, and progressive
@@ -1974,30 +1964,5 @@ mod tests {
             close_rev > mid_rev,
             "closing delimiter on ui fence should bump preview_revision"
         );
-    }
-
-    #[test]
-    fn incremental_display_buffer_matches_full_prepare_character_by_character() {
-        let cases = [
-            "Hello world\n\nSecond paragraph with `inline` code.",
-            "Intro line\n```swift\nlet x = 1\n```\nAfter code",
-            "Intro\n```chart\n{\"type\":\"bar\",\"title\":\"Sales\"}\n```\nDone",
-            "Answer body\n\n```followups\n- Next | detail | prompt\n```\n",
-            "Before\n```followups\n- A | b | c\n```\nMiddle\n~~~rust\nfn main() {}\n~~~\nEnd",
-            "Partial fence\n``",
-            "Ambiguous opener\n```ch",
-        ];
-        for sample in cases {
-            let buf = RbStreamingDisplayBuffer::new();
-            let mut prefix = String::new();
-            for ch in sample.chars() {
-                prefix.push(ch);
-                let mut chunk = String::new();
-                chunk.push(ch);
-                let got = buf.append_and_prepare(chunk);
-                let want = rb_streaming_prepare_for_display(prefix.clone());
-                assert_eq!(got, want, "mismatch on prefix: {prefix:?}");
-            }
-        }
     }
 }

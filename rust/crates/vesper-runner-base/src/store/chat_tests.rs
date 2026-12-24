@@ -223,21 +223,9 @@ async fn sessions() {
     let c = get_chat_session(p, c.id, e.ws).await.unwrap().unwrap();
     assert_eq!(c.work_branches, vec!["a".to_string(), "b".to_string()]);
 
-    let list = list_chat_sessions(p, e.ws, e.me, 10).await.unwrap();
-    assert!(list.iter().any(|s| s.id == c.id));
-
-    assert!(
-        rename_chat_session(p, c.id, e.ws, "x", c.revision + 7)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let c = rename_chat_session(p, c.id, e.ws, "renamed", c.revision)
-        .await
-        .unwrap()
-        .unwrap();
+    let c = set_chat_title(p, c.id, "renamed").await.unwrap().unwrap();
     assert_eq!(c.title, "renamed");
-    let c = archive_chat_session(p, c.id, e.ws, c.revision)
+    let c = update_chat_title_archived(p, c.id, "renamed", true)
         .await
         .unwrap()
         .unwrap();

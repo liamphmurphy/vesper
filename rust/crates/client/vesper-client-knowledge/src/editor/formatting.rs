@@ -234,26 +234,6 @@ pub fn paste_library_embed(
     })
 }
 
-pub fn screenshot_filename(
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    ext: &str,
-) -> String {
-    let clean_ext = ext
-        .trim_matches(|c| c == '.' || c == ' ')
-        .to_ascii_lowercase();
-    let final_ext = if clean_ext.is_empty() {
-        "png"
-    } else {
-        clean_ext.as_str()
-    };
-    format!("Screenshot-{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}{second:02}.{final_ext}")
-}
-
 fn is_heading_prefix(prefix: &str) -> bool {
     let Some(hashes) = prefix.strip_suffix(' ') else {
         return false;
@@ -322,13 +302,5 @@ mod tests {
                 .unwrap();
         assert_eq!(res.text, "🎲 [docs](https://example.com) here");
         assert_eq!(res.selection, Utf16Range::new(30, 0));
-    }
-
-    #[test]
-    fn screenshot_filename_formats_cleanly() {
-        assert_eq!(
-            screenshot_filename(2026, 11, 26, 6, 25, 0, ".PNG"),
-            "Screenshot-2026-11-26-062500.png"
-        );
     }
 }

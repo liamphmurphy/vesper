@@ -725,18 +725,8 @@ fn host_label(raw: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
-fn is_external_http_url(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
-
 #[uniffi::export]
 impl RbBriefingItem {
-    /// Direct `http(s)` image URL when `image` points to a remote web image.
-    pub fn external_image_url(&self) -> Option<String> {
-        self.image.clone().filter(|i| is_external_http_url(i))
-    }
-
     /// Concise display host extracted from `source` or `url`.
     pub fn source_label(&self) -> Option<String> {
         if let Some(source) = self.source.as_ref().filter(|s| !s.is_empty()) {
@@ -1178,10 +1168,6 @@ mod tests {
             Some("example.com")
         );
         assert_eq!(briefing.items[1].source_label().as_deref(), Some("Wire"));
-        assert_eq!(
-            briefing.items[0].external_image_url().as_deref(),
-            Some("HTTPS://x/y.png")
-        );
         assert_eq!(
             briefing.markdown_fallback(),
             "**News**\n\n1. **Lead** · Tech · example.com\n   - One\n   [example.com](https://www.example.com/a)\n2. **Second** · Wire"

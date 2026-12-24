@@ -258,29 +258,6 @@ pub fn cc_chat_context_breakdown(
         .collect()
 }
 
-#[uniffi::export]
-pub fn cc_chat_reply_folding_collapsed_preview(
-    body_md: String,
-    max_lines: i64,
-    max_chars: i64,
-) -> String {
-    let max_l = max_lines.max(0) as usize;
-    let max_c = max_chars.max(1) as usize;
-    let normalized = body_md.replace("\r\n", "\n");
-    let head = normalized
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(max_l)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if head.chars().count() <= max_c {
-        return head;
-    }
-    let prefix: String = head.chars().take(max_c.saturating_sub(1)).collect();
-    format!("{}\u{2026}", prefix.trim_end())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,15 +275,5 @@ mod tests {
 
         let off = cc_chat_context_meter_state(Some(0), Some(0));
         assert_eq!(off.label, "Auto-compact off");
-    }
-
-    #[test]
-    fn folding_thresholds_and_preview() {
-        let many_lines = (0..45)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let preview = cc_chat_reply_folding_collapsed_preview(many_lines, 3, 10);
-        assert!(preview.ends_with('\u{2026}'));
     }
 }

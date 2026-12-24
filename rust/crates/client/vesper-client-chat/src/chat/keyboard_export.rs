@@ -1,15 +1,6 @@
 //! Keyboard-first transcript navigation and Markdown / print chat export formatting
 //! (`ChatKeyboardAndExportLogic.swift`).
 
-use super::followup::CcChatMessageRole;
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatTurnNavMessageInput {
-    pub id: String,
-    pub role: CcChatMessageRole,
-    pub body_md: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatExportStepInput {
     pub title: String,
@@ -33,54 +24,6 @@ pub struct CcChatExportDocumentInput {
     pub space_name: Option<String>,
     pub model: String,
     pub messages: Vec<CcChatExportMessageInput>,
-}
-
-#[uniffi::export]
-pub fn cc_chat_keyboard_step_turn_id(
-    messages: Vec<CcChatTurnNavMessageInput>,
-    current_id: Option<String>,
-    direction: i64,
-) -> Option<String> {
-    let turns: Vec<&CcChatTurnNavMessageInput> = messages
-        .iter()
-        .filter(|m| {
-            matches!(
-                m.role,
-                CcChatMessageRole::User | CcChatMessageRole::Assistant
-            )
-        })
-        .collect();
-    if turns.is_empty() || direction == 0 {
-        return None;
-    }
-    let Some(cur) = current_id else {
-        return if direction < 0 {
-            turns.last().map(|m| m.id.clone())
-        } else {
-            turns.first().map(|m| m.id.clone())
-        };
-    };
-    let Some(idx) = turns.iter().position(|m| m.id == cur) else {
-        return if direction < 0 {
-            turns.last().map(|m| m.id.clone())
-        } else {
-            turns.first().map(|m| m.id.clone())
-        };
-    };
-    let delta: isize = if direction < 0 { -1 } else { 1 };
-    let next_idx = ((idx as isize) + delta).clamp(0, (turns.len() - 1) as isize) as usize;
-    Some(turns[next_idx].id.clone())
-}
-
-#[uniffi::export]
-pub fn cc_chat_keyboard_last_assistant_reply_body(
-    messages: Vec<CcChatTurnNavMessageInput>,
-) -> Option<String> {
-    messages
-        .into_iter()
-        .rev()
-        .find(|m| m.role == CcChatMessageRole::Assistant && !m.body_md.trim().is_empty())
-        .map(|m| m.body_md)
 }
 
 #[uniffi::export]
@@ -167,30 +110,6 @@ pub fn cc_chat_export_summarize_to_knowledge_prompt(chat_title: String) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolves_shortcuts_and_steps_turns() {
-        let msgs = vec![
-            CcChatTurnNavMessageInput {
-                id: "u1".into(),
-                role: CcChatMessageRole::User,
-                body_md: "hi".into(),
-            },
-            CcChatTurnNavMessageInput {
-                id: "a1".into(),
-                role: CcChatMessageRole::Assistant,
-                body_md: "hello".into(),
-            },
-        ];
-        assert_eq!(
-            cc_chat_keyboard_step_turn_id(msgs.clone(), Some("u1".into()), 1),
-            Some("a1".into())
-        );
-        assert_eq!(
-            cc_chat_keyboard_last_assistant_reply_body(msgs),
-            Some("hello".into())
-        );
-    }
 
     #[test]
     fn exports_markdown_and_filename() {

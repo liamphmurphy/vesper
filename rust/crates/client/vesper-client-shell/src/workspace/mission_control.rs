@@ -384,21 +384,6 @@ pub fn sh_ws_mission_build_fleet(
     out
 }
 
-#[uniffi::export]
-pub fn sh_ws_mission_format_context_tokens(tokens: Option<i64>) -> Option<String> {
-    let t = tokens?;
-    if t <= 0 {
-        return None;
-    }
-    if t >= 1_000_000 {
-        Some(format!("{:.1}M tok", (t as f64) / 1_000_000.0))
-    } else if t >= 1_000 {
-        Some(format!("{}k tok", t / 1_000))
-    } else {
-        Some(format!("{t} tok"))
-    }
-}
-
 fn mail_matches_subfilter(entry: &ShWsMissionMailInput, subfilter: &str) -> bool {
     match subfilter {
         "moved" => entry.action == "move" && !entry.undone,
@@ -783,41 +768,6 @@ pub struct ShWsMissionLaneInput {
     pub created_at: String,
 }
 
-/// Counts items per lane and finds the oldest non-`later` item by `created_at`.
-#[uniffi::export]
-pub fn sh_ws_mission_lane_counts(items: Vec<ShWsMissionLaneInput>) -> ShWsMissionLaneCounts {
-    let mut counts = ShWsMissionLaneCounts {
-        unblock: 0,
-        review: 0,
-        mail: 0,
-        later: 0,
-        oldest_needs_you_at: None,
-    };
-    let mut oldest: Option<(f64, String)> = None;
-    for item in items {
-        let lane =
-            sh_ws_mission_lane_for_item(item.payload_kind, item.inbox_needs_you, item.push_state);
-        match lane.as_str() {
-            "unblock" => counts.unblock += 1,
-            "review" => counts.review += 1,
-            "mail" => counts.mail += 1,
-            _ => counts.later += 1,
-        }
-        if lane == "later" {
-            continue;
-        }
-        let Some(ts) = sh_nav_parse_rfc3339(item.created_at.clone()) else {
-            continue;
-        };
-        if oldest.as_ref().is_some_and(|(current, _)| *current <= ts) {
-            continue;
-        }
-        oldest = Some((ts, item.created_at));
-    }
-    counts.oldest_needs_you_at = oldest.map(|(_, iso)| iso);
-    counts
-}
-
 /// One queue row reduced to what clear-all planning needs.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsMissionClearInput {
@@ -855,34 +805,6 @@ pub fn sh_ws_mission_clear_ids(items: Vec<ShWsMissionClearInput>) -> ShWsMission
         }
     }
     out
-}
-
-/// One Mail Butler log entry reduced to what sub-filtering needs.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsMissionMailFilterInput {
-    pub action: String,
-    pub dry_run: bool,
-    pub undone: bool,
-}
-
-/// Returns the indices of entries that belong to `subfilter` (`all|moved|kept|dryRun|undone`).
-#[uniffi::export]
-pub fn sh_ws_mission_filter_mail(
-    entries: Vec<ShWsMissionMailFilterInput>,
-    subfilter: String,
-) -> Vec<u32> {
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| match subfilter.as_str() {
-            "moved" => e.action == "move" && !e.undone,
-            "kept" => e.action == "keep",
-            "dryRun" => e.dry_run,
-            "undone" => e.undone,
-            _ => true,
-        })
-        .map(|(i, _)| i as u32)
-        .collect()
 }
 
 #[uniffi::export]
@@ -1042,10 +964,6 @@ mod tests {
         );
         let ids: Vec<&str> = fleet.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, vec!["workflow:w1", "chat:c1"]);
-        assert_eq!(
-            sh_ws_mission_format_context_tokens(Some(42_000)).as_deref(),
-            Some("42k tok")
-        );
     }
 
     #[test]
@@ -1067,28 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn lane_counts_clear_ids_and_mail_filter() {
-        let row = |kind: &str, needs: bool, push: Option<&str>, at: &str| ShWsMissionLaneInput {
-            payload_kind: kind.into(),
-            inbox_needs_you: needs,
-            push_state: push.map(Into::into),
-            created_at: at.into(),
-        };
-        let counts = sh_ws_mission_lane_counts(vec![
-            row("inbox", true, None, "2026-11-29T03:00:00Z"),
-            row("inbox", false, None, "2026-11-01T00:00:00Z"),
-            row("pushRequest", false, Some("pushed"), "2026-11-29T01:00:00Z"),
-            row("followup", false, None, "2026-11-29T02:00:00Z"),
-        ]);
-        assert_eq!(
-            (counts.unblock, counts.review, counts.mail, counts.later),
-            (1, 1, 1, 1)
-        );
-        assert_eq!(
-            counts.oldest_needs_you_at.as_deref(),
-            Some("2026-11-29T01:00:00Z")
-        );
-
+    fn clear_ids() {
         let clear = |kind: &str, id: &str, push: Option<&str>| ShWsMissionClearInput {
             payload_kind: kind.into(),
             id: id.into(),
@@ -1105,36 +1002,5 @@ mod tests {
         assert_eq!(ids.push_request_ids, vec!["p1"]);
         assert_eq!(ids.mail_triage_ids, vec!["m"]);
         assert!(ids.knowledge_review_ids.is_empty());
-
-        let mail = |a: &str, d: bool, u: bool| ShWsMissionMailFilterInput {
-            action: a.into(),
-            dry_run: d,
-            undone: u,
-        };
-        let entries = vec![
-            mail("move", false, false),
-            mail("move", false, true),
-            mail("keep", true, false),
-        ];
-        assert_eq!(
-            sh_ws_mission_filter_mail(entries.clone(), "moved".into()),
-            vec![0]
-        );
-        assert_eq!(
-            sh_ws_mission_filter_mail(entries.clone(), "kept".into()),
-            vec![2]
-        );
-        assert_eq!(
-            sh_ws_mission_filter_mail(entries.clone(), "dryRun".into()),
-            vec![2]
-        );
-        assert_eq!(
-            sh_ws_mission_filter_mail(entries.clone(), "undone".into()),
-            vec![1]
-        );
-        assert_eq!(
-            sh_ws_mission_filter_mail(entries, "all".into()),
-            vec![0, 1, 2]
-        );
     }
 }

@@ -884,22 +884,6 @@ ORDER BY name",
     .await
 }
 
-/// SetHostFolderWorkspaces.
-pub async fn set_host_folder_workspaces<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    host_folder_workspaces: bool,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE workspaces SET host_folder_workspaces = $2, updated_at = now() WHERE id = $1",
-    )
-    .bind(id)
-    .bind(host_folder_workspaces)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// SetIdleTurns.
 pub async fn set_idle_turns<'e>(
     db: impl PgExecutor<'e>,

@@ -93,48 +93,6 @@ pub fn sh_ws_custom_app_is_pending_request(mode: String, requested: Option<Strin
     }
 }
 
-#[uniffi::export]
-pub fn sh_ws_custom_app_vm_endpoint_path(slug: String, suffix: String) -> String {
-    let encoded = percent_encode_url_path(&slug);
-    if suffix.is_empty() {
-        format!("/api/v1/custom-apps/{encoded}/vm")
-    } else {
-        format!("/api/v1/custom-apps/{encoded}/vm/{suffix}")
-    }
-}
-
-fn percent_encode_url_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-            )
-        {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
 fn describe_external_capability(key: &str) -> (String, String) {
     if let Some(pkg) = key.strip_prefix("nix:") {
         return (
@@ -356,13 +314,9 @@ mod tests {
     }
 
     #[test]
-    fn paths_and_vm_labels() {
+    fn vm_state_labels() {
         assert_eq!(sh_ws_custom_app_vm_state_label("running".into()), "Running");
         assert_eq!(sh_ws_custom_app_vm_state_label("paused".into()), "Paused");
         assert_eq!(sh_ws_custom_app_vm_state_label("other".into()), "Stopped");
-        assert_eq!(
-            sh_ws_custom_app_vm_endpoint_path("budget".into(), "stop".into()),
-            "/api/v1/custom-apps/budget/vm/stop"
-        );
     }
 }

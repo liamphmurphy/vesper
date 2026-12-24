@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::{SecretBox, SecretsError};
-use vesper_harness::gocompat::go_quote;
 use vesper_harness::local::{
     APPLE_FOUNDATION_TOKEN_ENV, Client, DiscoveredModel, KIND_APPLE_FOUNDATION, KIND_MLX,
     KIND_OLLAMA, KIND_OPENAI_COMPAT, effective_api_key_with, error_message,
@@ -675,28 +674,6 @@ impl Service {
         .await
         .map_err(db)?;
         Ok(PrivacyLocks { spaces, personas })
-    }
-
-    /// Fails closed: under any local-only lock in scope, every harness but
-    /// "local" is a conflict.
-    pub async fn validate_harness_for_scope(
-        &self,
-        ws: Uuid,
-        harness: &str,
-        space_id: Option<Uuid>,
-        persona_id: Option<Uuid>,
-        session_id: Option<Uuid>,
-    ) -> Result<(), AppError> {
-        let (locked, reason) = self
-            .effective_local_only(ws, space_id, persona_id, session_id)
-            .await?;
-        if locked && harness.trim() != "local" {
-            return Err(AppError::conflict(format!(
-                "local-only privacy lock is active on {reason}: harness {} is not permitted; switch to a local model",
-                go_quote(harness)
-            )));
-        }
-        Ok(())
     }
 
     /// Picks an enabled provider and model for a tier ("fast", "deep",

@@ -1,15 +1,6 @@
 //! Cross-platform desktop application directories (macOS and Linux/XDG).
 
-use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
-
-/// Maximum Unix domain socket path length (`sockaddr_un.sun_path`) we stay under
-/// for PostgreSQL's `.s.PGSQL.<port>` socket files.
-pub const MAX_PG_SOCKET_PATH_BYTES: usize = 96;
-
-/// Reserve room for `/.s.PGSQL.65535.lock` (20 bytes) appended by PostgreSQL.
-const PG_SOCKET_FILE_RESERVE_BYTES: usize = 20;
+use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PathsError {
@@ -157,24 +148,6 @@ impl DesktopDirs {
         self.runtime_dir.join("deep-link.sock")
     }
 
-    /// Returns a directory for PostgreSQL Unix domain sockets that is guaranteed
-    /// to keep `<dir>/.s.PGSQL.<port>.lock` strictly under [`MAX_PG_SOCKET_PATH_BYTES`].
-    pub fn postgres_socket_dir(&self) -> PathBuf {
-        let data_candidate = self.data_dir.join("pg-sock");
-        if fits_pg_socket_limit(&data_candidate) {
-            return data_candidate;
-        }
-        let runtime_candidate = self.runtime_dir.join("pg-sock");
-        if fits_pg_socket_limit(&runtime_candidate) {
-            return runtime_candidate;
-        }
-        let mut hasher = Sha256::new();
-        hasher.update(self.data_dir.as_os_str().as_encoded_bytes());
-        let digest = hex::encode(hasher.finalize());
-        let short = &digest[..12];
-        PathBuf::from(format!("/tmp/vesper-pg-{short}"))
-    }
-
     /// Creates all desktop directories on disk, restricting `config_dir` and
     /// `runtime_dir` to owner-only (`0700`) on Unix.
     pub fn ensure_dirs(&self) -> Result<(), PathsError> {
@@ -201,11 +174,6 @@ impl DesktopDirs {
         }
         Ok(())
     }
-}
-
-fn fits_pg_socket_limit(dir: &Path) -> bool {
-    let len = dir.as_os_str().as_encoded_bytes().len();
-    len + PG_SOCKET_FILE_RESERVE_BYTES < MAX_PG_SOCKET_PATH_BYTES
 }
 
 #[cfg(unix)]
@@ -322,46 +290,5 @@ mod tests {
         let err = DesktopDirs::resolve_with_env_and_uid(DesktopOs::Linux, 1000, env_map(&[]))
             .unwrap_err();
         assert!(matches!(err, PathsError::MissingHome));
-    }
-
-    #[test]
-    fn postgres_socket_dir_respects_sun_path_limit() {
-        // Short data_dir uses <data_dir>/pg-sock directly.
-        let short = DesktopDirs {
-            data_dir: PathBuf::from("/tmp/v"),
-            config_dir: PathBuf::from("/tmp/c"),
-            cache_dir: PathBuf::from("/tmp/ca"),
-            runtime_dir: PathBuf::from("/run/user/1000/vesper"),
-        };
-        assert_eq!(short.postgres_socket_dir(), PathBuf::from("/tmp/v/pg-sock"));
-
-        // Long data_dir falls back to runtime_dir if short enough.
-        let long_data = PathBuf::from(
-            "/home/very-long-username/Library/Application Support/Vesper/nested/workspace/profile",
-        );
-        let fallback_runtime = DesktopDirs {
-            data_dir: long_data.clone(),
-            config_dir: PathBuf::from("/tmp/c"),
-            cache_dir: PathBuf::from("/tmp/ca"),
-            runtime_dir: PathBuf::from("/run/user/1000/vesper"),
-        };
-        let rt_sock = fallback_runtime.postgres_socket_dir();
-        assert_eq!(rt_sock, PathBuf::from("/run/user/1000/vesper/pg-sock"));
-        assert!(
-            rt_sock.to_string_lossy().len() + PG_SOCKET_FILE_RESERVE_BYTES
-                < MAX_PG_SOCKET_PATH_BYTES
-        );
-
-        // When both data_dir and runtime_dir are too long, falls back to /tmp/vesper-pg-<hash>.
-        let fallback_tmp = DesktopDirs {
-            data_dir: long_data.clone(),
-            config_dir: PathBuf::from("/tmp/c"),
-            cache_dir: PathBuf::from("/tmp/ca"),
-            runtime_dir: long_data,
-        };
-        let tmp_sock = fallback_tmp.postgres_socket_dir();
-        let tmp_str = tmp_sock.to_string_lossy();
-        assert!(tmp_str.starts_with("/tmp/vesper-pg-"));
-        assert!(tmp_str.len() + PG_SOCKET_FILE_RESERVE_BYTES < MAX_PG_SOCKET_PATH_BYTES);
     }
 }

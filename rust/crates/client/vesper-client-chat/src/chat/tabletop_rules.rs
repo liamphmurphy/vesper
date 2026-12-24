@@ -2,9 +2,6 @@
 //! blocks, initiative ordering/turn-stepping, and scene speaker color hashing
 //! (`RichBlocks/ChatRichBlocksTabletop+Rules.swift`).
 
-use std::sync::OnceLock;
-
-use fancy_regex::Regex;
 use vesper_client_rich_blocks::tabletop;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -61,11 +58,6 @@ const MASTERIES: &[(&str, &str)] = &[
     ),
 ];
 
-fn dc_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?<![*\w])DC\s?\d+(?![*\w])").expect("valid dc regex"))
-}
-
 #[uniffi::export]
 pub fn cc_chat_tab_modifier(score: i64) -> i64 {
     tabletop::ability_modifier(score)
@@ -103,93 +95,6 @@ pub fn cc_chat_tab_mastery(name: String) -> Option<CcChatTabMastery> {
 }
 
 #[uniffi::export]
-pub fn cc_chat_tab_parse_dice(raw: String) -> Option<CcChatTabDiceExpression> {
-    parse_dice(&raw)
-}
-
-fn parse_dice(raw: &str) -> Option<CcChatTabDiceExpression> {
-    let norm = raw.replace(['\u{2212}', '\u{2013}'], "-").to_lowercase();
-    let chars: Vec<char> = norm.chars().filter(|c| !c.is_whitespace()).collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let mut terms: Vec<CcChatTabDiceTerm> = Vec::new();
-    let mut modifier: i64 = 0;
-    let mut leading_sign = false;
-    let mut i = 0usize;
-
-    let read_digits = |i: &mut usize| -> String {
-        let mut s = String::new();
-        while *i < chars.len() && chars[*i].is_ascii_digit() {
-            s.push(chars[*i]);
-            *i += 1;
-        }
-        s
-    };
-
-    while i < chars.len() {
-        let mut negative = false;
-        if chars[i] == '+' || chars[i] == '-' {
-            negative = chars[i] == '-';
-            if i == 0 {
-                leading_sign = true;
-            }
-            i += 1;
-        } else if i > 0 {
-            return None;
-        }
-        let count = read_digits(&mut i);
-        if i < chars.len() && chars[i] == 'd' {
-            i += 1;
-            let sides_text = if i < chars.len() && chars[i] == '%' {
-                i += 1;
-                "100".to_string()
-            } else {
-                read_digits(&mut i)
-            };
-            let sides: i64 = sides_text.parse().ok()?;
-            if !(2..=1000).contains(&sides) {
-                return None;
-            }
-            let n: i64 = if count.is_empty() {
-                1
-            } else {
-                count.parse().ok()?
-            };
-            if !(1..=100).contains(&n) {
-                return None;
-            }
-            terms.push(CcChatTabDiceTerm {
-                count: n,
-                sides,
-                negative,
-            });
-        } else {
-            let n: i64 = count.parse().ok()?;
-            if n > 10_000 {
-                return None;
-            }
-            modifier += if negative { -n } else { n };
-        }
-    }
-
-    if terms.is_empty() {
-        if !leading_sign {
-            return None;
-        }
-        return Some(CcChatTabDiceExpression {
-            terms: vec![CcChatTabDiceTerm {
-                count: 1,
-                sides: 20,
-                negative: false,
-            }],
-            modifier,
-        });
-    }
-    Some(CcChatTabDiceExpression { terms, modifier })
-}
-
-#[uniffi::export]
 pub fn cc_chat_tab_dice_notation(expr: CcChatTabDiceExpression) -> String {
     let mut out = String::new();
     for (i, t) in expr.terms.iter().enumerate() {
@@ -219,23 +124,6 @@ pub fn cc_chat_tab_dice_average(expr: CcChatTabDiceExpression) -> i64 {
     (dice + (expr.modifier as f64)).floor() as i64
 }
 
-#[uniffi::export]
-pub fn cc_chat_tab_bold_dcs(text: String) -> String {
-    dc_regex().replace_all(&text, "**$0**").into_owned()
-}
-
-#[uniffi::export]
-pub fn cc_chat_tab_scene_color_index(speaker: String, count: i64) -> i64 {
-    if count <= 0 {
-        return 0;
-    }
-    let mut hash: u32 = 5381;
-    for byte in speaker.to_lowercase().as_bytes() {
-        hash = hash.wrapping_mul(33).wrapping_add(u32::from(*byte));
-    }
-    i64::from(hash % (count as u32))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,21 +141,16 @@ mod tests {
     }
 
     #[test]
-    fn dice_parsing_average_and_roll_segments() {
-        let expr = cc_chat_tab_parse_dice("1d10 + 3".into()).unwrap();
+    fn dice_notation_and_average() {
+        let expr = CcChatTabDiceExpression {
+            terms: vec![CcChatTabDiceTerm {
+                count: 1,
+                sides: 10,
+                negative: false,
+            }],
+            modifier: 3,
+        };
         assert_eq!(cc_chat_tab_dice_notation(expr.clone()), "1d10+3");
         assert_eq!(cc_chat_tab_dice_average(expr), 8);
-
-        assert_eq!(
-            cc_chat_tab_bold_dcs("Save DC 13 or fall".into()),
-            "Save **DC 13** or fall"
-        );
-    }
-
-    #[test]
-    fn djb2_scene_color_index_matches_swift() {
-        let idx = cc_chat_tab_scene_color_index("Midnight".into(), 6);
-        assert!((0..6).contains(&idx));
-        assert_eq!(idx, cc_chat_tab_scene_color_index("midnight".into(), 6));
     }
 }

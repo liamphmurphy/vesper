@@ -174,10 +174,6 @@ impl KlLibrarySelectionState {
             self.select_all(ids);
         }
     }
-
-    pub fn shows_bar(&self, selecting: bool) -> bool {
-        selecting || self.selected.len() > 1
-    }
 }
 
 pub fn tap_modifier(selecting: bool, command: bool, shift: bool) -> KlSelectionModifier {
@@ -238,7 +234,6 @@ mod tests {
         assert_eq!(s.selected, vec!["d"]);
         s.toggle_all(&ids);
         assert!(s.is_all_selected(&ids));
-        assert!(s.shows_bar(false));
         s.toggle_all(&ids);
         assert!(s.selected.is_empty());
     }

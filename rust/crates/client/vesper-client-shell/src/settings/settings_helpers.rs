@@ -2,14 +2,6 @@
 //! (`SettingsHelpers.swift`).
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
-
-use regex::Regex;
-use serde_json::Value;
-
-use super::palette_tokens::{
-    sh_set_palette_contrast, sh_set_palette_is_opaque_hex, sh_set_palette_readable,
-};
 
 // MARK: - Memory helpers
 
@@ -22,41 +14,6 @@ pub struct ShSetMemoryImportEntry {
     pub title: String,
     pub kind: String,
 }
-
-/// Result of parsing pasted memory import text.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetMemoryImportResult {
-    pub entries: Vec<ShSetMemoryImportEntry>,
-    pub skipped: i64,
-    pub error: Option<String>,
-}
-
-/// Flattened memory record for markdown export.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetMemoryExportItem {
-    pub id: String,
-    pub title: String,
-    pub summary: String,
-    pub body: String,
-    pub kind: String,
-    pub tags: Vec<String>,
-    pub source: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub persona_id: Option<String>,
-    pub superseded_by: Option<String>,
-}
-
-const MEMORY_TYPES: &[&str] = &[
-    "preference",
-    "fact",
-    "project",
-    "person",
-    "work",
-    "life",
-    "other",
-];
-const MEMORY_IMPORT_MAX: usize = 200;
 
 /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
 #[uniffi::export]
@@ -74,314 +31,7 @@ pub fn sh_set_memory_parse_tags(text: String) -> Vec<String> {
     out
 }
 
-#[uniffi::export]
-pub fn sh_set_memory_export_markdown(
-    memories: Vec<ShSetMemoryExportItem>,
-    exported_at: String,
-) -> String {
-    let mut lines = vec![
-        "# Assistant memory".to_string(),
-        String::new(),
-        format!("Exported {exported_at}. {} entries.", memories.len()),
-        String::new(),
-    ];
-    for m in memories {
-        let retired = if m.superseded_by.is_some() {
-            " (retired)"
-        } else {
-            ""
-        };
-        lines.push(format!("## {}{}", m.title, retired));
-        lines.push(String::new());
-        if !m.summary.is_empty() {
-            lines.push(m.summary.clone());
-            lines.push(String::new());
-        }
-        if !m.body.is_empty() && m.body != m.summary {
-            lines.push(m.body);
-            lines.push(String::new());
-        }
-        lines.push(format!("- Type: {}", m.kind));
-        if let Some(pid) = m.persona_id.as_deref()
-            && !pid.is_empty()
-        {
-            lines.push(format!("- Persona's own memory: {pid}"));
-        }
-        if !m.tags.is_empty() {
-            lines.push(format!("- Tags: {}", m.tags.join(", ")));
-        }
-        let source = if m.source.is_empty() {
-            "unknown"
-        } else {
-            m.source.as_str()
-        };
-        lines.push(format!("- Source: {source}"));
-        lines.push(format!("- Created: {}", m.created_at));
-        lines.push(format!("- Updated: {}", m.updated_at));
-        if let Some(sup) = m.superseded_by.as_deref()
-            && !sup.is_empty()
-        {
-            lines.push(format!("- Superseded by: {sup}"));
-        }
-        lines.push(format!("- Id: {}", m.id));
-        lines.push(String::new());
-    }
-    lines.join("\n")
-}
-
-fn find_json_value(text: &str) -> Option<Value> {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        return Some(v);
-    }
-    static FENCE_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FENCE_RE.get_or_init(|| Regex::new(r"(?s)```[a-zA-Z]*[ \t]*\r?\n?(.*?)```").unwrap());
-    if let Some(m) = re.find(text) {
-        let block = m.as_str();
-        if let (Some(s), Some(e)) = (block.find(['{', '[']), block.rfind(['}', ']']))
-            && e >= s
-            && let Ok(v) = serde_json::from_str::<Value>(&block[s..=e])
-        {
-            return Some(v);
-        }
-    }
-    if let (Some(a), Some(end)) = (text.find(['{', '[']), text.rfind(['}', ']']))
-        && end > a
-        && let Ok(v) = serde_json::from_str::<Value>(&text[a..=end])
-    {
-        return Some(v);
-    }
-    None
-}
-
-fn collapse_whitespace(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
-}
-
-#[uniffi::export]
-pub fn sh_set_memory_parse_import(text: String) -> ShSetMemoryImportResult {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return ShSetMemoryImportResult {
-            entries: vec![],
-            skipped: 0,
-            error: None,
-        };
-    }
-    let Some(json) = find_json_value(trimmed) else {
-        return ShSetMemoryImportResult {
-            entries: vec![],
-            skipped: 0,
-            error: Some(
-                "Couldn't find JSON in that text. Paste the whole reply, including the code block."
-                    .into(),
-            ),
-        };
-    };
-    let list = match &json {
-        Value::Array(arr) => Some(arr),
-        Value::Object(obj) => obj.get("memories").and_then(Value::as_array),
-        _ => {
-            return ShSetMemoryImportResult {
-                entries: vec![],
-                skipped: 0,
-                error: Some(
-                    "Couldn't find JSON in that text. Paste the whole reply, including the code block."
-                        .into(),
-                ),
-            };
-        }
-    };
-    let Some(list) = list else {
-        return ShSetMemoryImportResult {
-            entries: vec![],
-            skipped: 0,
-            error: Some("That JSON has no memories list.".into()),
-        };
-    };
-    if list.len() > MEMORY_IMPORT_MAX {
-        return ShSetMemoryImportResult {
-            entries: vec![],
-            skipped: 0,
-            error: Some(format!(
-                "That's {} memories. Import at most {MEMORY_IMPORT_MAX} at a time.",
-                list.len()
-            )),
-        };
-    }
-
-    let mut entries = Vec::new();
-    let mut skipped: i64 = 0;
-    for item in list {
-        let Some(dict) = item.as_object() else {
-            skipped += 1;
-            continue;
-        };
-        if let Some(sup) = dict.get("superseded_by").and_then(Value::as_str)
-            && !sup.is_empty()
-        {
-            skipped += 1;
-            continue;
-        }
-        if let Some(pid) = dict.get("persona_id").and_then(Value::as_str)
-            && !pid.is_empty()
-        {
-            skipped += 1;
-            continue;
-        }
-        let raw_summary =
-            collapse_whitespace(dict.get("summary").and_then(Value::as_str).unwrap_or(""));
-        let summary = truncate_chars(&raw_summary, 300);
-        let raw_title = dict
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let title_source = if raw_title.is_empty() {
-            summary.as_str()
-        } else {
-            raw_title
-        };
-        let title = truncate_chars(title_source, 200).trim().to_string();
-        if title.is_empty() {
-            skipped += 1;
-            continue;
-        }
-        let tags = match dict.get("tags") {
-            Some(Value::Array(arr)) => {
-                let joined = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                sh_set_memory_parse_tags(joined)
-            }
-            Some(Value::String(s)) => sh_set_memory_parse_tags(s.clone()),
-            _ => vec![],
-        };
-        let raw_type = dict
-            .get("type")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_lowercase())
-            .unwrap_or_default();
-        let kind = if MEMORY_TYPES.contains(&raw_type.as_str()) {
-            raw_type
-        } else {
-            "other".to_string()
-        };
-        let body = truncate_chars(
-            dict.get("body")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or(""),
-            20_000,
-        );
-        entries.push(ShSetMemoryImportEntry {
-            body,
-            summary,
-            tags,
-            title,
-            kind,
-        });
-    }
-    ShSetMemoryImportResult {
-        entries,
-        skipped,
-        error: None,
-    }
-}
-
 // MARK: - Persona helpers
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetPersonaContrastWarning {
-    pub ratio: String,
-    pub suggestion: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShSetRepoCheckResult {
-    Ok { url: String },
-    Error { message: String },
-}
-
-const PERSONA_REPO_MAX_LEN: usize = 500;
-const CREDENTIALS_HINT: &str =
-    "Don’t put a token in the URL. Store it in Settings → Credentials & API Secrets instead.";
-const REPO_FORMAT_HINT: &str =
-    "Use https://host/owner/repo, ssh://git@host/owner/repo or git@host:owner/repo.";
-
-#[uniffi::export]
-pub fn sh_set_persona_contrast_warning(
-    hex: String,
-    bg: String,
-) -> Option<ShSetPersonaContrastWarning> {
-    if !sh_set_palette_is_opaque_hex(hex.clone()) || !sh_set_palette_is_opaque_hex(bg.clone()) {
-        return None;
-    }
-    let ratio = sh_set_palette_contrast(hex.clone(), bg.clone());
-    if ratio >= 4.5 {
-        return None;
-    }
-    let floored = (ratio * 10.0).floor() / 10.0;
-    let ratio_label = format!("{floored:.1}:1");
-    let suggestion = sh_set_palette_readable(hex, vec![bg], 4.5);
-    Some(ShSetPersonaContrastWarning {
-        ratio: ratio_label,
-        suggestion,
-    })
-}
-
-#[uniffi::export]
-pub fn sh_set_persona_check_repo_url(input: String) -> ShSetRepoCheckResult {
-    let url = input.trim();
-    if url.is_empty() {
-        return ShSetRepoCheckResult::Error {
-            message: "Enter a repository URL.".into(),
-        };
-    }
-    if url.chars().count() > PERSONA_REPO_MAX_LEN {
-        return ShSetRepoCheckResult::Error {
-            message: format!("Up to {PERSONA_REPO_MAX_LEN} characters."),
-        };
-    }
-    if url.chars().any(char::is_whitespace) {
-        return ShSetRepoCheckResult::Error {
-            message: REPO_FORMAT_HINT.into(),
-        };
-    }
-    static CRED_HTTPS: OnceLock<Regex> = OnceLock::new();
-    static CRED_SSH: OnceLock<Regex> = OnceLock::new();
-    static VALID_HTTPS: OnceLock<Regex> = OnceLock::new();
-    static VALID_SSH: OnceLock<Regex> = OnceLock::new();
-    static VALID_SCP: OnceLock<Regex> = OnceLock::new();
-
-    let cred_https = CRED_HTTPS.get_or_init(|| Regex::new(r"(?i)^https://[^/]*@").unwrap());
-    let cred_ssh = CRED_SSH.get_or_init(|| Regex::new(r"(?i)^ssh://[^/@]*:[^/@]*@").unwrap());
-    if cred_https.is_match(url) || cred_ssh.is_match(url) {
-        return ShSetRepoCheckResult::Error {
-            message: CREDENTIALS_HINT.into(),
-        };
-    }
-    let valid_https =
-        VALID_HTTPS.get_or_init(|| Regex::new(r"(?i)^https://[^/@\s]+/[^/\s]+/[^\s]+$").unwrap());
-    let valid_ssh = VALID_SSH
-        .get_or_init(|| Regex::new(r"(?i)^ssh://(?:[^/@\s]+@)?[^/@\s]+/[^/\s]+/[^\s]+$").unwrap());
-    let valid_scp = VALID_SCP
-        .get_or_init(|| Regex::new(r"^[A-Za-z0-9._-]+@[^/@\s:]+:[^/\s][^\s]*/[^\s]+$").unwrap());
-    if valid_https.is_match(url) || valid_ssh.is_match(url) || valid_scp.is_match(url) {
-        ShSetRepoCheckResult::Ok {
-            url: url.to_string(),
-        }
-    } else {
-        ShSetRepoCheckResult::Error {
-            message: REPO_FORMAT_HINT.into(),
-        }
-    }
-}
 
 // MARK: - Provider & API Secrets helpers
 
@@ -420,12 +70,6 @@ pub struct ShSetApiSecretOAuthPreset {
     pub hosts: Vec<String>,
     pub scopes_hint: String,
     pub scopes_required: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetBadgePill {
-    pub label: String,
-    pub tone: String,
 }
 
 fn connections_list() -> Vec<ShSetProviderConnection> {
@@ -542,43 +186,6 @@ pub fn sh_set_provider_sign_in_view(
     }
 }
 
-fn decode_base64url(input: &str) -> Option<Vec<u8>> {
-    let mut buf = Vec::with_capacity(input.len() * 3 / 4);
-    let mut acc: u32 = 0;
-    let mut bits: u32 = 0;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => (b - b'A') as u32,
-            b'a'..=b'z' => (b - b'a' + 26) as u32,
-            b'0'..=b'9' => (b - b'0' + 52) as u32,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => break,
-            _ => return None,
-        };
-        acc = (acc << 6) | val;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            buf.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(buf)
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_jwt_expiry_epoch(value: String) -> Option<f64> {
-    let parts: Vec<&str> = value.trim().split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let decoded = decode_base64url(parts[1])?;
-    let val: Value = serde_json::from_slice(&decoded).ok()?;
-    let exp = val.as_object()?.get("exp")?;
-    let num = exp.as_f64()?;
-    if num > 0.0 { Some(num) } else { None }
-}
-
 /// Parses an RFC-3339 / ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`) into Unix seconds.
 pub(crate) fn parse_iso8601_epoch(raw: &str) -> Option<f64> {
     let s = raw.trim();
@@ -644,78 +251,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
-}
-
-/// Howard Hinnant's days-to-civil algorithm (UTC year, month, day from days since 1970-01-01).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m as u32, d as u32)
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_expiry_pill(
-    expires_at: Option<String>,
-    now_epoch_secs: f64,
-) -> Option<ShSetBadgePill> {
-    let raw = expires_at?;
-    let ts = parse_iso8601_epoch(&raw)?;
-    let left = ts - now_epoch_secs;
-    let day = 86_400.0;
-    if left <= 0.0 {
-        return Some(ShSetBadgePill {
-            label: "Expired".into(),
-            tone: "blocked".into(),
-        });
-    }
-    if left < day {
-        let hours = ((left / 3600.0).round() as i64).max(1);
-        return Some(ShSetBadgePill {
-            label: format!("{hours}h left"),
-            tone: "human".into(),
-        });
-    }
-    if left < 14.0 * day {
-        let days = (left / day).round() as i64;
-        return Some(ShSetBadgePill {
-            label: format!("{days}d left"),
-            tone: "human".into(),
-        });
-    }
-    Some(ShSetBadgePill {
-        label: "Active".into(),
-        tone: "done".into(),
-    })
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_expiry_text(
-    expires_at_epoch_secs: Option<f64>,
-    now_epoch_secs: f64,
-) -> String {
-    let Some(ts) = expires_at_epoch_secs else {
-        return "No expiry found".into();
-    };
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = (ts.floor() as i64).div_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let month_name = MONTHS[(month.saturating_sub(1) as usize).min(11)];
-    let verb = if ts <= now_epoch_secs {
-        "Expired"
-    } else {
-        "Expires"
-    };
-    format!("{verb} {month_name} {day}, {year}")
 }
 
 // MARK: - Workspace Setup & Image Engine helpers
@@ -921,7 +456,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_tags_import_and_export_markdown() {
+    fn memory_tags_normalize_and_cap() {
         assert_eq!(
             sh_set_memory_parse_tags(" a, #B ,a,,c , #Foo ".into()),
             vec!["a", "b", "c", "foo"]
@@ -931,95 +466,13 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(sh_set_memory_parse_tags(many).len(), 12);
-
-        let raw = r##"
-Here is what I remember:
-```json
-{"memories":[
-  {"title":"Uses Nix","summary":"Develops on NixOS","body":"Uses flakes","type":"preference","tags":["nix","#devtools"]},
-  {"title":"Retired","summary":"Old","superseded_by":"m2"},
-  {"title":"Persona only","summary":"Secret","persona_id":"p1"},
-  {"summary":"No explicit title becomes title","type":"UNKNOWN"}
-]}
-```
-"##;
-        let parsed = sh_set_memory_parse_import(raw.into());
-        assert!(parsed.error.is_none());
-        assert_eq!(parsed.skipped, 2);
-        assert_eq!(parsed.entries.len(), 2);
-        assert_eq!(parsed.entries[0].title, "Uses Nix");
-        assert_eq!(parsed.entries[0].tags, vec!["nix", "devtools"]);
-        assert_eq!(parsed.entries[1].kind, "other");
-
-        let md = sh_set_memory_export_markdown(
-            vec![ShSetMemoryExportItem {
-                id: "m1".into(),
-                title: "Title".into(),
-                summary: "Summary".into(),
-                body: "Body detail".into(),
-                kind: "fact".into(),
-                tags: vec!["a".into()],
-                source: "manual".into(),
-                created_at: "2026-01-01".into(),
-                updated_at: "2026-01-02".into(),
-                persona_id: None,
-                superseded_by: None,
-            }],
-            "2026-01-03".into(),
-        );
-        assert!(md.contains("## Title"));
-        assert!(md.contains("- Tags: a"));
     }
 
     #[test]
-    fn persona_helpers_validate_repos_and_colors() {
-        assert_eq!(
-            sh_set_persona_check_repo_url("https://github.com/org/repo.git".into()),
-            ShSetRepoCheckResult::Ok {
-                url: "https://github.com/org/repo.git".into()
-            }
-        );
-        assert_eq!(
-            sh_set_persona_check_repo_url("git@github.com:org/repo.git".into()),
-            ShSetRepoCheckResult::Ok {
-                url: "git@github.com:org/repo.git".into()
-            }
-        );
-        match sh_set_persona_check_repo_url("https://token@github.com/org/repo.git".into()) {
-            ShSetRepoCheckResult::Error { message } => assert!(message.contains("Credentials")),
-            _ => panic!("expected credential rejection"),
-        }
-
-        assert!(sh_set_persona_contrast_warning("#ffffff".into(), "#18181b".into()).is_none());
-        assert!(sh_set_persona_contrast_warning("#222222".into(), "#18181b".into()).is_some());
-    }
-
-    #[test]
-    fn api_secret_and_provider_helpers() {
-        let jwt = "eyJhbGciOiJub25lIn0.eyJleHAiOjE4OTM0NTYwMDB9.sig";
-        assert_eq!(
-            sh_set_api_secret_jwt_expiry_epoch(jwt.into()),
-            Some(1_893_456_000.0)
-        );
-        assert_eq!(
-            sh_set_api_secret_jwt_expiry_epoch("plain-secret".into()),
-            None
-        );
-
+    fn provider_missing_connection_names() {
         assert_eq!(
             sh_set_provider_missing_connection_names(vec!["harness:anthropic".into()]),
             vec!["harness:openai"]
         );
-
-        let text = sh_set_api_secret_expiry_text(Some(1_893_456_000.0), 1_700_000_000.0);
-        assert_eq!(text, "Expires Jan 1, 2030");
-
-        let pill = sh_set_api_secret_expiry_pill(
-            Some("2026-01-02T12:00:00Z".into()),
-            parse_iso8601_epoch("2026-01-02T06:00:00Z").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(pill.label, "6h left");
-        assert_eq!(pill.tone, "human");
     }
 }

@@ -117,14 +117,6 @@ pub fn is_login_file(path: &str) -> bool {
     LOGIN_FILE_RE.is_match(trimmed)
 }
 
-/// The paths among `paths` that [`is_login_file`] matches, in order.
-pub fn login_files_in<'a, I>(paths: I) -> Vec<&'a str>
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    paths.into_iter().filter(|p| is_login_file(p)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,14 +214,6 @@ mod tests {
         for pattern in LOGIN_EXCLUDE_PATTERNS {
             assert!(pattern.starts_with("**/"), "{pattern}");
         }
-    }
-
-    #[test]
-    fn login_files_in_keeps_only_matches() {
-        assert_eq!(
-            login_files_in(["a.rs", ".codex/auth.json", "x/.netrc"]),
-            vec![".codex/auth.json", "x/.netrc"]
-        );
     }
 
     // The same pattern, run through `grep -iE` as the push scripts do,

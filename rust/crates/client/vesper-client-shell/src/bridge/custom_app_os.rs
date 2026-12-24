@@ -1,11 +1,11 @@
 //! Custom App macOS OS capability protocol & permission policy (`CustomAppOSProtocol.swift`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::Deserialize;
 
 use super::common::{
-    APPS_HOME_RESERVED_SLUGS, ShBrError, base64_encode, percent_decode, validate_slug_with_reserved,
+    APPS_HOME_RESERVED_SLUGS, ShBrError, base64_encode, validate_slug_with_reserved,
 };
 
 pub const PROTOCOL_VERSION: i64 = 1;
@@ -76,18 +76,6 @@ pub struct ShBrCustomAppOsRequest {
     pub text: Option<String>,
     pub multiple: bool,
     pub extensions: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrCustomAppOsDecision {
-    Allow,
-    RequireApproval {
-        capability: ShBrCustomAppOsCapability,
-        summary: String,
-    },
-    Deny {
-        message: String,
-    },
 }
 
 #[derive(Deserialize)]
@@ -269,84 +257,6 @@ pub fn sh_br_custom_app_os_decode_request(
     }
 }
 
-fn slug_from_path_str(path: &str) -> Option<String> {
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.len() != 2 || segments[0] != "apps" {
-        return None;
-    }
-    let decoded = percent_decode(segments[1]).unwrap_or_else(|| segments[1].to_string());
-    if validate_slug_with_reserved(&decoded, APPS_HOME_RESERVED_SLUGS).is_some() {
-        return None;
-    }
-    Some(decoded)
-}
-
-/// Confirms that the requesting web view's current URL path is `/apps/<slug>`.
-#[uniffi::export]
-pub fn sh_br_custom_app_os_url_matches_slug(path: Option<String>, slug: String) -> bool {
-    if validate_slug_with_reserved(&slug, APPS_HOME_RESERVED_SLUGS).is_some() {
-        return false;
-    }
-    path.as_deref()
-        .and_then(slug_from_path_str)
-        .is_some_and(|parsed| parsed == slug)
-}
-
-/// Server-authoritative capability check. Missing, `"denied"`, and unknown modes always fail closed.
-#[uniffi::export]
-pub fn sh_br_custom_app_os_evaluate(
-    slug: String,
-    capabilities: HashMap<String, String>,
-    request: ShBrCustomAppOsRequest,
-) -> ShBrCustomAppOsDecision {
-    let cap = request.action.capability();
-    let mode = capabilities
-        .get(cap.raw_value())
-        .map(String::as_str)
-        .unwrap_or("denied");
-    match mode {
-        "allowed" => ShBrCustomAppOsDecision::Allow,
-        "requires_approval" => {
-            if request.approved {
-                ShBrCustomAppOsDecision::Allow
-            } else {
-                ShBrCustomAppOsDecision::RequireApproval {
-                    capability: cap,
-                    summary: sh_br_custom_app_os_approval_summary(request),
-                }
-            }
-        }
-        _ => ShBrCustomAppOsDecision::Deny {
-            message: format!(
-                "capability {} is denied for custom app \"{}\"",
-                cap.raw_value(),
-                slug
-            ),
-        },
-    }
-}
-
-#[uniffi::export]
-pub fn sh_br_custom_app_os_approval_summary(request: ShBrCustomAppOsRequest) -> String {
-    match request.action {
-        ShBrCustomAppOsAction::Notify => {
-            let title = request.title.as_deref().unwrap_or("Notification");
-            format!("Send macOS notification: \u{201C}{title}\u{201D}")
-        }
-        ShBrCustomAppOsAction::ClipboardRead => {
-            "Read plain text from the macOS clipboard".to_string()
-        }
-        ShBrCustomAppOsAction::ClipboardWrite => "Copy text to the macOS clipboard".to_string(),
-        ShBrCustomAppOsAction::FilePicker => {
-            if request.multiple {
-                "Choose files using the macOS file picker".to_string()
-            } else {
-                "Choose a file using the macOS file picker".to_string()
-            }
-        }
-    }
-}
-
 pub(crate) fn sanitize_extensions_slice(raw: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -475,82 +385,6 @@ mod tests {
                 r#"{"v":1,"requestId":"r","slug":"budget","action":"shell.exec"}"#.into()
             )
             .is_err()
-        );
-    }
-
-    #[test]
-    fn policy_url_matching_and_evaluation() {
-        assert!(sh_br_custom_app_os_url_matches_slug(
-            Some("/apps/budget".into()),
-            "budget".into()
-        ));
-        assert!(!sh_br_custom_app_os_url_matches_slug(
-            Some("/apps/other".into()),
-            "budget".into()
-        ));
-        assert!(!sh_br_custom_app_os_url_matches_slug(
-            Some("/apps/budget/extra".into()),
-            "budget".into()
-        ));
-        assert!(!sh_br_custom_app_os_url_matches_slug(
-            Some("/apps/docs".into()),
-            "docs".into()
-        ));
-        assert!(!sh_br_custom_app_os_url_matches_slug(None, "budget".into()));
-
-        let mk = |approved| ShBrCustomAppOsRequest {
-            request_id: "r1".into(),
-            slug: "budget".into(),
-            action: ShBrCustomAppOsAction::Notify,
-            approved,
-            title: Some("Ping".into()),
-            subtitle: None,
-            body: None,
-            silent: false,
-            text: None,
-            multiple: false,
-            extensions: vec![],
-        };
-
-        assert!(matches!(
-            sh_br_custom_app_os_evaluate("budget".into(), HashMap::new(), mk(true)),
-            ShBrCustomAppOsDecision::Deny { .. }
-        ));
-        assert!(matches!(
-            sh_br_custom_app_os_evaluate(
-                "budget".into(),
-                HashMap::from([("os.notifications".into(), "denied".into())]),
-                mk(true)
-            ),
-            ShBrCustomAppOsDecision::Deny { .. }
-        ));
-        assert!(matches!(
-            sh_br_custom_app_os_evaluate(
-                "budget".into(),
-                HashMap::from([("os.notifications".into(), "magic".into())]),
-                mk(true)
-            ),
-            ShBrCustomAppOsDecision::Deny { .. }
-        ));
-        let ask_caps = HashMap::from([("os.notifications".into(), "requires_approval".into())]);
-        assert!(matches!(
-            sh_br_custom_app_os_evaluate("budget".into(), ask_caps.clone(), mk(false)),
-            ShBrCustomAppOsDecision::RequireApproval {
-                capability: ShBrCustomAppOsCapability::Notifications,
-                ..
-            }
-        ));
-        assert_eq!(
-            sh_br_custom_app_os_evaluate("budget".into(), ask_caps, mk(true)),
-            ShBrCustomAppOsDecision::Allow
-        );
-        assert_eq!(
-            sh_br_custom_app_os_evaluate(
-                "budget".into(),
-                HashMap::from([("os.notifications".into(), "allowed".into())]),
-                mk(false)
-            ),
-            ShBrCustomAppOsDecision::Allow
         );
     }
 

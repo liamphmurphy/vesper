@@ -164,9 +164,11 @@ async fn decide_records_the_decision_once() {
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::NotFound), "{err}");
-    let chat_id = q::get_approval(&e.svc.pool, id, e.ws)
+    let chat_id = q::list_approvals_for_run(&e.svc.pool, run)
         .await
         .unwrap()
+        .into_iter()
+        .find(|a| a.id == id)
         .unwrap()
         .chat_id
         .unwrap();

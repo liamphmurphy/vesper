@@ -70,10 +70,6 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ("pr_approved", "Approved PRs", &["pr_approved"]),
 ];
 
-const AGENT_HUES: &[&str] = &[
-    "atlas", "quill", "sentry", "juno", "nova", "relay", "pike", "echo",
-];
-
 #[uniffi::export]
 pub fn sh_ws_inbox_kind_meta(name: String) -> ShWsInboxKindMeta {
     let (label, tone) = match name.as_str() {
@@ -281,12 +277,6 @@ pub fn sh_ws_inbox_nav_action(
     }
 }
 
-#[uniffi::export]
-pub fn sh_ws_work_persona_hue(color_index: i64) -> String {
-    let idx = color_index.rem_euclid(AGENT_HUES.len() as i64) as usize;
-    AGENT_HUES[idx].to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,10 +355,5 @@ mod tests {
             sh_ws_inbox_step(vec!["a".into(), "b".into()], Some("a".into()), -1).as_deref(),
             Some("b")
         );
-    }
-
-    #[test]
-    fn ids_hrefs_and_persona_face() {
-        assert_eq!(sh_ws_work_persona_hue(-1), "echo");
     }
 }

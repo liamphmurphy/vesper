@@ -172,32 +172,6 @@ ORDER BY matched.run_id, matched.prio"#)
         .await
 }
 
-/// Marks an approved request as executing exactly once (concurrent callers lose).
-pub async fn claim_approval_execution<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    run_id: Uuid,
-) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(r#"UPDATE approval_requests SET executed_at = now()
-WHERE id = $1 AND run_id = $2 AND state = 'approved' AND executed_at IS NULL
-RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
-        .bind(id)
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-}
-
-/// CountPendingApprovals: the workspace's pending approval requests.
-pub async fn count_pending_approvals<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar(r#"SELECT count(*)::int FROM approval_requests WHERE workspace_id = $1 AND state = 'pending'"#)
-        .bind(workspace_id)
-        .fetch_optional(db)
-        .await
-}
-
 /// CreateApproval's parameters.
 #[derive(Debug, Clone, Default)]
 pub struct CreateApprovalParams {
@@ -284,19 +258,6 @@ WHERE id = $1 AND state = 'pending' RETURNING id, workspace_id, run_id, agent_id
         .await
 }
 
-/// DecidedApprovalsSince: the run's requests decided after `decided_at`.
-pub async fn decided_approvals_since<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-    decided_at: Option<DateTime<Utc>>,
-) -> sqlx::Result<Vec<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE run_id = $1 AND decided_at > $2 ORDER BY decided_at"#)
-        .bind(run_id)
-        .bind(decided_at)
-        .fetch_all(db)
-        .await
-}
-
 /// EndOpenTurn: ends the run's open turns.
 pub async fn end_open_turn<'e>(
     db: impl PgExecutor<'e>,
@@ -308,17 +269,6 @@ pub async fn end_open_turn<'e>(
         .bind(exit_code)
         .execute(db)
         .await?;
-    Ok(())
-}
-
-/// ExpireApprovalByID: expires one request if still pending.
-pub async fn expire_approval_by_id<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE approval_requests SET state = 'expired' WHERE id = $1 AND state = 'pending'"#,
-    )
-    .bind(id)
-    .execute(db)
-    .await?;
     Ok(())
 }
 
@@ -349,19 +299,6 @@ pub async fn expire_run_approvals<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> 
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// GetApproval: one request in a workspace.
-pub async fn get_approval<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE id = $1 AND workspace_id = $2"#)
-        .bind(id)
-        .bind(workspace_id)
-        .fetch_optional(db)
-        .await
 }
 
 /// GetRun: one run in a workspace.
@@ -553,20 +490,6 @@ pub async fn lock_run<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Opt
         .await
 }
 
-/// MarkApprovalExecuted: records an approved request's result, once.
-pub async fn mark_approval_executed<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    result: Option<&serde_json::Value>,
-) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(r#"UPDATE approval_requests SET executed_at = now(), result = $2
-WHERE id = $1 AND state = 'approved' AND executed_at IS NULL RETURNING id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at"#)
-        .bind(id)
-        .bind(result)
-        .fetch_optional(db)
-        .await
-}
-
 /// MarkTurnSpoken: the turn's reply was read aloud.
 pub async fn mark_turn_spoken<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
     sqlx::query(r#"UPDATE run_turns SET spoken = true WHERE id = $1"#)
@@ -593,17 +516,6 @@ LIMIT 10"#,
     .bind(seq)
     .fetch_all(db)
     .await
-}
-
-/// Nothing ran (e.g. the secret was missing): the approval can be used again.
-pub async fn release_approval_execution<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE approval_requests SET executed_at = NULL WHERE id = $1 AND result IS NULL"#,
-    )
-    .bind(id)
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 /// A [`research_runs_meta`] row.
@@ -680,20 +592,6 @@ pub async fn set_agent_status<'e>(
     sqlx::query(r#"UPDATE agents SET status = $2 WHERE id = $1"#)
         .bind(id)
         .bind(status)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-/// SetApprovalResult: sets a request's result.
-pub async fn set_approval_result<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    result: Option<&serde_json::Value>,
-) -> sqlx::Result<()> {
-    sqlx::query(r#"UPDATE approval_requests SET result = $2 WHERE id = $1"#)
-        .bind(id)
-        .bind(result)
         .execute(db)
         .await?;
     Ok(())

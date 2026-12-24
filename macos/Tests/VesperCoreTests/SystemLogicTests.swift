@@ -222,18 +222,6 @@ final class UpdatesTests: XCTestCase {
     }
 }
 
-final class WorkspaceOpenTests: XCTestCase {
-    func testWorkspaceFoldersOpenOnlyInsideARunnersRoot() {
-        let roots = ["/Users/l/Vesper Workspaces"]
-        XCTAssertTrue(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/run-1", roots: roots))
-        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces", roots: roots), "the root itself isn't a workspace")
-        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces-evil/x", roots: roots))
-        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/../.ssh", roots: roots))
-        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "relative/run-1", roots: roots))
-        XCTAssertFalse(shNavWorkspaceIsInsideRoots(realDir: "/Users/l/Vesper Workspaces/run-1", roots: []))
-    }
-}
-
 final class BiometricsTests: XCTestCase {
     func testTouchIdDecision() {
         var on = NativeSettings.TouchId()

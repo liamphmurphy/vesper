@@ -178,21 +178,6 @@ pub fn sh_nav_session_state_active_index(has_url: Vec<bool>, active_index: i64) 
     Some(before.min(saved_count - 1) as u32)
 }
 
-/// Formats the tooltip for a tab given its activity status raw value.
-#[uniffi::export]
-pub fn sh_nav_tab_strip_tooltip(
-    title: String,
-    activity: Option<String>,
-    is_active: bool,
-) -> String {
-    match activity.as_deref() {
-        Some("running") => format!("{title} — Running"),
-        Some("needsAttention") => format!("{title} — Needs attention"),
-        Some("unread") if !is_active => format!("{title} — Unread"),
-        _ => title,
-    }
-}
-
 /// Derives the `TabActivityStatus` raw value for a chat tab.
 #[uniffi::export]
 pub fn sh_nav_chat_tab_activity(
@@ -237,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn close_outcome_and_strip_logic() {
+    fn close_outcome_and_chat_tab_activity() {
         assert_eq!(
             sh_nav_tab_close_outcome(2, 0),
             ShNavTabCloseOutcome::RemoveTab
@@ -249,15 +234,6 @@ mod tests {
         assert_eq!(
             sh_nav_tab_close_outcome(1, 0),
             ShNavTabCloseOutcome::OpenNewChat
-        );
-
-        assert_eq!(
-            sh_nav_tab_strip_tooltip("Chat".into(), Some("unread".into()), false),
-            "Chat — Unread"
-        );
-        assert_eq!(
-            sh_nav_tab_strip_tooltip("Chat".into(), Some("unread".into()), true),
-            "Chat"
         );
         assert_eq!(
             sh_nav_chat_tab_activity(Some("running".into()), 0, false, true),

@@ -127,18 +127,7 @@ pub struct AwsProfileConfig {
     pub enforce_read_only_policy: Option<bool>,
 }
 
-impl AwsProfileConfig {
-    /// Returns true when the broker should attach an inline read-only STS
-    /// session policy on `AssumeRole`.
-    pub fn should_attach_read_only_session_policy(&self, access_mode: AuthAccessMode) -> bool {
-        access_mode == AuthAccessMode::ReadOnly
-            && self
-                .role_arn
-                .as_deref()
-                .is_some_and(|r| !r.trim().is_empty())
-            && self.enforce_read_only_policy.unwrap_or(true)
-    }
-}
+impl AwsProfileConfig {}
 
 /// Typed `config` payload for `kind = "gcp"`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -985,31 +974,6 @@ mod tests {
         );
         assert!(validate_egress_allow(&["https://example.com".into()]).is_err());
         assert!(validate_egress_allow(&["*.*.example.com".into()]).is_err());
-    }
-
-    #[test]
-    fn aws_read_only_policy_defaults_on_for_role_arn_and_off_otherwise() {
-        let with_role = AwsProfileConfig {
-            profile_name: Some("prod".into()),
-            role_arn: Some("arn:aws:iam::123456789012:role/Admin".into()),
-            ..Default::default()
-        };
-        assert!(with_role.should_attach_read_only_session_policy(AuthAccessMode::ReadOnly));
-        assert!(!with_role.should_attach_read_only_session_policy(AuthAccessMode::ReadWrite));
-
-        let with_role_disabled = AwsProfileConfig {
-            enforce_read_only_policy: Some(false),
-            ..with_role
-        };
-        assert!(
-            !with_role_disabled.should_attach_read_only_session_policy(AuthAccessMode::ReadOnly)
-        );
-
-        let sso_only = AwsProfileConfig {
-            profile_name: Some("sso-ro".into()),
-            ..Default::default()
-        };
-        assert!(!sso_only.should_attach_read_only_session_policy(AuthAccessMode::ReadOnly));
     }
 
     #[test]

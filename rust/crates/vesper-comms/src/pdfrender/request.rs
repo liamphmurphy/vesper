@@ -24,17 +24,6 @@ impl PdfRenderError {
     pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::Unavailable(_))
     }
-
-    pub fn is_rejected(&self) -> bool {
-        matches!(self, Self::Rejected(_))
-    }
-
-    pub fn rejected_message(&self) -> Option<&str> {
-        match self {
-            Self::Rejected(msg) => Some(msg.as_str()),
-            Self::Unavailable(_) => None,
-        }
-    }
 }
 
 /// Margins are CSS lengths (`"0.6in"`, `"15mm"`, `"1.5cm"`, `"48pt"`, `"72px"`);

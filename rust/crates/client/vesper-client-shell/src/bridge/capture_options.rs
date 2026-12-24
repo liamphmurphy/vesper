@@ -74,49 +74,12 @@ pub fn sh_br_capture_options_parse_personas(data: Vec<u8>) -> ShBrPersonaList {
     }
 }
 
-/// Parses `GET /api/v1/chats?persona_id=all` JSON bytes leniently, capped to `limit`.
-#[uniffi::export]
-pub fn sh_br_capture_options_parse_chats(data: Vec<u8>, limit: i64) -> Vec<ShBrChatSummary> {
-    if limit <= 0 {
-        return vec![];
-    }
-    let Ok(val) = serde_json::from_slice::<Value>(&data) else {
-        return vec![];
-    };
-    let Some(arr) = val
-        .as_object()
-        .and_then(|o| o.get("chats"))
-        .and_then(Value::as_array)
-    else {
-        return vec![];
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let obj = item.as_object()?;
-            let id = obj.get("id")?.as_str()?;
-            if !is_uuid(id) {
-                return None;
-            }
-            let title = obj
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            Some(ShBrChatSummary {
-                id: id.to_string(),
-                title,
-            })
-        })
-        .take(limit as usize)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_personas_and_chats_leniently() {
+    fn parses_personas_leniently() {
         let id = "11111111-1111-4111-8111-111111111111";
         let raw_p = format!(
             r#"{{"personas":[{{"id":"{id}","name":"Ada"}},{{"id":"bad","name":"x"}}],"default_persona_id":"{id}"}}"#
@@ -130,16 +93,5 @@ mod tests {
             }]
         );
         assert_eq!(list.default_persona_id, id);
-
-        let raw_c =
-            format!(r#"{{"chats":[{{"id":"{id}","title":"Hi"}},{{"id":"zzz","title":"no"}}]}}"#);
-        let chats = sh_br_capture_options_parse_chats(raw_c.into_bytes(), 15);
-        assert_eq!(
-            chats,
-            vec![ShBrChatSummary {
-                id: id.into(),
-                title: "Hi".into()
-            }]
-        );
     }
 }

@@ -342,92 +342,6 @@ fn validation() {
 }
 
 #[test]
-fn enforcement() {
-    let cases = [
-        (
-            "db:migrate",
-            Mode::RequiresApproval,
-            HARNESS_CLAUDE_CODE,
-            Enforcement::ByBroker,
-        ),
-        (
-            "repo:write",
-            Mode::Allowed,
-            HARNESS_CODEX,
-            Enforcement::ByCredential,
-        ),
-        (
-            "tests:run",
-            Mode::Allowed,
-            HARNESS_CLAUDE_CODE,
-            Enforcement::ByHarness,
-        ),
-        (
-            "tests:run",
-            Mode::Allowed,
-            HARNESS_CODEX,
-            Enforcement::ByHarness,
-        ),
-        (
-            "tests:run",
-            Mode::RequiresApproval,
-            HARNESS_CLAUDE_CODE,
-            Enforcement::ByHarness,
-        ),
-        (
-            "tests:run",
-            Mode::RequiresApproval,
-            HARNESS_CODEX,
-            Enforcement::ByHarness,
-        ),
-        (
-            "tests:run",
-            Mode::RequiresApproval,
-            HARNESS_ANTIGRAVITY,
-            Enforcement::ByHarness,
-        ),
-        (
-            "deploy:staging",
-            Mode::Denied,
-            HARNESS_CLAUDE_CODE,
-            Enforcement::ByCredential,
-        ),
-    ];
-    for (scope, mode, harness, want) in cases {
-        assert_eq!(
-            enforcement_for(scope, &mode, harness).0,
-            want,
-            "{scope} {mode} {harness}"
-        );
-    }
-}
-
-/// Every (scope, mode, harness) row printed, sentence included.
-#[test]
-fn enforcement_matches_go_golden() {
-    let mut got = String::new();
-    for sc in [
-        "repo:write",
-        "db:migrate",
-        "wiki:write",
-        "tracker:epics",
-        "tests:run",
-    ] {
-        for m in [Mode::Allowed, Mode::RequiresApproval, Mode::Denied] {
-            for h in HARNESSES {
-                let (e, why) = enforcement_for(sc, &m, h);
-                got += &format!("{sc} {m} {h} {} {why}\n", e.as_str());
-            }
-        }
-    }
-    let golden = include_str!("../../testdata/golden/agentdef.txt");
-    assert!(
-        golden.contains(&got),
-        "enforcement rows differ from Go:\n{got}"
-    );
-}
-
-#[test]
 fn changes() {
     let o = Override {
         harness: "codex".into(),
@@ -694,33 +608,6 @@ fn effort_option() {
         Some(("gemini-4-carbon", "medium"))
     );
     assert_eq!(cut_effort_suffix("-high"), None);
-}
-
-#[test]
-fn set_model_drops_matching_fallback_and_effort() {
-    let mut s = base();
-    s.fallbacks = vec![Fallback {
-        harness: "codex".into(),
-        model: "gpt-5".into(),
-        ..Default::default()
-    }];
-    s.set_model("codex", " gpt-5 ", "high");
-    assert!(s.fallbacks.is_empty());
-    assert_eq!(s.effort(), "high");
-    s.set_model("", "", "");
-    assert_eq!(s.effort(), "");
-    assert_eq!(
-        s.harness_options["codex"],
-        opts(&[("sandbox", "workspace-write")])
-    );
-    let mut bare = Spec {
-        harness: HARNESS_LOCAL.into(),
-        model: "m".into(),
-        ..Spec::default()
-    };
-    bare.set_model("", "", "low");
-    bare.set_model("", "", "");
-    assert!(bare.harness_options.is_empty());
 }
 
 #[test]

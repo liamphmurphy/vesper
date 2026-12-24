@@ -175,16 +175,6 @@ final class KnowledgeEditorTests: XCTestCase {
     // MARK: - 2. Table Tiptap Padded Serialization
 
     /// Parses and serializes through the Rust table core (cases live in `editor/table.rs`).
-    func testTableRoundTripsThroughRust() {
-        let md = """
-        | Name | Status |
-        | --- | --- |
-        | Alpha | Done |
-        """
-        let table = keTableParseTables(markdown: md)[0]
-        XCTAssertEqual(table.serialize(), md)
-    }
-
     // MARK: - 3. Mandatory Byte-for-Byte Round-Trip Corpus Test (Epic Criterion 4)
 
     func testRoundTripCorpusIsByteForByteUnchangedWithoutEdits() {

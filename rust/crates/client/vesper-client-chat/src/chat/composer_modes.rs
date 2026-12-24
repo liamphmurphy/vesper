@@ -22,18 +22,6 @@ pub struct CcChatSendModeMeta {
     pub send_button_system_image: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatDictationAnchor {
-    pub prefix: String,
-    pub suffix: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatDictationComposeResult {
-    pub text: String,
-    pub cursor_utf16: i64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatUsageTone {
     Normal,
@@ -145,25 +133,6 @@ pub fn cc_chat_send_mode_placeholder(mode: CcChatSendMode, persona_name: String)
 }
 
 #[uniffi::export]
-pub fn cc_chat_send_mode_cycled(mode: CcChatSendMode, backward: bool) -> CcChatSendMode {
-    const RUNNING: [CcChatSendMode; 4] = [
-        CcChatSendMode::Queue,
-        CcChatSendMode::Steer,
-        CcChatSendMode::Aside,
-        CcChatSendMode::Interrupt,
-    ];
-    let Some(idx) = RUNNING.iter().position(|&m| m == mode) else {
-        return if backward {
-            RUNNING[RUNNING.len() - 1]
-        } else {
-            RUNNING[0]
-        };
-    };
-    let step = if backward { RUNNING.len() - 1 } else { 1 };
-    RUNNING[(idx + step) % RUNNING.len()]
-}
-
-#[uniffi::export]
 pub fn cc_chat_composer_text_only_validation_error(
     mode: CcChatSendMode,
     has_attachments: bool,
@@ -244,68 +213,6 @@ pub fn cc_chat_capability_offline_tier_badge(
 }
 
 // MARK: - Dictation
-
-fn utf16_to_byte(text: &str, u16_offset: usize) -> usize {
-    let mut pos = 0usize;
-    for (idx, ch) in text.char_indices() {
-        if pos >= u16_offset {
-            return idx;
-        }
-        pos += ch.len_utf16();
-    }
-    text.len()
-}
-
-#[uniffi::export]
-pub fn cc_chat_dictation_anchor(text: String, cursor_utf16: i64) -> CcChatDictationAnchor {
-    let total = text.encode_utf16().count();
-    let clamped = (cursor_utf16.max(0) as usize).min(total);
-    let split = utf16_to_byte(&text, clamped);
-    CcChatDictationAnchor {
-        prefix: text[..split].to_string(),
-        suffix: text[split..].to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_dictation_compose(
-    anchor: CcChatDictationAnchor,
-    spoken: String,
-) -> CcChatDictationComposeResult {
-    let trimmed = spoken.trim();
-    if trimmed.is_empty() {
-        let cursor = anchor.prefix.encode_utf16().count() as i64;
-        return CcChatDictationComposeResult {
-            text: format!("{}{}", anchor.prefix, anchor.suffix),
-            cursor_utf16: cursor,
-        };
-    }
-    let needs_leading = anchor
-        .prefix
-        .chars()
-        .next_back()
-        .map(|c| !c.is_whitespace())
-        .unwrap_or(false);
-    let needs_trailing = anchor
-        .suffix
-        .chars()
-        .next()
-        .map(|c| !c.is_whitespace())
-        .unwrap_or(false);
-    let leading = if needs_leading { " " } else { "" };
-    let trailing = if needs_trailing { " " } else { "" };
-    let combined = format!(
-        "{}{leading}{trimmed}{trailing}{}",
-        anchor.prefix, anchor.suffix
-    );
-    let cursor = anchor.prefix.encode_utf16().count()
-        + leading.encode_utf16().count()
-        + trimmed.encode_utf16().count();
-    CcChatDictationComposeResult {
-        text: combined,
-        cursor_utf16: cursor as i64,
-    }
-}
 
 // MARK: - Harness Usage
 
@@ -487,21 +394,5 @@ mod tests {
         assert_eq!(rows[0].tone, CcChatUsageTone::Limited);
         assert_eq!(rows[0].value, "96%");
         assert_eq!(rows[0].meta, None);
-    }
-
-    #[test]
-    fn send_mode_cycling_and_dictation_compose() {
-        assert_eq!(
-            cc_chat_send_mode_cycled(CcChatSendMode::Queue, false),
-            CcChatSendMode::Steer
-        );
-        assert_eq!(
-            cc_chat_send_mode_cycled(CcChatSendMode::Queue, true),
-            CcChatSendMode::Interrupt
-        );
-        let anchor = cc_chat_dictation_anchor("Hello world".into(), 5);
-        let res = cc_chat_dictation_compose(anchor, "there".into());
-        assert_eq!(res.text, "Hello there world");
-        assert_eq!(res.cursor_utf16, 11);
     }
 }

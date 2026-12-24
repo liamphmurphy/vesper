@@ -17,12 +17,6 @@ pub struct SeQueryInvalidation {
 
 const DASHBOARD_ROOTS: &[&str] = &["dashboard", "epics", "agent-overviews"];
 
-/// The query key roots a hint invalidates.
-#[uniffi::export]
-pub fn se_live_update_invalidated_roots(event_type: String) -> Vec<String> {
-    invalidated_roots(&event_type)
-}
-
 /// Computes the full `SeQueryInvalidation` for one server event.
 #[uniffi::export]
 pub fn se_live_update_invalidation(event_type: String, ids: Vec<String>) -> SeQueryInvalidation {
@@ -101,57 +95,6 @@ pub fn se_query_invalidation_matches(
             .zip(key_segments.iter())
             .all(|(p, seg)| p == &percent_decode(seg))
     })
-}
-
-/// Coalesces a batch of `SeQueryInvalidation`s into a single merged invalidation.
-///
-/// If any invalidation in the batch touches a scoped entity (e.g. `"chats"` or `"runs"`) *without*
-/// scoping it to specific IDs, that entity becomes unscoped in the merged result so no collection
-/// or wildcard invalidation is narrowed.
-#[uniffi::export]
-pub fn se_live_update_coalesce_invalidations(
-    invalidations: Vec<SeQueryInvalidation>,
-) -> SeQueryInvalidation {
-    let mut resources = BTreeSet::new();
-    let mut prefixes: Vec<Vec<String>> = Vec::new();
-    let mut seen_prefixes: HashSet<Vec<String>> = HashSet::new();
-    let mut scoped: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut unscoped_entities: HashSet<String> = HashSet::new();
-
-    for inv in invalidations {
-        let inv_res: HashSet<&str> = inv.resources.iter().map(String::as_str).collect();
-        for entity in ["chats", "runs"] {
-            if inv_res.contains(entity) && !inv.scoped_entities.contains_key(entity) {
-                unscoped_entities.insert(entity.to_owned());
-            }
-        }
-        for r in inv.resources {
-            resources.insert(r);
-        }
-        for p in inv.prefixes {
-            if seen_prefixes.insert(p.clone()) {
-                prefixes.push(p);
-            }
-        }
-        for (entity, ids) in inv.scoped_entities {
-            scoped.entry(entity).or_default().extend(ids);
-        }
-    }
-
-    for entity in &unscoped_entities {
-        scoped.remove(entity);
-    }
-
-    let scoped_entities = scoped
-        .into_iter()
-        .map(|(k, v)| (k, v.into_iter().collect()))
-        .collect();
-
-    SeQueryInvalidation {
-        resources: resources.into_iter().collect(),
-        prefixes,
-        scoped_entities,
-    }
 }
 
 fn extract_entity(event_type: &str) -> &str {
@@ -563,7 +506,7 @@ mod tests {
         for (entity, roots) in expected {
             let mut expected_roots: Vec<String> = roots.iter().map(|s| (*s).to_owned()).collect();
             expected_roots.extend(["dashboard", "epics", "agent-overviews"].map(str::to_owned));
-            let actual = se_live_update_invalidated_roots(format!("{entity}.created"));
+            let actual = invalidated_roots(&format!("{entity}.created"));
             assert_eq!(actual, expected_roots, "mismatch for entity {entity}");
         }
     }
@@ -581,15 +524,15 @@ mod tests {
             "http.updated",
             "skill_mining.updated",
         ] {
-            let roots = se_live_update_invalidated_roots(quiet.into());
+            let roots = invalidated_roots(quiet);
             assert!(
                 !roots.contains(&"dashboard".to_owned()),
                 "{quiet} should be quiet"
             );
         }
 
-        assert!(se_live_update_invalidated_roots("chat.delta".into()).is_empty());
-        assert!(se_live_update_invalidated_roots("run.event".into()).is_empty());
+        assert!(invalidated_roots("chat.delta").is_empty());
+        assert!(invalidated_roots("run.event").is_empty());
         assert_eq!(
             se_live_update_invalidation("chat.delta".into(), vec!["c1".into()]),
             SeQueryInvalidation::default()
@@ -599,7 +542,7 @@ mod tests {
             SeQueryInvalidation::default()
         );
         assert_eq!(
-            se_live_update_invalidated_roots("mystery.updated".into()),
+            invalidated_roots("mystery.updated"),
             vec!["dashboard", "epics", "agent-overviews"]
         );
     }
@@ -622,20 +565,5 @@ mod tests {
         assert!(!se_query_invalidation_matches(chat_inv.clone(), sb, rb));
         assert!(se_query_invalidation_matches(chat_inv.clone(), sl, rl));
         assert!(se_query_invalidation_matches(chat_inv, sd, rd));
-    }
-
-    #[test]
-    fn coalesces_scoped_and_unscoped_invalidations() {
-        let a = se_live_update_invalidation("chat.updated".into(), vec!["c1".into()]);
-        let b = se_live_update_invalidation("chat.updated".into(), vec!["c2".into()]);
-        let merged = se_live_update_coalesce_invalidations(vec![a.clone(), b]);
-        assert_eq!(
-            merged.scoped_entities.get("chats"),
-            Some(&vec!["c1".to_owned(), "c2".to_owned()])
-        );
-
-        let all_chats = se_live_update_invalidation("chat.updated".into(), vec![]);
-        let widened = se_live_update_coalesce_invalidations(vec![a, all_chats]);
-        assert!(!widened.scoped_entities.contains_key("chats"));
     }
 }

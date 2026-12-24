@@ -125,7 +125,11 @@ async fn runners_heartbeat_and_workspace_settings() {
     assert_eq!(runner_slot_limit(db, "nope").await.unwrap(), None);
 
     assert_eq!(host_folder_workspaces(db, e.ws).await.unwrap(), Some(false));
-    set_host_folder_workspaces(db, e.ws, true).await.unwrap();
+    sqlx::query("UPDATE workspaces SET host_folder_workspaces = true WHERE id = $1")
+        .bind(e.ws)
+        .execute(db)
+        .await
+        .unwrap();
     assert_eq!(host_folder_workspaces(db, e.ws).await.unwrap(), Some(true));
     assert_eq!(host_folder_workspaces(db, Uuid::nil()).await.unwrap(), None);
 

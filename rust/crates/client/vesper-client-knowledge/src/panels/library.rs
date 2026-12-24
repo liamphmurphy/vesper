@@ -4,38 +4,6 @@
 
 use regex::Regex;
 
-pub const UPLOAD_MAX_BYTES: i64 = 25 * 1024 * 1024;
-
-const UPLOAD_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const DENIED_EXTENSIONS: [&str; 19] = [
-    ".exe", ".dll", ".msi", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs", ".lnk", ".app", ".apk",
-    ".ipa", ".dmg", ".iso", ".img", ".vhd", ".vhdx", ".jar",
-];
-const PICTURE_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-
-pub fn check_upload(name: &str, mime_type: &str, size: i64) -> Option<String> {
-    let lower = name.to_lowercase();
-    if DENIED_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
-        return Some(format!(
-            "{name} isn\u{2019}t kept: executables and disk images aren\u{2019}t allowed."
-        ));
-    }
-    if PICTURE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        && !UPLOAD_IMAGE_TYPES.contains(&mime_type)
-    {
-        return Some(format!(
-            "{name} isn\u{2019}t a PNG, JPEG, GIF or WebP image."
-        ));
-    }
-    if size <= 0 {
-        return Some(format!("{name} is empty."));
-    }
-    if size > UPLOAD_MAX_BYTES {
-        return Some(format!("{name} is over 25 MB."));
-    }
-    None
-}
-
 pub fn reference_badge(
     reference: Option<&str>,
     persona_id: Option<&str>,
@@ -531,23 +499,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upload_validation_and_formatting() {
-        assert_eq!(check_upload("me.jpg", "image/jpeg", 1000), None);
-        assert!(
-            check_upload("setup.exe", "", 10)
-                .unwrap()
-                .contains("executables and disk images")
-        );
-        assert!(
-            check_upload("me.png", "image/bmp", 10)
-                .unwrap()
-                .contains("PNG, JPEG, GIF or WebP")
-        );
-        assert!(
-            check_upload("big.png", "image/png", UPLOAD_MAX_BYTES + 1)
-                .unwrap()
-                .contains("25 MB")
-        );
+    fn byte_and_clock_formatting() {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(17 * 1024), "17 KB");
         assert_eq!(format_bytes(1_258_291), "1.2 MB");

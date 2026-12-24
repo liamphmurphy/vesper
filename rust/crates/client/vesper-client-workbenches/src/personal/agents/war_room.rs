@@ -1,10 +1,7 @@
 //! Blind War Room & Calibrated Decision Ledger portable logic (`WarRoomLogic.swift`, `WarRoomAPI.swift`).
 
 use serde::{Deserialize, Serialize};
-use vesper_client_api::generated::domain_schemas::{
-    DomainInt, WarRoomCalibrationStats, WarRoomDecisionAlternative, WarRoomPersonaPrescienceStat,
-    WarRoomSession, WarRoomSynthesis,
-};
+use vesper_client_api::generated::domain_schemas::{WarRoomCalibrationStats, WarRoomSession};
 
 fn sh_nav_parse_rfc3339(input: String) -> Option<f64> {
     vesper_client_foundation::parse_rfc3339(&input)
@@ -1125,20 +1122,6 @@ pub struct PeWrCalibrationDisplayInfo {
     pub headline: String,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PeWrCommitDraft {
-    pub title: String,
-    pub decision_summary: String,
-    pub chosen_option: String,
-    pub confidence_pct: DomainInt,
-    pub kill_criteria: String,
-    pub dissent_summary: String,
-    #[uniffi(default = 90)]
-    pub review_interval_days: DomainInt,
-    #[uniffi(default)]
-    pub alternatives: Vec<WarRoomDecisionAlternative>,
-}
-
 impl From<PeWrChatHarnessGroup> for ChatHarnessGroup {
     fn from(g: PeWrChatHarnessGroup) -> Self {
         Self {
@@ -1307,28 +1290,6 @@ pub fn pe_wr_calibration_display(stats: WarRoomCalibrationStats) -> PeWrCalibrat
     }
 }
 
-/// Orders the leaderboard by prescience rate, then hit count, then name.
-#[uniffi::export]
-pub fn pe_wr_sort_prescience(
-    stats: Vec<WarRoomPersonaPrescienceStat>,
-) -> Vec<WarRoomPersonaPrescienceStat> {
-    let items: Vec<PrescienceSortItem> = stats
-        .iter()
-        .enumerate()
-        .map(|(index, it)| PrescienceSortItem {
-            index,
-            prescience_rate: if it.prescience_rate.is_finite() {
-                it.prescience_rate
-            } else {
-                0.0
-            },
-            prescient_count: it.prescient_count.0,
-            persona_name: it.persona_name.clone(),
-        })
-        .collect();
-    pick_indices(stats, sort_prescience_indices(items))
-}
-
 /// Sessions whose title, prompt, status or persona names contain `query`.
 #[uniffi::export]
 pub fn pe_wr_filter_sessions(sessions: Vec<WarRoomSession>, query: String) -> Vec<WarRoomSession> {
@@ -1381,55 +1342,6 @@ pub fn pe_wr_knowledge_route(
     knowledge_path: String,
 ) -> Option<String> {
     knowledge_route_for_decision(artifact_id.as_deref(), &knowledge_path)
-}
-
-#[uniffi::export]
-pub fn pe_wr_default_commit_draft(
-    title: String,
-    prompt: String,
-    synthesis: Option<WarRoomSynthesis>,
-) -> PeWrCommitDraft {
-    let syn = synthesis.map(|s| SynthesisDraftInput {
-        recommended_bet: s.recommended_bet,
-        recommended_confidence_pct: s.recommended_confidence_pct.0,
-        tradeoff_matrix: s
-            .tradeoff_matrix
-            .into_iter()
-            .map(|t| TradeoffInput {
-                option: t.option,
-                downside: t.downside,
-            })
-            .collect(),
-        dissent_register: s
-            .dissent_register
-            .into_iter()
-            .map(|d| DissentInput {
-                persona_name: d.persona_name,
-                objection: d.objection,
-                key_risk: d.key_risk,
-            })
-            .collect(),
-        suggested_kill_criteria: s.suggested_kill_criteria,
-        summary_markdown: s.summary_markdown,
-    });
-    let out = default_commit_draft(&title, &prompt, syn.as_ref());
-    PeWrCommitDraft {
-        title: out.title,
-        decision_summary: out.decision_summary,
-        chosen_option: out.chosen_option,
-        confidence_pct: DomainInt(out.confidence_pct),
-        kill_criteria: out.kill_criteria,
-        dissent_summary: out.dissent_summary,
-        review_interval_days: DomainInt(out.review_interval_days),
-        alternatives: out
-            .alternatives
-            .into_iter()
-            .map(|a| WarRoomDecisionAlternative {
-                option: a.option,
-                reason: a.reason,
-            })
-            .collect(),
-    }
 }
 
 #[uniffi::export]
@@ -1608,6 +1520,7 @@ pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vesper_client_api::generated::domain_schemas::DomainInt;
 
     #[test]
     fn status_and_model_specs_match_swift_behavior() {
@@ -1788,22 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn domain_record_exports_sort_filter_and_draft() {
-        let stat = |name: &str, rate: f64, count: i64| WarRoomPersonaPrescienceStat {
-            persona_name: name.to_string(),
-            prescience_rate: rate,
-            prescient_count: DomainInt(count),
-            ..Default::default()
-        };
-        let sorted = pe_wr_sort_prescience(vec![
-            stat("bea", 0.5, 1),
-            stat("Al", 0.5, 1),
-            stat("Cy", 0.9, 2),
-            stat("Di", 0.5, 3),
-        ]);
-        let names: Vec<_> = sorted.iter().map(|s| s.persona_name.as_str()).collect();
-        assert_eq!(names, ["Cy", "Di", "Al", "bea"]);
-
+    fn domain_record_exports_filter_and_calibration() {
         let session = |title: &str, persona: &str| WarRoomSession {
             title: title.to_string(),
             personas: vec![
@@ -1819,27 +1717,6 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Queue");
         assert_eq!(pe_wr_filter_sessions(sessions, String::new()).len(), 2);
-
-        let draft = pe_wr_default_commit_draft(
-            "Queue".to_string(),
-            "Postgres vs NATS".to_string(),
-            Some(WarRoomSynthesis {
-                recommended_bet: "Postgres".to_string(),
-                recommended_confidence_pct: DomainInt(120),
-                tradeoff_matrix: vec![
-                    vesper_client_api::generated::domain_schemas::WarRoomTradeoffRow {
-                        option: "NATS".to_string(),
-                        downside: "Extra infra".to_string(),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }),
-        );
-        assert_eq!(draft.confidence_pct, DomainInt(99));
-        assert_eq!(draft.review_interval_days, DomainInt(90));
-        assert_eq!(draft.alternatives[0].option, "NATS");
-        assert_eq!(draft.alternatives[0].reason, "Extra infra");
 
         let display = pe_wr_calibration_display(WarRoomCalibrationStats {
             reviewed_count: DomainInt(2),

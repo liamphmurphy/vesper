@@ -72,7 +72,6 @@ final class StackHealthTests: XCTestCase {
         let dlImg = RootfsStatus(state: .downloading, downloadedBytes: GB, totalBytes: 2 * GB, bytesPerSecond: 20 * (1 << 20))
         let dlPrep = StackHealthLogic.sandboxPrep(health: h, image: dlImg, runnerOnline: false, runnerStarting: true)
         XCTAssertEqual(dlPrep?.stage, .downloading)
-        XCTAssertEqual(shBrStackFormatEta(downloadedBytes: 0, totalBytes: 125 * (1 << 20), bytesPerSecond: 1 << 20), "~2m 5s")
 
         let verifyPrep = StackHealthLogic.sandboxPrep(health: h, image: verifyingImg, runnerOnline: false, runnerStarting: true)
         XCTAssertEqual(verifyPrep?.stage, .verifying)

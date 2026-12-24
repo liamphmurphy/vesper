@@ -3,23 +3,7 @@ import VesperClient
 @testable import VesperCore
 
 final class ChatGoalModeTests: XCTestCase {
-    func testGoalModeUniFFIHelpersRoundTripFromSwift() {
-        XCTAssertEqual(glFormatTokens(tokens: 4_000_000), "4M")
-        XCTAssertEqual(glFormatSpend(usd: 25.0), "$25")
-        XCTAssertEqual(glFormatDuration(secs: 754), "12m 34s")
-        XCTAssertEqual(glCountdownLabel(remainingSecs: 22), "Continuing in 22s")
-
-        let pill = glComposerPillState(input: GlComposerPillInput(
-            hasActiveGoal: true,
-            goalStatus: "running_worker",
-            criteriaMet: 3,
-            criteriaTotal: 5,
-            hasPendingProposal: false
-        ))
-        XCTAssertEqual(pill.label, "Goal · 3/5")
-        XCTAssertTrue(pill.active)
-        XCTAssertEqual(pill.tone, "accent")
-
+    func testInspectorBadgeFlagsAPausedGoal() {
         let pausedBadge = glInspectorBadge(status: "paused_needs_you", criteriaMet: 2, criteriaTotal: 5)
         XCTAssertEqual(pausedBadge.text, "!")
         XCTAssertEqual(pausedBadge.tone, "warning")

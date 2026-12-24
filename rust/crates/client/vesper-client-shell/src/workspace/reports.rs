@@ -218,16 +218,6 @@ pub fn sh_ws_reports_share(part: i64, total: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_ws_reports_cost_per_point(micros: i64, points: Option<i64>) -> Option<String> {
-    let pts = points?;
-    if pts <= 0 {
-        return None;
-    }
-    let per_point = ((micros as f64) / (pts as f64)).round() as i64;
-    Some(sh_ws_reports_usd(per_point))
-}
-
-#[uniffi::export]
 pub fn sh_ws_reports_compact_count(value: i64) -> String {
     let abs_val = value.unsigned_abs();
     if abs_val >= 1_000_000 {
@@ -356,31 +346,6 @@ pub fn sh_ws_reports_stack_series(
         bars,
         totals: series_totals,
     }
-}
-
-/// The chart's bar segments: every segment with spend, labelled for its series.
-#[uniffi::export]
-pub fn sh_ws_reports_chart_points(
-    stacked: ShWsReportsStackedSeriesResult,
-    by: String,
-    agent_names: HashMap<String, String>,
-) -> Vec<ShWsReportsChartPoint> {
-    let mut points = Vec::new();
-    for bar in stacked.bars {
-        for seg in bar.segments {
-            if seg.cost_micros.0 <= 0 {
-                continue;
-            }
-            points.push(ShWsReportsChartPoint {
-                date: bar.date.clone(),
-                series_label: series_label(seg.key.clone(), &by, &agent_names),
-                series_key: seg.key,
-                dollars: (seg.cost_micros.0 as f64) / 1_000_000.0,
-                cost_micros: seg.cost_micros,
-            });
-        }
-    }
-    points
 }
 
 #[uniffi::export]
@@ -613,10 +578,6 @@ mod tests {
         assert_eq!(sh_ws_reports_spend_label(0, 1), "Unknown");
         assert_eq!(sh_ws_reports_share(1, 4), "25.0%");
         assert_eq!(sh_ws_reports_share(1, 0), "\u{2013}");
-        assert_eq!(
-            sh_ws_reports_cost_per_point(6_000_000, Some(3)).as_deref(),
-            Some("$2.00")
-        );
         assert_eq!(sh_ws_reports_axis_max(2_100_000), 2_500_000);
         assert_eq!(
             sh_ws_reports_range_error("2026-11-01".into(), "2026-11-10".into()),
@@ -659,36 +620,6 @@ mod tests {
 
         let by_model = sh_ws_reports_stack_series(vec![day], "models".into(), 6);
         assert_eq!(by_model.keys, vec!["claude/opus"]);
-    }
-
-    #[test]
-    fn chart_points_skip_empty_segments_and_label_series() {
-        let part = |key: &str, micros: i64| CostPart {
-            key: key.into(),
-            cost_micros: DomainInt(micros),
-        };
-        let stacked = ShWsReportsStackedSeriesResult {
-            keys: vec!["dev".into(), "Other".into()],
-            bars: vec![ShWsReportsStackedBar {
-                date: "2026-11-01".into(),
-                runs: DomainInt(2),
-                total_micros: DomainInt(1_500_000),
-                segments: vec![part("dev", 1_500_000), part("Other", 0)],
-            }],
-            totals: vec![],
-        };
-        let names = HashMap::from([("dev".to_string(), "Dev".to_string())]);
-        let points = sh_ws_reports_chart_points(stacked, "agents".into(), names);
-        assert_eq!(
-            points,
-            vec![ShWsReportsChartPoint {
-                date: "2026-11-01".into(),
-                series_key: "dev".into(),
-                series_label: "Dev".into(),
-                dollars: 1.5,
-                cost_micros: DomainInt(1_500_000),
-            }]
-        );
     }
 
     #[test]

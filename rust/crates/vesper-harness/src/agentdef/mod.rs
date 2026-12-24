@@ -903,31 +903,6 @@ impl Spec {
             .and_then(|o| o.get("effort"))
             .map_or("", String::as_str)
     }
-
-    /// Updates the primary harness, model, and effort, removing any matching
-    /// fallback target so `normalize` won't reject a duplicate target.
-    pub fn set_model(&mut self, harness: &str, model: &str, effort: &str) {
-        if !harness.is_empty() && !model.trim().is_empty() {
-            self.harness = harness.to_string();
-            self.model = model.trim().to_string();
-        }
-        let (h, m) = (self.harness.clone(), self.model.clone());
-        self.fallbacks
-            .retain(|f| !(f.harness == h && f.model.trim() == m));
-        if effort.is_empty() {
-            if let Some(opts) = self.harness_options.get_mut(&h) {
-                opts.remove("effort");
-                if opts.is_empty() {
-                    self.harness_options.remove(&h);
-                }
-            }
-            return;
-        }
-        self.harness_options
-            .entry(h)
-            .or_default()
-            .insert("effort".to_string(), effort.to_string());
-    }
 }
 
 impl Override {

@@ -245,7 +245,6 @@ mod tests {
     use vesper_transport::VesperHttpClient;
 
     use super::*;
-    use crate::offline::OfflineMutationOutcome;
 
     async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
         let mut buf = vec![0u8; 8192];
@@ -259,6 +258,22 @@ mod tests {
             body.len()
         );
         let _ = sock.write_all(resp.as_bytes()).await;
+    }
+
+    async fn fetch_json(
+        query: &crate::QueryEngine,
+        force_refresh: bool,
+    ) -> crate::Result<crate::QueryFetchResult<Value>> {
+        let raw = query
+            .fetch_bytes("/api/v1/chats", "/api/v1/chats", "", force_refresh)
+            .await?;
+        Ok(crate::QueryFetchResult {
+            key: raw.key,
+            value: serde_json::from_slice(&raw.value)?,
+            from_cache: raw.from_cache,
+            stale: raw.stale,
+            accepted_live_write: raw.accepted_live_write,
+        })
     }
 
     #[tokio::test]
@@ -294,10 +309,10 @@ mod tests {
             .await;
 
             // 3. Forced refresh hits 503 -> QueryEngine serves stale cached v2
-            let (mut s3, _) = listener.accept().await.expect("accept 3");
-            let _ = read_http_request(&mut s3).await;
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let _ = read_http_request(&mut s1).await;
             hits_srv.fetch_add(1, Ordering::SeqCst);
-            write_json_response(&mut s3, "503 Service Unavailable", r#"{"error":"down"}"#).await;
+            write_json_response(&mut s1, "503 Service Unavailable", r#"{"error":"down"}"#).await;
         });
 
         let http = VesperHttpClient::new(format!("http://{addr}"), None).expect("client");
@@ -305,9 +320,7 @@ mod tests {
             .expect("runtime");
 
         // First fetch populates SQLite cache.
-        let r1: crate::QueryFetchResult<Value> = runtime
-            .query()
-            .fetch_json("/api/v1/chats", "/api/v1/chats", "", false)
+        let r1: crate::QueryFetchResult<Value> = fetch_json(runtime.query(), false)
             .await
             .expect("first fetch");
         assert!(!r1.from_cache);
@@ -315,9 +328,7 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         // Second fetch within stale window serves directly from cache without HTTP hit.
-        let r2: crate::QueryFetchResult<Value> = runtime
-            .query()
-            .fetch_json("/api/v1/chats", "/api/v1/chats", "", false)
+        let r2: crate::QueryFetchResult<Value> = fetch_json(runtime.query(), false)
             .await
             .expect("cached fetch");
         assert!(r2.from_cache);
@@ -341,9 +352,7 @@ mod tests {
         assert_eq!(received.event_type, "chat.updated");
 
         // Next fetch hits network and caches v2.
-        let r3: crate::QueryFetchResult<Value> = runtime
-            .query()
-            .fetch_json("/api/v1/chats", "/api/v1/chats", "", false)
+        let r3: crate::QueryFetchResult<Value> = fetch_json(runtime.query(), false)
             .await
             .expect("post-invalidation fetch");
         assert!(!r3.from_cache);
@@ -351,9 +360,7 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 2);
 
         // Forced refresh against 503 falls back cleanly to stale cached v2.
-        let r4: crate::QueryFetchResult<Value> = runtime
-            .query()
-            .fetch_json("/api/v1/chats", "/api/v1/chats", "", true)
+        let r4: crate::QueryFetchResult<Value> = fetch_json(runtime.query(), true)
             .await
             .expect("stale fallback");
         assert!(r4.from_cache);
@@ -365,36 +372,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_worker_queues_on_503_and_replays_in_fifo_order() {
+    async fn offline_worker_replays_queued_actions_in_fifo_order() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
 
         let server = tokio::spawn(async move {
-            // 1. Capture fails with 503 -> queued
+            // 1. Flush replays quick capture first -> 200 OK
             let (mut s1, _) = listener.accept().await.expect("accept 1");
             let req1 = read_http_request(&mut s1).await;
             assert!(req1.starts_with("POST /api/v1/knowledge/capture HTTP/1.1"));
-            write_json_response(&mut s1, "503 Service Unavailable", r#"{"error":"offline"}"#).await;
+            assert!(req1.contains("remember milk"));
+            write_json_response(&mut s1, "200 OK", r#"{"id":"cap-1"}"#).await;
 
-            // 2. Chat draft fails with 503 -> queued
+            // 2. Flush replays chat draft second -> 200 OK
             let (mut s2, _) = listener.accept().await.expect("accept 2");
             let req2 = read_http_request(&mut s2).await;
             assert!(req2.starts_with("POST /api/v1/chats/c-42/messages HTTP/1.1"));
-            write_json_response(&mut s2, "503 Service Unavailable", r#"{"error":"offline"}"#).await;
-
-            // 3. Flush replays quick capture first -> 200 OK
-            let (mut s3, _) = listener.accept().await.expect("accept 3");
-            let req3 = read_http_request(&mut s3).await;
-            assert!(req3.starts_with("POST /api/v1/knowledge/capture HTTP/1.1"));
-            assert!(req3.contains("remember milk"));
-            write_json_response(&mut s3, "200 OK", r#"{"id":"cap-1"}"#).await;
-
-            // 4. Flush replays chat draft second -> 200 OK
-            let (mut s4, _) = listener.accept().await.expect("accept 4");
-            let req4 = read_http_request(&mut s4).await;
-            assert!(req4.starts_with("POST /api/v1/chats/c-42/messages HTTP/1.1"));
-            assert!(req4.contains("hello again"));
-            write_json_response(&mut s4, "200 OK", r#"{"id":"msg-1"}"#).await;
+            assert!(req2.contains("hello again"));
+            write_json_response(&mut s2, "200 OK", r#"{"id":"msg-1"}"#).await;
         });
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -403,19 +398,13 @@ mod tests {
             VesperAppRuntime::with_storage_dir(http, dir.path(), AppRuntimeConfig::default())
                 .expect("runtime");
 
-        let out1 = runtime
-            .offline()
-            .send_or_queue_quick_capture("remember milk")
-            .await
+        let queue = runtime.offline().queue();
+        queue
+            .enqueue_quick_capture("qc-1".into(), "remember milk".into(), 1_000)
             .expect("queue capture");
-        assert!(matches!(out1, OfflineMutationOutcome::Queued(_)));
-
-        let out2 = runtime
-            .offline()
-            .send_or_queue_chat_message("c-42", "hello again")
-            .await
+        queue
+            .enqueue_chat_draft("cd-1".into(), "c-42".into(), "hello again".into(), 2_000)
             .expect("queue chat");
-        assert!(matches!(out2, OfflineMutationOutcome::Queued(_)));
         assert_eq!(runtime.offline().pending_count(), 2);
 
         let report = runtime.offline().flush_pending().await.expect("flush");

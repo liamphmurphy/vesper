@@ -121,172 +121,6 @@ pub fn outgoing_links(
     }
 }
 
-fn is_untitled(title: &str) -> bool {
-    let t = title.trim().to_lowercase();
-    t.is_empty() || t == "untitled" || t.starts_with("untitled ")
-}
-
-pub fn mention_terms(title: &str, properties: &Map<String, Value>) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
-    let trimmed = title.trim();
-    if trimmed.chars().count() >= 2 && !is_untitled(trimmed) {
-        terms.push(trimmed.to_string());
-    }
-    if let Some(aliases) = properties.get("aliases") {
-        match aliases {
-            Value::Array(items) => {
-                for item in items {
-                    if let Value::String(s) = item {
-                        let t = s.trim();
-                        if t.chars().count() >= 2 {
-                            terms.push(t.to_string());
-                        }
-                    }
-                }
-            }
-            Value::String(s) => {
-                for part in s.split(',') {
-                    let t = part.trim();
-                    if t.chars().count() >= 2 {
-                        terms.push(t.to_string());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    terms.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
-    let mut seen: HashSet<String> = HashSet::new();
-    terms
-        .into_iter()
-        .filter(|t| seen.insert(t.to_lowercase()))
-        .collect()
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn protected_ranges(text: &str) -> Vec<(usize, usize)> {
-    if !text.contains('[') && !text.contains('`') {
-        return Vec::new();
-    }
-    let patterns = [r"\[\[[^\]]+\]\]", r"`[^`]+`", r"\[[^\]]+\]\([^\)]+\)"];
-    let mut ranges = Vec::new();
-    for pat in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            for m in re.find_iter(text) {
-                ranges.push((m.start(), m.end()));
-            }
-        }
-    }
-    ranges
-}
-
-fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.0 < b.1 && b.0 < a.1
-}
-
-/// Finds the first whole-word case-insensitive match of `term` in `text` outside protected ranges.
-fn first_unlinked_match(
-    term: &str,
-    text: &str,
-    cached_protected: &mut Option<Vec<(usize, usize)>>,
-) -> Option<(usize, usize)> {
-    let trimmed = term.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let escaped = regex::escape(trimmed);
-    let re = Regex::new(&format!("(?i){escaped}")).ok()?;
-    let mut matches = re.find_iter(text).peekable();
-    matches.peek()?;
-
-    let protected = cached_protected.get_or_insert_with(|| protected_ranges(text));
-    for m in matches {
-        let start = m.start();
-        let end = m.end();
-        let prev_is_word = text[..start].chars().next_back().is_some_and(is_word_char);
-        let next_is_word = text[end..].chars().next().is_some_and(is_word_char);
-        if prev_is_word || next_is_word {
-            continue;
-        }
-        if !protected.iter().any(|&p| ranges_overlap(p, (start, end))) {
-            return Some((start, end));
-        }
-    }
-    None
-}
-
-fn excerpt(text: &str, start_byte: usize, end_byte: usize, radius_chars: usize) -> String {
-    let prefix_chars: Vec<(usize, char)> = text[..start_byte].char_indices().collect();
-    let start_idx = if prefix_chars.len() > radius_chars {
-        prefix_chars[prefix_chars.len() - radius_chars].0
-    } else {
-        0
-    };
-    let mut end_idx = text.len();
-    for (count, (offset, ch)) in text[end_byte..].char_indices().enumerate() {
-        if count == radius_chars {
-            end_idx = end_byte + offset;
-            break;
-        }
-        end_idx = end_byte + offset + ch.len_utf8();
-    }
-    let prefix = if start_idx > 0 { "…" } else { "" };
-    let suffix = if end_idx < text.len() { "…" } else { "" };
-    let body = text[start_idx..end_idx].replace('\n', " ");
-    format!("{prefix}{}{suffix}", body.trim())
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlCandidatePageRow {
-    pub id: String,
-    pub title: String,
-    pub path: String,
-    pub summary: String,
-}
-
-pub fn find_unlinked_mentions(
-    target_id: &str,
-    target_title: &str,
-    target_properties: &Map<String, Value>,
-    candidates: &[KlCandidatePageRow],
-    linked_source_ids: &HashSet<String>,
-) -> Vec<KlUnlinkedMention> {
-    let terms = mention_terms(target_title, target_properties);
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut mentions = Vec::new();
-    for row in candidates {
-        if row.id == target_id || linked_source_ids.contains(&row.id) || row.summary.is_empty() {
-            continue;
-        }
-        let mut cached_protected: Option<Vec<(usize, usize)>> = None;
-        for term in &terms {
-            if let Some((start, end)) =
-                first_unlinked_match(term, &row.summary, &mut cached_protected)
-            {
-                mentions.push(KlUnlinkedMention {
-                    page_id: row.id.clone(),
-                    page_title: row.title.clone(),
-                    page_path: row.path.clone(),
-                    matched_term: term.clone(),
-                    snippet: excerpt(&row.summary, start, end, 42),
-                });
-                break;
-            }
-        }
-    }
-    mentions.sort_by(|a, b| {
-        a.page_title
-            .to_lowercase()
-            .cmp(&b.page_title.to_lowercase())
-    });
-    mentions
-}
-
 // MARK: - Typed Properties Inspector
 
 fn is_iso_date(s: &str) -> bool {
@@ -1002,21 +836,6 @@ pub fn kl_panels_backlinks(page_id: String, network: KnowledgeNetwork) -> Vec<Kl
     backlinks(&page_id, &nodes, &links)
 }
 
-#[uniffi::export]
-pub fn kl_panels_outgoing_links(page_id: String, network: KnowledgeNetwork) -> KlOutgoingLinks {
-    let (nodes, links) = network_graph(&network);
-    outgoing_links(&page_id, &nodes, &links)
-}
-
-#[uniffi::export]
-pub fn kl_panels_single_decision(
-    change_index: i64,
-    accept: bool,
-    reason: Option<String>,
-) -> KnowledgeReviewDecision {
-    single_decision(change_index, accept, reason.as_deref())
-}
-
 #[cfg(test)]
 mod tests {
     use vesper_client_api::generated::domain_schemas::{
@@ -1032,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn backlinks_and_decisions_use_domain_records() {
+    fn backlinks_use_domain_records() {
         let node = |id: &str, audience| KnowledgeNetworkNode {
             id: id.into(),
             title: id.to_uppercase(),
@@ -1054,56 +873,6 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].id, "b");
         assert_eq!(back[0].audience, "shared");
-        assert_eq!(
-            kl_panels_outgoing_links("b".into(), network).resolved[0].id,
-            "a"
-        );
-
-        let rejected = kl_panels_single_decision(3, false, Some("  too long ".into()));
-        assert_eq!(rejected.index, DomainInt(3));
-        assert_eq!(rejected.reason.as_deref(), Some("too long"));
-    }
-
-    #[test]
-    fn unlinked_mentions_skip_protected_ranges_and_partial_words() {
-        let mut props = Map::new();
-        props.insert(
-            "aliases".into(),
-            Value::Array(vec![Value::String("North Tower".into())]),
-        );
-        let candidates = vec![
-            KlCandidatePageRow {
-                id: "src2".into(),
-                title: "Harbour".into(),
-                path: "Locations/Harbour".into(),
-                summary: "South of the North Tower along the cliffs.".into(),
-            },
-            KlCandidatePageRow {
-                id: "src3".into(),
-                title: "Notes".into(),
-                path: "Notes".into(),
-                summary: "Already linked [[Watchtower]] here.".into(),
-            },
-            KlCandidatePageRow {
-                id: "src4".into(),
-                title: "Mixed".into(),
-                path: "Mixed".into(),
-                summary:
-                    "Has [Watchtower](https://example.com) and `Watchtower` plus a plain Watchtower mention."
-                        .into(),
-            },
-            KlCandidatePageRow {
-                id: "src5".into(),
-                title: "PartialWord".into(),
-                path: "PartialWord".into(),
-                summary: "Watchtowers should not match.".into(),
-            },
-        ];
-        let mentions =
-            find_unlinked_mentions("target", "Watchtower", &props, &candidates, &HashSet::new());
-        let ids: Vec<&str> = mentions.iter().map(|m| m.page_id.as_str()).collect();
-        assert_eq!(ids, vec!["src2", "src4"]);
-        assert_eq!(mentions[0].matched_term, "North Tower");
     }
 
     #[test]

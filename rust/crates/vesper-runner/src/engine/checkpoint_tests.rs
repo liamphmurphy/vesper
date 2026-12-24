@@ -48,11 +48,19 @@ fn sh(dir: &Path, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-// Uncommitted work goes to the hidden ref as a commit on HEAD, leaving the
+#[test]
+fn checkpoint_ref_lowercases_the_key_and_appends_the_run() {
+    assert_eq!(
+        checkpoint_ref("Chat/abc", Uuid::nil()),
+        "refs/vesper/checkpoints/chat/abc/00000000-0000-0000-0000-000000000000"
+    );
+}
+
+// Uncommitted work becomes a commit on HEAD, leaving the
 // checkout as it was; a checkout whose HEAD is on the remote has nothing to
 // save.
 #[test]
-fn checkpoint_script_pushes_uncommitted_work() {
+fn chat_checkpoint_commit_script_captures_uncommitted_work() {
     let root = tempfile::tempdir().unwrap();
     let origin = root.path().join("origin.git");
     let ws = root.path().join("ws");
@@ -74,29 +82,23 @@ fn checkpoint_script_pushes_uncommitted_work() {
     git(&ws, &["commit", "-q", "-m", "one"]);
     git(&ws, &["push", "-q", "origin", "HEAD:main"]);
     git(&ws, &["fetch", "-q"]);
-    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
     assert_eq!(
-        r#ref,
-        "refs/vesper/checkpoints/chat/abc/00000000-0000-0000-0000-000000000000"
-    );
-
-    assert_eq!(
-        sh(&ws, &checkpoint_script(&r#ref)).trim().lines().count(),
+        sh(&ws, &chat_checkpoint_commit_script())
+            .trim()
+            .lines()
+            .count(),
         4
     );
-    assert!(git(&origin, &["for-each-ref", &r#ref]).is_empty());
 
     std::fs::write(ws.join("a.txt"), "two\n").unwrap();
-    let out = sh(&ws, &checkpoint_script(&r#ref));
-    assert!(out.contains(CHECKPOINT_PUSHED), "{out}");
+    let out = sh(&ws, &chat_checkpoint_commit_script());
     let meta = parse_checkpoint_meta(&out);
     assert!(
         meta.has_uncommitted && meta.source_branch == "main",
         "{meta:?}"
     );
-    assert_eq!(git(&origin, &["rev-parse", &r#ref]), meta.commit_sha);
     assert_eq!(
-        git(&origin, &["show", &format!("{}:a.txt", meta.commit_sha)]),
+        git(&ws, &["show", &format!("{}:a.txt", meta.commit_sha)]),
         "two"
     );
     assert_eq!(git(&ws, &["status", "--porcelain"]), "M a.txt");
@@ -131,7 +133,7 @@ fn checkpoint_script_preserves_racy_git_index_mtime() {
 
     // Align to the start of a wall-clock second so `git add` and the subsequent
     // same-length overwrite ("one\n" -> "two\n") share the exact integer second,
-    // then cross into the next second before `checkpoint_script` copies `.git/index`.
+    // then cross into the next second before `chat_checkpoint_commit_script` copies `.git/index`.
     let subsec = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -152,9 +154,7 @@ fn checkpoint_script_preserves_racy_git_index_mtime() {
         1_020_000_000 - u64::from(subsec_after),
     ));
 
-    let r#ref = checkpoint_ref("Chat/racy", Uuid::nil());
-    let out = sh(&ws, &checkpoint_script(&r#ref));
-    assert!(out.contains(CHECKPOINT_PUSHED), "{out}");
+    let out = sh(&ws, &chat_checkpoint_commit_script());
     assert!(parse_checkpoint_meta(&out).has_uncommitted, "{out}");
 }
 
@@ -605,20 +605,8 @@ fn login_file_workspace(root: &Path) -> (std::path::PathBuf, std::path::PathBuf)
 #[test]
 fn checkpoint_script_never_saves_login_files() {
     let root = tempfile::tempdir().unwrap();
-    let (origin, ws) = login_file_workspace(root.path());
+    let (_origin, ws) = login_file_workspace(root.path());
     std::fs::write(ws.join("a.txt"), "two\n").unwrap();
-    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
-
-    let out = sh(&ws, &checkpoint_script(&r#ref));
-    assert!(out.contains(CHECKPOINT_PUSHED), "{out}");
-    let meta = parse_checkpoint_meta(&out);
-    assert!(meta.has_uncommitted, "{meta:?}");
-    assert_eq!(
-        git(&origin, &["show", &format!("{}:a.txt", meta.commit_sha)]),
-        "two"
-    );
-    let tree = git(&origin, &["ls-tree", "-r", "--name-only", &meta.commit_sha]);
-    assert_eq!(tree, "a.txt", "{tree}");
 
     let out = sh(&ws, &chat_checkpoint_commit_script());
     let sha = parse_checkpoint_meta(&out).commit_sha;
@@ -630,12 +618,7 @@ fn checkpoint_script_never_saves_login_files() {
 #[test]
 fn checkpoint_script_ignores_workspace_with_only_login_files() {
     let root = tempfile::tempdir().unwrap();
-    let (origin, ws) = login_file_workspace(root.path());
-    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
-
-    let out = sh(&ws, &checkpoint_script(&r#ref));
-    assert!(!out.contains(CHECKPOINT_PUSHED), "{out}");
-    assert!(git(&origin, &["for-each-ref", &r#ref]).is_empty());
+    let (_origin, ws) = login_file_workspace(root.path());
 
     let out = sh(&ws, &chat_checkpoint_commit_script());
     let meta = parse_checkpoint_meta(&out);
@@ -648,16 +631,10 @@ fn checkpoint_script_ignores_workspace_with_only_login_files() {
 #[test]
 fn checkpoint_scripts_refuse_login_file_in_unpushed_history() {
     let root = tempfile::tempdir().unwrap();
-    let (origin, ws) = login_file_workspace(root.path());
+    let (_origin, ws) = login_file_workspace(root.path());
     git(&ws, &["add", "-f", ".claude/.credentials.json"]);
     git(&ws, &["commit", "-q", "-m", "agent adds login"]);
     std::fs::write(ws.join("a.txt"), "two\n").unwrap();
-    let r#ref = checkpoint_ref("Chat/abc", Uuid::nil());
-
-    let out = sh(&ws, &checkpoint_script(&r#ref));
-    assert!(out.contains(CHECKPOINT_LOGIN_IN_HISTORY), "{out}");
-    assert!(!out.contains(CHECKPOINT_PUSHED), "{out}");
-    assert!(git(&origin, &["for-each-ref", &r#ref]).is_empty());
 
     let out = sh(&ws, &chat_checkpoint_commit_script());
     assert!(out.contains(CHECKPOINT_LOGIN_IN_HISTORY), "{out}");

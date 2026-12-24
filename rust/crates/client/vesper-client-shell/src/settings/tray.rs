@@ -109,12 +109,6 @@ pub(crate) fn clip_label_str(text: &str, max_chars: usize) -> String {
     format!("{}…", head.trim_end_matches(' '))
 }
 
-/// Returns indices of open, unread Needs-you items sorted newest-first (stable on ties).
-#[uniffi::export]
-pub fn sh_set_tray_newest_needs_you_indices(items: Vec<ShSetInboxItemInput>) -> Vec<u32> {
-    newest_needs_you_indices_ref(&items)
-}
-
 pub(crate) fn newest_needs_you_indices_ref(items: &[ShSetInboxItemInput]) -> Vec<u32> {
     let mut indexed: Vec<(usize, f64)> = items
         .iter()
@@ -427,20 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn newest_needs_you_and_build_menu() {
-        let items = vec![
-            item("old", "2026-11-16T10:00:00Z"),
-            item("new", "2026-11-17T12:00:00Z"),
-            ShSetInboxItemInput {
-                read: true,
-                ..item("read", "2026-11-17T13:00:00Z")
-            },
-        ];
-        assert_eq!(
-            sh_set_tray_newest_needs_you_indices(items.clone()),
-            vec![1, 0]
-        );
-
+    fn build_menu() {
         let menu = sh_set_tray_build_menu(ShSetTrayMenuInput {
             health: health("running", "Vesper is running"),
             local_stack: true,

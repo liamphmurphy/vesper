@@ -142,13 +142,6 @@ pub fn sh_set_text_size_scale(size: String) -> f64 {
     }
 }
 
-/// Returns the percentage label for an `AppearanceTextSize` raw value (e.g. `"100%"`).
-#[uniffi::export]
-pub fn sh_set_text_size_percent_label(size: String) -> String {
-    let scale = sh_set_text_size_scale(size);
-    format!("{}%", (scale * 100.0).round() as i64)
-}
-
 /// Returns the next larger `AppearanceTextSize` raw value, clamped at `"xxxlarge"`.
 #[uniffi::export]
 pub fn sh_set_text_size_step_in(size: String) -> String {
@@ -590,12 +583,6 @@ fn color_keys_slice() -> &'static Vec<String> {
             .map(|(k, _)| (*k).to_string())
             .collect()
     })
-}
-
-/// Ordered color token keys editable/exportable as `#RRGGBB(AA)` colors.
-#[uniffi::export]
-pub fn sh_set_palette_color_keys() -> Vec<String> {
-    color_keys_slice().clone()
 }
 
 /// Editor groups for the palette customizer UI.
@@ -1491,12 +1478,6 @@ pub fn sh_set_palette_presets() -> Vec<ShSetPalettePreset> {
     presets_cache().clone()
 }
 
-/// Looks up a built-in palette preset by ID.
-#[uniffi::export]
-pub fn sh_set_palette_by_id(id: String) -> Option<ShSetPalettePreset> {
-    preset_by_id(&id).cloned()
-}
-
 /// Applies a macOS system accent color onto a resolved token map.
 #[uniffi::export]
 pub fn sh_set_palette_with_system_accent(
@@ -1734,7 +1715,7 @@ mod tests {
 
         let mut expected_keys: Vec<String> = presets[0].dark.keys().cloned().collect();
         expected_keys.sort();
-        let color_keys = sh_set_palette_color_keys();
+        let color_keys = color_keys_slice();
 
         for preset in &presets {
             for mode in ["light", "dark"] {
@@ -1751,7 +1732,7 @@ mod tests {
                 keys.sort();
                 assert_eq!(keys, expected_keys, "{} {}", preset.id, mode);
 
-                for key in &color_keys {
+                for key in color_keys {
                     assert!(
                         is_hex_str(resolved.get(key).map(String::as_str).unwrap_or("")),
                         "{} {} {}",
@@ -1800,7 +1781,7 @@ mod tests {
 
     #[test]
     fn macos_preset_and_system_accent_derivation() {
-        let mac = sh_set_palette_by_id("macos".into()).unwrap();
+        let mac = preset_by_id("macos").unwrap();
         assert_eq!(mac.dark["bg"], "#1e1e1e");
         assert_eq!(mac.light["bg"], "#ffffff");
 
@@ -1833,7 +1814,7 @@ mod tests {
 
     #[test]
     fn custom_overrides_preserve_base_and_recompute_dependents() {
-        let nord = sh_set_palette_by_id("nord".into()).unwrap();
+        let nord = preset_by_id("nord").unwrap();
         assert_eq!(
             sh_set_palette_resolved_raw_tokens(
                 ShSetAppearancePreference {
@@ -1965,7 +1946,6 @@ mod tests {
         assert_eq!(sh_set_text_size_step_in("default".into()), "large");
         assert_eq!(sh_set_text_size_step_in("xxxlarge".into()), "xxxlarge");
         assert_eq!(sh_set_text_size_step_out("xsmall".into()), "xsmall");
-        assert_eq!(sh_set_text_size_percent_label("larger".into()), "125%");
         assert_eq!(sh_set_clamp_content_text_scale(f64::NAN), 1.0);
         assert_eq!(sh_set_clamp_content_text_scale(2.5), 1.75);
         assert_eq!(sh_set_chat_avatar_resolved("large".into(), true), "medium");

@@ -69,15 +69,6 @@ pub fn sh_ws_mockup_history_redo(mut state: ShWsSourceHistoryState) -> ShWsSourc
     }
 }
 
-/// Clears the coalescing key so the next commit starts a fresh undo step.
-#[uniffi::export]
-pub fn sh_ws_mockup_history_break_coalesce(
-    mut state: ShWsSourceHistoryState,
-) -> ShWsSourceHistoryState {
-    state.last_key = None;
-    state
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,16 +103,6 @@ mod tests {
 
         let r1 = sh_ws_mockup_history_redo(u1.state);
         assert_eq!(r1.value.as_deref(), Some("<svg><rect x=\"10\"/></svg>"));
-
-        let b = sh_ws_mockup_history_break_coalesce(r1.state);
-        let c = sh_ws_mockup_history_commit(
-            b,
-            "<svg><rect x=\"20\"/></svg>".into(),
-            Some("attr:0:x".into()),
-            100,
-        );
-        let u2 = sh_ws_mockup_history_undo(c);
-        assert_eq!(u2.value.as_deref(), Some("<svg><rect x=\"10\"/></svg>"));
     }
 
     #[test]

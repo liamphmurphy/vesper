@@ -282,27 +282,6 @@ WHERE id = $3 AND repo_url IS NOT NULL"#,
     Ok(())
 }
 
-/// `ListChatSessions` (`chat.sql`).
-pub async fn list_chat_sessions<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    created_by: Uuid,
-    limit: i32,
-) -> sqlx::Result<Vec<ChatSession>> {
-    sqlx::query_as(
-        r#"SELECT c.id, c.workspace_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason, c.backend_override, c.host_node_id, c.host_approval_mode, c.host_tool_allows, c.preparation_expires_at FROM chat_sessions c
-WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
-  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
-ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
-LIMIT $3"#,
-    )
-    .bind(workspace_id)
-    .bind(created_by)
-    .bind(limit)
-    .fetch_all(db)
-    .await
-}
-
 /// `GetChatSession` (`chat.sql`).
 pub async fn get_chat_session<'e>(
     db: impl PgExecutor<'e>,
@@ -314,44 +293,6 @@ pub async fn get_chat_session<'e>(
     )
     .bind(id)
     .bind(workspace_id)
-    .fetch_optional(db)
-    .await
-}
-
-/// `RenameChatSession` (`chat.sql`): Returns no row when the revision is stale.
-pub async fn rename_chat_session<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-    title: &str,
-    revision: i32,
-) -> sqlx::Result<Option<ChatSession>> {
-    sqlx::query_as(
-        r#"UPDATE chat_sessions SET title = $3, revision = revision + 1, updated_at = now()
-WHERE id = $1 AND workspace_id = $2 AND revision = $4 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .bind(title)
-    .bind(revision)
-    .fetch_optional(db)
-    .await
-}
-
-/// `ArchiveChatSession` (`chat.sql`).
-pub async fn archive_chat_session<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-    revision: i32,
-) -> sqlx::Result<Option<ChatSession>> {
-    sqlx::query_as(
-        r#"UPDATE chat_sessions SET archived = true, revision = revision + 1, updated_at = now()
-WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .bind(revision)
     .fetch_optional(db)
     .await
 }
