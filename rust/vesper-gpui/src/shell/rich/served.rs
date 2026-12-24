@@ -120,8 +120,8 @@ pub(super) struct Profile {
     pub wide: bool,
 }
 
-/// Use the chosen dimensions throughout loading so a later preview cannot
-/// move an earlier tile, swap its index or shift text below the strip.
+/// Keep the stored order throughout loading so a later preview cannot swap
+/// an earlier tile's index; the tiles' frames come from their count.
 pub(super) fn selected(
     served: &Served,
     w: &mut Window,
@@ -134,8 +134,6 @@ pub(super) fn selected(
         .map(|p| media_cards::gallery::Photo {
             key: p.image_url.clone(),
             picture: picture(&p.image_url, w, cx),
-            reserved: Some((p.width, p.height)),
-            fit: None,
             item: cards::RbGalleryItem {
                 url: Some(p.page_url.clone()),
                 image: None,
@@ -229,14 +227,10 @@ fn portrait(
     };
     let photo = w.with_id(key, |w| {
         if matches!(image, PreviewImageLoad::Loading) {
-            let (x, y) = dimensions.unwrap_or((1, 1));
-            let ratio = (x as f32 / y.max(1) as f32).clamp(0.6, 2.6);
+            // The frame the portrait will land in, so the text doesn't move.
             return div()
                 .w_full()
-                .max_w(px(400. * ratio))
-                .aspect_ratio(ratio)
-                .min_h(px(96.))
-                .max_h(px(400.))
+                .aspect_ratio(if wide { 1.5 } else { 0.75 })
                 .rounded(px(16.))
                 .bg(rgb(hig::RAISED));
         }
@@ -249,7 +243,7 @@ fn portrait(
                 let page = ws.visible_chat();
                 Reply::new(view.downgrade(), page, ws.pages.get(page)?, row)
             });
-        media_cards::profile_photo(reply.as_ref(), item, image, w, cx)
+        media_cards::profile_photo(reply.as_ref(), item, image, wide, w, cx)
     });
     Some(Profile {
         photo,

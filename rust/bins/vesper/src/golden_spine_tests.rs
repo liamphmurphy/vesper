@@ -2416,7 +2416,7 @@ async fn golden_spine_image_previews_follow_the_originating_turn() {
     reply_with(
         &spine,
         r#"```ui
-<Image url="https://example.org/car" query="Sports car" aspect="16:9" />
+<Image url="https://example.org/car" query="Sports car" />
 <Image url="https://example.org/restricted?signature=example" query="Restricted" />
 ```
 Sources:
@@ -2496,7 +2496,7 @@ async fn golden_spine_publisher_page_serves_cached_image_bytes() {
     reply_with(
         &spine,
         r#"```ui
-<Image url="https://www.apple.com/iphone/" query="iPhone" aspect="16:9" />
+<Image url="https://www.apple.com/iphone/" query="iPhone" kind="product" />
 ```"#,
     );
     spine

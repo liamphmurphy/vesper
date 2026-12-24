@@ -20,7 +20,6 @@ pub struct RbGalleryItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RbGallerySpec {
-    pub layout: Option<super::RbGalleryLayout>,
     pub subtitle: Option<String>,
     pub title: Option<String>,
     pub items: Vec<RbGalleryItem>,
@@ -92,10 +91,6 @@ pub fn parse_rb_gallery(source: String) -> Option<RbGallerySpec> {
         return None;
     }
     Some(RbGallerySpec {
-        layout: obj
-            .get("layout")
-            .and_then(Value::as_str)
-            .and_then(super::RbGalleryLayout::parse),
         subtitle: clean_text(obj.get("subtitle").and_then(Value::as_str), 160),
         title: clean_text(obj.get("title").and_then(Value::as_str), 120),
         items,

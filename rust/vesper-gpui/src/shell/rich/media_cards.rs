@@ -1,4 +1,5 @@
 //! Artwork and saved IDs come only from the preview of this assistant turn.
+pub(super) mod frames;
 pub(super) mod gallery;
 mod video;
 use super::*;
@@ -599,7 +600,7 @@ pub(super) fn gallery(
         }
     }
     // The model authored this gallery, so it renders as written, whatever
-    // the question said.
+    // the question said, drawn like a ui Gallery of photos.
     let media = Media::new(reply, w, cx);
     let photos = v
         .items
@@ -608,8 +609,6 @@ pub(super) fn gallery(
         .map(|(index, item)| {
             let picture = media.picture_state(item.image.as_deref(), item.url.as_deref(), w, cx);
             gallery::Photo {
-                reserved: None,
-                fit: None,
                 key: index.to_string(),
                 item: item.clone(),
                 picture,
@@ -617,8 +616,8 @@ pub(super) fn gallery(
         })
         .collect();
     let album = gallery::Album {
-        layout: v.layout,
-        photos,
+        kind: frames::Kind::Photo,
+        photos: usable(photos),
         title: v.title.clone(),
         subtitle: v.subtitle.clone(),
         automatic: false,
@@ -632,7 +631,23 @@ pub(super) fn gallery(
             .debug_selector(|| "hide-photos".into()),
         )
     })
-    .child(album.render(&media, w, cx))
+    .child(album.render(&media, gallery::Shape::Tiles, w, cx))
+}
+
+/// Spares stand in for pictures that failed their checks. When every one
+/// failed (or nothing here can load them), the tiles stay as tidy failed
+/// tiles whose captions still open in the viewer.
+fn usable(photos: Vec<gallery::Photo>) -> Vec<gallery::Photo> {
+    if photos
+        .iter()
+        .all(|p| matches!(p.picture, PictureState::Failed))
+    {
+        return photos;
+    }
+    photos
+        .into_iter()
+        .filter(|p| !matches!(p.picture, PictureState::Failed))
+        .collect()
 }
 
 /// Preserve publisher links even when imagery is unnecessary, duplicated or
@@ -672,6 +687,7 @@ pub(super) fn profile_photo(
     reply: Option<&Reply>,
     item: cards::RbGalleryItem,
     picture: PictureState,
+    wide: bool,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -679,11 +695,14 @@ pub(super) fn profile_photo(
         reply,
         previews: Value::Null,
     };
+    let kind = if wide {
+        frames::Kind::Photo
+    } else {
+        frames::Kind::Person
+    };
     gallery::Album {
-        layout: None,
+        kind,
         photos: vec![gallery::Photo {
-            reserved: None,
-            fit: None,
             key: "subject".into(),
             item,
             picture,
@@ -692,7 +711,7 @@ pub(super) fn profile_photo(
         subtitle: None,
         automatic: true,
     }
-    .render_inner(&media, true, w, cx)
+    .render(&media, gallery::Shape::Fit(kind.ratio()), w, cx)
 }
 
 pub(super) fn served_gallery(
@@ -708,12 +727,12 @@ pub(super) fn served_gallery(
     };
     gallery::Album {
         photos,
-        layout: album.and_then(|a| a.layout),
+        kind: frames::Kind::Photo,
         title: album.and_then(|a| a.title.clone()),
         subtitle: album.and_then(|a| a.subtitle.clone()),
         automatic: album.is_none(),
     }
-    .render(&media, w, cx)
+    .render(&media, gallery::Shape::Tiles, w, cx)
 }
 
 fn timestamp(n: i64) -> String {
@@ -893,6 +912,76 @@ pub(super) fn recommend(
     )
 }
 
+/// A picture a template slot may show, as the reply named it.
+#[derive(Clone)]
+pub(super) struct Pic {
+    /// The page or image to fetch, when it is a usable https link.
+    pub url: Option<String>,
+    /// The publisher page of bound album art.
+    pub source: String,
+    pub title: String,
+    /// Catalog binding is still in flight on a live turn.
+    pub pending: bool,
+}
+
+/// Load states for a template's pictures, from this reply's previews.
+pub(super) fn picture_states(
+    reply: Option<&Reply>,
+    pics: &[&Pic],
+    w: &mut Window,
+    cx: &mut App,
+) -> Vec<PictureState> {
+    let media = Media::new(reply, w, cx);
+    pics.iter()
+        .map(|pic| match &pic.url {
+            Some(url) => media.picture_state(Some(url), None, w, cx),
+            None if pic.pending => PictureState::Loading,
+            None => PictureState::Failed,
+        })
+        .collect()
+}
+
+fn pic_photo(pic: &Pic, picture: PictureState) -> gallery::Photo {
+    gallery::Photo {
+        key: pic
+            .url
+            .clone()
+            .unwrap_or_else(|| format!("pending:{}", pic.title)),
+        item: cards::RbGalleryItem {
+            image: pic.url.clone(),
+            url: safe_link(&pic.source).then(|| pic.source.clone()),
+            caption: Some(pic.title.clone()).filter(|t| !t.is_empty()),
+            source: None,
+        },
+        picture,
+    }
+}
+
+/// Framed photos that open the fullscreen viewer: a Gallery's tiles, or one
+/// picture at a fixed size. Spares stand in for pictures that failed.
+pub(super) fn framed(
+    reply: Option<&Reply>,
+    pics: Vec<(Pic, PictureState)>,
+    kind: frames::Kind,
+    shape: gallery::Shape,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let media = Media::new(reply, w, cx);
+    let photos = pics
+        .iter()
+        .map(|(pic, state)| pic_photo(pic, state.clone()))
+        .collect();
+    gallery::Album {
+        kind,
+        photos: usable(photos),
+        title: None,
+        subtitle: None,
+        automatic: false,
+    }
+    .render(&media, shape, w, cx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -928,100 +1017,4 @@ mod tests {
             ]
         );
     }
-}
-
-fn parse_aspect(aspect: &str) -> (u32, u32) {
-    match aspect {
-        "portrait" | "2:3" => (2, 3),
-        "3:4" => (3, 4),
-        "4:3" => (4, 3),
-        "3:2" => (3, 2),
-        "wide" | "16:9" => (16, 9),
-        _ => (1, 1),
-    }
-}
-
-fn parse_fit(fit: &str) -> Option<gallery::PhotoFit> {
-    match fit {
-        "cover" => Some(gallery::PhotoFit::Cover),
-        "contain" => Some(gallery::PhotoFit::Contain),
-        _ => None,
-    }
-}
-
-/// Reserve the target frame while catalog/@data binding is still in flight on
-/// a live turn so closing the `ui` fence never flashes "Artwork unavailable".
-pub(super) fn loading_image(
-    title: &str,
-    aspect: &str,
-    fit: &str,
-    w: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let media = Media {
-        reply: None,
-        previews: Value::Null,
-    };
-    let photo = gallery::Photo {
-        key: format!("pending:{title}"),
-        reserved: Some(parse_aspect(aspect)),
-        fit: parse_fit(fit),
-        item: cards::RbGalleryItem {
-            image: None,
-            url: None,
-            caption: Some(title.into()),
-            source: None,
-        },
-        picture: PictureState::Loading,
-    };
-    gallery::Album {
-        layout: None,
-        photos: vec![photo],
-        title: None,
-        subtitle: None,
-        automatic: false,
-    }
-    .render_inner(&media, true, w, cx)
-}
-
-/// A single image uses the same authenticated cache, zoom, save and
-/// conversational actions as a gallery. Keep the cover's full aspect.
-pub(super) fn inline_image(
-    url: &str,
-    source: &str,
-    title: &str,
-    aspect: &str,
-    fit: &str,
-    reply: Option<&Reply>,
-    w: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let media = Media::new(reply, w, cx);
-    let picture = media.picture_state(Some(url), None, w, cx);
-    let fit = parse_fit(fit);
-    let reserved = if !aspect.is_empty() || !matches!(picture, PictureState::Ready(..)) {
-        Some(parse_aspect(aspect))
-    } else {
-        None
-    };
-    let photo = gallery::Photo {
-        key: url.to_owned(),
-        reserved,
-        fit,
-        item: cards::RbGalleryItem {
-            image: Some(url.into()),
-            url: safe_link(source).then(|| source.to_owned()),
-            caption: Some(title.into()),
-            source: None,
-        },
-        picture,
-    };
-    gallery::Album {
-        layout: None,
-        photos: vec![photo],
-        title: None,
-        subtitle: None,
-        automatic: false,
-    }
-    .render_inner(&media, true, w, cx)
 }

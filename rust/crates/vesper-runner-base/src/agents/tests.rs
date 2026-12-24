@@ -165,6 +165,8 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "query=\"Sony WH-1000XM6\"",
                 "search result link as given",
                 "<Tracks",
+                "kind=\"product\"",
+                "picture templates",
                 "Itinerary",
                 "no-web",
                 "memory, attachments, private notes or repos",
@@ -172,7 +174,7 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 assert!(md.contains(hint), "{harness}: {hint}");
             }
             assert!(!md.contains("find_photos"), "{harness}");
-            for term in ["forecast", "scoreboard", "gallery layouts"] {
+            for term in ["forecast", "scoreboard", "gallery"] {
                 assert!(md.contains(term), "{harness} {term}");
             }
             assert!(

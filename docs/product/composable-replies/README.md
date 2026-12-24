@@ -31,12 +31,26 @@ These are disposable Spaces conversations at 1280 × 1080. The before column sho
 - `Stepper`, `Slider`, `Toggle` and `Choice` update numeric state within the reply. `When` reveals an explanation or another component for a selected value. `Reset` restores initial input values. An input that no result references shows “No linked result” in place of an ineffective button. Adjustments are local and temporary.
 - Maps use numeric latitude and longitude. The offline view connects supplied points with straight segments and measures their length. These are approximate distances. On macOS the existing **Load Apple Maps** action can request a basemap using coordinates.
 
+## Picture templates
+
+Off-screen captures from `capture_picture_replies` (`rust/vesper-gpui`), with flat sample pictures of known shapes: tall portraits, squares, posters and wide stills. The before column is the previous build drawing the same reply.
+
+| Reply | Before | After |
+| --- | --- | --- |
+| One portrait, then prose | ![The portrait leaves a tall empty band above the prose](before-lone-portrait.png) | ![A 3:2 photo with the prose right below it](lone-portrait.png) |
+| A portrait beside two album covers in a Row | ![The portrait is taller than the square covers](before-portrait-and-covers.png) | ![All three share one frame](portrait-and-covers.png) |
+
+| Subject, Mention, Shelf and List | Gallery, People and a video List | Posters, Compare and artwork (light) |
+| --- | --- | --- |
+| ![Person card with facts, a linked album name, a shelf of covers and a song list with a glyph tile](templates-artist.png) | ![Four-photo grid with a count badge, round band portraits and 16:9 video thumbnails](templates-band.png) | ![Film posters, product tiles in a comparison and a painting on a backdrop](templates-objects-light.png) |
+
 ## Behavior
 
 - The shared turn compiler selects a relevant example before retrieval adds other context. Vesper includes the reference with the request sent to the model so a resumed session gets the current syntax even if it caches the original instructions. Stored messages keep the original question. Simple questions and explicit requests for plain text should stay short.
 - The model chooses the layout. Vesper parses a bounded tree and evaluates numeric expressions locally. Controls change only their own card and send no chat message. The grammar has no HTML, script execution, event handlers or general function calls. A malformed final block retains its source for inspection.
 - A live fence renders partial components. Vesper strips provider-supplied resource snapshots before previewing a live composition and before storage. The server can bind weather from Open-Meteo, or artwork and track lists from the US Apple catalog. Photos are never searched for by Vesper. Historical answers keep the resolved metadata. Weather is hourly in the place’s local time. Availability, editions and track counts vary by region.
 - Narrow recovery rules handle direct weather questions and album comparisons with a named artist when a model answers in prose. An explicit request for adjustable monthly savings can get local controls if the model omits them or invents a component. The illustration uses end-of-month deposits and monthly compounding. The recovery path skips prompts with additional numbers, such as a specified rate or time horizon.
+- Pictures go in fixed templates: a Subject card, a Gallery laid out by count, a List with thumbnails, a scrolling Shelf, a People row, a Compare grid and a Mention preview on a name in the prose. The model says what each picture shows (`kind`); the frame and crop follow from that, so a portrait and album covers never sit side by side at different sizes. See [Photos in Chat](../../dev/chat-subject-photos.md#how-pictures-are-drawn).
 - Other desktop surfaces using the shared rich Markdown renderer can display self-contained compositions. Chat resolves semantic queries at settlement and loads image URLs through the preview service. Pasting a query alone in a document does not initiate a search.
 
 ## Image sources and privacy
