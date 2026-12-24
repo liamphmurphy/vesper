@@ -297,9 +297,12 @@ fn product_columns_compare_and_gallery_fullscreen_follow_real_clicks(cx: &mut Te
                 assert_eq!(ui.debug_bounds("spec-0-1").is_some(), visible);
             }
         } else {
-            let cover = ui.debug_bounds("frame-0").unwrap();
+            // Three photos sit three across in one shared frame.
+            let first = ui.debug_bounds("frame-0").unwrap();
             let thumb = ui.debug_bounds("frame-2").unwrap();
-            assert!(cover.size.height > thumb.size.height && thumb.left() > cover.right());
+            assert_eq!(first.size, thumb.size);
+            assert_eq!(first.top(), thumb.top());
+            assert!(thumb.left() > first.right());
             assert!(ui.debug_bounds("gallery-mode").is_none());
             assert!(ui.debug_bounds("gallery-count-3").is_some());
             for (target, visible) in [
@@ -617,7 +620,7 @@ fn stored_photos_open_fit_zoom_pan_and_restore_the_inline_strip(cx: &mut TestApp
         enlarged.origin
     );
 
-    // The fourth photo is available even though only three tiles are inline.
+    // Left from the first photo wraps around to the last.
     visual.simulate_keystrokes("left");
     visual.run_until_parked();
     assert!(visual.debug_bounds("gallery-photo-3").is_some());
@@ -636,14 +639,26 @@ fn stored_photos_open_fit_zoom_pan_and_restore_the_inline_strip(cx: &mut TestApp
 fn stored_photos_keep_outer_edges_aligned_in_compact_and_desktop_panes(cx: &mut TestAppContext) {
     for width in [480., 1280.] {
         let mut visual = stored_photos_in_window(cx, width);
-        let lead = visual.debug_bounds("topic-image-tile-0").unwrap();
-        let top = visual.debug_bounds("topic-image-tile-1").unwrap();
-        let bottom = visual.debug_bounds("topic-image-tile-2").unwrap();
+        // Four photos are a 2 × 2 of equal 16:9 tiles with 4 pt gutters.
+        let tiles = [
+            "topic-image-tile-0",
+            "topic-image-tile-1",
+            "topic-image-tile-2",
+            "topic-image-tile-3",
+        ]
+        .map(|key| visual.debug_bounds(key).unwrap());
+        let [lead, top, bottom, last] = tiles;
+        let same = |a: Size<Pixels>, b: Size<Pixels>| {
+            (a.width - b.width).abs() <= px(1.) && (a.height - b.height).abs() <= px(1.)
+        };
+        assert!(tiles.iter().all(|t| same(t.size, lead.size)), "{tiles:?}");
+        assert!((lead.size.width / lead.size.height - 16. / 9.).abs() < 0.02);
         assert_eq!(lead.top(), top.top());
-        assert_eq!(lead.bottom(), bottom.bottom());
-        assert_eq!(top.right(), bottom.right());
-        assert!((top.left() - lead.right() - px(2.)).abs() <= px(1.));
-        assert!((bottom.top() - top.bottom() - px(2.)).abs() <= px(1.));
+        assert_eq!(bottom.top(), last.top());
+        assert_eq!(lead.left(), bottom.left());
+        assert_eq!(top.right(), last.right());
+        assert!((top.left() - lead.right() - px(4.)).abs() <= px(1.));
+        assert!((bottom.top() - lead.bottom() - px(4.)).abs() <= px(1.));
         assert!(
             top.right() <= px(width),
             "window={width} lead={lead:?} right={top:?}"
@@ -859,7 +874,7 @@ fn authored_galleries_render_as_written_whatever_the_question_says(cx: &mut Test
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn stored_portrait_photos_use_full_height_columns(cx: &mut TestAppContext) {
+fn stored_portrait_photos_share_three_equal_tiles(cx: &mut TestAppContext) {
     use serde_json::json;
     cx.update(gpui_component::init);
     let handle = cx.open_window(size(px(1020.), px(900.)), |w, cx| {
@@ -890,10 +905,15 @@ fn stored_portrait_photos_use_full_height_columns(cx: &mut TestAppContext) {
     for width in [1020., 760.] {
         ui.simulate_resize(size(px(width), px(900.)));
         ui.run_until_parked();
-        let grid = ui.debug_bounds("gallery-columns").unwrap();
+        // Portraits no longer stretch the strip: three across, one 5:4 frame.
+        let strip = ui.debug_bounds("topic-images-strip").unwrap();
+        let first = ui.debug_bounds("topic-image-tile-0").unwrap();
         let last = ui.debug_bounds("topic-image-tile-2").unwrap();
-        assert_eq!(last.size.height, grid.size.height);
-        assert!((last.right() - grid.right()).abs() <= px(1.));
+        assert_eq!(first.size, last.size);
+        assert_eq!(first.top(), last.top());
+        assert!((first.size.width / first.size.height - 5. / 4.).abs() < 0.02);
+        assert!(last.right() <= strip.right() + px(1.));
+        assert_eq!(last.bottom(), strip.bottom(), "no space below the tiles");
         ui.simulate_click(last.center(), Default::default());
         ui.run_until_parked();
         assert!(ui.debug_bounds("gallery-photo-2").is_some());
@@ -1026,8 +1046,12 @@ fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
             ui.simulate_resize(size(px(width), px(900.)));
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-count-2").is_some(), "{harness}");
-            assert!(ui.debug_bounds("gallery-labeled").is_some());
+            // The count picks the layout, never the words of the question
+            // ("outfits" used to select a labeled grid): two equal 4:3 tiles.
+            let first = ui.debug_bounds("topic-image-tile-0").unwrap();
             let tile = ui.debug_bounds("topic-image-tile-1").unwrap();
+            assert_eq!(first.size, tile.size, "{harness}");
+            assert!((first.size.width / first.size.height - 4. / 3.).abs() < 0.02);
             ui.simulate_click(tile.center(), Default::default());
             ui.run_until_parked();
             assert!(ui.debug_bounds("gallery-photo-1").is_some());
@@ -1449,7 +1473,7 @@ fn closed_ui_fence_while_streaming_keeps_catalog_images_in_loading_frame(cx: &mu
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn single_four_by_three_photo_preserves_full_aspect_at_400px_height_cap(cx: &mut TestAppContext) {
+fn a_lone_photo_takes_its_kinds_frame_with_no_space_below(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     let handle = cx.open_window(size(px(1180.), px(960.)), |w, cx| {
         let view = cx.new(|cx| {
@@ -1474,13 +1498,18 @@ fn single_four_by_three_photo_preserves_full_aspect_at_400px_height_cap(cx: &mut
     });
     let mut ui = VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
+    // A 4:3 source in a reply that names no kind lands in the 3:2 photo
+    // frame: the kind decides the shape, never the picture.
     let frame = ui.debug_bounds("frame-0").expect("single photo frame");
     let ratio = f32::from(frame.size.width) / f32::from(frame.size.height);
     assert!(
-        f32::from(frame.size.height) <= 401. && (ratio - (4. / 3.)).abs() < 0.03,
-        "expected uncropped 4:3 frame capped at 400px height (~533x400), got {:?} (ratio {ratio})",
+        f32::from(frame.size.width) <= 481. && (ratio - 1.5).abs() < 0.03,
+        "expected a 3:2 frame at most 480 wide, got {:?} (ratio {ratio})",
         frame.size
     );
+    // The reply's block ends where the photo does.
+    let strip = ui.debug_bounds("gallery-strip").unwrap();
+    assert_eq!(strip.size.height, frame.size.height);
 }
 
 #[cfg(feature = "snapshots")]
@@ -1629,4 +1658,141 @@ fn callouts_render_as_panels_and_collapsible_headers_toggle(cx: &mut TestAppCont
     assert!(ui.debug_bounds("callout-caveat-body").is_none());
     press(&mut ui, "space");
     assert!(ui.debug_bounds("callout-caveat-body").is_some());
+}
+
+/// A reply about an artist as it now has to be written: every picture's
+/// frame comes from its kind and template, whatever shape the source is.
+/// The Row is the shape of the 2026-12-24 Dua Lipa reply that set a 2:3
+/// portrait beside square album covers at three different heights.
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn picture_templates_frame_each_kind_the_same_way_whatever_the_source(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let source = r#"<Subject title="Dua Lipa" subtitle="Singer · Songwriter" badge="Three Grammys" kind="person"><Image url="https://example.org/gone.jpg" query="Dua Lipa"/><Image url="https://example.org/dua.jpg" query="Dua Lipa"/><Fact label="Born" value="1995 · London"/>English pop singer.</Subject>
+<Mention name="Future Nostalgia" subtitle="2020 · Studio album" kind="album"><Image url="https://example.org/fn.jpg" query="Future Nostalgia"/></Mention>
+She turned to disco on Future Nostalgia.
+<Shelf title="Albums" kind="album"><Item title="Future Nostalgia" subtitle="2020"><Image url="https://example.org/fn.jpg" query="Future Nostalgia"/></Item><Item title="Radical Optimism" subtitle="2024"><Image url="https://example.org/ro.jpg" query="Radical Optimism"/></Item></Shelf>
+<List title="Biggest songs" kind="song"><Item title="Levitating" subtitle="2020"><Image url="https://example.org/lev.jpg" query="Levitating"/>Her longest-charting US hit.</Item><Item title="Houdini" subtitle="2023">No picture for this one.</Item></List>
+<Row><Image url="https://example.org/dua.jpg" query="Dua Lipa" kind="person"/><Image url="https://example.org/fn.jpg" query="Future Nostalgia" kind="album"/><Image url="https://example.org/ro.jpg" query="Radical Optimism" kind="album"/></Row>"#;
+    let body = format!("```ui\n{source}\n```");
+    let handle = cx.open_window(size(px(1180.), px(1400.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            doc.page.messages[1].body = body.clone();
+            doc.items[1].body_md = body.clone();
+            doc.meta[1]["body_md"] = body.clone().into();
+            // Portrait sources everywhere: the frames must not follow them.
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 480, 720, |_| {
+                let previews = ["dua", "fn", "ro", "lev"].map(|key| {
+                    serde_json::json!({
+                        "url": format!("https://example.org/{key}.jpg"),
+                        "image_url": format!("/api/v1/link-previews/{key}/image")
+                    })
+                });
+                serde_json::json!({ "previews": previews })
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    // The dead first link is skipped; its spare fills the 3:4 portrait frame.
+    let portrait = ui.debug_bounds("subject-photo").expect("subject photo");
+    assert_eq!(portrait.size, size(px(138.), px(184.)));
+    // Albums on a shelf are 150 pt squares in one row.
+    let (a, b) = (
+        ui.debug_bounds("shelf-tile-0").unwrap(),
+        ui.debug_bounds("shelf-tile-1").unwrap(),
+    );
+    assert_eq!(
+        (a.size, b.size),
+        (size(px(150.), px(150.)), size(px(150.), px(150.)))
+    );
+    assert_eq!(a.top(), b.top());
+    assert!(b.left() > a.right());
+    // Every list row keeps the same thumbnail; a row with no picture gets
+    // the kind's glyph tile, not a hole.
+    let (first, second) = (
+        ui.debug_bounds("list-thumb-0").unwrap(),
+        ui.debug_bounds("list-thumb-1").unwrap(),
+    );
+    assert_eq!(first.size, size(px(80.), px(80.)));
+    assert_eq!(second.size, first.size);
+    assert!(ui.debug_bounds("photo-unavailable").is_some());
+    // Pictures side by side share the most common kind's frame, so a
+    // portrait beside two album covers is as tall as they are.
+    let doc = vesper_client_rich_blocks::composed::parse(source, false).unwrap();
+    let row = doc.root.children.iter().find(|n| n.tag == "Row").unwrap();
+    let heights: Vec<_> = row
+        .children
+        .iter()
+        .map(|n| {
+            let key: &'static str = format!("ui-image-{}", n.id).leak();
+            ui.debug_bounds(key).unwrap().size
+        })
+        .collect();
+    assert!(heights.iter().all(|s| s == &heights[0]), "{heights:?}");
+    assert!(
+        (heights[0].width - heights[0].height).abs() <= px(1.),
+        "square: {heights:?}"
+    );
+}
+
+/// Objects are never cropped: a tall painting in a 4:3 frame and a tall
+/// product shot on a square tile are drawn whole inside their frames. Both
+/// used to take the frame's width, keep their own height and spill out of
+/// its bottom edge, so the frame cropped them after all.
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn objects_sit_whole_inside_their_frames(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let source = r#"<Subject title="Girl with a Pearl Earring" subtitle="Vermeer · c. 1665" kind="artwork"><Image url="https://example.org/pearl.jpg" query="Girl with a Pearl Earring"/><Fact label="Where" value="Mauritshuis"/></Subject>
+<Compare title="Earbuds" kind="product"><Item title="No picture"><Fact label="Price" value="$199"/></Item><Item title="AirPods Pro 3"><Image url="https://example.org/pods.jpg" query="AirPods Pro 3"/><Fact label="Price" value="$249"/></Item></Compare>"#;
+    let body = format!("```ui\n{source}\n```");
+    let handle = cx.open_window(size(px(1180.), px(1400.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            doc.page.messages[1].body = body.clone();
+            doc.items[1].body_md = body.clone();
+            doc.meta[1]["body_md"] = body.clone().into();
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 480, 720, |_| {
+                let previews = ["pearl", "pods"].map(|key| {
+                    serde_json::json!({
+                        "url": format!("https://example.org/{key}.jpg"),
+                        "image_url": format!("/api/v1/link-previews/{key}/image")
+                    })
+                });
+                serde_json::json!({ "previews": previews })
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    for (frame, object) in [
+        ("subject-photo", "media-object-0"),
+        ("compare-1", "media-object-1"),
+    ] {
+        let outer = ui.debug_bounds(frame).unwrap_or_else(|| panic!("{frame}"));
+        let inner = ui
+            .debug_bounds(object)
+            .unwrap_or_else(|| panic!("{object}"));
+        assert!(
+            inner.top() >= outer.top()
+                && inner.bottom() <= outer.bottom()
+                && inner.left() >= outer.left()
+                && inner.right() <= outer.right(),
+            "{object} {inner:?} spills out of {frame} {outer:?}"
+        );
+    }
 }

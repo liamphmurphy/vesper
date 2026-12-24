@@ -1,31 +1,15 @@
-//! One photo surface for authored galleries and selected web previews.
+//! One photo surface for authored galleries, picture templates and stored
+//! previews: framed tiles inline, and the fullscreen viewer behind them.
 use super::*;
 mod actions;
-mod editorial;
 use actions::Region;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::shell::rich) enum PhotoFit {
-    Contain,
-    Cover,
-}
-
-impl PhotoFit {
-    fn object_fit(self) -> ObjectFit {
-        match self {
-            Self::Contain => ObjectFit::Contain,
-            Self::Cover => ObjectFit::Cover,
-        }
-    }
-}
+use frames::{Kind, frame};
 
 pub(in crate::shell::rich) struct Photo {
     // A later preview can change the order of the automatic gallery.
     pub key: String,
     pub item: cards::RbGalleryItem,
     pub picture: PictureState,
-    pub reserved: Option<(u32, u32)>,
-    pub fit: Option<PhotoFit>,
 }
 
 impl Photo {
@@ -45,56 +29,27 @@ impl Photo {
     }
 
     fn dimensions(&self) -> Option<(u32, u32)> {
-        if self.fit == Some(PhotoFit::Cover) && self.reserved.is_some() {
-            return self.reserved;
-        }
         match &self.picture {
             PictureState::Ready(_, dims) => dims.filter(|&(x, y)| x > 0 && y > 0),
-            _ => self.reserved,
+            _ => None,
         }
     }
+}
 
-    fn ratio(&self, fallback: f32) -> f32 {
-        self.dimensions()
-            .map_or(fallback, |(x, y)| x as f32 / y as f32)
-    }
-
-    fn placeholder(&self) -> Div {
-        let loading = matches!(self.picture, PictureState::Loading);
-        div()
-            .size_full()
-            .bg(rgb(hig::RAISED))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .items_center()
-            .justify_center()
-            .p_2()
-            .text_color(rgb(MUTED))
-            .text_xs()
-            .debug_selector(move || {
-                if loading {
-                    "photo-loading".into()
-                } else {
-                    "photo-unavailable".into()
-                }
-            })
-            .child(hig::icon(
-                if loading { Glyph::Clock } else { Glyph::Image },
-                MUTED,
-                20.,
-            ))
-            .child(div().max_w_full().truncate().child(if loading {
-                "Loading…".to_string()
-            } else {
-                self.caption()
-            }))
-    }
+/// How the inline photos sit in the reply.
+#[derive(Clone, Copy)]
+pub(in crate::shell::rich) enum Shape {
+    /// The Gallery template: tiles chosen by count, the rest behind +N.
+    Tiles,
+    /// One framed photo at a fixed size, as in a Subject card.
+    Single(f32, f32),
+    /// One framed photo across the width the caller gives it.
+    Fit(f32),
 }
 
 pub(super) struct Album {
     pub photos: Vec<Photo>,
-    pub layout: Option<cards::RbGalleryLayout>,
+    pub kind: Kind,
     pub title: Option<String>,
     pub subtitle: Option<String>,
     pub automatic: bool,
@@ -132,42 +87,48 @@ impl Selection {
     }
 }
 
-const GAP: f32 = 2.;
+const GAP: f32 = 4.;
+const RADIUS: f32 = 16.;
+/// The transcript column the approved layouts are drawn for.
+const MAX_WIDTH: f32 = 680.;
 
-// A tall headshot in a wide tile or a wide panorama in a narrow tile loses
-// critical framing. Keep the whole frame when cover would crop heavily.
-fn inline_fit(photo_ratio: f32, tile_ratio: f32) -> ObjectFit {
-    if photo_ratio < tile_ratio * (2. / 3.) || photo_ratio > tile_ratio * 1.5 {
-        ObjectFit::Contain
-    } else {
-        ObjectFit::Cover
+/// Tile frames by count. Photos share one shape chosen for the count so
+/// every tile in a row has the same height; objects keep their own frame.
+fn tile_ratio(kind: Kind, count: usize) -> f32 {
+    if !kind.photographic() {
+        return kind.ratio();
+    }
+    match count {
+        1 => 16. / 9.,
+        2 => 4. / 3.,
+        3 => 5. / 4.,
+        _ => 16. / 9.,
     }
 }
 
-fn corners<T: Styled>(element: T, i: usize, count: usize, columns: bool) -> T {
-    let radius = px(16.);
-    match (i, count) {
-        (_, 1) => element.rounded(radius),
-        (0, _) => element.rounded_l(radius),
-        (_, 2) => element.rounded_r(radius),
-        (1, _) if columns => element,
-        (2, _) if columns => element.rounded_r(radius),
-        (1, _) => element.rounded_tr(radius),
-        _ => element.rounded_br(radius),
+/// Rows of tile indices: 2×2 for four or more photos, one row otherwise.
+fn rows(kind: Kind, count: usize) -> Vec<Vec<usize>> {
+    match count {
+        0 => vec![],
+        n if n >= 4 && kind.photographic() => vec![vec![0, 1], vec![2, 3]],
+        n => vec![(0..n.min(4)).collect()],
     }
+}
+
+/// Outer corners of the whole block are rounded; inner ones stay square.
+fn corners(row: usize, col: usize, rows: usize, cols: usize) -> [f32; 4] {
+    let (top, bottom) = (row == 0, row + 1 == rows);
+    let (left, right) = (col == 0, col + 1 == cols);
+    [
+        if top && left { RADIUS } else { 0. },
+        if top && right { RADIUS } else { 0. },
+        if bottom && right { RADIUS } else { 0. },
+        if bottom && left { RADIUS } else { 0. },
+    ]
 }
 
 impl Album {
-    pub(super) fn render(self, media: &Media, w: &mut Window, cx: &mut App) -> Div {
-        self.render_inner(media, false, w, cx)
-    }
-    pub(super) fn render_inner(
-        self,
-        media: &Media,
-        profile: bool,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> Div {
+    pub(super) fn render(self, media: &Media, shape: Shape, w: &mut Window, cx: &mut App) -> Div {
         if self.photos.is_empty() {
             return div();
         }
@@ -181,56 +142,19 @@ impl Album {
             return self.fullscreen(media, &viewer, &state, w, cx);
         }
         let count = self.photos.len();
-        let owner = w
-            .root::<gpui_component::Root>()
-            .flatten()
-            .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok());
-        // Head-to-toe shots and posters lose most of their content in
-        // stacked landscape tiles. Give each portrait the full row height.
-        let columns =
-            count >= 3 && self.photos[..3].iter().filter(|p| p.ratio(1.) < 1.).count() >= 2;
-        let layout = if profile {
-            cards::RbGalleryLayout::Mosaic
-        } else {
-            self.composition(media, cx)
+        let layout = match shape {
+            Shape::Tiles => rows(self.kind, count),
+            Shape::Single(..) | Shape::Fit(_) => vec![vec![0]],
         };
-        let custom = layout != cards::RbGalleryLayout::Mosaic;
+        let last = layout.iter().flatten().copied().max().unwrap_or(0);
         let marks = state.clone();
-        let tile = |index: usize, ratio: f32| {
+        let tile = |index: usize, round: [f32; 4], w: &mut Window, cx: &mut App| {
             let photo = &self.photos[index];
             let label = format!("View photo {} of {count} · {}", index + 1, photo.caption());
             let key = photo.key.clone();
             let state = state.clone();
             let open = viewer.clone();
-            let content = match &photo.picture {
-                PictureState::Ready(image, _) => corners(
-                    img(image.clone())
-                        .opacity(owner.as_ref().map_or(1., |owner| {
-                            let ws = owner.read(cx);
-                            ws.media.previews.opacity(
-                                image,
-                                ws.hub.appearance.still || cx.reduce_motion(),
-                                w,
-                                cx,
-                            )
-                        }))
-                        .size_full()
-                        .bg(rgb(hig::RAISED))
-                        .object_fit(if let Some(fit) = photo.fit {
-                            fit.object_fit()
-                        } else if custom || count == 1 {
-                            ObjectFit::Contain
-                        } else {
-                            inline_fit(photo.ratio(ratio), ratio)
-                        })
-                        .debug_selector(|| format!("media-photo-{index}")),
-                    index,
-                    if custom { 1 } else { count },
-                    columns,
-                )
-                .into_any_element(),
-                _ => corners(photo.placeholder(), index, count, columns).into_any_element(),
-            };
+            let content = frame(&photo.picture, self.kind, round, index, w, cx);
             let opener = Button::new(("gallery-photo", index))
                 .ghost()
                 .cursor_pointer()
@@ -249,7 +173,7 @@ impl Album {
                     }
                 })
                 .child(div().relative().size_full().child(content).when(
-                    count > 1 && index + 1 == if custom { count } else { count.min(3) },
+                    count > 1 && index == last,
                     |d| {
                         d.child(
                             div()
@@ -308,100 +232,51 @@ impl Album {
             }
             tile
         };
-        let grid = div()
-            .flex()
-            .w_full()
-            .flex_none()
-            .gap(px(GAP))
-            .min_w_0()
-            .max_w_full()
-            .min_h(px(96.))
-            .max_h(px(400.));
-        let lead = self.photos[0].ratio(1.2);
-        let grid = match self.photos.as_slice() {
-            _ if custom => self.editorial(layout, &tile),
-            [_] => {
-                let ratio = if profile {
-                    lead.clamp(0.6, 2.6)
+        let grid = match shape {
+            Shape::Single(width, height) => div()
+                .w(px(width))
+                .h(px(height))
+                .flex_none()
+                .child(tile(0, [RADIUS.min(width / 8.); 4], w, cx)),
+            Shape::Fit(ratio) => {
+                div()
+                    .w_full()
+                    .aspect_ratio(ratio)
+                    .child(tile(0, [RADIUS; 4], w, cx))
+            }
+            Shape::Tiles => {
+                let ratio = tile_ratio(self.kind, count);
+                let cols = layout.first().map_or(1, Vec::len);
+                let lines = layout.len();
+                // Objects keep their own frame, so a lone poster stays poster-sized.
+                let max = if self.kind.photographic() {
+                    MAX_WIDTH
                 } else {
-                    lead.clamp(1.3, 2.6)
+                    (220. * ratio.max(0.75) * cols as f32).min(MAX_WIDTH)
                 };
-                grid.max_w(px(400. * ratio))
-                    .aspect_ratio(ratio)
-                    .child(tile(0, ratio))
+                let mut grid = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .w_full()
+                    .max_w(px(max))
+                    .debug_selector(move || format!("gallery-rows-{lines}"));
+                for (r, line) in layout.iter().enumerate() {
+                    let mut strip = div().flex().gap(px(GAP)).w_full().min_w_0();
+                    for (c, &index) in line.iter().enumerate() {
+                        let round = corners(r, c, layout.len(), line.len());
+                        strip = strip.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .aspect_ratio(ratio)
+                                .child(tile(index, round, w, cx)),
+                        );
+                    }
+                    grid = grid.child(strip);
+                }
+                grid
             }
-            [_, right] => {
-                let sum = lead + right.ratio(1.2);
-                let ratio = sum.clamp(1.55, 2.55);
-                let split = (lead / sum).clamp(0.4, 0.6);
-                grid.max_w(px(400. * ratio))
-                    .aspect_ratio(ratio)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .w(relative(split))
-                            .child(tile(0, ratio * split)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tile(1, ratio * (1. - split))),
-                    )
-            }
-            [_, second, third, ..] if columns => {
-                let widths = [lead, second.ratio(1.), third.ratio(1.)].map(|r| r.clamp(0.6, 1.2));
-                let sum = widths.iter().sum::<f32>();
-                grid.max_w(px(400. * sum))
-                    .aspect_ratio(sum)
-                    .debug_selector(|| "gallery-columns".into())
-                    .children(widths.into_iter().enumerate().map(|(i, width)| {
-                        div()
-                            .min_w_0()
-                            .w(relative(width / sum))
-                            .child(tile(i, width))
-                    }))
-            }
-            [_, top, bottom, ..] => {
-                // Side photos share a width, so the taller one needs more height.
-                let (a, b) = (top.ratio(1.6), bottom.ratio(1.6));
-                let fraction = (b / (a + b)).clamp(0.4, 0.6);
-                // Keep the 60/40 composition near the approved 680 × 338
-                // layout, allowing a little extra width for wide lead photos.
-                let lead_fraction = (0.596 + 0.08 * (lead - 1.2)).clamp(0.55, 0.64);
-                let ratio = 680. / 338.;
-                let side = ratio * (1. - lead_fraction);
-                grid.max_w(px(400. * ratio))
-                    .aspect_ratio(ratio)
-                    .debug_selector(|| "gallery-mosaic".into())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .w(relative(lead_fraction))
-                            .child(tile(0, ratio * lead_fraction)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(GAP))
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .h(relative(fraction))
-                                    .min_h_0()
-                                    .child(tile(1, side / fraction)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(tile(2, side / (1. - fraction))),
-                            ),
-                    )
-            }
-            [] => unreachable!(),
         };
         let chosen = self
             .photos
@@ -423,14 +298,14 @@ impl Album {
                 }
             })
             .child(grid)
-            .children(self.title.map(|title| {
+            .children(self.title.clone().map(|title| {
                 div()
                     .mt_2()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
             }))
-            .children(self.subtitle.map(muted));
+            .children(self.subtitle.clone().map(muted));
         if !chosen.is_empty()
             && let Some(reply) = media.reply
         {
@@ -480,7 +355,12 @@ impl Album {
                     ),
             );
         }
-        viewer.wrap(inline, cx)
+        let inline = viewer.wrap(inline, cx);
+        // A fixed frame keeps its own width so text can sit beside it.
+        match shape {
+            Shape::Single(width, _) => div().flex_none().w(px(width)).child(inline),
+            Shape::Tiles | Shape::Fit(_) => inline,
+        }
     }
 }
 
@@ -1056,12 +936,21 @@ impl Photo {
 
 #[cfg(test)]
 mod tests {
-    use super::{ObjectFit, inline_fit};
+    use super::*;
     #[test]
-    fn portrait_in_wide_side_tile_and_panorama_in_narrow_tile_keep_the_whole_frame() {
-        assert!(matches!(inline_fit(0.75, 1.6), ObjectFit::Contain));
-        assert!(matches!(inline_fit(3.0, 1.6), ObjectFit::Contain));
-        assert!(matches!(inline_fit(0.8, 1.1), ObjectFit::Cover));
-        assert!(matches!(inline_fit(1.5, 1.6), ObjectFit::Cover));
+    fn photo_tiles_share_one_shape_by_count_and_objects_keep_their_frame() {
+        assert_eq!(rows(Kind::Group, 4), [vec![0, 1], vec![2, 3]]);
+        assert_eq!(
+            rows(Kind::Group, 13),
+            [vec![0, 1], vec![2, 3]],
+            "the rest open in the viewer"
+        );
+        assert_eq!(rows(Kind::Group, 3), [vec![0, 1, 2]]);
+        assert_eq!(rows(Kind::Poster, 6), [vec![0, 1, 2, 3]]);
+        assert_eq!(tile_ratio(Kind::Person, 3), 5. / 4.);
+        assert_eq!(tile_ratio(Kind::Poster, 3), 2. / 3.);
+        assert_eq!(corners(0, 0, 2, 2), [RADIUS, 0., 0., 0.]);
+        assert_eq!(corners(1, 1, 2, 2), [0., 0., RADIUS, 0.]);
+        assert_eq!(corners(0, 0, 1, 1), [RADIUS; 4]);
     }
 }
