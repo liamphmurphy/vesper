@@ -509,7 +509,14 @@ impl Workspace {
         );
     }
 
-    fn save_knowledge_pdf_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    /// With `flashcard`, the saved highlight opens the New flashcard sheet: the
+    /// note is the question and the passage the answer, as the study reader did.
+    fn save_knowledge_pdf_annotation(
+        &mut self,
+        flashcard: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let v = &self.knowledge.pdf;
         if v.saving {
             return;
@@ -552,6 +559,7 @@ impl Workspace {
         });
         self.knowledge.pdf.saving = true;
         cx.notify();
+        let sent = payload.clone();
         self.note_request(
             Method::POST,
             "/api/v1/reader/annotations".into(),
@@ -564,7 +572,10 @@ impl Workspace {
                 }
                 ws.knowledge.pdf.saving = false;
                 match res {
-                    Ok(_) => {
+                    Ok(mark) => {
+                        if flashcard {
+                            ws.study_card(flashcard_source(sent, &mark), w, cx);
+                        }
                         let v = &mut ws.knowledge.pdf;
                         if v.page != page || v.draft(cx) != draft {
                             let key = (source.clone(), page);
@@ -790,6 +801,19 @@ impl Workspace {
                     .label("Save copy…")
                     .disabled(v.bytes.is_none())
                     .on_click(cx.listener(|ws, _, w, cx| ws.save_knowledge_pdf_copy(w, cx))),
+            )
+            .child(
+                Button::new("pdf-print")
+                    .ghost()
+                    .small()
+                    .label("Print…")
+                    .disabled(v.bytes.is_none())
+                    .on_click(cx.listener(|ws, _, w, cx| {
+                        if let Some(bytes) = ws.knowledge.pdf.bytes.clone() {
+                            let title = ws.knowledge.pdf.title.clone();
+                            ws.print_pdf_bytes(bytes, title, w, cx)
+                        }
+                    })),
             )
             .when(!standalone, |bar| {
                 let src = v.source_path.clone();
@@ -1179,6 +1203,19 @@ impl Workspace {
                                 .child(Input::new(&v.note_input).small()),
                         )
                         .child(
+                            Button::new("pdf-ann-card")
+                                .disabled(
+                                    v.saving
+                                        || (v.quote_input.read(cx).value().is_empty()
+                                            && v.note_input.read(cx).value().trim().is_empty()),
+                                )
+                                .small()
+                                .label("Flashcard…")
+                                .on_click(cx.listener(|ws, _, w, cx| {
+                                    ws.save_knowledge_pdf_annotation(true, w, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("pdf-ann-save")
                                 .disabled(v.saving)
                                 .small()
@@ -1189,7 +1226,7 @@ impl Workspace {
                                     "Save highlight"
                                 })
                                 .on_click(cx.listener(|ws, _, w, cx| {
-                                    ws.save_knowledge_pdf_annotation(w, cx)
+                                    ws.save_knowledge_pdf_annotation(false, w, cx)
                                 })),
                         ),
                 )
@@ -1205,6 +1242,29 @@ impl Workspace {
                     .child(stage),
             )
     }
+}
+
+/// The card links back to the saved highlight, falling back to what was sent
+/// for any field the server's reply leaves out.
+fn flashcard_source(mut sent: Value, mark: &Value) -> Value {
+    if let Some(saved) = mark.as_object() {
+        for (key, value) in saved {
+            sent[key] = value.clone();
+        }
+    }
+    sent
+}
+
+#[cfg(test)]
+#[test]
+fn flashcards_keep_the_saved_highlight_and_what_was_sent() {
+    let sent = json!({"source_kind":"pdf","source_id":"/api/v1/library/a/content",
+        "source_title":"Paper","quote":"Cells divide","note":"What happens?","locator":{"page_index":2}});
+    let card = flashcard_source(sent, &json!({"id":"mark-1","quote":"Cells divide"}));
+    assert_eq!(card["id"], "mark-1");
+    assert_eq!(card["note"], "What happens?");
+    assert_eq!(card["locator"]["page_index"], 2);
+    assert_eq!(card["source_title"], "Paper");
 }
 
 #[cfg(test)]
@@ -1253,10 +1313,10 @@ fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
                 .find(|(_, label, _)| *label == "Mint")
                 .unwrap()
                 .0;
-            s.save_knowledge_pdf_annotation(w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
             s.knowledge.pdf.color = "yellow";
-            s.save_knowledge_pdf_annotation(w, cx);
-            s.save_knowledge_pdf_annotation(w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
+            s.save_knowledge_pdf_annotation(false, w, cx);
         });
         gpui_component::Root::new(ws, w, cx)
     });
@@ -1266,4 +1326,60 @@ fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
 
     assert_eq!(got.len(), 1);
     assert_eq!(got[0]["color"], "green");
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn flashcard_saves_the_highlight_then_links_the_card_to_it(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = writes.clone();
+    let mut view = None;
+    let h = cx.open_window(size(px(1000.), px(740.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |m, p, b| {
+                if m == Method::POST {
+                    out.borrow_mut().push((p.to_owned(), b));
+                }
+                if m == Method::POST && p.ends_with("reader/annotations") {
+                    return json!({"id":"mark-1","quote":"Page 1","source_kind":"pdf"});
+                }
+                json!({"annotations":[]})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            let v = &mut s.knowledge.pdf;
+            v.source_path = "/api/v1/library/item/content".into();
+            v.title = "Paper.pdf".into();
+            v.note_input
+                .update(cx, |s, cx| s.set_value("Why do cells divide?", w, cx));
+            s.save_knowledge_pdf_annotation(true, w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(h.into(), cx);
+    ui.run_until_parked();
+    let ws = view.unwrap();
+    assert!(
+        ui.read(|cx| ws.read(cx).sheet_open()),
+        "the card sheet opens"
+    );
+    ui.update(|w, cx| ws.update(cx, |s, cx| s.submit_sheet(0, w, cx)));
+    ui.run_until_parked();
+    let got = writes.borrow();
+    let card = &got
+        .iter()
+        .find(|(p, _)| p.ends_with("retention/cards"))
+        .expect("the card is created")
+        .1;
+    assert_eq!(card["front"], "Why do cells divide?");
+    assert_eq!(card["annotation_id"], "mark-1");
+    assert_eq!(card["hint"], "Page 1");
+    assert!(got[0].0.ends_with("reader/annotations"), "highlight first");
 }

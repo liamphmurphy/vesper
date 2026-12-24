@@ -20,6 +20,7 @@ pub(super) use study::card_source;
 mod files;
 mod selection;
 pub(super) use files::open_reader;
+pub(super) use files::print_pdf;
 #[cfg(target_os = "macos")]
 pub(in crate::shell) use files::reader_mode;
 #[cfg(target_os = "macos")]

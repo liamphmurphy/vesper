@@ -55,37 +55,33 @@ impl Workspace {
             .child(self.render_knowledge_pdf(true, cx))
     }
 
+    /// Every PDF opens in the GPUI viewer, which keeps highlights, notes,
+    /// flashcards, reading position and printing in one place on every OS.
     pub(in crate::shell) fn open_pdf_reader(
-        &self,
+        &mut self,
         id: String,
         from_library: bool,
         name: String,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        self.open_pdf_at(id, from_library, name, None, w, cx)
-    }
-    fn open_pdf_at(
-        &self,
-        id: String,
-        from_library: bool,
-        name: String,
-        page: Option<u32>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        let Some(client) = &self.client else { return };
         let source = if from_library {
             format!("/api/v1/library/{id}/content")
         } else {
             format!("/api/v1/knowledge/assets/{id}")
         };
-        let rx = if from_library {
-            client.library_bytes(id)
+        let href = format!(
+            "/pdf?{}",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("src", &source)
+                .append_pair("title", &name)
+                .finish()
+        );
+        if self.route() == Some(Route::Library) {
+            self.standalone_pdf(&href, w, cx)
         } else {
-            client.asset_bytes(id)
-        };
-        self.read_asset(rx, name, Some((source, page)), w, cx)
+            self.hub_open(&href, w, cx)
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -104,18 +100,17 @@ impl Workspace {
             return;
         };
         let name = if video { "Video.mp4" } else { "Audio.mp3" };
-        self.read_asset(client.chat_media(chat, id, video), name.into(), None, w, cx)
+        self.read_asset(client.chat_media(chat, id, video), name.into(), w, cx)
     }
 
+    #[cfg(target_os = "macos")]
     fn read_asset(
         &self,
         rx: async_channel::Receiver<Result<Vec<u8>, &'static str>>,
         name: String,
-        source: Option<(String, Option<u32>)>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let pdf = source.is_some();
         let origin = self.nav.current();
         let editor = self.knowledge.editor.entity_id();
         let epoch = self.account.epoch;
@@ -132,23 +127,13 @@ impl Workspace {
                 return;
             }
             let result = match data {
-                Ok(Ok(bytes)) if !bytes.is_empty() && (!pdf || bytes.starts_with(b"%PDF-")) => {
-                    #[cfg(target_os = "macos")]
-                    if let Some(source) = source {
-                        let _ =
-                            this.update_in(cx, |s, w, cx| s.study_pdf(source, name, bytes, w, cx));
-                        return;
-                    }
+                Ok(Ok(bytes)) if !bytes.is_empty() => {
                     cx.background_executor()
                         .spawn(async move { library::open_reader(bytes, name) })
                         .await
                 }
                 Ok(Err(error)) => Err(error),
-                _ => Err(if pdf {
-                    "Could not open this PDF."
-                } else {
-                    "Could not open this media."
-                }),
+                _ => Err("Could not open this media."),
             };
             if let Err(e) = result {
                 let _ = this.update_in(cx, |s, _, cx| {
@@ -170,6 +155,32 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Prints the PDF the viewer shows; failures land on the viewer's error bar.
+    pub(in crate::shell) fn print_pdf_bytes(
+        &self,
+        bytes: std::sync::Arc<Vec<u8>>,
+        title: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let generation = self.knowledge.pdf.generation;
+        cx.spawn_in(w, async move |this, cx| {
+            let printed = cx
+                .background_executor()
+                .spawn(async move { library::print_pdf(bytes.to_vec(), title) })
+                .await;
+            if let Err(e) = printed {
+                let _ = this.update_in(cx, |s, _, cx| {
+                    if s.knowledge.pdf.generation == generation {
+                        s.knowledge.pdf.error = Some(e.into());
+                        cx.notify()
+                    }
+                });
+            }
+        })
+        .detach()
+    }
+
     pub(in crate::shell) fn print_current(&mut self, w: &mut Window, cx: &mut Cx) {
         let i = self.nav.current();
         let d = &self.pages[i];
@@ -307,6 +318,40 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn pdfs_open_in_the_gpui_viewer_from_library_and_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(850.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                assert_ne!(s.route(), Some(Route::Library));
+                s.open_pdf_reader("item-1".into(), true, "Paper.pdf".into(), w, cx);
+                assert_eq!(s.route(), Some(Route::Library));
+                assert!(s.standalone_pdf_open);
+                assert_eq!(
+                    s.knowledge.pdf.source_path,
+                    "/api/v1/library/item-1/content"
+                );
+                assert_eq!(s.knowledge.pdf.title, "Paper.pdf");
+                s.standalone_pdf_open = false;
+                s.open_pdf_reader("asset-2".into(), false, "Notes.pdf".into(), w, cx);
+                assert!(s.standalone_pdf_open);
+                assert_eq!(
+                    s.knowledge.pdf.source_path,
+                    "/api/v1/knowledge/assets/asset-2"
+                );
+            })
+        });
+    }
     #[test]
     fn reader_links_only_resolve_local_asset_references() {
         let (id, lib, title) =

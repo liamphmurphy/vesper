@@ -252,6 +252,16 @@ pub(in crate::shell) fn reader_mode(
     });
     result.map_err(|_| "Could not open the reader.")
 }
+/// The system print dialog stays native, like the file pickers.
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn print_pdf(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    reader_mode(bytes, name, Some("--print"), 0)
+}
+/// Linux desktops print from the document viewer the portal opens.
+#[cfg(not(target_os = "macos"))]
+pub(in crate::shell::hub) fn print_pdf(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    open_reader(bytes, name)
+}
 #[cfg(not(target_os = "macos"))]
 pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
     use std::io::Write;
