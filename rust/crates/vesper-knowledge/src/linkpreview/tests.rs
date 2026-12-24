@@ -422,6 +422,46 @@ async fn site_extracts_json_ld_product_image_in_body() {
 }
 
 #[tokio::test]
+async fn a_profile_photo_takes_precedence_over_publisher_art_on_the_same_page() {
+    let (base, hits, _t) = serve(|r| match r.path.as_str() {
+        "/profile" => Resp::ok(
+            "text/html",
+            br#"<title>Cailee Spaeny</title>
+                <meta property="og:site_name" content="Golden Globes">
+                <meta property="og:image:secure_url" content="/golden-globes-logo.png">
+                <meta property="og:image" content="/Golden-Globes-800x800.jpg">
+                <meta name="twitter:image" content="/45a12.png">
+                <link rel="icon" href="./45a12.png">
+                <script type="application/ld+json">{"@type":"Person","image":"/portrait.jpg"}</script>"#,
+        ),
+        _ => Resp::bare(&png()),
+    })
+    .await;
+    let p = Fetcher::unguarded(&base)
+        .fetch(&format!("{base}/profile"))
+        .await;
+    assert_eq!(p.image_url, format!("{base}/portrait.jpg"));
+    assert!(!p.image_is_icon);
+    assert_eq!(*hits.lock().unwrap(), ["/profile", "/portrait.jpg"]);
+}
+
+#[tokio::test]
+async fn publisher_art_still_works_as_a_link_card_if_the_photo_fails() {
+    let (f, base, _t) = fetcher(|r| match r.path.as_str() {
+        "/profile" => Resp::ok(
+            "text/html",
+            br#"<meta property="og:image" content="/og-default.jpg">
+                <meta name="twitter:image" content="/portrait.jpg">"#,
+        ),
+        "/portrait.jpg" => Resp::status(404),
+        _ => Resp::bare(&png()),
+    })
+    .await;
+    let p = f.fetch(&format!("{base}/profile")).await;
+    assert_eq!(p.image_url, format!("{base}/og-default.jpg"));
+}
+
+#[tokio::test]
 async fn site_falls_back_across_image_candidates_and_without_title() {
     let (f, base, _t) = fetcher(|r| match r.path.as_str() {
         "/missing.png" => Resp::status(404),

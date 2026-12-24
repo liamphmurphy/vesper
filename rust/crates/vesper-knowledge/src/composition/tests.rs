@@ -320,7 +320,69 @@ fn fetched(url: &str, title: &str, image: &str, width: i32, height: i32) -> Link
         image_width: Some(width),
         image_height: Some(height),
         image_hashes: vec![],
+        image_is_icon: false,
     }
+}
+
+#[test]
+fn page_icons_cannot_illustrate_a_subject_even_with_an_opaque_filename() {
+    let mut preview = fetched(
+        "https://www.example.org/profile",
+        "Cailee Spaeny",
+        "https://cdn.example.org/45a12.png",
+        512,
+        512,
+    );
+    assert!(depicts("Cailee Spaeny", &preview));
+    preview.image_is_icon = true;
+    assert!(!depicts("Cailee Spaeny", &preview));
+}
+
+#[test]
+fn a_profile_title_does_not_turn_publisher_art_into_a_portrait() {
+    let url = "https://goldenglobes.example/person/cailee-spaeny/";
+    let mut page = fetched(url, "Cailee Spaeny | Golden Globes", "", 800, 800);
+    page.site = "Golden Globes".into();
+    for file in [
+        "Golden-Globes-800x800.jpg",
+        "goldenglobes.png",
+        "cropped-Golden%20Globes.png",
+        "site-icon-512x512.png",
+        "og-default.jpg",
+        "apple-touch-icon.png?v=3",
+        "default-og-image.webp",
+    ] {
+        page.image_source = format!("https://cdn.example/uploads/{file}");
+        assert!(!depicts("Cailee Spaeny", &page), "{file}");
+    }
+    for file in [
+        "Cailee-Spaeny-Golden-Globes.jpg",
+        "4f1c2b.jpg",
+        "icon-awards-portrait.png",
+    ] {
+        page.image_source = format!("https://cdn.example/uploads/{file}");
+        assert!(depicts("Cailee Spaeny", &page), "{file}");
+    }
+    page.site = "www.goldenglobes.example".into();
+    page.image_source = "https://cdn.example/Golden_Globes.jpg?width=800".into();
+    assert!(!depicts("Cailee Spaeny", &page));
+    assert!(depicts("Golden Globes", &page));
+    page.title.clear();
+    assert!(!depicts("Cailee Spaeny", &page));
+    page.image_source = "https://cdn.example/Golden-Globes/4f1c2b.jpg".into();
+    assert!(depicts("Cailee Spaeny", &page));
+
+    let mut direct = fetched(
+        "https://example.org/go",
+        "",
+        "https://example.org/go",
+        800,
+        800,
+    );
+    direct.final_url = "https://cdn.example/site-icon-512x512.png".into();
+    assert!(!depicts("Cailee Spaeny", &direct));
+    direct.final_url = "https://cdn.example/4f1c2b.jpg".into();
+    assert!(depicts("Cailee Spaeny", &direct));
 }
 
 #[test]

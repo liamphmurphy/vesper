@@ -19,8 +19,11 @@ checks and caches what the reply names:
 - A composed `<Image url query>` must pass the shared safety check (at least
   320 pixels on the short side, aspect at most 3, not a developer site's
   card, no logo, favicon, placeholder or watermark), and a page must name at
-  least half of the query's significant words. A rejected picture keeps its
-  slot without an image.
+  least half of the query's significant words. The fetcher tries other images
+  declared by that page before site icons and recognizable publisher artwork.
+  Link cards can still use these fallbacks. The cache records declared icons
+  even when the file has an opaque name. Composed photos also check the image
+  filename on cached previews. A rejected picture keeps its slot without an image.
 - The composition binder fills in only what the model declared: weather,
   album artwork and track lists. It warms the cache for the direct image URLs
   the reply composed.
