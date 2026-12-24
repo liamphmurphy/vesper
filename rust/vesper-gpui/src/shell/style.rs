@@ -99,6 +99,20 @@ pub(super) fn chevron(
         .debug_selector(move || format!("chevron-{name}"))
 }
 
+/// An action that removes or ends something is painted as danger wherever it's confirmed.
+pub(super) fn destructive(action: &str) -> bool {
+    [
+        "Delete",
+        "Remove",
+        "Stop",
+        "Revoke",
+        "Disconnect",
+        "Discard",
+        "Clear",
+    ]
+    .contains(&action.split_whitespace().next().unwrap_or(""))
+}
+
 /// "1 run", "3 runs": a count with the noun that matches it.
 pub(super) fn count(n: impl Into<i64>, one: &str, many: &str) -> String {
     let n = n.into();

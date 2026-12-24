@@ -144,6 +144,7 @@ impl Video<'_> {
         #[cfg(target_os = "macos")]
         if let Some(web) = &player.read(cx).web
             && !viewer::covered(w, cx)
+            && !w.has_active_prompt()
         {
             surface = surface.child(web.view.clone());
         }

@@ -232,6 +232,10 @@ impl Workspace {
     pub(in crate::shell) fn sheet_open(&self) -> bool {
         self.hub.tools.sheet.is_some()
     }
+    /// Native subviews paint above GPUI overlays, so they step aside for any decision.
+    pub(in crate::shell) fn native_covered(&self) -> bool {
+        self.prompting || self.sheet_open()
+    }
     pub(in crate::shell) fn sheet_view(&self, cx: &Cx) -> Option<Div> {
         let sh = self.hub.tools.sheet.as_ref()?;
         let mut body = stack().gap_3().child(heading(sh.title.clone()));
@@ -344,16 +348,7 @@ impl Workspace {
             .disabled(sh.busy),
         );
         for (i, (name, _)) in sh.actions.iter().enumerate().rev() {
-            let destructive = [
-                "Delete",
-                "Remove",
-                "Stop",
-                "Revoke",
-                "Disconnect",
-                "Discard",
-                "Clear",
-            ]
-            .contains(&name.split_whitespace().next().unwrap_or(""));
+            let destructive = hig::destructive(name);
             footer = footer.child(
                 link(("submit-sheet", i), name.clone(), cx, move |s, w, cx| {
                     s.submit_sheet(i, w, cx)

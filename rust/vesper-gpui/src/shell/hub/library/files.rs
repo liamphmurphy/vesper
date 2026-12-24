@@ -201,24 +201,7 @@ impl Workspace {
 }
 #[cfg(target_os = "macos")]
 pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
-    reader_process(bytes, name, false)
-}
-#[cfg(target_os = "macos")]
-pub(in crate::shell::hub) fn reader_process(
-    bytes: Vec<u8>,
-    name: String,
-    print: bool,
-) -> Result<(), &'static str> {
-    reader_at(bytes, name, print, 0)
-}
-#[cfg(target_os = "macos")]
-pub(in crate::shell::hub) fn reader_at(
-    bytes: Vec<u8>,
-    name: String,
-    print: bool,
-    ms: i64,
-) -> Result<(), &'static str> {
-    reader_mode(bytes, name, print.then_some("--print-preview"), ms)
+    reader_mode(bytes, name, None, 0)
 }
 #[cfg(target_os = "macos")]
 pub(in crate::shell) fn reader_mode(
@@ -251,6 +234,54 @@ pub(in crate::shell) fn reader_mode(
         let _ = child.wait();
     });
     result.map_err(|_| "Could not open the reader.")
+}
+/// Renders a print job to PDF without opening a window; the GPUI viewer shows it.
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn render_document(
+    job: Vec<u8>,
+    title: String,
+) -> Result<Vec<u8>, &'static str> {
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+    };
+    let path = std::env::current_exe()
+        .map_err(|_| "Missing app bundle")?
+        .with_file_name("VesperReader");
+    let mut child = Command::new(path)
+        .arg(title)
+        .arg("--render-document")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Open the Mac bundle to print.")?;
+    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return Err("Printing is unavailable.");
+    };
+    // Feed the job on its own thread so a large document can't fill both pipes.
+    let writer = std::thread::spawn(move || input.write_all(&job));
+    let mut pdf = Vec::new();
+    let read = output.read_to_end(&mut pdf).is_ok();
+    let wrote = writer.join().is_ok_and(|r| r.is_ok());
+    let exited = child.wait().is_ok_and(|s| s.success());
+    if read && wrote && exited && pdf.starts_with(b"%PDF-") {
+        Ok(pdf)
+    } else {
+        Err("Couldn’t render the document for printing.")
+    }
+}
+/// The system print dialog stays native, like the file pickers.
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn print_pdf(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    reader_mode(bytes, name, Some("--print"), 0)
+}
+/// Linux desktops print from the document viewer the portal opens.
+#[cfg(not(target_os = "macos"))]
+pub(in crate::shell::hub) fn print_pdf(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    open_reader(bytes, name)
 }
 #[cfg(not(target_os = "macos"))]
 pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {

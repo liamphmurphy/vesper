@@ -20,10 +20,11 @@ pub(super) use study::card_source;
 mod files;
 mod selection;
 pub(super) use files::open_reader;
+pub(super) use files::print_pdf;
 #[cfg(target_os = "macos")]
 pub(in crate::shell) use files::reader_mode;
 #[cfg(target_os = "macos")]
-pub(super) use files::reader_process;
+pub(super) use files::render_document;
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 10] = [
     ("recent", "Recents"),
@@ -745,16 +746,22 @@ impl Workspace {
                     .px_6()
                     .child(label(format!("{count} selected")))
                     .when(
-                        cfg!(target_os = "macos")
-                            && l.kind != "moment"
-                            && l.kind != "link"
-                            && !l.includes_link(),
+                        l.kind != "moment" && l.kind != "link" && !l.includes_link(),
                         |v| {
-                            v.child(
-                                button("quick-look", "Quick Look")
-                                    .disabled(count == 0)
+                            v.when(cfg!(target_os = "macos"), |v| {
+                                v.child(
+                                    button("quick-look", "Quick Look")
+                                        .disabled(count == 0)
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.quick_look_selected(w, cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                button("save-copies", "Save copies…")
+                                    .disabled(count == 0 || count > 50)
                                     .on_click(
-                                        cx.listener(|s, _, w, cx| s.quick_look_selected(w, cx)),
+                                        cx.listener(|s, _, w, cx| s.save_selected_copies(w, cx)),
                                     ),
                             )
                         },
