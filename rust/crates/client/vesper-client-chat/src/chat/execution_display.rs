@@ -113,15 +113,6 @@ pub struct CcChatExecPill {
     pub locked: bool,
 }
 
-/// One allowance row in the header menu.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatExecAllowRow {
-    /// The label to send back in `remove_host_tool_allows`.
-    pub label: String,
-    /// e.g. "Remove “npm test”".
-    pub remove_title: String,
-}
-
 #[uniffi::export]
 pub fn cc_chat_exec_pill(input: CcChatExecInput) -> CcChatExecPill {
     if !input.backend.is_host_class() {

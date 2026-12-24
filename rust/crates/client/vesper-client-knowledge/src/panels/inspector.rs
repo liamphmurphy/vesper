@@ -1,13 +1,6 @@
 //! Right-rail Knowledge Inspector logic: markdown heading extraction with UTF-16 offsets,
 //! word/char/reading-time stats, outline section builders, screen labels, and tab model builder.
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlOutlineRow {
-    pub id: String,
-    pub title: String,
-    pub trailing: String,
-}
-
 pub fn screen_label(kind: &str, start_kind: Option<&str>, folder: Option<&str>) -> String {
     match kind {
         "home" => "Home".to_string(),
@@ -34,12 +27,4 @@ pub fn screen_label(kind: &str, start_kind: Option<&str>, folder: Option<&str>) 
         "attachment" => "Attachment".to_string(),
         _ => "Home".to_string(),
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlInspectorTabSpec {
-    pub id: String,
-    pub label: String,
-    pub icon: String,
-    pub unread: Option<bool>,
 }

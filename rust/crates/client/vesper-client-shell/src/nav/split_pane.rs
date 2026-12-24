@@ -39,21 +39,6 @@ pub struct ShNavSplitTree {
     pub root: u32,
 }
 
-/// Complete split-pane layout state.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ShNavSplitLayoutState {
-    pub tree: ShNavSplitTree,
-    pub focused_pane_id: String,
-    pub zoomed_pane_id: Option<String>,
-}
-
-/// Pane ID paired with its normalized rectangle.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ShNavPaneRectEntry {
-    pub pane_id: String,
-    pub rect: ShNavSplitPaneRect,
-}
-
 /// Clamps a split divider ratio into `[0.2, 0.8]`.
 #[uniffi::export]
 pub fn sh_nav_split_clamp_ratio(ratio: f64) -> f64 {

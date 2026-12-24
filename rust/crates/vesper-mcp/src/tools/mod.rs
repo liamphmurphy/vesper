@@ -712,22 +712,6 @@ async fn set_plan_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
 }
 
 // ---------------------------------------------------------------------------
-// Run efficiency
-// ---------------------------------------------------------------------------
-
-/// One test command execution observed in a run's events.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TestRun {
-    pub command: String,
-    #[serde(default, skip_serializing_if = "is_zero_i64")]
-    pub ms: i64,
-}
-
-fn is_zero_i64(v: &i64) -> bool {
-    *v == 0
-}
-
-// ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 

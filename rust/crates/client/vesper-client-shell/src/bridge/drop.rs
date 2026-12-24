@@ -8,20 +8,6 @@ pub const MAX_ATTACHMENT_BYTES: i64 = 25 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrAcceptedFile {
-    pub path: String,
-    pub name: String,
-    pub size: i64,
-    pub mime: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrRejectedFile {
-    pub name: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrMultipartBody {
     pub body: Vec<u8>,
     pub content_type: String,

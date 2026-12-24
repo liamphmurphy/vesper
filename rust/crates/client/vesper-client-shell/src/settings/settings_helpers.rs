@@ -5,16 +5,6 @@ use std::collections::HashSet;
 
 // MARK: - Memory helpers
 
-/// A parsed memory import entry.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetMemoryImportEntry {
-    pub body: String,
-    pub summary: String,
-    pub tags: Vec<String>,
-    pub title: String,
-    pub kind: String,
-}
-
 /// `"a, B ,a,,c"` -> `["a", "b", "c"]`: lowercase, trimmed, `#` stripped, deduped, <=40 chars, max 12.
 #[uniffi::export]
 pub fn sh_set_memory_parse_tags(text: String) -> Vec<String> {

@@ -54,23 +54,6 @@ pub fn em_lru_plan_insert(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EmPoolState {
-    pub capacity: i64,
-    pub slots: Vec<Option<String>>,
-    pub last_use_owners: Vec<String>,
-    pub last_use_ticks: Vec<u64>,
-    pub clock: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum EmPoolAcquisition {
-    Existing { slot: i64 },
-    Reuse { slot: i64 },
-    Create { slot: i64 },
-    Evict { slot: i64, previous: String },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -93,22 +93,6 @@ impl From<DsPt> for Pt2D {
 
 // MARK: - Metrics Types & Exports
 
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct DsLineDecoMetrics {
-    pub pos: f64,
-    pub thick: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct DsFaceMetrics {
-    pub advances: HashMap<u32, f64>,
-    pub missing: f64,
-    pub asc: f64,
-    pub desc: f64,
-    pub underline: DsLineDecoMetrics,
-    pub strike: DsLineDecoMetrics,
-}
-
 #[uniffi::export]
 pub fn ds_measure_text(text: String, weight: i32, italic: bool, size: f64) -> f64 {
     metrics::measure(&text, weight, italic, size)
@@ -703,15 +687,6 @@ pub struct DsDevicePreset {
     pub label: String,
     pub w: f64,
     pub h: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct DsFoundNode {
-    pub node_json: String,
-    pub parent_id: Option<String>,
-    pub page_id: String,
-    pub index: i32,
-    pub depth: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
