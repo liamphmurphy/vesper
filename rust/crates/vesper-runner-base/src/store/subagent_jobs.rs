@@ -114,17 +114,6 @@ pub async fn revoke_run_subagent_policy_tokens<'e>(
     .map(|_| ())
 }
 
-/// CancelPendingSubagentJobsForRun: cancels the run's queued and running jobs.
-pub async fn cancel_pending_subagent_jobs_for_run<'e>(
-    db: impl PgExecutor<'e>,
-    error: &str,
-    run_id: Uuid,
-) -> sqlx::Result<()> {
-    cancel_pending_subagent_jobs_returning(db, error, run_id)
-        .await
-        .map(|_| ())
-}
-
 /// Cancels the run's queued and running jobs and returns their ids.
 pub async fn cancel_pending_subagent_jobs_returning<'e>(
     db: impl PgExecutor<'e>,

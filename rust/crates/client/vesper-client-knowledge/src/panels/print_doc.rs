@@ -600,11 +600,6 @@ pub fn build_query_table(rows: &[KlPrintQueryRowInput], has_more: bool) -> KlPri
 // MARK: - UniFFI Exports
 
 #[uniffi::export]
-pub fn kl_print_callout_tone(raw_type: String) -> KlCalloutTone {
-    callout_tone(&raw_type)
-}
-
-#[uniffi::export]
 pub fn kl_print_format_property_value(value_json: String) -> String {
     match serde_json::from_str::<Value>(&value_json) {
         Ok(v) => format_property_value(&v),

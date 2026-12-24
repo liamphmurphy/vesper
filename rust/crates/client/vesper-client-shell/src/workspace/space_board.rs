@@ -266,34 +266,6 @@ pub fn sh_ws_space_board_conversation_meta(
     format!("{persona} \u{00B7} {line}")
 }
 
-fn repo_name_from_url(url: &str) -> String {
-    let out = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .unwrap_or(url);
-    out.strip_suffix(".git").unwrap_or(out).to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_space_board_header_subtitle(
-    description: String,
-    repo_urls: Vec<String>,
-    persona_name: Option<String>,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(d) = sh_ws_space_board_first_line(Some(description)) {
-        parts.push(d);
-    }
-    if !repo_urls.is_empty() {
-        let names: Vec<String> = repo_urls.iter().map(|u| repo_name_from_url(u)).collect();
-        parts.push(names.join(", "));
-    }
-    parts.push(
-        sh_ws_space_board_first_line(persona_name).unwrap_or_else(|| "Default persona".into()),
-    );
-    parts.join(" \u{00B7} ")
-}
-
 #[uniffi::export]
 pub fn sh_ws_space_board_open_pr_count(branches: Vec<ShWsSpaceBoardBranchInput>) -> i64 {
     branches
@@ -932,14 +904,6 @@ mod tests {
         assert_eq!(
             sh_ws_space_board_meta_line(None, Some("feat/pr".into()), Some(42), 2, 3, None),
             "PR #42 \u{00B7} 2 approvals pending \u{00B7} 3 files changed"
-        );
-        assert_eq!(
-            sh_ws_space_board_header_subtitle(
-                "Core workspace".into(),
-                vec!["https://github.com/acme/vesper.git".into()],
-                Some("Ada".into())
-            ),
-            "Core workspace \u{00B7} acme/vesper \u{00B7} Ada"
         );
     }
 

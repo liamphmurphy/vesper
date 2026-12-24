@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use vesper_client_api::generated::domain_schemas::{
-    DomainInt, KnowledgeAttachment, KnowledgeAttachmentUsage, KnowledgeAudience,
-    KnowledgeImportReportSummary, KnowledgeImportResult, KnowledgeNetwork, KnowledgePageKind,
-    KnowledgeVaultEntry, KnowledgeVaultPlan,
+    DomainInt, KnowledgeAttachment, KnowledgeAttachmentUsage, KnowledgeAudience, KnowledgeNetwork,
+    KnowledgePageKind,
 };
 
 use crate::core::shell::{
@@ -17,9 +16,7 @@ use crate::core::shell::{
 };
 use crate::core::types::{
     KnowledgeAttachmentUsageDto, KnowledgeAttachmentWire, KnowledgeEmbedWire,
-    KnowledgeImportJobWire, KnowledgeImportResultWire, KnowledgeNetworkLinkWire,
-    KnowledgeNetworkNodeWire, KnowledgeNetworkWire, KnowledgePageRowDto, KnowledgeVaultEntryWire,
-    KnowledgeVaultPlanWire,
+    KnowledgeNetworkLinkWire, KnowledgeNetworkNodeWire, KnowledgeNetworkWire, KnowledgePageRowDto,
 };
 
 // MARK: - Helper Conversions for Dynamic JSON Properties
@@ -199,24 +196,9 @@ impl From<KnowledgeDestinationWire> for KnDestination {
 
 #[uniffi::export]
 impl KnDestination {
-    /// The page the destination shows, so the explorer can highlight its row.
-    pub fn active_page_id(&self) -> Option<String> {
-        match self {
-            Self::Page { id } => Some(id.clone()),
-            _ => None,
-        }
-    }
-
     pub fn active_attachment_id(&self) -> Option<String> {
         match self {
             Self::Attachment { id } => Some(id.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn active_folder_base(&self) -> Option<String> {
-        match self {
-            Self::FolderBase { folder } => Some(folder.clone()),
             _ => None,
         }
     }
@@ -366,17 +348,6 @@ impl KnImportFilter {
             Self::Unresolved => "unresolved",
             Self::Files => "files",
             Self::Skipped => "skipped",
-        }
-    }
-
-    fn parse(raw: &str) -> Self {
-        match raw {
-            "renamed" => Self::Renamed,
-            "conflicts" => Self::Conflicts,
-            "unresolved" => Self::Unresolved,
-            "files" => Self::Files,
-            "skipped" => Self::Skipped,
-            _ => Self::All,
         }
     }
 }
@@ -846,54 +817,6 @@ pub struct KnRecentGroup {
 pub struct KnSplitOutline {
     pub title: String,
     pub slides: String,
-}
-
-fn vault_entry_to_wire(e: &KnowledgeVaultEntry) -> KnowledgeVaultEntryWire {
-    KnowledgeVaultEntryWire {
-        source: e.source.clone(),
-        path: e.path.clone(),
-        kind: e.kind.clone(),
-        title: e.title.clone(),
-        renamed: e.renamed,
-        conflict: e.conflict,
-        duplicate: e.duplicate,
-        original_title: e.original_title.clone(),
-        existing_id: e.existing_id.clone(),
-        tags: e.tags.clone(),
-        daily: e.daily,
-        error: e.error.clone(),
-        unsupported: e.unsupported,
-    }
-}
-
-fn vault_entry_from_wire(w: KnowledgeVaultEntryWire) -> KnowledgeVaultEntry {
-    KnowledgeVaultEntry {
-        source: w.source,
-        path: w.path,
-        kind: w.kind,
-        title: w.title,
-        renamed: w.renamed,
-        conflict: w.conflict,
-        duplicate: w.duplicate,
-        original_title: w.original_title,
-        existing_id: w.existing_id,
-        tags: w.tags,
-        daily: w.daily,
-        error: w.error,
-        unsupported: w.unsupported,
-    }
-}
-
-fn vault_plan_to_wire(p: &KnowledgeVaultPlan) -> KnowledgeVaultPlanWire {
-    KnowledgeVaultPlanWire {
-        entries: p.entries.iter().map(vault_entry_to_wire).collect(),
-        notes: p.notes.0,
-        attachments: p.attachments.0,
-        resolved: p.resolved.0,
-        unresolved: p.unresolved.clone(),
-        folders: p.folders.clone(),
-        tags: p.tags.clone(),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1485,73 +1408,6 @@ pub fn kn_shell_is_import_polling(state: Option<String>) -> bool {
     shell::is_import_polling(state.as_deref())
 }
 
-/// Entry counts per review filter; every filter is present (zero without a plan).
-#[uniffi::export]
-pub fn kn_shell_import_filter_counts(
-    plan: Option<KnowledgeVaultPlan>,
-) -> HashMap<KnImportFilter, i64> {
-    let plan = plan.as_ref().map(vault_plan_to_wire);
-    shell::import_filter_counts(plan.as_ref())
-        .into_iter()
-        .map(|(filter, count)| (KnImportFilter::parse(&filter), count))
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_filtered_import_entries(
-    plan: Option<KnowledgeVaultPlan>,
-    filter: KnImportFilter,
-) -> Vec<KnowledgeVaultEntry> {
-    let plan = plan.as_ref().map(vault_plan_to_wire);
-    shell::filtered_import_entries(plan.as_ref(), filter.as_str())
-        .into_iter()
-        .map(vault_entry_from_wire)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn kn_shell_import_report_summary(
-    report: Option<Vec<KnowledgeImportResult>>,
-) -> KnowledgeImportReportSummary {
-    let job = KnowledgeImportJobWire {
-        id: String::new(),
-        state: String::new(),
-        folder: String::new(),
-        policy: None,
-        plan: None,
-        report: report.map(|items| {
-            items
-                .into_iter()
-                .map(|r| KnowledgeImportResultWire {
-                    source: r.source,
-                    status: r.status,
-                    reason: r.reason,
-                })
-                .collect()
-        }),
-        files_done: 0,
-        error: None,
-        created_at: String::new(),
-        updated_at: String::new(),
-    };
-    let s = shell::import_report_summary(&job);
-    KnowledgeImportReportSummary {
-        created_or_updated: DomainInt(s.created_or_updated),
-        unchanged: DomainInt(s.unchanged),
-        conflicts: DomainInt(s.conflicts),
-        skipped_or_failed: DomainInt(s.skipped_or_failed),
-        failures: s
-            .failures
-            .into_iter()
-            .map(|r| KnowledgeImportResult {
-                source: r.source,
-                status: r.status,
-                reason: r.reason,
-            })
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use vesper_client_api::generated::domain_schemas::{
@@ -1563,12 +1419,10 @@ mod tests {
     #[test]
     fn destination_exposes_active_ids_and_screen_labels() {
         let page = KnDestination::Page { id: "p1".into() };
-        assert_eq!(page.active_page_id().as_deref(), Some("p1"));
         assert_eq!(page.active_attachment_id(), None);
         let folder = KnDestination::FolderBase {
             folder: "Work".into(),
         };
-        assert_eq!(folder.active_folder_base().as_deref(), Some("Work"));
         assert_eq!(folder.screen_label(), "Work Base");
         let start = KnDestination::Start {
             kind: KnowledgePageKind::Deck,
@@ -1630,47 +1484,6 @@ mod tests {
             .flat_map(|n| n.attachments.iter())
             .find(|a| a.id == "a1");
         assert_eq!(found, Some(&attachment));
-    }
-
-    #[test]
-    fn import_counts_are_keyed_by_filter_and_report_summarizes() {
-        let plan = KnowledgeVaultPlan {
-            entries: vec![KnowledgeVaultEntry {
-                source: "a.md".into(),
-                path: "a".into(),
-                kind: "note".into(),
-                error: Some("bad".into()),
-                ..Default::default()
-            }],
-            unresolved: vec!["x".into(), "y".into()],
-            ..Default::default()
-        };
-        let counts = kn_shell_import_filter_counts(Some(plan.clone()));
-        assert_eq!(counts.get(&KnImportFilter::All), Some(&1));
-        assert_eq!(counts.get(&KnImportFilter::Unresolved), Some(&2));
-        assert_eq!(counts.get(&KnImportFilter::Skipped), Some(&1));
-        assert_eq!(
-            kn_shell_import_filter_counts(None).get(&KnImportFilter::All),
-            Some(&0)
-        );
-        let skipped = kn_shell_filtered_import_entries(Some(plan), KnImportFilter::Skipped);
-        assert_eq!(skipped.len(), 1);
-
-        let summary = kn_shell_import_report_summary(Some(vec![
-            KnowledgeImportResult {
-                source: "a.md".into(),
-                status: "created".into(),
-                reason: String::new(),
-            },
-            KnowledgeImportResult {
-                source: "b.md".into(),
-                status: "failed".into(),
-                reason: "nope".into(),
-            },
-        ]));
-        assert_eq!(summary.created_or_updated, DomainInt(1));
-        assert_eq!(summary.skipped_or_failed, DomainInt(1));
-        assert_eq!(summary.failures.len(), 1);
     }
 
     #[test]

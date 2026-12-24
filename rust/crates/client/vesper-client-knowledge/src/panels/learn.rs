@@ -3,13 +3,9 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
-
 pub const PART_MINUTES: i64 = 480;
 pub const CHART_MAX_SERIES: usize = 8;
-pub const CHART_MAX_SCATTER_SERIES: usize = 3;
 pub const CHART_MAX_CATEGORIES: usize = 60;
-pub const CHART_MAX_POINTS: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum KlLearnBuildState {
@@ -285,168 +281,6 @@ pub enum KlLearnChartParseResult {
     Error { message: String },
 }
 
-fn trimmed_text(value: Option<&Value>) -> Option<String> {
-    let s = value?.as_str()?.trim();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.to_string())
-    }
-}
-
-fn finite_number(value: Option<&Value>) -> Option<f64> {
-    match value? {
-        Value::Number(n) => {
-            let f = n.as_f64()?;
-            if f.is_finite() { Some(f) } else { None }
-        }
-        _ => None,
-    }
-}
-
-fn stringify_category(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Array(arr) => arr
-            .iter()
-            .map(stringify_category)
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_string(),
-    }
-}
-
-pub fn parse_chart(code: &str) -> KlLearnChartParseResult {
-    let Ok(raw) = serde_json::from_str::<Value>(code) else {
-        return KlLearnChartParseResult::Error {
-            message: "This chart isn't valid JSON.".to_string(),
-        };
-    };
-    let empty_map = serde_json::Map::new();
-    let r = raw.as_object().unwrap_or(&empty_map);
-    let Some(raw_type) = r.get("type").and_then(Value::as_str) else {
-        return KlLearnChartParseResult::Error {
-            message: "A chart's type must be bar, line or scatter.".to_string(),
-        };
-    };
-    let chart_type = match raw_type {
-        "bar" => KlLearnChartType::Bar,
-        "line" => KlLearnChartType::Line,
-        "scatter" => KlLearnChartType::Scatter,
-        _ => {
-            return KlLearnChartParseResult::Error {
-                message: "A chart's type must be bar, line or scatter.".to_string(),
-            };
-        }
-    };
-
-    let list: Vec<&serde_json::Map<String, Value>> = match r.get("series") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|v| v.as_object().unwrap_or(&empty_map))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let max_series = if chart_type == KlLearnChartType::Scatter {
-        CHART_MAX_SCATTER_SERIES
-    } else {
-        CHART_MAX_SERIES
-    };
-    if list.is_empty() || list.len() > max_series {
-        return KlLearnChartParseResult::Error {
-            message: format!("A {raw_type} chart needs 1 to {max_series} series."),
-        };
-    }
-
-    let categories: Vec<String> = match r.get("categories") {
-        Some(Value::Array(cats)) => cats.iter().map(stringify_category).collect(),
-        _ => Vec::new(),
-    };
-    if chart_type != KlLearnChartType::Scatter
-        && (categories.is_empty() || categories.len() > CHART_MAX_CATEGORIES)
-    {
-        return KlLearnChartParseResult::Error {
-            message: format!("A {raw_type} chart needs 1 to {CHART_MAX_CATEGORIES} categories."),
-        };
-    }
-
-    let mut series = Vec::with_capacity(list.len());
-    for s in &list {
-        let name = trimmed_text(s.get("name")).unwrap_or_default();
-        if name.is_empty() && list.len() > 1 {
-            return KlLearnChartParseResult::Error {
-                message: "Each series needs a name.".to_string(),
-            };
-        }
-        if chart_type == KlLearnChartType::Scatter {
-            let raw_points = s
-                .get("points")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let points: Vec<KlLearnChartPoint> = raw_points
-                .iter()
-                .filter_map(|item| {
-                    let pair = item.as_array()?;
-                    if pair.len() != 2 {
-                        return None;
-                    }
-                    let x = finite_number(Some(&pair[0]))?;
-                    let y = finite_number(Some(&pair[1]))?;
-                    Some(KlLearnChartPoint { x, y })
-                })
-                .collect();
-            if points.is_empty() || points.len() > CHART_MAX_POINTS {
-                return KlLearnChartParseResult::Error {
-                    message: format!("Each series needs 1 to {CHART_MAX_POINTS} points."),
-                };
-            }
-            series.push(KlLearnChartSeries {
-                name,
-                values: Vec::new(),
-                points,
-            });
-        } else {
-            let raw_values = s
-                .get("values")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let values: Vec<Option<f64>> =
-                raw_values.iter().map(|v| finite_number(Some(v))).collect();
-            if values.len() != categories.len() || values.iter().all(Option::is_none) {
-                return KlLearnChartParseResult::Error {
-                    message: format!("Series \"{name}\" needs one value per category."),
-                };
-            }
-            series.push(KlLearnChartSeries {
-                name,
-                values,
-                points: Vec::new(),
-            });
-        }
-    }
-
-    let x_obj = r.get("x").and_then(Value::as_object).unwrap_or(&empty_map);
-    let y_obj = r.get("y").and_then(Value::as_object).unwrap_or(&empty_map);
-
-    KlLearnChartParseResult::Spec {
-        spec: KlLearnChartSpec {
-            chart_type,
-            title: trimmed_text(r.get("title")),
-            subtitle: trimmed_text(r.get("subtitle")),
-            x_label: trimmed_text(x_obj.get("label")),
-            y_label: trimmed_text(y_obj.get("label")),
-            y_unit: trimmed_text(y_obj.get("unit")),
-            categories,
-            series,
-        },
-    }
-}
-
 fn format_sig_figs(value: f64, sig_figs: usize) -> String {
     if value == 0.0 || !value.is_finite() {
         return "0".to_string();
@@ -497,29 +331,6 @@ pub fn with_unit(value: &str, unit: Option<&str>) -> String {
         return format!("{value}{unit}");
     }
     format!("{value} {unit}")
-}
-
-pub fn format_chart_value(value: f64, unit: Option<&str>) -> String {
-    let rounded = (value * 100.0).round() / 100.0;
-    let neg = rounded < 0.0;
-    let abs = rounded.abs();
-    let raw = format!("{abs:.2}");
-    let (int_part, frac_part) = raw.split_once('.').unwrap_or((&raw, ""));
-    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
-    for (idx, ch) in int_part.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    let int_grouped: String = grouped.chars().rev().collect();
-    let trimmed_frac = frac_part.trim_end_matches('0');
-    let num = if trimmed_frac.is_empty() {
-        format!("{}{int_grouped}", if neg { "-" } else { "" })
-    } else {
-        format!("{}{int_grouped}.{trimmed_frac}", if neg { "-" } else { "" })
-    };
-    with_unit(&num, unit)
 }
 
 // MARK: - UniFFI Exports
@@ -631,28 +442,9 @@ mod tests {
     }
 
     #[test]
-    fn chart_parsing_and_number_formatting() {
-        let line = r#"{"type":"line","title":"Dead tuples","x":{"label":"Day"},"y":{"label":"Count","unit":"%"},"categories":["Mon","Tue","Wed"],"series":[{"name":"Tuples","values":[10,null,25]}]}"#;
-        match parse_chart(line) {
-            KlLearnChartParseResult::Spec { spec } => {
-                assert_eq!(spec.chart_type, KlLearnChartType::Line);
-                assert_eq!(spec.y_unit.as_deref(), Some("%"));
-                assert_eq!(spec.series[0].values, vec![Some(10.0), None, Some(25.0)]);
-            }
-            KlLearnChartParseResult::Error { message } => panic!("unexpected error: {message}"),
-        }
-        // Booleans must not coerce to numbers
-        assert_eq!(
-            parse_chart(
-                r#"{"type":"bar","categories":["A"],"series":[{"name":"S","values":[true]}]}"#
-            ),
-            KlLearnChartParseResult::Error {
-                message: "Series \"S\" needs one value per category.".into()
-            }
-        );
+    fn compact_number_formatting() {
         assert_eq!(compact_number(950.0), "950");
         assert_eq!(compact_number(1000.0), "1K");
         assert_eq!(compact_number(2_500_000.0), "2.5M");
-        assert_eq!(format_chart_value(1234.5, Some("$")), "$1,234.5");
     }
 }

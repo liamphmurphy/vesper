@@ -195,13 +195,6 @@ async fn run_lifecycle_and_settings() {
         .unwrap();
     assert_eq!(waiting.wait_reason.as_deref(), Some("mockup_review"));
     assert!(waiting.ended_at.is_none());
-    let mockups: Vec<_> = list_mockup_waiting_runs(pool, e.ws)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(mockups, vec![wf_run.id]);
     let done = set_run_state(pool, wf_run.id, "completed", None, Some("success"))
         .await
         .unwrap()
@@ -256,16 +249,12 @@ async fn run_lifecycle_and_settings() {
     assert_eq!(used.tool_calls, 3);
     assert_eq!(used.cost_source.as_deref(), Some("partial"));
 
-    add_run_timing(pool, chat_run.id, 30, 70).await.unwrap();
-    add_run_timing(pool, chat_run.id, 5, 0).await.unwrap();
-
     set_run_spec(pool, &json!({"model": "sonnet", "x": 1}), chat_run.id)
         .await
         .unwrap();
     set_run_model(pool, "opus", chat_run.id).await.unwrap();
     set_run_effort(pool, "high", chat_run.id).await.unwrap();
     let r = get_run(pool, chat_run.id, e.ws).await.unwrap().unwrap();
-    assert_eq!((r.setup_ms, r.harness_ms), (Some(35), Some(70)));
     assert_eq!(r.model, "opus");
     assert_eq!(
         r.resolved_spec,
@@ -466,12 +455,6 @@ async fn turns_and_events() {
     );
     assert_eq!(eff[2].r#type, "tool_result");
     assert_eq!(eff[3].state, "completed");
-
-    assert_eq!(
-        run_verdict(pool, run.id).await.unwrap().as_deref(),
-        Some("approve")
-    );
-    assert_eq!(run_verdict(pool, unmanaged.id).await.unwrap(), None);
 }
 
 #[tokio::test]

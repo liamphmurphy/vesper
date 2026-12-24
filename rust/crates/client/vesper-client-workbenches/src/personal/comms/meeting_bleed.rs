@@ -403,13 +403,6 @@ impl PeBleedSuppressor {
     }
 }
 
-/// Unicode alphanumeric tokenization stripping straight and curly apostrophes,
-/// matching Swift's `CharacterSet.alphanumerics` tokenization.
-#[uniffi::export]
-pub fn pe_bleed_normalized_tokens(text: String) -> Vec<String> {
-    normalized_tokens(&text)
-}
-
 fn normalized_tokens(text: &str) -> Vec<String> {
     let stripped = text.to_lowercase().replace(['\'', '\u{2019}'], "");
     let mut tokens = Vec::new();
@@ -522,15 +515,6 @@ mod tests {
 
     fn default_suppressor() -> Arc<PeBleedSuppressor> {
         PeBleedSuppressor::new(0.015, 450, 0.65, 0.14, 3_500, 2_500)
-    }
-
-    #[test]
-    fn normalized_tokens_strips_apostrophes_and_splits_unicode() {
-        assert_eq!(
-            pe_bleed_normalized_tokens("Let's ship it—don\u{2019}t wait! Café 2026.".to_string()),
-            vec!["lets", "ship", "it", "dont", "wait", "café", "2026"]
-        );
-        assert!(pe_bleed_normalized_tokens("   ... — '' ".to_string()).is_empty());
     }
 
     #[test]

@@ -15,15 +15,7 @@ pub(crate) struct ParsedUrl {
     pub fragment: Option<String>,
 }
 
-impl ParsedUrl {
-    pub(crate) fn host_without_brackets(&self) -> &str {
-        if self.host.starts_with('[') && self.host.ends_with(']') && self.host.len() >= 2 {
-            &self.host[1..self.host.len() - 1]
-        } else {
-            &self.host
-        }
-    }
-}
+impl ParsedUrl {}
 
 pub(crate) fn parse_url(raw: &str) -> Option<ParsedUrl> {
     let trimmed = raw.trim();
@@ -226,7 +218,6 @@ mod tests {
 
         let v6 = parse_url("http://[::1]:8080/login").unwrap();
         assert_eq!(v6.host, "[::1]");
-        assert_eq!(v6.host_without_brackets(), "::1");
         assert_eq!(v6.port, Some(8080));
         assert_eq!(v6.path, "/login");
     }

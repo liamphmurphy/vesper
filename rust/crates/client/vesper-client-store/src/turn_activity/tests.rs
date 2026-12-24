@@ -328,7 +328,6 @@ fn script_error_line_taint_pairing_and_formatting() {
     assert!(finished.scripts[0].calls[0].done);
     assert!(finished.scripts[0].tainted);
     let script = &finished.scripts[0];
-    assert_eq!(script.error_line(), Some(3));
     assert_eq!(script.error_message().as_deref(), Some("TypeError: bad"));
     assert!(script.is_untrusted("mcp__vesper__fetch_url".into()));
     assert!(!script.is_untrusted("search_knowledge".into()));

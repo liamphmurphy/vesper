@@ -136,27 +136,6 @@ pub fn lv_pcm_chunk_bytes(
     LvPcmFrameResult { chunks, remainder }
 }
 
-/// Computes normalized RMS energy in `[0.0, 1.0]` from little-endian 16-bit signed mono PCM bytes.
-/// Any trailing odd byte is ignored.
-#[uniffi::export]
-pub fn lv_pcm16_rms_level(pcm_bytes: Vec<u8>) -> f32 {
-    let sample_count = pcm_bytes.len() / 2;
-    if sample_count == 0 {
-        return 0.0;
-    }
-    let mut sum_sq: f64 = 0.0;
-    for pair in pcm_bytes.as_chunks::<2>().0 {
-        let sample = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.0;
-        sum_sq += sample * sample;
-    }
-    let rms = (sum_sq / (sample_count as f64)).sqrt();
-    if rms.is_finite() {
-        (rms as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
 /// Classifies the HTTP response headers of the speech stream endpoint.
 #[uniffi::export]
 pub fn lv_speech_stream_classify_response(
@@ -336,19 +315,6 @@ mod tests {
         let flushed = lv_pcm_chunk_bytes(second.remainder, vec![], 4, true);
         assert_eq!(flushed.chunks, vec![vec![9, 10]]);
         assert!(flushed.remainder.is_empty());
-    }
-
-    #[test]
-    fn pcm16_rms_level_handles_silence_and_full_scale() {
-        assert_eq!(lv_pcm16_rms_level(vec![]), 0.0);
-        assert_eq!(lv_pcm16_rms_level(vec![0, 0, 0, 0]), 0.0);
-
-        let full_scale: Vec<u8> = [i16::MAX, i16::MIN]
-            .iter()
-            .flat_map(|s| s.to_le_bytes())
-            .collect();
-        let rms = lv_pcm16_rms_level(full_scale);
-        assert!(rms > 0.99 && rms <= 1.0, "expected ~1.0, got {rms}");
     }
 
     #[test]

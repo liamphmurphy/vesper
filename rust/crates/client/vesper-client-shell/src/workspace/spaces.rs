@@ -759,30 +759,6 @@ pub fn sh_ws_spaces_knowledge_link_suggestions(
 }
 
 #[uniffi::export]
-pub fn sh_ws_spaces_toggled_connector_ids(
-    current: Vec<String>,
-    connector_id: String,
-) -> Vec<String> {
-    if current.contains(&connector_id) {
-        return current
-            .into_iter()
-            .filter(|id| id != &connector_id)
-            .collect();
-    }
-    let mut next = Vec::new();
-    let mut seen = HashSet::new();
-    for id in current {
-        if seen.insert(id.clone()) {
-            next.push(id);
-        }
-    }
-    if seen.insert(connector_id.clone()) {
-        next.push(connector_id);
-    }
-    next
-}
-
-#[uniffi::export]
 pub fn sh_ws_spaces_memory_count_label(count: i64) -> Option<String> {
     if count <= 0 {
         None
@@ -960,14 +936,6 @@ mod tests {
 
     #[test]
     fn connectors_and_memory_label() {
-        assert_eq!(
-            sh_ws_spaces_toggled_connector_ids(vec!["c1".into(), "c1".into()], "c2".into()),
-            vec!["c1", "c2"]
-        );
-        assert_eq!(
-            sh_ws_spaces_toggled_connector_ids(vec!["c1".into(), "c2".into()], "c2".into()),
-            vec!["c1"]
-        );
         assert_eq!(sh_ws_spaces_memory_count_label(0), None);
         assert_eq!(
             sh_ws_spaces_memory_count_label(1).as_deref(),

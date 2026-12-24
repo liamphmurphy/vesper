@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use crate::generated::domain_schemas::{
     CaptureEvalChatBody, CommitWarRoomDecisionRequest, CreateEvalSuiteBody,
     CreateWarRoomSessionRequest, EvalCaptureChatResponse, EvalRunComparison, EvalRunDetail,
@@ -29,14 +27,6 @@ fn percent_encode_component(input: &str) -> String {
         }
     }
     out
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_local_model_kind() -> String {
-    "ollama".to_string()
 }
 
 // ============================================================================
@@ -372,145 +362,6 @@ pub async fn api_evals_compare_runs(
 // LocalModels Types & Endpoints
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiDiscoveredLocalModel {
-    pub id: String,
-    #[serde(default)]
-    pub owned_by: String,
-    #[serde(default)]
-    pub context_window: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalModelProvider {
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default = "default_local_model_kind")]
-    pub kind: String,
-    #[serde(default)]
-    pub base_url: String,
-    #[serde(default)]
-    pub has_api_key: bool,
-    #[serde(default)]
-    pub default_model: String,
-    #[serde(default)]
-    pub fast_model: String,
-    #[serde(default)]
-    pub deep_model: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub auto_fallback: bool,
-    #[serde(default)]
-    pub background_tasks_local: bool,
-    #[serde(default)]
-    pub discovered_models: Vec<ApiDiscoveredLocalModel>,
-    #[serde(default)]
-    pub last_checked_at: Option<String>,
-    #[serde(default)]
-    pub last_status: String,
-    #[serde(default)]
-    pub last_error: String,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCatalogLocalModel {
-    #[serde(default)]
-    pub provider_id: String,
-    #[serde(default)]
-    pub provider_name: String,
-    #[serde(default)]
-    pub provider_kind: String,
-    #[serde(default)]
-    pub model_id: String,
-    #[serde(default)]
-    pub owned_by: String,
-    #[serde(default)]
-    pub context_window: i64,
-    #[serde(default)]
-    pub tiers: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalModelProviderResponse {
-    pub provider: ApiLocalModelProvider,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalModelsStatusResponse {
-    #[serde(default)]
-    pub providers: Vec<ApiLocalModelProvider>,
-    #[serde(default)]
-    pub models: Vec<ApiCatalogLocalModel>,
-    #[serde(default)]
-    pub auto_fallback: bool,
-    #[serde(default)]
-    pub background_tasks_local: bool,
-    #[serde(default)]
-    pub has_healthy_provider: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiLocalOnlyToggleResponse {
-    pub id: String,
-    #[serde(default)]
-    pub local_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SetLocalOnlyBody {
-    local_only: bool,
-}
-
-#[uniffi::export]
-pub async fn api_local_models_probe_provider(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    id: String,
-) -> Result<ApiLocalModelProviderResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/local-models/providers/{}/probe",
-        percent_encode_component(&id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_json::<(), _>("POST", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_get_status(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiLocalModelsStatusResponse, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .get_json("/api/v1/local-models/status", DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_local_models_set_space_local_only(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    space_id: String,
-    local_only: bool,
-) -> Result<ApiLocalOnlyToggleResponse, ApiTransportError> {
-    let path = format!(
-        "/api/v1/spaces/{}/local-only",
-        percent_encode_component(&space_id)
-    );
-    let body = SetLocalOnlyBody { local_only };
-    ApiTransportClient::from_config(config, transport)
-        .send_json("PUT", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
 // ============================================================================
 // Unit Tests
 // ============================================================================
@@ -703,49 +554,6 @@ mod tests {
         assert_eq!(
             fake_cmp.last_request().url,
             "http://127.0.0.1:8080/api/v1/evals/compare?baseline=r1&candidate=r2"
-        );
-    }
-
-    #[test]
-    fn local_models_status_probe_and_privacy_toggle() {
-        let fake_status = FakeTransport::ok_json(
-            r#"{"providers":[],"models":[],"auto_fallback":true,"background_tasks_local":false,"has_healthy_provider":true}"#,
-        );
-        let status = block_on_ready(api_local_models_get_status(
-            test_config(),
-            fake_status.clone(),
-        ))
-        .expect("get status");
-        assert!(status.auto_fallback);
-        assert!(status.has_healthy_provider);
-
-        let fake_probe = FakeTransport::ok_json(r#"{"provider":{"id":"prov-1","name":"Ollama"}}"#);
-        let probed = block_on_ready(api_local_models_probe_provider(
-            test_config(),
-            fake_probe.clone(),
-            "prov-1".to_string(),
-        ))
-        .expect("probe provider");
-        assert_eq!(probed.provider.id, "prov-1");
-        assert_eq!(fake_probe.last_request().method, "POST");
-        assert_eq!(
-            fake_probe.last_request().url,
-            "http://127.0.0.1:8080/api/v1/local-models/providers/prov-1/probe"
-        );
-
-        let fake_toggle = FakeTransport::ok_json(r#"{"id":"sp-1","local_only":true}"#);
-        let toggled = block_on_ready(api_local_models_set_space_local_only(
-            test_config(),
-            fake_toggle.clone(),
-            "sp-1".to_string(),
-            true,
-        ))
-        .expect("set space local only");
-        assert!(toggled.local_only);
-        assert_eq!(fake_toggle.last_request().method, "PUT");
-        assert_eq!(
-            fake_toggle.last_request().url,
-            "http://127.0.0.1:8080/api/v1/spaces/sp-1/local-only"
         );
     }
 

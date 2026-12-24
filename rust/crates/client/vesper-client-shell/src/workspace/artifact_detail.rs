@@ -1,8 +1,6 @@
 //! Pure geometry, routing, file-classification, and nav rules for `/artifacts/:id`
 //! and `/artifacts/:id/review` (`ArtifactDetailLogic.swift`).
 
-use regex::Regex;
-
 pub const MIN_SCALE: f64 = 0.05;
 pub const MAX_SCALE: f64 = 8.0;
 pub const FIT_PAD: f64 = 32.0;
@@ -181,30 +179,6 @@ pub fn sh_ws_artifact_content_path(
     }
 }
 
-#[uniffi::export]
-pub fn sh_ws_artifact_is_image(content_type: String) -> bool {
-    content_type.to_ascii_lowercase().starts_with("image/")
-}
-
-#[uniffi::export]
-pub fn sh_ws_artifact_is_inline_video(content_type: String) -> bool {
-    content_type.eq_ignore_ascii_case("video/mp4")
-}
-
-#[uniffi::export(default(filename = None))]
-pub fn sh_ws_artifact_is_pdf(content_type: String, filename: Option<String>) -> bool {
-    let lower = content_type.to_ascii_lowercase();
-    if lower == "application/pdf" || lower.starts_with("application/pdf;") {
-        return true;
-    }
-    if let Some(name) = filename
-        && name.to_ascii_lowercase().ends_with(".pdf")
-    {
-        return true;
-    }
-    false
-}
-
 /// Picks the default comparison version ID: chosen if valid, else the version just before `primary`,
 /// else the first other version.
 #[uniffi::export]
@@ -228,82 +202,6 @@ pub fn sh_ws_artifact_compare_version_id(
         return Some(prev.id.clone());
     }
     others.first().map(|v| v.id.clone())
-}
-
-/// Extracts intrinsic dimensions from root `<svg>` width/height or `viewBox`, falling back to 1280x800.
-#[uniffi::export]
-pub fn sh_ws_artifact_svg_size(source: String) -> ShWsMockupSize {
-    let default_size = ShWsMockupSize {
-        width: DEFAULT_WIDTH,
-        height: DEFAULT_HEIGHT,
-    };
-    let Ok(tag_re) = Regex::new(r"(?i)<svg\b[^>]*>") else {
-        return default_size;
-    };
-    let Some(tag_match) = tag_re.find(&source) else {
-        return default_size;
-    };
-    let tag = tag_match.as_str();
-
-    let attr = |name: &str| -> Option<String> {
-        let pattern = format!(r#"(?i)\s{}\s*=\s*(?:"([^"]*)"|'([^']*)')"#, name);
-        let re = Regex::new(&pattern).ok()?;
-        let caps = re.captures(tag)?;
-        caps.get(1)
-            .or_else(|| caps.get(2))
-            .map(|m| m.as_str().to_string())
-    };
-
-    let len_re = Regex::new(r"(?i)^\d+(?:\.\d+)?(?:\s*px)?$").ok();
-    let parse_length = |raw: Option<String>| -> Option<f64> {
-        let raw = raw?;
-        let trimmed = raw.trim();
-        if !len_re.as_ref()?.is_match(trimmed) {
-            return None;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        let num_str = lower.replace("px", "");
-        let val: f64 = num_str.trim().parse().ok()?;
-        if val > 0.0 && val.is_finite() {
-            Some(val)
-        } else {
-            None
-        }
-    };
-
-    let mut vb_size: Option<ShWsMockupSize> = None;
-    if let Some(vb) = attr("viewBox") {
-        let nums: Vec<f64> = vb
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f64>().ok())
-            .collect();
-        if nums.len() == 4 && nums.iter().all(|n| n.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
-            vb_size = Some(ShWsMockupSize {
-                width: nums[2],
-                height: nums[3],
-            });
-        }
-    }
-
-    let w = parse_length(attr("width"));
-    let h = parse_length(attr("height"));
-    match (w, h) {
-        (Some(width), Some(height)) => ShWsMockupSize { width, height },
-        (Some(width), None) => {
-            let height = vb_size
-                .map(|vb| width * vb.height / vb.width)
-                .unwrap_or(default_size.height);
-            ShWsMockupSize { width, height }
-        }
-        (None, Some(height)) => {
-            let width = vb_size
-                .map(|vb| height * vb.width / vb.height)
-                .unwrap_or(default_size.width);
-            ShWsMockupSize { width, height }
-        }
-        (None, None) => vb_size.unwrap_or(default_size),
-    }
 }
 
 #[uniffi::export]
@@ -549,40 +447,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn svg_size_parsing() {
-        assert_eq!(
-            sh_ws_artifact_svg_size(
-                r#"<svg width="640" height="480" viewBox="0 0 100 100"></svg>"#.into()
-            ),
-            ShWsMockupSize {
-                width: 640.0,
-                height: 480.0
-            }
-        );
-        assert_eq!(
-            sh_ws_artifact_svg_size(r#"<svg width="100%" viewBox="0 0 800 600"></svg>"#.into()),
-            ShWsMockupSize {
-                width: 800.0,
-                height: 600.0
-            }
-        );
-        assert_eq!(
-            sh_ws_artifact_svg_size(r#"<svg width="400px" viewBox="0 0 200 100"></svg>"#.into()),
-            ShWsMockupSize {
-                width: 400.0,
-                height: 200.0
-            }
-        );
-        assert_eq!(
-            sh_ws_artifact_svg_size("not an svg".into()),
-            ShWsMockupSize {
-                width: 1280.0,
-                height: 800.0
-            }
-        );
-    }
-
-    #[test]
     fn camera_fit_zoom_and_fraction_round_trip() {
         let drawing = ShWsMockupSize {
             width: 1000.0,
@@ -624,14 +488,6 @@ mod tests {
             sh_ws_artifact_wiki_redirect_path("spec".into(), Some("guides/setup".into()), false),
             None
         );
-        assert!(sh_ws_artifact_is_pdf("application/pdf".into(), None));
-        assert!(sh_ws_artifact_is_pdf(
-            "application/octet-stream".into(),
-            Some("Report.PDF".into())
-        ));
-        assert!(sh_ws_artifact_is_image("image/png".into()));
-        assert!(sh_ws_artifact_is_inline_video("video/mp4".into()));
-        assert!(!sh_ws_artifact_is_inline_video("video/webm".into()));
     }
 
     #[test]

@@ -12,7 +12,6 @@ pub const OTHER_KEY: &str = "Other";
 const SHORT_MONTHS: &[&str] = &[
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const SHORT_WEEKDAYS: &[&str] = &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh", "max", ""];
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -176,20 +175,6 @@ pub fn sh_ws_reports_format_utc_short_day(ymd: String) -> String {
         return ymd;
     };
     format!("{} {d}", SHORT_MONTHS[(m - 1) as usize])
-}
-
-#[uniffi::export]
-pub fn sh_ws_reports_format_utc_weekday(ymd: String) -> String {
-    let Some((_, m, d, days)) = parse_ymd_days(&ymd) else {
-        return ymd;
-    };
-    // 1970-01-01 was Thursday (index 4).
-    let dow = (days + 4).rem_euclid(7) as usize;
-    format!(
-        "{}, {} {d}",
-        SHORT_WEEKDAYS[dow],
-        SHORT_MONTHS[(m - 1) as usize]
-    )
 }
 
 fn format_grouped_two_decimals(value: f64) -> String {
@@ -655,10 +640,6 @@ mod tests {
         assert_eq!(
             sh_ws_reports_format_utc_short_day("2026-11-01".into()),
             "Nov 1"
-        );
-        assert_eq!(
-            sh_ws_reports_format_utc_weekday("2026-11-01".into()),
-            "Sun, Nov 1"
         );
     }
 

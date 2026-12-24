@@ -16,7 +16,6 @@ pub struct CcChatSelectionActionMeta {
     pub system_image: String,
 }
 
-pub const SELECTION_MIN_CHARS: usize = 2;
 pub const SELECTION_MAX_EXCERPT_CHARS: usize = 1500;
 
 #[uniffi::export]
@@ -43,19 +42,6 @@ pub fn cc_chat_selection_action_meta(action: CcChatSelectionAction) -> CcChatSel
             system_image: "book".into(),
         },
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_selection_clean(raw: String) -> Option<String> {
-    let trimmed = raw.trim();
-    let count = trimmed.chars().count();
-    if count < SELECTION_MIN_CHARS {
-        return None;
-    }
-    if count <= SELECTION_MAX_EXCERPT_CHARS {
-        return Some(trimmed.to_string());
-    }
-    Some(trimmed.chars().take(SELECTION_MAX_EXCERPT_CHARS).collect())
 }
 
 fn quote_for_composer(body: &str, mention: Option<&str>) -> String {
@@ -107,16 +93,6 @@ pub fn cc_chat_selection_explain_prompt(selection: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn clean_selection_filters_short_and_trims() {
-        assert_eq!(cc_chat_selection_clean("   ".into()), None);
-        assert_eq!(cc_chat_selection_clean("a".into()), None);
-        assert_eq!(
-            cc_chat_selection_clean("  hello world  ".into()),
-            Some("hello world".into())
-        );
-    }
 
     #[test]
     fn selection_prompts_format_blockquotes_and_mentions() {

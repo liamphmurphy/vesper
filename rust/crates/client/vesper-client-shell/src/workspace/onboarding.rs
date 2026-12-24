@@ -207,14 +207,6 @@ pub fn sh_ws_onboarding_step_from_nav(navigator_id: String, item_id: String) -> 
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_initial_of(name: String) -> String {
-    match name.trim().chars().next() {
-        Some(ch) => ch.to_uppercase().to_string(),
-        None => "?".to_string(),
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_profile_patch(
     name: String,
     role: String,
@@ -337,75 +329,6 @@ pub fn sh_ws_onboarding_previous_tour_index(current: i64) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_onboarding_draft_bullets(instructions: String) -> Vec<String> {
-    let raw = instructions.trim();
-    if raw.is_empty() {
-        return vec![];
-    }
-    // Split on newlines or whitespace following '.', '!', or '?'.
-    let mut pieces: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '\n' {
-            pieces.push(std::mem::take(&mut cur));
-            while i + 1 < chars.len() && chars[i + 1] == '\n' {
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        cur.push(ch);
-        if matches!(ch, '.' | '!' | '?') && i + 1 < chars.len() && chars[i + 1].is_whitespace() {
-            pieces.push(std::mem::take(&mut cur));
-            while i + 1 < chars.len() && chars[i + 1].is_whitespace() {
-                i += 1;
-            }
-        }
-        i += 1;
-    }
-    if !cur.is_empty() {
-        pieces.push(cur);
-    }
-
-    let mut out = Vec::new();
-    for piece in pieces {
-        let mut line = piece.trim();
-        if let Some(rest) = line
-            .strip_prefix('-')
-            .or_else(|| line.strip_prefix('*'))
-            .or_else(|| line.strip_prefix('•'))
-        {
-            line = rest.trim_start();
-        }
-        if let Some(stripped) = line.strip_suffix('.').or_else(|| line.strip_suffix('!')) {
-            line = stripped;
-        }
-        line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(rest) = line
-            .strip_prefix("You ")
-            .or_else(|| line.strip_prefix("you "))
-        {
-            line = rest.trim_start();
-        }
-        let mut chars_it = line.chars();
-        if let Some(first) = chars_it.next() {
-            let cap = format!("{}{}", first.to_uppercase(), chars_it.as_str());
-            out.push(cap);
-            if out.len() == 3 {
-                break;
-            }
-        }
-    }
-    out
-}
-
-#[uniffi::export]
 pub fn sh_ws_onboarding_evaluate_draft(
     proposals: Vec<ShWsOnboardingProposalInput>,
     before_ids: Vec<String>,
@@ -497,8 +420,6 @@ mod tests {
 
     #[test]
     fn profile_and_harness_helpers() {
-        assert_eq!(sh_ws_onboarding_initial_of("  ada lovelace".into()), "A");
-        assert_eq!(sh_ws_onboarding_initial_of("   ".into()), "?");
         let patch = sh_ws_onboarding_profile_patch(
             "Ada".into(),
             "Engineer".into(),
@@ -525,17 +446,6 @@ mod tests {
 
     #[test]
     fn draft_bullets_and_evaluation() {
-        let bullets = sh_ws_onboarding_draft_bullets(
-            "You reproduce a bug before fixing it. You lead with the answer. You push back with alternatives. You also write tests.".into(),
-        );
-        assert_eq!(
-            bullets,
-            vec![
-                "Reproduce a bug before fixing it",
-                "Lead with the answer",
-                "Push back with alternatives",
-            ]
-        );
         let settled = sh_ws_onboarding_evaluate_draft(
             vec![ShWsOnboardingProposalInput {
                 id: "p1".into(),

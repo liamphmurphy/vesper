@@ -116,17 +116,6 @@ pub fn cc_chat_entity_ref_compact_tokens(total: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn cc_chat_entity_ref_compact_cost(cost: f64) -> Option<String> {
-    if !cost.is_finite() || cost <= 0.0 {
-        return None;
-    }
-    if cost < 0.01 {
-        return Some("<$0.01".to_string());
-    }
-    Some(format!("${cost:.2}"))
-}
-
-#[uniffi::export]
 pub fn cc_chat_entity_ref_folder_path(page_path: Option<String>) -> Option<String> {
     let path = page_path?;
     let slash = path.rfind('/')?;
@@ -264,11 +253,6 @@ Real ref: [[Visible/Page]].";
     #[test]
     fn formats_tokens_cost_and_folder_path() {
         assert_eq!(cc_chat_entity_ref_compact_tokens(14_200), "14.2k tok");
-        assert_eq!(
-            cc_chat_entity_ref_compact_cost(0.004),
-            Some("<$0.01".into())
-        );
-        assert_eq!(cc_chat_entity_ref_compact_cost(0.045), Some("$0.04".into()));
         assert_eq!(
             cc_chat_entity_ref_folder_path(Some("Architecture/ADR/Chat".into())),
             Some("Architecture/ADR".into())

@@ -189,36 +189,6 @@ RETURNING id, workspace_id, space_id, user_id, coordinator_chat_id, run_id, titl
         .await
 }
 
-/// GetSpaceByCoordinatorChatID: the space a coordinator chat coordinates.
-pub async fn get_space_by_coordinator_chat_id<'e>(
-    db: impl PgExecutor<'e>,
-    coordinator_chat_id: Option<Uuid>,
-) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces
-WHERE coordinator_chat_id = $1"#)
-        .bind(coordinator_chat_id)
-        .fetch_optional(db)
-        .await
-}
-
-/// GetSpaceMemoryProposal: one of a user's proposals in a space.
-pub async fn get_space_memory_proposal<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    space_id: Uuid,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<Option<SpaceMemoryProposal>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, space_id, user_id, coordinator_chat_id, run_id, title, fact, why, state, memory_id, created_at, decided_at FROM space_memory_proposals
-WHERE id = $1 AND space_id = $2 AND workspace_id = $3 AND user_id = $4"#)
-        .bind(id)
-        .bind(space_id)
-        .bind(workspace_id)
-        .bind(user_id)
-        .fetch_optional(db)
-        .await
-}
-
 /// A [`list_pending_chat_approval_summaries`] row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListPendingChatApprovalSummariesRow {

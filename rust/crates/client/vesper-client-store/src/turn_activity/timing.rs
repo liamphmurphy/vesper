@@ -32,14 +32,6 @@ impl TaGateLiveness {
         }
     }
 
-    pub fn is_quiet(&self) -> bool {
-        !matches!(self, Self::Active { .. })
-    }
-
-    pub fn is_stuck(&self) -> bool {
-        matches!(self, Self::StuckRed { .. })
-    }
-
     pub fn badge_label(&self) -> String {
         liveness_badge_label(*self)
     }

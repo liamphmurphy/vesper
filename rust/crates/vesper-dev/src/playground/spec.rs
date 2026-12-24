@@ -389,26 +389,6 @@ impl Spec {
         let chosen = best?;
         self.processes.iter().find(|p| p.name == chosen.process)
     }
-
-    /// What a setup command or process sees: what services expose, then the
-    /// spec's env, then the process's own.
-    pub fn process_env(&self, p: Option<&Process>) -> BTreeMap<String, String> {
-        let mut env = BTreeMap::new();
-        for svc in &self.services {
-            for (k, v) in &svc.expose {
-                env.insert(k.clone(), v.clone());
-            }
-        }
-        for (k, v) in &self.env {
-            env.insert(k.clone(), v.clone());
-        }
-        if let Some(proc) = p {
-            for (k, v) in &proc.env {
-                env.insert(k.clone(), v.clone());
-            }
-        }
-        env
-    }
 }
 
 #[cfg(test)]
@@ -575,20 +555,6 @@ pub(crate) mod tests {
             mutate(&mut s);
             assert!(s.validate().is_err(), "{name} should fail validation");
         }
-    }
-
-    #[test]
-    fn process_env_layers_correctly() {
-        let s = vesper_spec();
-        let env = s.process_env(Some(&s.processes[1]));
-        assert_eq!(
-            env.get("DATABASE_URL").map(String::as_str),
-            Some("postgres://override")
-        );
-        assert_eq!(
-            env.get("API_INTERNAL_URL").map(String::as_str),
-            Some("http://api:8000")
-        );
     }
 
     #[test]

@@ -1,8 +1,6 @@
 //! Multi-source Needs You aggregation, deduplication, sorting, grouping, and voice triage
 //! approval resolution (`NeedsYouStore.swift`, `QuickTalkTriageView.swift`).
 
-use std::collections::HashSet;
-
 /// Source categories contributing to the Needs You queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, uniffi::Enum)]
 pub enum ShNeedsYouKind {
@@ -15,101 +13,7 @@ pub enum ShNeedsYouKind {
     Decisions,
 }
 
-impl ShNeedsYouKind {
-    const ALL: [Self; 7] = [
-        Self::Inbox,
-        Self::Pushes,
-        Self::PrReviews,
-        Self::MailDrafts,
-        Self::Calendar,
-        Self::Knowledge,
-        Self::Decisions,
-    ];
-}
-
-/// Normalized item from any Needs You source.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNeedsYouItem {
-    pub id: String,
-    pub kind: ShNeedsYouKind,
-    pub title: String,
-    pub subtitle: String,
-    pub priority: i32,
-    pub timestamp_epoch_secs: i64,
-    pub actionable: bool,
-}
-
-/// Grouped Needs You items for a single source category.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNeedsYouGroup {
-    pub kind: ShNeedsYouKind,
-    pub items: Vec<ShNeedsYouItem>,
-}
-
-/// Aggregated Needs You snapshot with canonical grouping and deduplicated failed sources.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNeedsYouAggregate {
-    pub groups: Vec<ShNeedsYouGroup>,
-    pub total_count: u32,
-    pub failed_kinds: Vec<ShNeedsYouKind>,
-}
-
-/// Filters actionable items, deduplicates by `(kind, id)`, sorts by priority desc then
-/// timestamp desc then id asc, and groups them in canonical `ShNeedsYouKind` order.
-#[uniffi::export]
-pub fn sh_needs_you_aggregate(
-    items: Vec<ShNeedsYouItem>,
-    failed_kinds: Vec<ShNeedsYouKind>,
-) -> ShNeedsYouAggregate {
-    let mut seen: HashSet<(ShNeedsYouKind, String)> = HashSet::new();
-    let mut filtered: Vec<ShNeedsYouItem> = Vec::new();
-    for item in items {
-        if !item.actionable || item.id.is_empty() {
-            continue;
-        }
-        if seen.insert((item.kind, item.id.clone())) {
-            filtered.push(item);
-        }
-    }
-
-    filtered.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then_with(|| b.timestamp_epoch_secs.cmp(&a.timestamp_epoch_secs))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let mut groups: Vec<ShNeedsYouGroup> = Vec::new();
-    let mut total_count: u32 = 0;
-    for kind in ShNeedsYouKind::ALL {
-        let group_items: Vec<ShNeedsYouItem> = filtered
-            .iter()
-            .filter(|item| item.kind == kind)
-            .cloned()
-            .collect();
-        if !group_items.is_empty() {
-            total_count = total_count.saturating_add(group_items.len() as u32);
-            groups.push(ShNeedsYouGroup {
-                kind,
-                items: group_items,
-            });
-        }
-    }
-
-    let mut seen_failed: HashSet<ShNeedsYouKind> = HashSet::new();
-    let mut deduped_failed: Vec<ShNeedsYouKind> = Vec::new();
-    for kind in failed_kinds {
-        if seen_failed.insert(kind) {
-            deduped_failed.push(kind);
-        }
-    }
-
-    ShNeedsYouAggregate {
-        groups,
-        total_count,
-        failed_kinds: deduped_failed,
-    }
-}
+impl ShNeedsYouKind {}
 
 /// Trims outcome notes and returns `None` if empty.
 #[uniffi::export]
@@ -235,76 +139,6 @@ pub fn sh_voice_triage_resolve_approval(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn aggregate_filters_deduplicates_sorts_and_groups() {
-        let items = vec![
-            ShNeedsYouItem {
-                id: "p1".into(),
-                kind: ShNeedsYouKind::Pushes,
-                title: "Push 1".into(),
-                subtitle: "".into(),
-                priority: 1,
-                timestamp_epoch_secs: 100,
-                actionable: true,
-            },
-            ShNeedsYouItem {
-                id: "p1".into(),
-                kind: ShNeedsYouKind::Pushes,
-                title: "Push 1 dup".into(),
-                subtitle: "".into(),
-                priority: 10,
-                timestamp_epoch_secs: 200,
-                actionable: true,
-            },
-            ShNeedsYouItem {
-                id: "i1".into(),
-                kind: ShNeedsYouKind::Inbox,
-                title: "Low prio".into(),
-                subtitle: "".into(),
-                priority: 1,
-                timestamp_epoch_secs: 300,
-                actionable: true,
-            },
-            ShNeedsYouItem {
-                id: "i2".into(),
-                kind: ShNeedsYouKind::Inbox,
-                title: "High prio".into(),
-                subtitle: "".into(),
-                priority: 5,
-                timestamp_epoch_secs: 100,
-                actionable: true,
-            },
-            ShNeedsYouItem {
-                id: "i3".into(),
-                kind: ShNeedsYouKind::Inbox,
-                title: "Inactive".into(),
-                subtitle: "".into(),
-                priority: 9,
-                timestamp_epoch_secs: 999,
-                actionable: false,
-            },
-        ];
-        let agg = sh_needs_you_aggregate(
-            items,
-            vec![
-                ShNeedsYouKind::Calendar,
-                ShNeedsYouKind::Calendar,
-                ShNeedsYouKind::Decisions,
-            ],
-        );
-        assert_eq!(agg.total_count, 3);
-        assert_eq!(agg.groups.len(), 2);
-        assert_eq!(agg.groups[0].kind, ShNeedsYouKind::Inbox);
-        assert_eq!(agg.groups[0].items[0].id, "i2");
-        assert_eq!(agg.groups[0].items[1].id, "i1");
-        assert_eq!(agg.groups[1].kind, ShNeedsYouKind::Pushes);
-        assert_eq!(agg.groups[1].items.len(), 1);
-        assert_eq!(
-            agg.failed_kinds,
-            vec![ShNeedsYouKind::Calendar, ShNeedsYouKind::Decisions]
-        );
-    }
 
     #[test]
     fn voice_triage_code_parsing_and_approval_resolution() {

@@ -388,11 +388,6 @@ async fn sessions() {
     assert_eq!(fork.forked_from_chat_id, Some(c.id));
     assert_eq!(fork.connector_ids, Some(conn));
     assert_eq!(fork.secret_ids, None);
-    let fork = set_chat_fork_origin(p, fork.id, None, None)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(fork.forked_from_message_id, None);
 
     // Scheduled chats and chat history access.
     assert_eq!(
@@ -583,12 +578,6 @@ async fn messages() {
     assert_eq!(
         last_chat_user_message(p, c.id).await.unwrap().map(|m| m.id),
         Some(u2.id)
-    );
-    assert_eq!(
-        list_matching_chat_user_messages(p, "https://example.com/x", c.id)
-            .await
-            .unwrap(),
-        vec![u2.body_md.clone()]
     );
 
     set_chat_message_body(p, sys.id, "edited").await.unwrap();
@@ -853,8 +842,7 @@ async fn runs_and_turns() {
     assert!(cites.iter().any(|r| r.section.as_deref() == Some("intro")));
 
     // Approvals and the dock.
-    assert!(pending_approval_for_run(p, run).await.unwrap().is_none());
-    let approval: Uuid = sqlx::query_scalar(
+    let _approval: Uuid = sqlx::query_scalar(
         "INSERT INTO approval_requests (workspace_id, run_id, agent_id, scope, action_summary, chat_id) \
          VALUES ($1, $2, $3, 'shell', 'run it', $4) RETURNING id",
     )
@@ -865,18 +853,6 @@ async fn runs_and_turns() {
     .fetch_one(p)
     .await
     .unwrap();
-    assert_eq!(
-        pending_approval_for_run(p, run)
-            .await
-            .unwrap()
-            .map(|a| a.id),
-        Some(approval)
-    );
-    let dock = persona_dock_chats(p, e.ws, e.me).await.unwrap();
-    assert_eq!(dock.len(), 1);
-    assert_eq!(dock[0].id, c.id);
-    assert!(dock[0].waiting_approval);
-    assert_eq!(dock[0].harness, "claude_code");
 
     // The turn ends.
     finish_unfinished_chat_turns(p, run).await.unwrap();
@@ -961,18 +937,6 @@ async fn attachments() {
         .await
         .unwrap();
     assert_eq!(listed.len(), 3);
-    let visual = list_chat_visual_attachments(p, c.id, 10).await.unwrap();
-    assert_eq!(visual.len(), 2);
-    assert!(
-        visual
-            .iter()
-            .any(|v| v.id == g.id && v.message_role == "assistant")
-    );
-    let lib = list_chat_visual_library_items(p, Some(c.id), e.ws, e.me, 10)
-        .await
-        .unwrap();
-    assert_eq!(lib.len(), 1);
-    assert_eq!(lib[0].message_seq, Some(reply.seq));
 
     let keys = delete_stale_chat_attachments(p, Utc::now() + Duration::hours(1), 10)
         .await

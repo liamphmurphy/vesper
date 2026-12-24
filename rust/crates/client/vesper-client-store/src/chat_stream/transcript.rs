@@ -445,33 +445,6 @@ fn link_citations_ref(markdown: &str, known: &HashSet<i64>) -> String {
         .join("\n")
 }
 
-/// Strips trailing sources list and inline `[n]` citation markers for plain summary previews.
-#[uniffi::export]
-pub fn cs_summary_text(markdown: String) -> String {
-    let body = cs_split_source_list(markdown).body;
-    let chars: Vec<char> = body.chars().collect();
-    let mut out = String::with_capacity(body.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '['
-            && let Some((end_idx, _)) = match_citation_bracket(&chars, i)
-        {
-            let next_is_link_or_ref = end_idx + 1 < chars.len()
-                && (chars[end_idx + 1] == '(' || chars[end_idx + 1] == ':');
-            if !next_is_link_or_ref {
-                if out.ends_with(' ') {
-                    out.pop();
-                }
-                i = end_idx + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    trim_ws_nl(&out).to_string()
-}
-
 /// Formats the source count breakdown label (`"2 in Vesper · 3 from the web"`, etc.).
 #[uniffi::export]
 pub fn cs_source_split_label(vesper: i64, web: i64) -> String {
@@ -975,21 +948,6 @@ fn parse_mentions_ref(text: &str, known_names: &[String]) -> Vec<String> {
 // MARK: - Transcript Load State & Tail Window
 
 #[uniffi::export]
-pub fn cs_transcript_load_state(
-    has_data: bool,
-    has_error: bool,
-    is_empty: bool,
-) -> CsTranscriptLoadState {
-    if has_error && is_empty {
-        return CsTranscriptLoadState::Error;
-    }
-    if !has_data {
-        return CsTranscriptLoadState::Loading;
-    }
-    CsTranscriptLoadState::Ready
-}
-
-#[uniffi::export]
 pub fn cs_transcript_effective_limit(
     message_ids: Vec<String>,
     visible_limit: i64,
@@ -1059,29 +1017,9 @@ pub fn cs_transcript_earlier_button_label(hidden_count: i64, page_size: i64) -> 
 
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
 
-#[uniffi::export(default(content_inset_bottom = 0.0))]
-pub fn cs_scroll_distance_from_bottom(
-    content_height: f64,
-    container_height: f64,
-    content_offset_y: f64,
-    content_inset_bottom: f64,
-) -> f64 {
-    let total_bottom = (content_height + content_inset_bottom).max(0.0);
-    let visible_bottom = content_offset_y + container_height.max(0.0);
-    (total_bottom - visible_bottom).max(0.0)
-}
-
 #[uniffi::export]
 pub fn cs_scroll_is_near_bottom(distance_from_bottom: f64, threshold: f64) -> bool {
     distance_from_bottom <= threshold.max(0.0)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_while_streaming(
-    is_near_bottom: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && is_near_bottom
 }
 
 #[uniffi::export]
@@ -1528,10 +1466,6 @@ mod tests {
         assert!(linked.contains("Answer [1](cite:1) and `[1]` and [9]."));
         assert!(linked.contains("array[1]"));
 
-        assert_eq!(
-            cs_summary_text("Answer [1].\n\nSources:\n1. https://example.com".to_string()),
-            "Answer."
-        );
         assert_eq!(cs_source_split_label(2, 3), "2 in Vesper · 3 from the web");
     }
 
@@ -1676,18 +1610,6 @@ Sources:
     #[test]
     fn transcript_window_and_scroll_lock_rules() {
         assert_eq!(
-            cs_transcript_load_state(false, false, true),
-            CsTranscriptLoadState::Loading
-        );
-        assert_eq!(
-            cs_transcript_load_state(false, true, true),
-            CsTranscriptLoadState::Error
-        );
-        assert_eq!(
-            cs_transcript_load_state(true, false, true),
-            CsTranscriptLoadState::Ready
-        );
-        assert_eq!(
             cs_transcript_visible_range(100, 30),
             CsVisibleRange {
                 start: 70,
@@ -1700,10 +1622,6 @@ Sources:
         assert_eq!(
             cs_transcript_earlier_button_label(70, 30),
             "Show 30 earlier messages (70 hidden)"
-        );
-        assert_eq!(
-            cs_scroll_distance_from_bottom(2000.0, 600.0, 900.0, 40.0),
-            540.0
         );
         assert_eq!(cs_scroll_jump_pill_label(3, true), "3 new replies");
         assert_eq!(cs_scroll_jump_pill_label(0, true), "Follow reply");

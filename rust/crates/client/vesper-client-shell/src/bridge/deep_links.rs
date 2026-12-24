@@ -220,15 +220,6 @@ pub fn sh_br_deep_link_href_to_vesper(href: String) -> Option<String> {
     None
 }
 
-/// Finds the first `vesper://` link in an argument list, if any.
-#[uniffi::export]
-pub fn sh_br_deep_link_find_in_args(arguments: Vec<String>) -> Option<String> {
-    let prefix = format!("{VESPER_SCHEME}://");
-    arguments
-        .into_iter()
-        .find(|arg| arg.to_lowercase().starts_with(&prefix))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,18 +320,6 @@ mod tests {
         );
         assert_eq!(
             sh_br_deep_link_href_to_vesper("//evil.example/runs/x".into()),
-            None
-        );
-        assert_eq!(
-            sh_br_deep_link_find_in_args(vec![
-                "/x/Vesper".into(),
-                "--foo".into(),
-                "vesper://inbox".into()
-            ]),
-            Some("vesper://inbox".into())
-        );
-        assert_eq!(
-            sh_br_deep_link_find_in_args(vec!["/x".into(), "--inspect".into()]),
             None
         );
     }

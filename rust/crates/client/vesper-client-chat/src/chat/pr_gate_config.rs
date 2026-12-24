@@ -1,8 +1,6 @@
 //! Persona PR quality gate preset detection, required-section parsing, and report status labels
 //! (`PRGateConfigDisplay.swift`).
 
-use std::collections::HashSet;
-
 pub const DEFAULT_REQUIRED_SECTIONS: &[&str] = &["Problem", "Change", "Verification", "Risk"];
 pub const DEFAULT_MAX_REMEDIATION_ATTEMPTS: i64 = 2;
 
@@ -36,26 +34,6 @@ pub struct CcChatPersonaPrGatesInput {
     pub draft_exempt: Option<bool>,
     pub max_changed_lines: Option<i64>,
     pub max_changed_files: Option<i64>,
-}
-
-#[uniffi::export]
-pub fn cc_chat_pr_gate_parse_required_sections(raw: String) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for piece in raw.split([',', '\n']) {
-        let trimmed = piece.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
-            out.push(trimmed.to_string());
-        }
-    }
-    if out.is_empty() {
-        DEFAULT_REQUIRED_SECTIONS
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect()
-    } else {
-        out
-    }
 }
 
 #[uniffi::export]
@@ -173,15 +151,6 @@ mod tests {
 
     #[test]
     fn parses_sections_and_detects_presets() {
-        assert_eq!(
-            cc_chat_pr_gate_parse_required_sections("Problem, change, problem\nRisk".into()),
-            vec!["Problem", "change", "Risk"]
-        );
-        assert_eq!(
-            cc_chat_pr_gate_parse_required_sections(" , ".into()),
-            vec!["Problem", "Change", "Verification", "Risk"]
-        );
-
         let fast = CcChatPersonaPrGatesInput {
             pr_contract: Some(true),
             clean_worktree: Some(true),

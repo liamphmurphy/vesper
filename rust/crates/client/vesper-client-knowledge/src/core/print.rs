@@ -1,8 +1,6 @@
 //! Knowledge page "Print or save as PDF" submenu, paper style metadata, and print path helpers.
 //! Mirrors `macos/Sources/VesperCore/Native/Knowledge/KnowledgePrintLogic.swift`.
 
-use crate::core::types::percent_encode_url_path_segment;
-
 pub const MENU_ITEM_ID: &str = "page.print";
 pub const ASK_PERSONA_ITEM_ID: &str = "page.print.ask-persona";
 const STYLE_PREFIX: &str = "page.print.style:";
@@ -82,11 +80,6 @@ pub fn style_item_id(style: KnPrintStyle) -> String {
     format!("{STYLE_PREFIX}{}", style.as_str())
 }
 
-pub fn style_from_menu_item_id(id: &str) -> Option<KnPrintStyle> {
-    let rest = id.strip_prefix(STYLE_PREFIX)?;
-    KnPrintStyle::parse(rest)
-}
-
 pub fn menu_item() -> KnPrintMenuItem {
     let mut children: Vec<KnPrintMenuChild> = ALL_STYLES
         .iter()
@@ -120,24 +113,6 @@ pub fn menu_item() -> KnPrintMenuItem {
         icon: Some("printer".to_string()),
         children,
     }
-}
-
-pub fn print_path(page_id: &str, style: KnPrintStyle) -> String {
-    let id = percent_encode_url_path_segment(page_id);
-    format!("/print/knowledge/{id}?style={}", style.as_str())
-}
-
-pub fn persona_pdf_prompt(path: Option<&str>, title: &str) -> String {
-    let trimmed_path = path.map(str::trim).unwrap_or("");
-    let trimmed_title = title.trim();
-    let target = if !trimmed_path.is_empty() {
-        trimmed_path
-    } else if !trimmed_title.is_empty() {
-        trimmed_title
-    } else {
-        "Untitled"
-    };
-    format!("Export [[{target}]] as a polished, print-ready PDF using render_pdf. ")
 }
 
 #[uniffi::export]
@@ -176,43 +151,5 @@ mod tests {
         );
         assert_eq!(item.children.last().unwrap().id, ASK_PERSONA_ITEM_ID);
         assert!(item.children.iter().any(|c| c.separator == Some(true)));
-    }
-
-    #[test]
-    fn test_style_round_trips_through_menu_item_id() {
-        for &style in ALL_STYLES {
-            assert_eq!(style_from_menu_item_id(&style_item_id(style)), Some(style));
-        }
-        assert_eq!(style_from_menu_item_id(ASK_PERSONA_ITEM_ID), None);
-        assert_eq!(style_from_menu_item_id("page.print.style:glossy"), None);
-        assert_eq!(style_from_menu_item_id("page.delete"), None);
-    }
-
-    #[test]
-    fn test_print_path_matches_web_print_route() {
-        assert_eq!(
-            print_path("01a1-page", KnPrintStyle::Editorial),
-            "/print/knowledge/01a1-page?style=editorial"
-        );
-        assert_eq!(
-            print_path("a/b c", KnPrintStyle::Clean),
-            "/print/knowledge/a%2Fb%20c?style=clean"
-        );
-    }
-
-    #[test]
-    fn test_persona_prompt_links_page_by_path_then_title() {
-        assert_eq!(
-            persona_pdf_prompt(Some(" Notes/Plan "), "Plan"),
-            "Export [[Notes/Plan]] as a polished, print-ready PDF using render_pdf. "
-        );
-        assert_eq!(
-            persona_pdf_prompt(Some(""), "Plan"),
-            "Export [[Plan]] as a polished, print-ready PDF using render_pdf. "
-        );
-        assert_eq!(
-            persona_pdf_prompt(None, "  "),
-            "Export [[Untitled]] as a polished, print-ready PDF using render_pdf. "
-        );
     }
 }

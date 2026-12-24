@@ -127,39 +127,6 @@ pub fn sh_br_inbox_partition_items(
     }
 }
 
-#[uniffi::export(default(has_run = true))]
-pub fn sh_br_inbox_action(kind: String, has_run: bool) -> ShBrInboxTrayAction {
-    if kind == "approval" {
-        return ShBrInboxTrayAction::Approve;
-    }
-    if kind == "question" && has_run {
-        return ShBrInboxTrayAction::Reply;
-    }
-    if kind == "dispatch" {
-        return ShBrInboxTrayAction::Dispatch;
-    }
-    let label = match kind.as_str() {
-        "review" | "mockup" => "Open review",
-        "planning" => "Review plan",
-        "suggestion" => "Review edit",
-        "workflow_gate" | "connector_approval" | "secret_approval" | "vm_dep_approval" => "Review",
-        "secret_expiring" => "Replace",
-        "pr_approved" => "Open on GitHub",
-        "pr_ci_failed" => "Fix CI",
-        "pr_review_comments" => "Address comments",
-        "blocked" | "stalled" => "Open run",
-        "scheduled" => "Open chat",
-        "budget_paused" => "Review budget",
-        "goal_paused" => "Review goal",
-        "space_memory_proposal" => "Review memory",
-        "skill_proposal" => "Review skill",
-        _ => "Open",
-    };
-    ShBrInboxTrayAction::Open {
-        label: label.to_string(),
-    }
-}
-
 #[uniffi::export]
 pub fn sh_br_inbox_default_tab(needs_empty: bool, unread_empty: bool) -> ShBrInboxTrayTab {
     if needs_empty && !unread_empty {
@@ -167,11 +134,6 @@ pub fn sh_br_inbox_default_tab(needs_empty: bool, unread_empty: bool) -> ShBrInb
     } else {
         ShBrInboxTrayTab::Needs
     }
-}
-
-#[uniffi::export]
-pub fn sh_br_inbox_is_external_href(href: String) -> bool {
-    href.starts_with("http://") || href.starts_with("https://")
 }
 
 #[uniffi::export]
@@ -322,30 +284,6 @@ mod tests {
 
     #[test]
     fn actions_href_and_read_rules() {
-        assert_eq!(
-            sh_br_inbox_action("approval".into(), true),
-            ShBrInboxTrayAction::Approve
-        );
-        assert_eq!(
-            sh_br_inbox_action("question".into(), true),
-            ShBrInboxTrayAction::Reply
-        );
-        assert_eq!(
-            sh_br_inbox_action("question".into(), false),
-            ShBrInboxTrayAction::Open {
-                label: "Open".into()
-            }
-        );
-        assert_eq!(
-            sh_br_inbox_action("pr_ci_failed".into(), true),
-            ShBrInboxTrayAction::Open {
-                label: "Fix CI".into()
-            }
-        );
-        assert!(sh_br_inbox_is_external_href(
-            "https://github.com/o/r/pull/1".into()
-        ));
-        assert!(!sh_br_inbox_is_external_href("/tickets/WEB-4".into()));
         assert!(sh_br_inbox_should_mark_read(
             false,
             false,

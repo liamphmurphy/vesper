@@ -77,21 +77,6 @@ const BUILT_IN_BRIDGE_KEYS: &[(&str, &str, &str)] = &[
 ];
 
 #[uniffi::export]
-pub fn sh_ws_custom_app_standalone_path(slug: String) -> String {
-    format!("/apps/{slug}?standalone=1")
-}
-
-#[uniffi::export]
-pub fn sh_ws_custom_app_workbench_path(slug: String) -> String {
-    format!("/apps/{slug}")
-}
-
-#[uniffi::export]
-pub fn sh_ws_custom_app_frame_autosave_name(slug: String) -> String {
-    format!("VesperCustomAppWindow.{slug}")
-}
-
-#[uniffi::export]
 pub fn sh_ws_custom_app_vm_state_label(state: String) -> String {
     match state.as_str() {
         "running" => "Running".to_string(),
@@ -372,18 +357,6 @@ mod tests {
 
     #[test]
     fn paths_and_vm_labels() {
-        assert_eq!(
-            sh_ws_custom_app_standalone_path("budget".into()),
-            "/apps/budget?standalone=1"
-        );
-        assert_eq!(
-            sh_ws_custom_app_workbench_path("budget".into()),
-            "/apps/budget"
-        );
-        assert_eq!(
-            sh_ws_custom_app_frame_autosave_name("budget".into()),
-            "VesperCustomAppWindow.budget"
-        );
         assert_eq!(sh_ws_custom_app_vm_state_label("running".into()), "Running");
         assert_eq!(sh_ws_custom_app_vm_state_label("paused".into()), "Paused");
         assert_eq!(sh_ws_custom_app_vm_state_label("other".into()), "Stopped");

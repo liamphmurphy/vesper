@@ -678,11 +678,6 @@ pub fn en_tl_vm_pin_status_summary(
 }
 
 #[uniffi::export]
-pub fn en_tl_vm_scope_badge(scope: String) -> String {
-    scope_badge(&scope)
-}
-
-#[uniffi::export]
 pub fn en_tl_vm_format_duration(ms: Option<i64>) -> Option<String> {
     format_duration(ms)
 }

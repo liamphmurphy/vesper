@@ -188,12 +188,6 @@ pub fn parse_persona_character_delay(raw: Option<String>) -> Option<String> {
     parse_delay(raw.as_deref()?)
 }
 
-/// Whether `data-show` is one or more known state tokens.
-#[uniffi::export]
-pub fn is_valid_persona_character_show(raw: String) -> bool {
-    is_valid_show(&raw)
-}
-
 // MARK: - Rig vocabulary
 
 /// `CharacterMotion` raw values, `none` included.

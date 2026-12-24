@@ -183,7 +183,7 @@ async fn jobs_are_claimed_in_order_and_finished() {
     );
     assert_eq!(got.cost_usd, None);
 
-    cancel_pending_subagent_jobs_for_run(pool, "run ended", e.run_id)
+    cancel_pending_subagent_jobs_returning(pool, "run ended", e.run_id)
         .await
         .unwrap();
     let all = list_subagent_jobs_for_run(pool, e.run_id).await.unwrap();

@@ -443,21 +443,6 @@ pub fn sh_set_persona_tone_label(tone: String) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_set_persona_parse_hex(input: String) -> Option<String> {
-    let s = input.trim();
-    let v = if s.starts_with('#') {
-        s.to_string()
-    } else {
-        format!("#{s}")
-    };
-    if sh_set_palette_is_opaque_hex(v.clone()) {
-        Some(v.to_ascii_lowercase())
-    } else {
-        None
-    }
-}
-
-#[uniffi::export]
 pub fn sh_set_persona_unused_preset(used_colors: Vec<String>) -> String {
     let used: HashSet<String> = used_colors.into_iter().map(|c| c.to_lowercase()).collect();
     PERSONA_PRESET_COLORS
@@ -750,19 +735,6 @@ pub fn sh_set_provider_is_known_connection(name: String) -> bool {
 }
 
 #[uniffi::export]
-pub fn sh_set_provider_saved_message(name: String) -> String {
-    if let Some(c) = connections_list().into_iter().find(|c| c.name == name) {
-        let verb = if c.unlocks.len() > 1 { "are" } else { "is" };
-        format!(
-            "{name} saved. {} {verb} now available.",
-            c.unlocks.join(" and ")
-        )
-    } else {
-        format!("{name} saved.")
-    }
-}
-
-#[uniffi::export]
 pub fn sh_set_provider_sign_in_view(
     status: String,
     error: String,
@@ -846,66 +818,6 @@ pub fn sh_set_api_secret_placement_label(placement: String, key: String) -> Stri
         "query" => format!("{key} query parameter"),
         "basic" => "Basic auth".into(),
         _ => placement,
-    }
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_handle_for(name: String) -> String {
-    static NON_ALNUM: OnceLock<Regex> = OnceLock::new();
-    let re = NON_ALNUM.get_or_init(|| Regex::new(r"[^a-z0-9]+").unwrap());
-    let lowered = name.to_lowercase();
-    let mut h = re.replace_all(&lowered, "-").trim_matches('-').to_string();
-    if h.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        h = format!("s-{h}");
-    }
-    if h.chars().count() > 36 {
-        h = h
-            .chars()
-            .take(36)
-            .collect::<String>()
-            .trim_end_matches('-')
-            .to_string();
-    }
-    h
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_host_of(raw: String) -> Option<String> {
-    let mut h = raw.trim().to_lowercase();
-    if let Some(idx) = h.find("://") {
-        h = h[idx + 3..].to_string();
-    }
-    if let Some(cut) = h.find(['/', '?', '#']) {
-        h.truncate(cut);
-    }
-    if let Some(at) = h.rfind('@') {
-        h = h[at + 1..].to_string();
-    }
-    if h.starts_with('[') {
-        let close = h.find(']')?;
-        h = h[1..close].to_string();
-    } else if h.chars().filter(|&c| c == ':').count() == 1
-        && let Some(colon) = h.find(':')
-    {
-        h.truncate(colon);
-    }
-    while h.ends_with('.') {
-        h.pop();
-    }
-    if h.is_empty() {
-        return None;
-    }
-    static HOST_RE: OnceLock<Regex> = OnceLock::new();
-    static IPV4_RE: OnceLock<Regex> = OnceLock::new();
-    let host_re = HOST_RE.get_or_init(|| {
-        Regex::new(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-            .unwrap()
-    });
-    let ipv4_re = IPV4_RE.get_or_init(|| Regex::new(r"^\d{1,3}(\.\d{1,3}){3}$").unwrap());
-    if host_re.is_match(&h) || ipv4_re.is_match(&h) || h.contains(':') {
-        Some(h)
-    } else {
-        None
     }
 }
 
@@ -1083,18 +995,6 @@ pub fn sh_set_api_secret_expiry_text(
         "Expires"
     };
     format!("{verb} {month_name} {day}, {year}")
-}
-
-#[uniffi::export]
-pub fn sh_set_api_secret_split_scopes(raw: String) -> Vec<String> {
-    let mut out = Vec::new();
-    for piece in raw.split(|c: char| c.is_whitespace() || c == ',') {
-        let trimmed = piece.trim();
-        if !trimmed.is_empty() && !out.iter().any(|s| s == trimmed) {
-            out.push(trimmed.to_string());
-        }
-    }
-    out
 }
 
 #[uniffi::export]
@@ -1400,12 +1300,6 @@ Here is what I remember:
     #[test]
     fn persona_helpers_validate_repos_and_colors() {
         assert_eq!(
-            sh_set_persona_parse_hex("AABBCC".into()),
-            Some("#aabbcc".into())
-        );
-        assert_eq!(sh_set_persona_parse_hex("#xyz123".into()), None);
-
-        assert_eq!(
             sh_set_persona_check_repo_url("https://github.com/org/repo.git".into()),
             ShSetRepoCheckResult::Ok {
                 url: "https://github.com/org/repo.git".into()
@@ -1428,20 +1322,6 @@ Here is what I remember:
 
     #[test]
     fn api_secret_and_provider_helpers() {
-        assert_eq!(
-            sh_set_api_secret_handle_for("99 Bottles API!".into()),
-            "s-99-bottles-api"
-        );
-        assert_eq!(
-            sh_set_api_secret_host_of("https://API.GitHub.com:443/users".into()),
-            Some("api.github.com".into())
-        );
-        assert_eq!(sh_set_api_secret_host_of("not a host!".into()), None);
-        assert_eq!(
-            sh_set_api_secret_split_scopes("read, write\nread profile".into()),
-            vec!["read", "write", "profile"]
-        );
-
         let jwt = "eyJhbGciOiJub25lIn0.eyJleHAiOjE4OTM0NTYwMDB9.sig";
         assert_eq!(
             sh_set_api_secret_jwt_expiry_epoch(jwt.into()),
@@ -1455,10 +1335,6 @@ Here is what I remember:
         assert_eq!(
             sh_set_provider_missing_connection_names(vec!["harness:anthropic".into()]),
             vec!["harness:openai"]
-        );
-        assert_eq!(
-            sh_set_provider_saved_message("harness:anthropic".into()),
-            "harness:anthropic saved. Claude Code is now available."
         );
 
         let text = sh_set_api_secret_expiry_text(Some(1_893_456_000.0), 1_700_000_000.0);

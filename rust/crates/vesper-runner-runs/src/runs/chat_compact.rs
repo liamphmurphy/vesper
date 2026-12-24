@@ -62,14 +62,6 @@ pub fn effective_chat_auto_rollover_with_workspace(
         .unwrap_or_else(|| effective_workspace_auto_rollover(workspace_default, server_default))
 }
 
-/// The active auto-compaction token threshold for a chat without a
-/// workspace default: its own override (0 disables), else the server's
-/// `ROLLOVER_CONTEXT_TOKENS` when set, else
-/// [`DEFAULT_CHAT_AUTO_ROLLOVER_TOKENS`].
-pub fn effective_chat_auto_rollover(chat: &ChatSession, server_default: i64) -> i64 {
-    effective_chat_auto_rollover_with_workspace(chat, None, server_default)
-}
-
 #[derive(Deserialize)]
 struct BriefCommit {
     #[serde(default)]

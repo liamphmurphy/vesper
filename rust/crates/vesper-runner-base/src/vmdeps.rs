@@ -586,40 +586,6 @@ impl WorkspaceConfig {
         }
         prefix_chars(rev, 7)
     }
-
-    /// Adds `raw` to `approved_toolbox` if not already present.
-    pub fn add_toolbox_package(
-        &self,
-        raw: &str,
-    ) -> Result<(WorkspaceConfig, String, bool), AppError> {
-        let pkg = valid_nix_attr(raw)?;
-        let mut out = self.clone();
-        if out.approved_toolbox.contains(&pkg) {
-            return Ok((out, pkg, false));
-        }
-        if out.approved_toolbox.len() >= MAX_TOOLBOX_PACKAGES {
-            return Err(AppError::invalid(
-                "packages",
-                format!("workspace toolbox is full (max {MAX_TOOLBOX_PACKAGES} packages)"),
-            ));
-        }
-        out.approved_toolbox.push(pkg.clone());
-        out.approved_toolbox.sort();
-        Ok((out, pkg, true))
-    }
-
-    /// Removes `raw` from `approved_toolbox`.
-    pub fn remove_toolbox_package(&self, raw: &str) -> (WorkspaceConfig, bool) {
-        let Ok(pkg) = valid_nix_attr(raw) else {
-            return (self.clone(), false);
-        };
-        let Some(idx) = self.approved_toolbox.iter().position(|p| p == &pkg) else {
-            return (self.clone(), false);
-        };
-        let mut out = self.clone();
-        out.approved_toolbox.remove(idx);
-        (out, true)
-    }
 }
 
 fn prefix_chars(s: &str, n: usize) -> &str {
@@ -1059,17 +1025,6 @@ mod tests {
         let cfg = parse_workspace_config(&[]);
         assert_eq!(cfg.nixpkgs_rev, DEFAULT_NIXPKGS_REV);
         assert_eq!(cfg.nixpkgs_channel, DEFAULT_NIXPKGS_CHANNEL);
-
-        let (cfg, pkg, added) = cfg.add_toolbox_package("nixpkgs#rustc").unwrap();
-        assert!(added);
-        assert_eq!(pkg, "rustc");
-
-        let (cfg, _, added) = cfg.add_toolbox_package("rustc").unwrap();
-        assert!(!added, "duplicate add_toolbox_package should be no-op");
-
-        let (cfg, removed) = cfg.remove_toolbox_package("rustc");
-        assert!(removed);
-        assert!(cfg.approved_toolbox.is_empty());
 
         let reg = nix_registry_json(DEFAULT_NIXPKGS_REV).unwrap();
         let _parsed: serde_json::Value = serde_json::from_slice(&reg).unwrap();

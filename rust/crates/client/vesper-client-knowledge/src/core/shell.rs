@@ -4,10 +4,9 @@
 //! Mirrors `macos/Sources/VesperCore/Native/KnowledgeShellLogic.swift`.
 
 use crate::core::types::{
-    KnowledgeAttachmentWire, KnowledgeEmbedWire, KnowledgeImportJobWire, KnowledgeImportResultWire,
-    KnowledgeNetworkWire, KnowledgePageInputWire, KnowledgePageRowDto, KnowledgeVaultEntryWire,
-    KnowledgeVaultPlanWire, contains_folded, encode_query_items, fold_diacritics_lower,
-    natural_standard_cmp, normalize_folder_path,
+    KnowledgeAttachmentWire, KnowledgeEmbedWire, KnowledgeNetworkWire, KnowledgePageInputWire,
+    KnowledgePageRowDto, KnowledgeVaultEntryWire, KnowledgeVaultPlanWire, contains_folded,
+    encode_query_items, fold_diacritics_lower, natural_standard_cmp, normalize_folder_path,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -256,15 +255,6 @@ pub struct KnowledgeImportEntryClassificationWire {
     pub tone: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeImportReportSummaryWire {
-    pub created_or_updated: i64,
-    pub unchanged: i64,
-    pub conflicts: i64,
-    pub skipped_or_failed: i64,
-    pub failures: Vec<KnowledgeImportResultWire>,
-}
-
 // MARK: - 1. Routing
 
 pub fn destination(
@@ -344,38 +334,6 @@ pub fn markdown_embed_block(refs: &[String]) -> String {
         .join("\n")
 }
 
-pub fn dropped_markdown(item: &KnowledgeDragItemSwiftWire, option_held: bool) -> Option<String> {
-    match item.kind.as_str() {
-        "page" => {
-            let trimmed_path = item.path.trim();
-            let target = if trimmed_path.is_empty() {
-                item.title.trim()
-            } else {
-                trimmed_path
-            };
-            if target.is_empty() {
-                return None;
-            }
-            if option_held {
-                Some(format!("![[{target}]]"))
-            } else {
-                Some(format!("[[{target}]]"))
-            }
-        }
-        "attachment" => {
-            let raw_ref = match item.ref_val.as_deref() {
-                Some(r) if !r.trim().is_empty() => r.trim(),
-                _ => item.path.trim(),
-            };
-            if raw_ref.is_empty() {
-                return None;
-            }
-            Some(format!("![[{raw_ref}]]"))
-        }
-        _ => None,
-    }
-}
-
 pub fn drag_as_embed(item: &KnowledgeDragItemSwiftWire) -> Option<KnowledgeEmbedWire> {
     if item.kind != "attachment" {
         return None;
@@ -399,11 +357,6 @@ pub fn drag_encode(item: &KnowledgeDragItemSwiftWire) -> String {
         Ok(json) => format!("{DRAG_PAYLOAD_PREFIX}{json}"),
         Err(_) => String::new(),
     }
-}
-
-pub fn drag_decode(raw: &str) -> Option<KnowledgeDragItemSwiftWire> {
-    let json = raw.strip_prefix(DRAG_PAYLOAD_PREFIX)?;
-    serde_json::from_str(json).ok()
 }
 
 // MARK: - 2. Multi-Select
@@ -1096,55 +1049,6 @@ pub fn move_targets(folders: &[String], path: &str, is_folder: bool, filter: &st
             true
         })
         .collect()
-}
-
-pub fn plan_drop(
-    item: &KnowledgeDragItemSwiftWire,
-    destination_folder: &str,
-    expanded: &[String],
-) -> Option<KnowledgeMovePlanWire> {
-    let dest = normalize_folder_path(destination_folder);
-    match item.kind.as_str() {
-        "page" => {
-            if parent_of(&item.path) == dest {
-                return None;
-            }
-            let new_path = join_path(&dest, &name_of(&item.path));
-            Some(KnowledgeMovePlanWire::MovePage {
-                id: item.id.clone(),
-                new_path,
-                title: None,
-            })
-        }
-        "folder" => {
-            if item.path.is_empty() {
-                return None;
-            }
-            if dest == parent_of(&item.path) {
-                return None;
-            }
-            if dest == item.path || dest.starts_with(&format!("{}/", item.path)) {
-                return None;
-            }
-            let to = join_path(&dest, &name_of(&item.path));
-            if to == item.path {
-                return None;
-            }
-            let mut next_expanded: HashSet<String> = expanded
-                .iter()
-                .map(|e| moved_path(e, &item.path, &to))
-                .collect();
-            for anc in ancestors(Some(&to)) {
-                next_expanded.insert(anc);
-            }
-            Some(KnowledgeMovePlanWire::MoveFolder {
-                from: item.path.clone(),
-                to,
-                updated_expanded: sorted_vec(next_expanded),
-            })
-        }
-        _ => None,
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2372,54 +2276,6 @@ pub fn import_filter_counts(plan: Option<&KnowledgeVaultPlanWire>) -> BTreeMap<S
     counts
 }
 
-pub fn filtered_import_entries(
-    plan: Option<&KnowledgeVaultPlanWire>,
-    filter: &str,
-) -> Vec<KnowledgeVaultEntryWire> {
-    let Some(plan) = plan else {
-        return Vec::new();
-    };
-    if filter == "all" || filter == "unresolved" {
-        return plan.entries.clone();
-    }
-    plan.entries
-        .iter()
-        .filter(|e| classify_import_entry(e).filter == filter)
-        .cloned()
-        .collect()
-}
-
-pub fn import_report_summary(job: &KnowledgeImportJobWire) -> KnowledgeImportReportSummaryWire {
-    let mut created_or_updated = 0;
-    let mut unchanged = 0;
-    let mut conflicts = 0;
-    let mut skipped_or_failed = 0;
-    let mut failures = Vec::new();
-
-    if let Some(report) = job.report.as_deref() {
-        for item in report {
-            match item.status.as_str() {
-                "created" | "updated" => created_or_updated += 1,
-                "unchanged" => unchanged += 1,
-                "conflict" => conflicts += 1,
-                "skipped" | "failed" => {
-                    skipped_or_failed += 1;
-                    failures.push(item.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-
-    KnowledgeImportReportSummaryWire {
-        created_or_updated,
-        unchanged,
-        conflicts,
-        skipped_or_failed,
-        failures,
-    }
-}
-
 pub fn format_byte_count(bytes: i64) -> String {
     if bytes >= 1_000_000_000 {
         return format!("{:.1} GB", bytes as f64 / 1_000_000_000.0);
@@ -2729,25 +2585,7 @@ mod tests {
             content_type: None,
             url: None,
         };
-        let encoded = drag_encode(&drag);
-        assert_eq!(drag_decode(&encoded), Some(drag.clone()));
-        assert_eq!(
-            dropped_markdown(&drag, false).as_deref(),
-            Some("[[Notes/Spec]]")
-        );
-        assert_eq!(
-            dropped_markdown(&drag, true).as_deref(),
-            Some("![[Notes/Spec]]")
-        );
-        assert_eq!(
-            plan_drop(&drag, "Archive", &[]),
-            Some(KnowledgeMovePlanWire::MovePage {
-                id: "p1".into(),
-                new_path: "Archive/Spec".into(),
-                title: None,
-            })
-        );
-        assert_eq!(plan_drop(&drag, "Notes", &[]), None);
+        let _encoded = drag_encode(&drag);
 
         let page_row = make_row("p1", Some("Old"), "Projects/Old");
         let renamed = plan_page_rename(&page_row, "  New  ").unwrap();

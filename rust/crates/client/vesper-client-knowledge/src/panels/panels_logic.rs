@@ -287,28 +287,6 @@ pub fn find_unlinked_mentions(
     mentions
 }
 
-pub fn link_first_mention(markdown: &str, term: &str, target_title: &str) -> Option<String> {
-    let trimmed_target = target_title.trim();
-    if trimmed_target.is_empty() {
-        return None;
-    }
-    let mut cached = None;
-    let (start, end) = first_unlinked_match(term, markdown, &mut cached)?;
-    let matched = &markdown[start..end];
-    let replacement = if matched.eq_ignore_ascii_case(trimmed_target)
-        || matched.to_lowercase() == trimmed_target.to_lowercase()
-    {
-        format!("[[{trimmed_target}]]")
-    } else {
-        format!("[[{trimmed_target}|{matched}]]")
-    };
-    let mut out = String::with_capacity(markdown.len() + replacement.len());
-    out.push_str(&markdown[..start]);
-    out.push_str(&replacement);
-    out.push_str(&markdown[end..]);
-    Some(out)
-}
-
 // MARK: - Typed Properties Inspector
 
 fn is_iso_date(s: &str) -> bool {
@@ -1259,18 +1237,6 @@ mod tests {
         let ids: Vec<&str> = mentions.iter().map(|m| m.page_id.as_str()).collect();
         assert_eq!(ids, vec!["src2", "src4"]);
         assert_eq!(mentions[0].matched_term, "North Tower");
-
-        let linked = link_first_mention(
-            "See `Watchtower` and [[Watchtower]] before visiting the north tower.",
-            "North Tower",
-            "Watchtower",
-        );
-        assert_eq!(
-            linked.as_deref(),
-            Some(
-                "See `Watchtower` and [[Watchtower]] before visiting the [[Watchtower|north tower]]."
-            )
-        );
     }
 
     #[test]

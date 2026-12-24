@@ -151,17 +151,6 @@ pub async fn lock_research_job<'e>(
         .await
 }
 
-/// ResearchJobFetches: pages the job's researchers have opened, checked against the source limit.
-pub async fn research_job_fetches<'e>(db: impl PgExecutor<'e>, job_id: Uuid) -> sqlx::Result<i32> {
-    sqlx::query_scalar(
-        r#"SELECT count(*)::int FROM run_events e JOIN research_tasks t ON t.run_id = e.run_id
-WHERE t.job_id = $1 AND e.type = 'tool_call' AND e.payload->>'tool' = 'WebFetch'"#,
-    )
-    .bind(job_id)
-    .fetch_one(db)
-    .await
-}
-
 /// ResearchJobForMessage.
 pub async fn research_job_for_message<'e>(
     db: impl PgExecutor<'e>,

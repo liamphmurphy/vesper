@@ -905,11 +905,6 @@ pub fn em_mermaid_parse_class(
 }
 
 #[uniffi::export]
-pub fn em_mermaid_class_member(raw: String) -> EmClassMember {
-    MermaidClass::parse_member(&raw)
-}
-
-#[uniffi::export]
 pub fn em_mermaid_class_cardinality_candidates(
     text: String,
     pts: Vec<EmMermaidPoint>,
@@ -1123,13 +1118,6 @@ flowchart LR
 
     #[test]
     fn class_diagram_parses_members_relations_and_renders() {
-        let m = em_mermaid_class_member("+getItems() List~Item~".into());
-        assert_eq!(m.text, "+getItems() : List<Item>");
-        let abs = em_mermaid_class_member("#draw(Canvas c) void*".into());
-        assert!(abs.is_abstract);
-        let st = em_mermaid_class_member("+create()$ Foo".into());
-        assert!(st.is_static);
-
         let src = r#"classDiagram
   Animal <|-- Duck
   class Duck {

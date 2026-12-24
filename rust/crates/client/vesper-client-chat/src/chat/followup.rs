@@ -43,26 +43,6 @@ pub fn cc_chat_followup_display_body(raw_body: String) -> String {
     }
 }
 
-#[uniffi::export]
-pub fn cc_chat_followup_preview_text(raw_body: String) -> String {
-    let body = cc_chat_followup_display_body(raw_body);
-    body.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[uniffi::export]
-pub fn cc_chat_followup_merge_into_draft(body: String, existing_draft: String) -> String {
-    let clean = cc_chat_followup_display_body(body);
-    if existing_draft.trim().is_empty() {
-        clean
-    } else {
-        format!("{clean}\n\n{existing_draft}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,14 +73,6 @@ mod tests {
         assert_eq!(
             cc_chat_followup_display_body(raw.into()),
             "First line\n\nSecond line"
-        );
-        assert_eq!(
-            cc_chat_followup_preview_text(raw.into()),
-            "First line Second line"
-        );
-        assert_eq!(
-            cc_chat_followup_merge_into_draft(raw.into(), "Newer thought".into()),
-            "First line\n\nSecond line\n\nNewer thought"
         );
     }
 }

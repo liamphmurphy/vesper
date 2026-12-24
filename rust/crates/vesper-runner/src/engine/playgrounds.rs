@@ -886,27 +886,6 @@ impl PlaygroundHost {
     pub fn gateway(&self) -> &Arc<PlaygroundGateway> {
         &self.gateway
     }
-
-    /// Acquires (or reuses) a gateway port for `key` and registers a custom
-    /// [`axum::Router`] on it.
-    pub fn acquire_port(&self, key: Uuid, handler: Router) -> Option<u16> {
-        if let Some(port) = self.port(key) {
-            self.gateway.register_custom_handler(port, handler);
-            return Some(port);
-        }
-        let port = self.take(key)?;
-        self.done(key);
-        self.gateway.register_custom_handler(port, handler);
-        Some(port)
-    }
-
-    /// Unregisters the custom handler and releases the gateway port held by `key`.
-    pub fn release_port(&self, key: Uuid) {
-        if let Some(port) = self.port(key) {
-            self.gateway.unregister_custom_handler(port);
-            self.release(key);
-        }
-    }
 }
 
 impl PlaygroundHost {

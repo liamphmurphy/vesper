@@ -276,12 +276,6 @@ pub struct ApiKnowledgeBaseQueryResult {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnowledgeBaseListResponse {
-    #[serde(default)]
-    pub bases: Vec<ApiKnowledgeBase>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseDeleteResponse {
     #[serde(default = "default_true")]
@@ -373,22 +367,6 @@ fn normalize_query_result(res: &mut ApiKnowledgeBaseQueryResult) {
 }
 
 // MARK: - Knowledge Bases REST Endpoints
-
-/// `GET /api/v1/knowledge/bases`
-#[uniffi::export]
-pub async fn api_bases_list(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiKnowledgeBaseListResponse, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let mut res: ApiKnowledgeBaseListResponse = client
-        .get_json("/api/v1/knowledge/bases", DEFAULT_TIMEOUT_SECS)
-        .await?;
-    for base in &mut res.bases {
-        normalize_base(base);
-    }
-    Ok(res)
-}
 
 /// `GET /api/v1/knowledge/bases/{id}`
 #[uniffi::export]
@@ -785,25 +763,6 @@ mod tests {
 
     #[test]
     fn bases_crud_endpoints_paths_methods_and_decode() {
-        let fake_list = FakeTransport::new(
-            200,
-            br#"{"bases":[{"id":"b1","name":"Roadmap","spec":{"columns":[{"key":"status"}],"sort":[{}]}}]}"#,
-        );
-        let list = block_ready(api_bases_list(test_config(), fake_list.clone())).expect("list ok");
-        assert_eq!(list.bases.len(), 1);
-        assert_eq!(list.bases[0].id, "b1");
-        assert_eq!(list.bases[0].view_type, "table");
-        let column = &list.bases[0].spec.columns.as_ref().expect("cols")[0];
-        assert_eq!(column.label, "status");
-        assert_eq!(column.r#type, "text");
-        let sort = &list.bases[0].spec.sort.as_ref().expect("sort")[0];
-        assert_eq!((sort.field.as_str(), sort.dir.as_str()), ("title", "asc"));
-        assert_eq!(
-            fake_list.captured().url,
-            "http://127.0.0.1:8080/api/v1/knowledge/bases"
-        );
-        assert_eq!(fake_list.captured().method, "GET");
-
         let fake_get =
             FakeTransport::new(200, br#"{"id":"b/1","name":"My Base","view_type":"board"}"#);
         let base = block_ready(api_bases_get(

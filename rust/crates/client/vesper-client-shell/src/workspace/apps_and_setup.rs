@@ -90,18 +90,6 @@ pub fn sh_ws_apps_validate_slug(slug: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_apps_legacy_redirect_path(path: String) -> Option<String> {
-    match path.as_str() {
-        "/apps" => Some("/home".to_string()),
-        "/apps/docs" => Some("/knowledge?kind=document".to_string()),
-        "/apps/slides" => Some("/knowledge?kind=deck".to_string()),
-        "/apps/designs" => Some("/knowledge?kind=design".to_string()),
-        "/sheets" | "/apps/sheets" => Some("/knowledge?kind=sheet".to_string()),
-        _ => None,
-    }
-}
-
-#[uniffi::export]
 pub fn sh_ws_apps_tool_entries(include_secondary: bool) -> Vec<ShWsToolEntry> {
     let tools = vec![
         ShWsToolEntry {
@@ -220,14 +208,6 @@ pub fn sh_ws_apps_encode_pinned_tool_hrefs(hrefs: Vec<String>) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_ws_landing_needs_profile_setup(name: String, email: String) -> bool {
-    let lower_email = email.trim().to_ascii_lowercase();
-    name.trim() == "Local user"
-        || lower_email == "me@localhost"
-        || lower_email == "me@localhost.com"
-}
-
-#[uniffi::export]
 pub fn sh_ws_landing_most_used_persona(
     personas: Vec<ShWsLandingPersonaInput>,
     fallback: Option<String>,
@@ -331,19 +311,6 @@ mod tests {
 
     #[test]
     fn redirects_and_tools() {
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps/docs".into()).as_deref(),
-            Some("/knowledge?kind=document")
-        );
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps".into()).as_deref(),
-            Some("/home")
-        );
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps/finance".into()),
-            None
-        );
-
         let core = sh_ws_apps_tool_entries(false);
         let hrefs: Vec<&str> = core.iter().map(|t| t.href.as_str()).collect();
         assert_eq!(hrefs, vec!["/mission", "/workflows", "/learn"]);
@@ -370,34 +337,6 @@ mod tests {
         assert_eq!(
             sh_ws_apps_decode_pinned_tool_hrefs(enc),
             vec!["/prs".to_string(), "/war-room".to_string()]
-        );
-    }
-
-    #[test]
-    fn landing_logic() {
-        assert!(sh_ws_landing_needs_profile_setup(
-            "Local user".into(),
-            "me@example.com".into()
-        ));
-        assert!(sh_ws_landing_needs_profile_setup(
-            "Liam".into(),
-            "me@localhost".into()
-        ));
-        assert!(!sh_ws_landing_needs_profile_setup(
-            "Liam".into(),
-            "liam@example.com".into()
-        ));
-        assert_eq!(
-            sh_ws_landing_path(false, vec![], Some("p-default".into()), false),
-            "/home"
-        );
-        assert_eq!(
-            sh_ws_landing_path(false, vec![], Some("p-default".into()), true),
-            "/chat?new&persona=p-default"
-        );
-        assert_eq!(
-            sh_ws_landing_path(true, vec![], Some("p-default".into()), false),
-            "/chat?new"
         );
     }
 }

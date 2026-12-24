@@ -553,17 +553,6 @@ pub fn explorer_on(spec: &Resolved) -> bool {
     subagents_on(spec) && spec.option(OPTION_EXPLORER) != "false"
 }
 
-/// The sub agent types a run may start, in roster order.
-pub fn subagent_types(spec: &Resolved) -> Vec<&'static str> {
-    if !subagents_on(spec) {
-        return Vec::new();
-    }
-    if explorer_on(spec) {
-        return vec![EXPLORER_AGENT, HELPER_AGENT];
-    }
-    vec![HELPER_AGENT]
-}
-
 /// The vesper tools almost every chat turn or ticket run calls; harnesses that
 /// defer MCP tools load these up front instead. Keep the list short: each one
 /// costs its schema in every prompt.

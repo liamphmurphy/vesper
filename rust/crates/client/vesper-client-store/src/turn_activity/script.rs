@@ -145,11 +145,6 @@ impl TaScriptRun {
         self.code.split('\n').map(str::to_string).collect()
     }
 
-    /// The line the sandbox blamed, from the "(line N)" it appends to script errors.
-    pub fn error_line(&self) -> Option<i64> {
-        split_error_line(self.error.as_deref()?).line
-    }
-
     /// The error without its "(line N)" suffix, which the UI shows separately.
     pub fn error_message(&self) -> Option<String> {
         let error = self.error.as_deref().filter(|e| !e.is_empty())?;

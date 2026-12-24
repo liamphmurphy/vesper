@@ -97,12 +97,6 @@ pub struct NgViewport {
     pub velocity: NgPoint,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct NgMomentumResult {
-    pub viewport: NgViewport,
-    pub active: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NgPortKind {
     Input,
@@ -218,34 +212,6 @@ pub fn ng_viewport_zoom(mut vp: NgViewport, factor: f64, around: NgPoint) -> NgV
     vp.offset.x = around.x - graph_anchor.x * vp.scale;
     vp.offset.y = around.y - graph_anchor.y * vp.scale;
     vp
-}
-
-#[uniffi::export]
-pub fn ng_viewport_step_momentum(mut vp: NgViewport, dt: f64, damping: f64) -> NgMomentumResult {
-    if dt <= 0.0 {
-        return NgMomentumResult {
-            viewport: vp,
-            active: false,
-        };
-    }
-    let speed = vp.velocity.x.hypot(vp.velocity.y);
-    if speed < 1.0 {
-        vp.velocity = NgPoint::ZERO;
-        return NgMomentumResult {
-            viewport: vp,
-            active: false,
-        };
-    }
-    vp.offset.x += vp.velocity.x * dt;
-    vp.offset.y += vp.velocity.y * dt;
-    let decay = damping.powf(dt * 60.0);
-    vp.velocity.x *= decay;
-    vp.velocity.y *= decay;
-    let active = vp.velocity.x.hypot(vp.velocity.y) >= 1.0;
-    NgMomentumResult {
-        viewport: vp,
-        active,
-    }
 }
 
 #[uniffi::export]
@@ -432,12 +398,9 @@ mod tests {
             velocity: NgPoint::new(120.0, 0.0),
             ..zoomed
         };
-        let res = ng_viewport_step_momentum(moving, 1.0 / 60.0, 0.90);
-        assert!(res.active);
-        assert!(res.viewport.velocity.x < 120.0);
 
         let fitted = ng_viewport_fit_to_view(
-            res.viewport,
+            moving,
             NgRect::new(0.0, 0.0, 800.0, 400.0),
             NgSize::new(472.0, 472.0),
             36.0,

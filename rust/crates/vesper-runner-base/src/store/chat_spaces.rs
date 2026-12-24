@@ -267,17 +267,6 @@ WHERE space_id = $1 AND is_default_target = true",
     Ok(())
 }
 
-/// CountChatSpaceSources.
-pub async fn count_chat_space_sources<'e>(
-    db: impl PgExecutor<'e>,
-    space_id: Uuid,
-) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar("SELECT count(*)::int FROM chat_space_sources WHERE space_id = $1")
-        .bind(space_id)
-        .fetch_optional(db)
-        .await
-}
-
 /// CountNotesInFolderPrefix.
 pub async fn count_notes_in_folder_prefix<'e>(
     db: impl PgExecutor<'e>,
@@ -1055,28 +1044,6 @@ pub async fn set_chat_space<'e>(
     )
     .bind(space_id)
     .bind(id)
-    .fetch_optional(db)
-    .await
-}
-
-/// SetChatSpaceVMDeps.
-pub async fn set_chat_space_vm_deps<'e>(
-    db: impl PgExecutor<'e>,
-    vm_deps: &serde_json::Value,
-    id: Uuid,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(
-        "UPDATE chat_spaces
-SET vm_deps = $1::jsonb, updated_at = now()
-WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
-    )
-    .bind(vm_deps)
-    .bind(id)
-    .bind(workspace_id)
-    .bind(user_id)
     .fetch_optional(db)
     .await
 }

@@ -482,7 +482,6 @@ fn exports_wrap_the_internals() {
         parse_persona_character_delay(Some("1".into())).as_deref(),
         Some("1s")
     );
-    assert!(is_valid_persona_character_show("idle".into()));
     let r = sanitize_persona_character_svg(wrap("<rect/>"), "x-".into());
     assert_eq!(r.tree.unwrap().children[0].tag, "rect");
     assert_eq!(

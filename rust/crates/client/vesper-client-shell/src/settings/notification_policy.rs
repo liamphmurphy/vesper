@@ -196,24 +196,6 @@ pub fn sh_set_notif_collect_new(
     }
 }
 
-#[uniffi::export]
-pub fn sh_set_notif_should_refresh_inbox(event_type: String) -> bool {
-    if event_type == "reset" {
-        return true;
-    }
-    if matches!(
-        event_type.as_str(),
-        "run.events" | "chat.delta" | "run.event"
-    ) {
-        return false;
-    }
-    let entity = event_type.split('.').next().unwrap_or("");
-    matches!(
-        entity,
-        "inbox" | "run" | "approval" | "workflow" | "pr_feedback" | "scheduled" | "chat"
-    )
-}
-
 fn parse_minutes(hhmm: &str) -> Option<i64> {
     let (h, m) = hhmm.split_once(':')?;
     let h: i64 = h.parse().ok()?;
@@ -433,9 +415,5 @@ mod tests {
         assert_eq!(second.alerts.len(), 1);
         assert_eq!(second.alerts[0].title, "Question: Arch?");
         assert_eq!(second.alerts[0].body, "Tech Lead · arm64?");
-
-        assert!(sh_set_notif_should_refresh_inbox("reset".into()));
-        assert!(!sh_set_notif_should_refresh_inbox("run.events".into()));
-        assert!(sh_set_notif_should_refresh_inbox("run.updated".into()));
     }
 }

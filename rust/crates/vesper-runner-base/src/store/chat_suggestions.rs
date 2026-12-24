@@ -147,25 +147,6 @@ pub async fn clear_scope<'e>(
     .map(|_| ())
 }
 
-/// `ClearChatSuggestions` (`chat_suggestions.sql`): clears what is on screen,
-/// discards any in-flight save, and lets the next sweep regenerate without
-/// waiting out the retry window.
-pub async fn clear_chat_suggestions<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"DELETE FROM chat_suggestions
-WHERE workspace_id = $1 AND user_id = $2"#,
-    )
-    .bind(workspace_id)
-    .bind(user_id)
-    .execute(db)
-    .await
-    .map(|_| ())
-}
-
 /// Lists up to `limit` live person-owned memories in scope (newest update
 /// first), matching `memory.New(q).Find(ctx, Owner{ws, user}, Query{Limit})`.
 pub async fn list_user_memories_for_suggestions<'e>(

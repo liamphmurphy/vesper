@@ -161,23 +161,6 @@ pub fn sh_nav_sidebar_apps_menu_groups(app_ids: Vec<String>) -> Vec<ShNavAppsMen
     sections
 }
 
-/// Decides what clicking a left-sidebar area button does.
-#[uniffi::export(default(is_apps_button = false, has_apps = false))]
-pub fn sh_nav_sidebar_area_click(
-    href: String,
-    is_apps_button: bool,
-    has_apps: bool,
-    command_click: bool,
-) -> ShNavAreaClickOutcome {
-    if command_click {
-        return ShNavAreaClickOutcome::OpenInNewTab { href };
-    }
-    if is_apps_button && has_apps {
-        return ShNavAreaClickOutcome::ShowAppsMenu;
-    }
-    ShNavAreaClickOutcome::Navigate { href }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,16 +217,5 @@ mod tests {
         assert_eq!(groups[0].indices, vec![1]);
         assert_eq!(groups[1].title, "Tools");
         assert_eq!(groups[1].indices, vec![0, 2]);
-
-        assert_eq!(
-            sh_nav_sidebar_area_click("/apps".into(), true, true, false),
-            ShNavAreaClickOutcome::ShowAppsMenu
-        );
-        assert_eq!(
-            sh_nav_sidebar_area_click("/apps".into(), true, true, true),
-            ShNavAreaClickOutcome::OpenInNewTab {
-                href: "/apps".into()
-            }
-        );
     }
 }

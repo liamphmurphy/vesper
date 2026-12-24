@@ -176,11 +176,6 @@ pub fn cc_chat_suggested_prompts_subtitle_preview(
     None
 }
 
-#[uniffi::export]
-pub fn cc_chat_suggested_prompts_has_interactive_fence(markdown: String) -> bool {
-    has_interactive_prompt_fence(&markdown)
-}
-
 fn has_interactive_prompt_fence(markdown: &str) -> bool {
     if !markdown.contains("```") && !markdown.contains("~~~") {
         return false;
@@ -270,8 +265,5 @@ mod tests {
         })
         .unwrap();
         assert_eq!(active.items.len(), 3);
-        assert!(cc_chat_suggested_prompts_has_interactive_fence(
-            "Pick:\n\n```choices\n- A\n```".into()
-        ));
     }
 }

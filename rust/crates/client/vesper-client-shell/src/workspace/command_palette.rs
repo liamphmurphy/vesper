@@ -243,27 +243,6 @@ pub fn sh_ws_cp_parse_filters(query: String) -> ShWsCpFilters {
 }
 
 #[uniffi::export]
-pub fn sh_ws_cp_strip_type_filters(query: String) -> String {
-    let mut q = query.trim();
-    if let Some(rest) = q.strip_prefix('@').or_else(|| q.strip_prefix('#')) {
-        q = rest.trim_start();
-    }
-    q.split_whitespace()
-        .filter(|w| {
-            let lower = w.to_lowercase();
-            if let Some(val) = lower
-                .strip_prefix("is:")
-                .or_else(|| lower.strip_prefix("in:"))
-            {
-                return filter_type_alias(val).is_none();
-            }
-            true
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[uniffi::export]
 pub fn sh_ws_cp_parse_knowledge_query(raw: String) -> ShWsCpKnowledgeQuery {
     let trimmed = raw.trim();
     let Some(after_hash) = trimmed.strip_prefix('#') else {
@@ -440,99 +419,6 @@ pub fn sh_ws_cp_page_scope(raw_path: String, search: Option<String>) -> Option<S
         }
     }
     None
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_snippet_parts(snippet: String) -> Vec<ShWsCpTextPart> {
-    let mut cleaned = snippet;
-    if let Ok(re) = Regex::new(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]") {
-        cleaned = re.replace_all(&cleaned, "$1").into_owned();
-    }
-    cleaned = cleaned.replace("[[", "").replace("]]", "");
-
-    let mut out: Vec<ShWsCpTextPart> = Vec::new();
-    let mut rest = cleaned.as_str();
-    while !rest.is_empty() {
-        let Some(open_pos) = rest.find('\u{00AB}') else {
-            out.push(ShWsCpTextPart {
-                text: rest.to_string(),
-                is_match: false,
-            });
-            break;
-        };
-        if open_pos > 0 {
-            out.push(ShWsCpTextPart {
-                text: rest[..open_pos].to_string(),
-                is_match: false,
-            });
-        }
-        let after_open = &rest[open_pos + '\u{00AB}'.len_utf8()..];
-        let Some(close_pos) = after_open.find('\u{00BB}') else {
-            out.push(ShWsCpTextPart {
-                text: rest[open_pos..].to_string(),
-                is_match: false,
-            });
-            break;
-        };
-        let hit = &after_open[..close_pos];
-        if !hit.is_empty() {
-            out.push(ShWsCpTextPart {
-                text: hit.to_string(),
-                is_match: true,
-            });
-        }
-        rest = &after_open[close_pos + '\u{00BB}'.len_utf8()..];
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn sh_ws_cp_match_parts(text: String, query: String) -> Vec<ShWsCpTextPart> {
-    let mut words: Vec<&str> = query.split_whitespace().collect();
-    if words.is_empty() || text.is_empty() {
-        return if text.is_empty() {
-            vec![]
-        } else {
-            vec![ShWsCpTextPart {
-                text,
-                is_match: false,
-            }]
-        };
-    }
-    words.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
-    let escaped: Vec<String> = words.into_iter().map(regex::escape).collect();
-    let pattern = format!("(?i)({})", escaped.join("|"));
-    let Ok(re) = Regex::new(&pattern) else {
-        return vec![ShWsCpTextPart {
-            text,
-            is_match: false,
-        }];
-    };
-
-    let mut out = Vec::new();
-    let mut cursor = 0;
-    for m in re.find_iter(&text) {
-        if m.start() > cursor {
-            out.push(ShWsCpTextPart {
-                text: text[cursor..m.start()].to_string(),
-                is_match: false,
-            });
-        }
-        if m.end() > m.start() {
-            out.push(ShWsCpTextPart {
-                text: text[m.start()..m.end()].to_string(),
-                is_match: true,
-            });
-        }
-        cursor = m.end();
-    }
-    if cursor < text.len() {
-        out.push(ShWsCpTextPart {
-            text: text[cursor..].to_string(),
-            is_match: false,
-        });
-    }
-    out
 }
 
 #[uniffi::export]
@@ -813,32 +699,6 @@ pub fn sh_ws_cp_push_recent(
     out
 }
 
-#[uniffi::export]
-pub fn sh_ws_cp_prefers_light_text(hex: String) -> bool {
-    let s = hex.trim();
-    if !s.starts_with('#') || (s.len() != 7 && s.len() != 9) {
-        return true;
-    }
-    let hex_part = &s[1..7];
-    let (Ok(r), Ok(g), Ok(b)) = (
-        u8::from_str_radix(&hex_part[0..2], 16),
-        u8::from_str_radix(&hex_part[2..4], 16),
-        u8::from_str_radix(&hex_part[4..6], 16),
-    ) else {
-        return true;
-    };
-    let lin = |c: u8| -> f64 {
-        let v = (c as f64) / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-    lum < 0.45
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,26 +714,10 @@ mod tests {
         assert_eq!(status.status.as_deref(), Some("in_progress"));
         assert_eq!(status.text, "palette");
         assert_eq!(status.tokens, vec!["is:chat", "status:in_progress"]);
-
-        assert_eq!(
-            sh_ws_cp_strip_type_filters("@ is:people status:open alice".into()),
-            "status:open alice"
-        );
     }
 
     #[test]
     fn snippets_matches_and_plain_excerpt() {
-        let parts = sh_ws_cp_match_parts("Native Swift screens".into(), "swift native".into());
-        assert_eq!(parts.len(), 4);
-        assert!(parts[0].is_match && !parts[1].is_match && parts[2].is_match);
-
-        let snip = sh_ws_cp_snippet_parts(
-            "See [[docs/Native|Native App]] for \u{00AB}SwiftUI\u{00BB} details".into(),
-        );
-        assert_eq!(snip[0].text, "See Native App for ");
-        assert_eq!(snip[1].text, "SwiftUI");
-        assert!(snip[1].is_match);
-
         let excerpt = sh_ws_cp_plain_excerpt(
             "# Heading\n\nCheck **bold** [[Foo|Bar]] and `code`.".into(),
             30,
@@ -899,8 +743,5 @@ mod tests {
         assert_eq!(frame.width, 920.0);
         assert_eq!(frame.height, 520.0);
         assert!(((frame.x + frame.width / 2.0) - 820.0).abs() <= 1.0);
-
-        assert!(sh_ws_cp_prefers_light_text("#0a84ff".into()));
-        assert!(!sh_ws_cp_prefers_light_text("#fabd2f".into()));
     }
 }

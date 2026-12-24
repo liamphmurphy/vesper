@@ -163,38 +163,6 @@ pub fn sh_br_ca_validate_slug(slug: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_br_ca_is_valid_nix_package(name: String) -> bool {
-    if name == "." || name == ".." || name.contains("..") {
-        return false;
-    }
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && b[0].is_ascii_alphanumeric()
-        && b.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_valid_mount_name(name: String) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 48
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_valid_host_mount_path(path: String) -> bool {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    trimmed.starts_with('/') || (trimmed.starts_with("~/") && trimmed.chars().count() > 2)
-}
-
-#[uniffi::export]
 pub fn sh_br_ca_format_bytes(bytes: i64) -> String {
     if bytes <= 0 {
         return "0 B".to_string();
@@ -831,22 +799,6 @@ pub fn sh_br_ca_hls_relay_stream_id(raw: Option<String>) -> Option<String> {
     }
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_local_media_embed(raw_url: String, slug: String) -> Option<ShBrVideoEmbed> {
-    let id = sh_br_ca_local_media_id(Some(raw_url))?;
-    if validate_slug_with_reserved(&slug, BRIDGE_RESERVED_SLUGS).is_some() {
-        return None;
-    }
-    Some(ShBrVideoEmbed {
-        provider: ShBrVideoProvider::Local,
-        embed_url: format!("/api/v1/custom-apps/{slug}/media/{id}/content"),
-        external_url: String::new(),
-        title_fallback: "Downloaded video".to_string(),
-        stream_id: None,
-        relay_id: None,
-    })
-}
-
 const YT_HOSTS: &[&str] = &[
     "youtube.com",
     "www.youtube.com",
@@ -1457,20 +1409,6 @@ pub fn sh_br_ca_sanitize_ask_dock_prompt(raw: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_br_ca_evaluate_ask_dock(
-    prompt: String,
-    has_pending_confirmation: bool,
-) -> ShBrAskDockDecision {
-    if has_pending_confirmation {
-        return ShBrAskDockDecision::Ignore;
-    }
-    match sanitize_ask_dock_prompt_str(&prompt) {
-        Some(sanitized) => ShBrAskDockDecision::RequireUserConfirmation { prompt: sanitized },
-        None => ShBrAskDockDecision::Ignore,
-    }
-}
-
-#[uniffi::export]
 pub fn sh_br_ca_parse_bridge_origin_url(url: String) -> Option<ShBrCustomAppBridgeOrigin> {
     bridge_origin_from_url(&url)
 }
@@ -1664,14 +1602,6 @@ mod tests {
         assert!(sh_br_ca_validate_slug("slides".into()).is_some());
         assert!(sh_br_ca_validate_slug("designs".into()).is_some());
         assert!(sh_br_ca_validate_slug("Bad_Slug".into()).is_some());
-        assert!(sh_br_ca_is_valid_nix_package(
-            "python3Packages.pandas".into()
-        ));
-        assert!(!sh_br_ca_is_valid_nix_package("python3..bad".into()));
-        assert!(sh_br_ca_is_valid_mount_name("receipts_1".into()));
-        assert!(!sh_br_ca_is_valid_mount_name("Bad".into()));
-        assert!(sh_br_ca_is_valid_host_mount_path("~/Docs".into()));
-        assert!(!sh_br_ca_is_valid_host_mount_path("relative/path".into()));
         assert_eq!(sh_br_ca_format_bytes(0), "0 B");
         assert_eq!(sh_br_ca_format_bytes(2048), "2 KB");
         assert_eq!(sh_br_ca_format_bytes(1536), "1.5 KB");
@@ -1744,12 +1674,6 @@ mod tests {
             sh_br_ca_hls_relay_stream_id(Some(format!("vesper-hls:{uuid}"))),
             Some(uuid.into())
         );
-        assert_eq!(
-            sh_br_ca_local_media_embed(format!("vesper-media:{uuid}"), "media".into())
-                .unwrap()
-                .embed_url,
-            format!("/api/v1/custom-apps/media/media/{uuid}/content")
-        );
     }
 
     #[test]
@@ -1772,17 +1696,6 @@ mod tests {
                 Some("tok".into()),
             ),
             None
-        );
-
-        assert_eq!(
-            sh_br_ca_evaluate_ask_dock("  Summarize  ".into(), false),
-            ShBrAskDockDecision::RequireUserConfirmation {
-                prompt: "Summarize".into()
-            }
-        );
-        assert_eq!(
-            sh_br_ca_evaluate_ask_dock("Summarize".into(), true),
-            ShBrAskDockDecision::Ignore
         );
 
         let app_url = Some("http://127.0.0.1:8000/apps/budget".to_string());

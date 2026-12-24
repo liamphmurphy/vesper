@@ -168,37 +168,6 @@ pub fn cc_chat_outline_category_meta(category: CcChatOutlineCategory) -> CcChatO
 }
 
 #[uniffi::export]
-pub fn cc_chat_outline_filter(
-    items: Vec<CcChatOutlineItem>,
-    category: CcChatOutlineCategory,
-    query: String,
-) -> Vec<CcChatOutlineItem> {
-    let q = query.trim().to_lowercase();
-    items
-        .into_iter()
-        .filter(|item| {
-            if category != CcChatOutlineCategory::All && item.category != category {
-                return false;
-            }
-            if q.is_empty() {
-                return true;
-            }
-            item.title.to_lowercase().contains(&q)
-                || item
-                    .subtitle
-                    .as_deref()
-                    .map(|s| s.to_lowercase().contains(&q))
-                    .unwrap_or(false)
-                || item
-                    .badge
-                    .as_deref()
-                    .map(|b| b.to_lowercase().contains(&q))
-                    .unwrap_or(false)
-        })
-        .collect()
-}
-
-#[uniffi::export]
 pub fn cc_chat_outline_counts(items: Vec<CcChatOutlineItem>) -> Vec<CcChatOutlineCategoryCount> {
     let mut bookmarks = 0i64;
     let mut links = 0i64;
@@ -711,12 +680,6 @@ mod tests {
         assert_eq!(res.items[1].category, CcChatOutlineCategory::Code);
         assert_eq!(res.items[1].badge, Some("swift".into()));
 
-        let filtered = cc_chat_outline_filter(
-            res.items.clone(),
-            CcChatOutlineCategory::Code,
-            "swift".into(),
-        );
-        assert_eq!(filtered.len(), 1);
         let counts = cc_chat_outline_counts(res.items);
         assert_eq!(
             counts

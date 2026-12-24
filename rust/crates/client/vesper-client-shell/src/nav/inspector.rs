@@ -22,8 +22,6 @@ pub struct ShNavInspectorTabRef {
     pub kind: String,
 }
 
-const RAIL_DOCK_TAB_PREFIX: &str = "dock.tab:";
-
 /// Returns the index of the active tab in `tabs`, falling back to `0` when `active_tab_id` is absent.
 #[uniffi::export]
 pub fn sh_nav_inspector_active_tab_index(
@@ -143,17 +141,6 @@ pub fn sh_nav_inspector_divider_index(has_sidebar: bool) -> i64 {
     if has_sidebar { 1 } else { 0 }
 }
 
-/// Extracts the dock tab id from `"dock.tab:<id>"`.
-#[uniffi::export]
-pub fn sh_nav_inspector_rail_dock_tab_id(rail_item_id: String) -> Option<String> {
-    let suffix = rail_item_id.strip_prefix(RAIL_DOCK_TAB_PREFIX)?;
-    if suffix.is_empty() {
-        None
-    } else {
-        Some(suffix.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,10 +179,5 @@ mod tests {
             sh_nav_inspector_desired_width(Some("wide".into()), 800.0, 380.0),
             420.0
         );
-        assert_eq!(
-            sh_nav_inspector_rail_dock_tab_id("dock.tab:outline".into()),
-            Some("outline".into())
-        );
-        assert_eq!(sh_nav_inspector_rail_dock_tab_id("dock.tab:".into()), None);
     }
 }

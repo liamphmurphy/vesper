@@ -184,11 +184,6 @@ pub struct KlZipEntry {
 }
 
 #[uniffi::export]
-pub fn kl_zip_crc32(data: Vec<u8>) -> u32 {
-    crc32(&data)
-}
-
-#[uniffi::export]
 pub fn kl_zip_archive(entries: Vec<KlZipEntry>) -> Vec<u8> {
     let raw_entries: Vec<ZipEntryBytes> = entries
         .into_iter()

@@ -375,14 +375,6 @@ impl StreamingFenceState {
         self.has_visible_lines = true;
     }
 
-    /// Live status only needs the fence tag, without inspecting or copying its body.
-    pub fn pending_kind(&self) -> Option<&str> {
-        self.open_fence
-            .as_ref()
-            .map(|f| f.lang.as_str())
-            .filter(|lang| is_rich_fence(lang))
-    }
-
     /// The last completed media fence or source line. An unterminated
     /// closing delimiter may be followed by a pause before the next token.
     pub fn preview_revision(&self, raw: &str) -> usize {
@@ -1954,16 +1946,12 @@ mod tests {
         let mut state = StreamingFenceState::default();
         let mut text = String::from("~~~mock");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), None);
         text.push_str("up\n{\"title\":");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), Some("mockup"));
         text.push_str("\"preview\"}\n~~~\n");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), None);
         state.reset();
         state.advance("~~~rust\n```mockup\n");
-        assert_eq!(state.pending_kind(), None);
 
         // `ui` fences bump `preview_revision` mid-fence when an `<Image url="https://..."/>`
         // line completes, and again when the closing delimiter arrives.

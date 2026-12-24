@@ -573,24 +573,6 @@ async fn runner_pulls_recent_playground_images() {
 }
 
 #[tokio::test]
-async fn playground_host_acquire_and_release_custom_port() {
-    let Some(rig) = setup_playgrounds(1, Duration::ZERO).await else {
-        return;
-    };
-    let host = rig.runner.playground_host().expect("host");
-    let key = Uuid::new_v4();
-    let custom = Router::new().fallback(get(|| async { "custom-pty" }));
-    let port = host.acquire_port(key, custom).expect("port");
-    assert_eq!(port, rig.ports[0]);
-    let (code, body) = rig.get(port, None).await;
-    assert_eq!((code, body.as_str()), (200, "custom-pty"));
-    host.release_port(key);
-    let (code, _) = rig.get(port, None).await;
-    assert_eq!(code, 503);
-    rig.finish().await;
-}
-
-#[tokio::test]
 async fn node_launch_starts_resets_and_stops_without_the_tick_loop() {
     let Some(rig) = setup_playgrounds(1, Duration::ZERO).await else {
         return;

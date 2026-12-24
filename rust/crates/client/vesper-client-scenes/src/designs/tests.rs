@@ -301,7 +301,6 @@ fn uniffi_entry_points_round_trip() {
     );
     assert!(svg.contains("<svg"));
     assert!(matches!(laid.nodes[0].ops[0], DsDrawOp::Rect { .. }));
-    assert!(ds_op_bounds(laid.nodes[0].ops[0].clone()).is_some());
     assert!(ds_measure_text("Hello".to_string(), 400, false, 16.0) > 30.0);
     let _ = HashMap::<String, DsBox>::new();
     let _ = DrawOp::Unclip;

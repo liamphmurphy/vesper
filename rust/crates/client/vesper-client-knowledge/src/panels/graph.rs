@@ -1019,11 +1019,6 @@ pub fn kl_graph_relax_step(
     }
 }
 
-#[uniffi::export]
-pub fn kl_graph_clamp_scale(value: f64) -> f64 {
-    KlGraphViewport::clamp_scale(value)
-}
-
 /// The empty graph shown before the network loads.
 #[uniffi::export]
 pub fn kl_graph_empty_snapshot() -> KlGraphSnapshot {
@@ -1167,8 +1162,6 @@ mod tests {
         }
         .reset();
         assert_eq!((vp.pan_x, vp.pan_y, vp.scale), (0.0, 0.0, 1.0));
-        assert_eq!(kl_graph_clamp_scale(100.0), MAX_SCALE);
-        assert_eq!(kl_graph_clamp_scale(0.0), MIN_SCALE);
         let empty = kl_graph_empty_snapshot();
         assert!(empty.nodes.is_empty() && empty.bounds.width == 200.0);
     }

@@ -187,12 +187,6 @@ async fn spaces_crud_and_stats() {
     assert_eq!(up.vm_deps, json!({"apt": ["jq"]}));
     assert_eq!(up.pr_gates, json!({"preset": "standard"}));
 
-    let vm = set_chat_space_vm_deps(p, &json!({"pip": ["x"]}), a.id, e.ws, e.me)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(vm.vm_deps, json!({"pip": ["x"]}));
-
     let pg = set_chat_space_pr_gates(p, &json!({"preset": "strict"}), a.id, e.ws, e.me)
         .await
         .unwrap()
@@ -333,7 +327,6 @@ async fn sources_repositories_and_tasks() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(count_chat_space_sources(p, s.id).await.unwrap(), Some(2));
     let ids: Vec<Uuid> = list_chat_space_sources(p, s.id)
         .await
         .unwrap()

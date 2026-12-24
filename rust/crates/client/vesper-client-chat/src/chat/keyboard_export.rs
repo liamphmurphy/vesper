@@ -1,24 +1,7 @@
 //! Keyboard-first transcript navigation and Markdown / print chat export formatting
 //! (`ChatKeyboardAndExportLogic.swift`).
 
-use std::sync::OnceLock;
-
-use regex::Regex;
-
 use super::followup::CcChatMessageRole;
-
-pub const UP_ARROW_KEY_CODE: u16 = 126;
-pub const DOWN_ARROW_KEY_CODE: u16 = 125;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatKeyboardAction {
-    JumpPreviousTurn,
-    JumpNextTurn,
-    CopyLastReply,
-    ToggleOutline,
-    OpenContextCompact,
-    ToggleLiveVoice,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatTurnNavMessageInput {
@@ -56,46 +39,6 @@ pub struct CcChatExportDocumentInput {
 pub struct CcChatPrintDocumentParts {
     pub meta_line: String,
     pub body_md: String,
-}
-
-fn slug_non_alnum_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"[^a-z0-9]+").expect("valid regex"))
-}
-
-#[uniffi::export]
-pub fn cc_chat_keyboard_resolve_action(
-    key_code: u16,
-    characters_ignoring_modifiers: Option<String>,
-    command: bool,
-    shift: bool,
-    option: bool,
-    control: bool,
-) -> Option<CcChatKeyboardAction> {
-    if option && !command && !shift && !control {
-        if key_code == UP_ARROW_KEY_CODE {
-            return Some(CcChatKeyboardAction::JumpPreviousTurn);
-        }
-        if key_code == DOWN_ARROW_KEY_CODE {
-            return Some(CcChatKeyboardAction::JumpNextTurn);
-        }
-        return None;
-    }
-    let ch = characters_ignoring_modifiers?.to_ascii_lowercase();
-    // ⇧⌘K is the app's Search Current View (scoped command palette); the
-    // chat monitor runs before the menu, so claiming it here would hide that.
-    if command && option && !shift && !control {
-        return (ch == "k").then_some(CcChatKeyboardAction::OpenContextCompact);
-    }
-    if command && shift && !option && !control {
-        return match ch.as_str() {
-            "c" => Some(CcChatKeyboardAction::CopyLastReply),
-            "o" => Some(CcChatKeyboardAction::ToggleOutline),
-            "l" => Some(CcChatKeyboardAction::ToggleLiveVoice),
-            _ => None,
-        };
-    }
-    None
 }
 
 #[uniffi::export]
@@ -249,19 +192,6 @@ pub fn cc_chat_export_print_parts(doc: CcChatExportDocumentInput) -> CcChatPrint
 }
 
 #[uniffi::export]
-pub fn cc_chat_export_default_filename(title: String, ext: String) -> String {
-    let lower = title.to_lowercase();
-    let replaced = slug_non_alnum_re().replace_all(&lower, "-");
-    let slug = replaced.trim_matches('-');
-    let base: String = if slug.is_empty() {
-        "vesper-chat".into()
-    } else {
-        slug.chars().take(64).collect()
-    };
-    format!("{base}.{ext}")
-}
-
-#[uniffi::export]
 pub fn cc_chat_export_summarize_to_knowledge_prompt(chat_title: String) -> String {
     let title = chat_title.trim();
     let label = if title.is_empty() {
@@ -280,14 +210,6 @@ mod tests {
 
     #[test]
     fn resolves_shortcuts_and_steps_turns() {
-        assert_eq!(
-            cc_chat_keyboard_resolve_action(UP_ARROW_KEY_CODE, None, false, false, true, false),
-            Some(CcChatKeyboardAction::JumpPreviousTurn)
-        );
-        assert_eq!(
-            cc_chat_keyboard_resolve_action(0, Some("C".into()), true, true, false, false),
-            Some(CcChatKeyboardAction::CopyLastReply)
-        );
         let msgs = vec![
             CcChatTurnNavMessageInput {
                 id: "u1".into(),
@@ -311,31 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_shift_command_k_to_the_scoped_command_palette() {
-        assert_eq!(
-            cc_chat_keyboard_resolve_action(40, Some("K".into()), true, true, false, false),
-            None
-        );
-        assert_eq!(
-            cc_chat_keyboard_resolve_action(40, Some("k".into()), true, false, true, false),
-            Some(CcChatKeyboardAction::OpenContextCompact)
-        );
-        assert_eq!(
-            cc_chat_keyboard_resolve_action(40, Some("k".into()), true, true, true, false),
-            None
-        );
-    }
-
-    #[test]
     fn exports_markdown_and_filename() {
-        assert_eq!(
-            cc_chat_export_default_filename("My Chat: Plan!".into(), "md".into()),
-            "my-chat-plan.md"
-        );
-        assert_eq!(
-            cc_chat_export_default_filename("   ".into(), "pdf".into()),
-            "vesper-chat.pdf"
-        );
         let md = cc_chat_export_markdown(CcChatExportDocumentInput {
             title: "Design Review".into(),
             persona_name: "Judy".into(),

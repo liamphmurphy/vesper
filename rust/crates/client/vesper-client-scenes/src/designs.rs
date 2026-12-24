@@ -723,12 +723,6 @@ pub fn ds_height_of(design_json: String, node_json: String, w: f64) -> Result<f6
     Ok(engine.height_of(&node, w))
 }
 
-#[uniffi::export]
-pub fn ds_op_bounds(op: DsDrawOp) -> Option<DsBox> {
-    let raw: DrawOp = op.into();
-    layout::op_bounds(&raw).map(Into::into)
-}
-
 // MARK: - Edit, Hit-Test, Merge, Review, Prototype, Inspect & Export Types & Exports
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

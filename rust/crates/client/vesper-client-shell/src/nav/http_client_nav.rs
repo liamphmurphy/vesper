@@ -14,17 +14,6 @@ pub fn sh_nav_http_workspace_item_id(id: String) -> String {
     format!("ws:{id}")
 }
 
-/// Parses a workspace menu item id (`"ws:<id>"`), returning `None` if unrelated or empty.
-#[uniffi::export]
-pub fn sh_nav_http_parse_workspace_item_id(raw: String) -> Option<String> {
-    let id = raw.strip_prefix("ws:")?;
-    if id.is_empty() {
-        None
-    } else {
-        Some(id.to_string())
-    }
-}
-
 /// Encodes an environment menu item id (`"env:"` or `"env:<id>"`).
 #[uniffi::export]
 pub fn sh_nav_http_environment_item_id(id: Option<String>) -> String {
@@ -47,29 +36,4 @@ pub fn sh_nav_http_parse_environment_item_id(raw: String) -> ShNavHttpEnvParseRe
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn http_client_ids() {
-        assert_eq!(sh_nav_http_workspace_item_id("w1".into()), "ws:w1");
-        assert_eq!(
-            sh_nav_http_parse_workspace_item_id("ws:w1".into()),
-            Some("w1".into())
-        );
-        assert_eq!(sh_nav_http_parse_workspace_item_id("ws:".into()), None);
-        assert_eq!(sh_nav_http_environment_item_id(None), "env:");
-        assert_eq!(
-            sh_nav_http_parse_environment_item_id("env:".into()),
-            ShNavHttpEnvParseResult::ClearEnvironment
-        );
-        assert_eq!(
-            sh_nav_http_parse_environment_item_id("env:prod".into()),
-            ShNavHttpEnvParseResult::Environment { id: "prod".into() }
-        );
-        assert_eq!(
-            sh_nav_http_parse_environment_item_id("other".into()),
-            ShNavHttpEnvParseResult::NotAnEnvItem
-        );
-    }
-}
+mod tests {}

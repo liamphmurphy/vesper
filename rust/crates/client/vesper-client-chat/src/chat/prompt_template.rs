@@ -222,22 +222,6 @@ pub fn cc_chat_prompt_template_parse_hash_trigger(text: String) -> Option<CcChat
 }
 
 #[uniffi::export]
-pub fn cc_chat_prompt_template_hash_menu_query(text: String) -> Option<String> {
-    if !text.starts_with('#') || text.starts_with("##") || text.contains('\n') {
-        return None;
-    }
-    let rest = &text[1..];
-    if rest.chars().any(|c| c == ' ' || c == '\t') {
-        return None;
-    }
-    if rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        Some(rest.to_string())
-    } else {
-        None
-    }
-}
-
-#[uniffi::export]
 pub fn cc_chat_prompt_template_has_input_placeholder(body: String) -> bool {
     input_placeholder_re().is_match(&body)
 }
@@ -288,14 +272,6 @@ mod tests {
         assert_eq!(
             cc_chat_prompt_template_normalize_slug("#123_my_macro".into()),
             "my-macro"
-        );
-        assert_eq!(
-            cc_chat_prompt_template_hash_menu_query("#rev".into()),
-            Some("rev".into())
-        );
-        assert_eq!(
-            cc_chat_prompt_template_hash_menu_query("## heading".into()),
-            None
         );
         assert_eq!(
             cc_chat_prompt_template_parse_hash_trigger("#review check locks".into()),

@@ -247,17 +247,6 @@ pub fn screen_label(kind: &str, start_kind: Option<&str>, folder: Option<&str>) 
     }
 }
 
-pub fn parse_general_chat_id(payload_json: Option<&str>) -> Option<String> {
-    let raw = payload_json?;
-    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let chat_id = val.get("chatId")?.as_str()?;
-    if chat_id.is_empty() {
-        None
-    } else {
-        Some(chat_id.to_string())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KlInspectorTabSpec {
     pub id: String,
@@ -457,9 +446,5 @@ mod tests {
         let tabs = build_inspector_tabs(true, false, 1, "outline");
         assert_eq!(tabs.active_tab_id, "chat");
         assert_eq!(tabs.tabs.last().unwrap().unread, Some(true));
-        assert_eq!(
-            parse_general_chat_id(Some("{\"chatId\":\"c-42\"}")),
-            Some("c-42".into())
-        );
     }
 }

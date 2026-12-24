@@ -59,26 +59,6 @@ ORDER BY t.i"#,
     Ok(())
 }
 
-/// Adds wall-clock milliseconds to a run's phase timings (NULL counts as 0).
-pub async fn add_run_timing<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    setup_ms: i64,
-    harness_ms: i64,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"UPDATE runs SET setup_ms = coalesce(setup_ms, 0) + $2::bigint,
-  harness_ms = coalesce(harness_ms, 0) + $3::bigint
-WHERE id = $1"#,
-    )
-    .bind(id)
-    .bind(setup_ms)
-    .bind(harness_ms)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// AddRunUsage's parameters.
 #[derive(Debug, Clone, Default)]
 pub struct AddRunUsageParams {
@@ -458,18 +438,6 @@ ORDER BY seq ASC"#)
         .await
 }
 
-/// Runs parked on a mockup review.
-pub async fn list_mockup_waiting_runs<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(r#"SELECT r.id, r.workspace_id, r.agent_id, r.mode, r.state, r.wait_reason, r.resolved_spec, r.definition_version_id, r.harness, r.model, r.harness_session_id, r.outcome, r.tool_calls, r.input_tokens, r.output_tokens, r.cost_usd_micros, r.cost_source, r.started_at, r.ended_at, r.created_at, r.updated_at, r.dispatched_by_user_id, r.runner_id, r.workspace_volume, r.idle_turns, r.purpose, r.setup_ms, r.harness_ms, r.hold_until, r.hold_started_at, r.hold_attempts, r.hold_reset_known, r.checkpoint_branch, r.checkpoint_at, r.checkpoint_error, r.workspace_host_path, r.execution_token, r.execution_expires_at, r.context_tokens, r.report, r.rollover_requested, r.chat_tool_names, r.assigned_node_id FROM runs r
-WHERE r.workspace_id = $1 AND r.state = 'waiting' AND r.wait_reason = 'mockup_review'"#)
-        .bind(workspace_id)
-        .fetch_all(db)
-        .await
-}
-
 /// ListPendingApprovalsForChat: the chat's pending requests, oldest first.
 pub async fn list_pending_approvals_for_chat<'e>(
     db: impl PgExecutor<'e>,
@@ -701,17 +669,6 @@ ORDER BY seq"#,
     .bind(run_id)
     .fetch_all(db)
     .await
-}
-
-/// The review verdict ("" if none) a delegated run reported when it completed.
-pub async fn run_verdict<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(r#"SELECT coalesce(payload->>'verdict', '')::text AS verdict FROM run_events WHERE run_id = $1 AND type = 'lifecycle' AND payload->>'state' = 'completed' ORDER BY seq DESC LIMIT 1"#)
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
 }
 
 /// SetAgentStatus: sets an agent's status.

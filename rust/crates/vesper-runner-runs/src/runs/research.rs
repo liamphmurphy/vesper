@@ -117,9 +117,6 @@ pub fn report_length(length: &str) -> Option<&'static str> {
     })
 }
 
-/// The report lengths, for iteration .
-pub const REPORT_LENGTHS: [&str; 4] = ["brief", "standard", "detailed", "in_depth"];
-
 /// How each tone reads, for the write-up prompt; `None`
 /// for an unknown tone.
 pub fn report_tone(tone: &str) -> Option<&'static str> {
@@ -142,9 +139,6 @@ pub fn report_tone(tone: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-
-/// The report tones, for iteration .
-pub const REPORT_TONES: [&str; 5] = ["report", "explainer", "essay", "academic", "news"];
 
 /// Freezes what a researcher may do: the web, read-only, no repository and
 /// no fallback that could widen that.
@@ -1147,18 +1141,6 @@ pub fn research_style(length: &str, tone: &str) -> String {
         l.unwrap_or_default(),
         t.unwrap_or_default()
     )
-}
-
-/// Reports whether a researcher may not open another page.
-pub async fn research_source_limit_reached(
-    conn: &mut PgConnection,
-    run: Uuid,
-) -> Result<bool, AppError> {
-    let job = one(qr::research_job_for_run(&mut *conn, run).await)?;
-    let n = qr::research_job_fetches(&mut *conn, job.id)
-        .await
-        .map_err(db)?;
-    Ok(n >= job.max_sources)
 }
 
 #[cfg(test)]

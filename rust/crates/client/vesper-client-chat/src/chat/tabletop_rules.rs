@@ -116,22 +116,6 @@ const CONDITIONS: &[&str] = &[
     "Unconscious",
 ];
 
-fn roll_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        let dice = r"\d*[dD](?:\d+|%)(?:\s*[+\-−–]\s*(?:\d*[dD]\d+|\d+)(?![\w]))*";
-        let pattern = format!(
-            r"(?P<avg>\d+\s*\(\s*(?P<avgx>{dice})\s*\))|(?P<atkp>(?i:attack roll):[*_]*\s*)(?P<atk>[+\-−–]\s?\d+)|(?P<hit>[+\-−–]\d+)(?=\s+to hit)|(?<![\w+\-−–])(?P<dice>{dice})"
-        );
-        Regex::new(&pattern).expect("valid roll regex")
-    })
-}
-
-fn bonus_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?<![\w(])[+\-−–]\d+(?![\w)])").expect("valid bonus regex"))
-}
-
 fn dc_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?<![*\w])DC\s?\d+(?![*\w])").expect("valid dc regex"))
@@ -325,71 +309,6 @@ pub fn cc_chat_tab_dice_average(expr: CcChatTabDiceExpression) -> i64 {
     (dice + (expr.modifier as f64)).floor() as i64
 }
 
-#[uniffi::export(default(bare_bonuses = false))]
-pub fn cc_chat_tab_roll_segments(text: String, bare_bonuses: bool) -> Vec<CcChatTabRollSegment> {
-    let mut matches: Vec<(usize, usize, CcChatTabDiceExpression)> = Vec::new();
-    for caps in roll_regex().captures_iter(&text).flatten() {
-        if let (Some(avg), Some(avgx)) = (caps.name("avg"), caps.name("avgx")) {
-            if let Some(expr) = parse_dice(avgx.as_str()) {
-                matches.push((avg.start(), avg.end(), expr));
-            }
-        } else if let Some(atk) = caps.name("atk") {
-            if let Some(expr) = parse_dice(atk.as_str()) {
-                matches.push((atk.start(), atk.end(), expr));
-            }
-        } else if let Some(hit) = caps.name("hit") {
-            if let Some(expr) = parse_dice(hit.as_str()) {
-                matches.push((hit.start(), hit.end(), expr));
-            }
-        } else if let Some(dice) = caps.name("dice")
-            && let Some(expr) = parse_dice(dice.as_str())
-        {
-            matches.push((dice.start(), dice.end(), expr));
-        }
-    }
-
-    if bare_bonuses {
-        for m in bonus_regex().find_iter(&text).flatten() {
-            let overlaps = matches
-                .iter()
-                .any(|&(s, e, _)| m.start() < e && s < m.end());
-            if !overlaps && let Some(expr) = parse_dice(m.as_str()) {
-                matches.push((m.start(), m.end(), expr));
-            }
-        }
-        matches.sort_by_key(|&(s, _, _)| s);
-    }
-
-    let mut out: Vec<CcChatTabRollSegment> = Vec::new();
-    let mut cursor = 0usize;
-    let push_text = |out: &mut Vec<CcChatTabRollSegment>, chunk: &str| {
-        if chunk.is_empty() {
-            return;
-        }
-        if let Some(CcChatTabRollSegment::Text { text: prior }) = out.last_mut() {
-            prior.push_str(chunk);
-        } else {
-            out.push(CcChatTabRollSegment::Text {
-                text: chunk.to_string(),
-            });
-        }
-    };
-
-    for (start, end, expr) in matches {
-        if start < cursor {
-            continue;
-        }
-        push_text(&mut out, &text[cursor..start]);
-        out.push(CcChatTabRollSegment::Roll {
-            display: text[start..end].to_string(),
-            expression: expr,
-        });
-        cursor = end;
-    }
-    push_text(&mut out, &text[cursor..]);
-    out
-}
-
 #[uniffi::export]
 pub fn cc_chat_tab_bold_dcs(text: String) -> String {
     dc_regex().replace_all(&text, "**$0**").into_owned()
@@ -516,18 +435,6 @@ mod tests {
         assert_eq!(cc_chat_tab_dice_notation(expr.clone()), "1d10+3");
         assert_eq!(cc_chat_tab_dice_average(expr), 8);
 
-        let segs = cc_chat_tab_roll_segments(
-            "*Melee Attack Roll:* +5, reach 5 ft. *Hit:* 8 (1d10 + 3) Necrotic damage.".into(),
-            false,
-        );
-        let rolls: Vec<_> = segs
-            .iter()
-            .filter_map(|s| match s {
-                CcChatTabRollSegment::Roll { display, .. } => Some(display.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(rolls, vec!["+5", "8 (1d10 + 3)"]);
         assert_eq!(
             cc_chat_tab_bold_dcs("Save DC 13 or fall".into()),
             "Save **DC 13** or fall"
