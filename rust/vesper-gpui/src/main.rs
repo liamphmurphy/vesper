@@ -111,6 +111,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         cx.set_app_identity(shell::linux::ID, "Vesper");
         gpui_component::init(cx);
+        shell::install_prompts(cx);
         shell::install_menu(cx);
         shell::init_theme(cx);
         let width = 1160.;

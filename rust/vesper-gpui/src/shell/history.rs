@@ -369,7 +369,7 @@ impl Workspace {
                 .mb_4()
                 .w_full()
                 .h(px(280.))
-                .child(app.view.clone())
+                .when(!self.native_covered(), |d| d.child(app.view.clone()))
                 .into_any_element();
         }
         div().into_any_element()

@@ -285,6 +285,21 @@ fn sidebar_group(text: impl Into<SharedString>) -> Div {
         .mb_1()
 }
 pub(super) fn decision(body: Div, cancel: Button, confirm: Button) -> Div {
+    decision_with(body, [cancel, confirm])
+}
+/// The question and its consequences, as every confirmation states them.
+pub(super) fn decision_copy(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
+    let detail = detail.into();
+    stack()
+        .gap_2()
+        .child(label(title).font_weight(FontWeight::SEMIBOLD).text_base())
+        .when(!detail.is_empty(), |v| v.child(muted(detail)))
+}
+/// A confirmation whose only answer may be acknowledging it.
+pub(super) fn decision_with(body: Div, buttons: impl IntoIterator<Item = Button>) -> Div {
     stack()
         .absolute()
         .inset_0()
@@ -318,8 +333,7 @@ pub(super) fn decision(body: Div, cancel: Button, confirm: Button) -> Div {
                         .flex_none()
                         .flex_wrap()
                         .justify_end()
-                        .child(cancel)
-                        .child(confirm),
+                        .children(buttons),
                 ),
         )
 }
@@ -1241,10 +1255,7 @@ impl Workspace {
             .map_or((c.title.clone(), String::new()), |(q, body)| {
                 (format!("{q}?"), body.to_owned())
             });
-        let body = stack()
-            .gap_2()
-            .child(label(title).font_weight(FontWeight::SEMIBOLD).text_base())
-            .when(!detail.is_empty(), |v| v.child(muted(detail)));
+        let body = decision_copy(title, detail);
         let cancel = button("cancel-hub", "Cancel")
             .track_focus(&self.cancel_focus)
             .on_click(cx.listener(|s, _, _, cx| {

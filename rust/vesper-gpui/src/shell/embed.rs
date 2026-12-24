@@ -298,7 +298,9 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
                     .child(rich::source_code("interactive-source", source, "html")),
             );
         } else if let Some(app) = &preview.app {
-            let visible = !hidden && (view.full || !viewer::covered(w, cx));
+            // Even a fullscreen card must not paint over a window prompt.
+            let visible =
+                !hidden && !w.has_active_prompt() && (view.full || !viewer::covered(w, cx));
             panel = panel.child(
                 div()
                     .w_full()
