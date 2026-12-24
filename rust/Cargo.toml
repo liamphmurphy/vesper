@@ -81,7 +81,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "AGPL-3.0-only"
 
 # Anti-shortcut guardrails for agent-written server code: no panicking escape
 # hatches around the borrow checker and no locks held across .await. Crates
