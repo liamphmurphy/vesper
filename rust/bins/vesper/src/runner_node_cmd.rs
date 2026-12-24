@@ -9,7 +9,6 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow, bail};
 use clap::{Args, Subcommand};
 use reqwest::Url;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use vesper_node::{
@@ -734,40 +733,16 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
 
 /// Handle to an in-process loopback [`NodeLinkClient`] spawned via
 /// [`spawn_local_loopback_node`] or [`spawn_loopback_node_link_with_executor`].
-#[allow(dead_code)]
 pub struct LoopbackNodeLinkHandle {
     node_id: String,
-    ws_url: Url,
     cancel: CancellationToken,
-    active_slots_rx: watch::Receiver<u32>,
-    drained_rx: watch::Receiver<bool>,
     join_handle: JoinHandle<Result<(), NodeError>>,
 }
 
-#[allow(dead_code)]
 impl LoopbackNodeLinkHandle {
     #[must_use]
     pub fn node_id(&self) -> &str {
         &self.node_id
-    }
-
-    #[must_use]
-    pub fn ws_url(&self) -> &Url {
-        &self.ws_url
-    }
-
-    #[must_use]
-    pub fn subscribe_active_slots(&self) -> watch::Receiver<u32> {
-        self.active_slots_rx.clone()
-    }
-
-    #[must_use]
-    pub fn subscribe_drained(&self) -> watch::Receiver<bool> {
-        self.drained_rx.clone()
-    }
-
-    pub fn cancel(&self) {
-        self.cancel.cancel();
     }
 
     pub async fn shutdown(self) -> anyhow::Result<()> {
@@ -944,19 +919,13 @@ pub async fn spawn_loopback_node_link_full(
     if let Some(ch) = config_handler {
         client = client.with_config_handler(ch);
     }
-    let ws_url = client.ws_url().clone();
-    let active_slots_rx = client.subscribe_active_slots();
-    let drained_rx = client.subscribe_drained();
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     let join_handle = tokio::spawn(async move { client.run_until_shutdown(task_cancel).await });
 
     Ok(LoopbackNodeLinkHandle {
         node_id: node_id.to_string(),
-        ws_url,
         cancel,
-        active_slots_rx,
-        drained_rx,
         join_handle,
     })
 }

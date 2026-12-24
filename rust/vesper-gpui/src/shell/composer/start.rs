@@ -136,6 +136,7 @@ impl Workspace {
     }
 
     /// Sample starters for offline design captures.
+    #[cfg(feature = "snapshots")]
     pub(in crate::shell) fn starters_fixture(&mut self, index: usize) {
         let items = serde_json::from_value(serde_json::json!([
             {"title":"Triage the pending push","detail":"Vesper · fix/visual-reply-previews","prompt":"Review the pending push.","icon":"branch"},

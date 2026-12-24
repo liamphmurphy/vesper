@@ -20,7 +20,7 @@ use vesper_runner::runs::image_engine::image_engine_label;
 use vesper_runner::runs::is_chat_purpose;
 use vesper_runner::runs::learning::CourseInput;
 use vesper_runner::runs::scheduled::ScheduledTaskInput;
-use vesper_runner::runs::spaces::{SpaceInput, chat_memory_space};
+use vesper_runner::runs::spaces::SpaceInput;
 use vesper_runner::runs::workflow::PURPOSE_WORKFLOW;
 use vesper_runner::schedule::Schedule;
 use vesper_runner::store::chat::{
@@ -586,8 +586,6 @@ struct ChatScope {
     user_id: Uuid,
     persona_id: Option<Uuid>,
     space_id: Option<Uuid>,
-    #[allow(dead_code)]
-    memory_space_id: Option<Uuid>,
     temporary: bool,
 }
 
@@ -607,7 +605,6 @@ async fn chat_scope_for(deps: &Deps, caller: &Caller) -> Result<Option<ChatScope
             user_id: wf.user_id,
             persona_id: None,
             space_id: None,
-            memory_space_id: None,
             temporary: false,
         }));
     }
@@ -617,14 +614,11 @@ async fn chat_scope_for(deps: &Deps, caller: &Caller) -> Result<Option<ChatScope
     let chat = chat_session_for_run(&deps.pool, Some(run_id))
         .await?
         .ok_or_else(|| McpError::conflict("this chat run is no longer attached to a chat"))?;
-    let mut conn = deps.pool.acquire().await?;
-    let mem_space = chat_memory_space(&mut conn, &chat).await?;
     Ok(Some(ChatScope {
         chat_id: chat.id,
         user_id: chat.created_by,
         persona_id: chat_speaker_id(&chat),
         space_id: chat.space_id,
-        memory_space_id: mem_space,
         temporary: chat.temporary,
     }))
 }

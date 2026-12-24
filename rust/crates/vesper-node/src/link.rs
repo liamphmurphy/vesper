@@ -126,7 +126,7 @@ pub(crate) fn probe_sysfs_power_supply(power_supply_dir: &Path) -> NodePowerStat
 
 /// Parses `pmset -g batt` stdout on macOS into [`NodePowerState`].
 #[must_use]
-#[allow(dead_code)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn parse_pmset_batt_output(output: &str) -> NodePowerState {
     if output.contains("Battery Power") {
         NodePowerState::Battery

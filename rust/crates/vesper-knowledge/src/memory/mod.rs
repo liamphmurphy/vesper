@@ -249,8 +249,6 @@ pub struct IndexEntry {
 struct NearDuplicateRow {
     #[sqlx(flatten)]
     memory: Memory,
-    #[allow(dead_code)]
-    score: f64,
     title_score: f64,
 }
 
