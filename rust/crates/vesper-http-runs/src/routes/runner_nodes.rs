@@ -30,8 +30,8 @@ use vesper_db::runner_nodes::{
 };
 use vesper_node_proto::{
     ClientFrame, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodePowerState,
-    RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, RunnerTurnEvent, RunningLease, ServerFrame,
-    TurnJobEvent, TurnJobKind, TurnJobResult,
+    RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, RefreshedLogin, RunnerTurnEvent, RunningLease,
+    ServerFrame, TurnJobEvent, TurnJobKind, TurnJobResult,
 };
 use vesper_proto::error::ErrorCode;
 use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
@@ -1862,6 +1862,7 @@ async fn handle_node_text_frame(
             final_text,
             checkpoint_branch,
             error,
+            refreshed_logins,
         } => {
             let input = CompleteNodeTurnInput {
                 node_id: authed_node_id.to_owned(),
@@ -1875,7 +1876,7 @@ async fn handle_node_text_frame(
                 checkpoint_branch,
                 error,
             };
-            let acked = settle_node_turn_complete(state, session, input).await;
+            let acked = settle_node_turn_complete(state, session, input, &refreshed_logins).await;
             if acked && session.acks_completions {
                 let ack = ServerFrame::TurnCompleteAck { turn_id, lease_id };
                 return send_server_frame(ws_tx, &ack).await.is_ok();
@@ -2753,6 +2754,7 @@ async fn settle_node_turn_complete(
     state: &AppState,
     session: &NodeSession,
     input: CompleteNodeTurnInput,
+    refreshed_logins: &[RefreshedLogin],
 ) -> bool {
     let node_id = session.node_id.as_str();
     let mut begun = state.node_leases.begin_turn_complete(input.clone());
@@ -2782,6 +2784,10 @@ async fn settle_node_turn_complete(
             return true;
         }
     };
+    // Only once the lease proved the turn is this node's. Saved before the
+    // settlement so a resend after a failed write saves it again (a no-op
+    // once saved).
+    save_refreshed_logins(state, session, &settled.turn_id, refreshed_logins).await;
     if let Err(err) = persist_turn_completion(
         &state.pool,
         &state.runs,
@@ -2822,6 +2828,49 @@ async fn settle_node_turn_complete(
         tracing::warn!(turn = %tid, %err, "publish design drafts");
     }
     true
+}
+
+/// Saves the plan logins a zero-DB node's VM rotated during a turn, so the
+/// next turn isn't handed a spent refresh token. A node only ever writes its
+/// own workspace's logins, and only a valid refresh of the stored one
+/// (`save_refreshed_login`): the login was read from a VM an agent could
+/// write to. Failures are logged; the turn still settles.
+async fn save_refreshed_logins(
+    state: &AppState,
+    session: &NodeSession,
+    turn_id: &str,
+    logins: &[RefreshedLogin],
+) {
+    for login in logins {
+        let scope_ws = vesper_runner::engine::prepare::parse_codex_auth_scope(&login.scope)
+            .ok()
+            .map(|(ws, _)| ws);
+        if scope_ws != Some(session.workspace_id) {
+            tracing::warn!(
+                node_id = %session.node_id,
+                %turn_id,
+                harness = %login.harness,
+                "dropping a refreshed login for another workspace"
+            );
+            continue;
+        }
+        if let Err(err) = vesper_runner::chatmodels::save_refreshed_login(
+            &state.services.secrets,
+            session.workspace_id,
+            &login.harness,
+            &login.login,
+        )
+        .await
+        {
+            tracing::warn!(
+                node_id = %session.node_id,
+                %turn_id,
+                harness = %login.harness,
+                %err,
+                "save refreshed login"
+            );
+        }
+    }
 }
 
 /// Persists a settled node turn. The run and turn come from the server's
@@ -3936,6 +3985,7 @@ mod tests {
             final_text: "Ticket solved cleanly.".into(),
             checkpoint_branch: Some("vesper/cp/mesh-1".into()),
             error: None,
+            refreshed_logins: Vec::new(),
         };
         ws.send(WsMsg::Text(
             serde_json::to_string(&done_frame).unwrap().into(),
@@ -5726,6 +5776,7 @@ mod tests {
                 final_text: "Done after a reconnect.".into(),
                 checkpoint_branch: None,
                 error: None,
+                refreshed_logins: Vec::new(),
             },
         )
         .await;
@@ -5747,6 +5798,186 @@ mod tests {
                 .node_leases
                 .node_holds_run(node, &run_id.to_string())
         );
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    fn claude_login(token: &str, expires_in_ms: i64) -> String {
+        let expires_at = chrono::Utc::now().timestamp_millis() + expires_in_ms;
+        json!({"claudeAiOauth": {
+            "accessToken": format!("sk-ant-oat01-{token}"),
+            "refreshToken": format!("sk-ant-ort01-{token}"),
+            "expiresAt": expires_at,
+        }})
+        .to_string()
+    }
+
+    fn completion(
+        turn_id: Uuid,
+        run_id: Uuid,
+        lease_id: &str,
+        logins: Vec<RefreshedLogin>,
+    ) -> ClientFrame {
+        ClientFrame::TurnComplete {
+            turn_id: turn_id.to_string(),
+            run_id: run_id.to_string(),
+            lease_id: lease_id.into(),
+            session_id: None,
+            exit_code: Some(0),
+            usage: RunnerTurnUsage::default(),
+            final_text: "Done.".into(),
+            checkpoint_branch: None,
+            error: None,
+            refreshed_logins: logins,
+        }
+    }
+
+    /// A zero-DB node's VM rotates the Claude plan login (its refresh token is
+    /// single-use): the control plane saves the rotation from the settled
+    /// turn, or every later turn it assigns would carry a spent token. Only
+    /// the leaseholder's frame counts, only for the node's own workspace, and
+    /// only a valid refresh of the stored login.
+    #[tokio::test]
+    async fn turn_complete_saves_the_logins_the_node_refreshed() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let secret_box =
+            vesper_core::secrets::SecretBox::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .unwrap()
+                .unwrap();
+        let state = env.state.clone().with_secret_box(Arc::new(secret_box));
+        let app = vesper_http_base::assemble(state.clone(), crate::router(), Vec::new());
+        let env = TestApp { state, app, ..env };
+        let ws_id = env.user.workspace_id;
+        let secrets = &env.state.services.secrets;
+        let name = vesper_runner::chatmodels::key_secret("claude-code");
+        let stored = claude_login("a", 60_000);
+        secrets
+            .set(
+                ws_id,
+                env.user.id,
+                vesper_db::secrets::SetInput {
+                    name: name.into(),
+                    value: stored.clone(),
+                    grants_scope: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let current = || async { secrets.reveal(ws_id, name).await.unwrap() };
+
+        let node = "node-login-1";
+        let token = enrolled_token(&env, node).await;
+        let (addr, server_task) = serve_app(&env).await;
+        let (run_id, turn_id) = running_turn(&env, "login-worker").await;
+        let mut ws = connect_node(addr, &token).await.unwrap();
+        hello(
+            &mut ws,
+            node,
+            &[NODE_FEATURE_TURN_COMPLETE_ACK],
+            vec![],
+            None,
+        )
+        .await;
+        let lease_id = env
+            .state
+            .node_leases
+            .assign_turn(
+                node,
+                PreparedTurnSpec {
+                    turn_id: turn_id.to_string(),
+                    run_id: run_id.to_string(),
+                    workspace_id: ws_id.to_string(),
+                    seq: 1,
+                    backend: "claude-code".into(),
+                    prompt: "Work".into(),
+                    ..PreparedTurnSpec::default()
+                },
+                45,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::AssignTurn { .. }
+        ));
+        send_frame(
+            &mut ws,
+            &ClientFrame::LeaseAccept {
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                lease_id: lease_id.clone(),
+            },
+        )
+        .await;
+        let login = |scope: String, value: &str| RefreshedLogin {
+            harness: "claude-code".into(),
+            scope,
+            login: value.into(),
+        };
+
+        // A completion under a lease the node doesn't hold saves nothing.
+        let forged = claude_login("forged", 3_600_000);
+        send_frame(
+            &mut ws,
+            &completion(
+                turn_id,
+                run_id,
+                "not-the-lease",
+                vec![login(ws_id.to_string(), &forged)],
+            ),
+        )
+        .await;
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::TurnCompleteAck { .. }
+        ));
+        assert_eq!(current().await, stored);
+
+        // The real settlement saves the rotation for its own workspace and
+        // drops one naming another workspace.
+        let rotated = claude_login("b", 3_600_000);
+        let elsewhere = claude_login("c", 7_200_000);
+        send_frame(
+            &mut ws,
+            &completion(
+                turn_id,
+                run_id,
+                &lease_id,
+                vec![
+                    login(Uuid::new_v4().to_string(), &elsewhere),
+                    login(ws_id.to_string(), &rotated),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::TurnCompleteAck {
+                turn_id: turn_id.to_string(),
+                lease_id: lease_id.clone(),
+            }
+        );
+        assert_eq!(current().await, rotated, "the rotation is saved");
+
+        // A resend of an older login (a replayed settlement) leaves it be.
+        send_frame(
+            &mut ws,
+            &completion(
+                turn_id,
+                run_id,
+                &lease_id,
+                vec![login(ws_id.to_string(), &stored)],
+            ),
+        )
+        .await;
+        assert!(matches!(
+            read_ws_frame(&mut ws).await,
+            ServerFrame::TurnCompleteAck { .. }
+        ));
+        assert_eq!(current().await, rotated);
 
         server_task.abort();
         env.db.close().await;

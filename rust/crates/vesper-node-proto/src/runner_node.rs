@@ -441,6 +441,28 @@ pub struct PreparedCredentialBundle {
     pub git_author_email: Option<String>,
 }
 
+/// A harness plan login a zero-DB node's VM rotated during a turn, sent back
+/// in [`ClientFrame::TurnComplete`]. Refresh tokens are single-use: unless
+/// the control plane saves the rotation, the next turn it assigns carries a
+/// spent token and the harness is signed out. `scope` is the
+/// `VESPER_*_AUTH_SCOPE` the turn's credentials named.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshedLogin {
+    pub harness: String,
+    pub scope: String,
+    pub login: String,
+}
+
+impl fmt::Debug for RefreshedLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RefreshedLogin")
+            .field("harness", &self.harness)
+            .field("scope", &self.scope)
+            .field("login", &REDACTED)
+            .finish()
+    }
+}
+
 /// Self-contained turn execution specification sent in [`ServerFrame::AssignTurn`]
 /// so compute nodes execute turns without direct Postgres access.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1029,6 +1051,9 @@ pub enum ClientFrame {
         checkpoint_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// Older servers ignore it, as before (the login stays stale there).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refreshed_logins: Vec<RefreshedLogin>,
     },
     WorkloadStatus {
         workload_id: String,
@@ -1476,6 +1501,7 @@ mod tests {
                 final_text: "All checks green.".into(),
                 checkpoint_branch: Some("vesper/checkpoints/run-1".into()),
                 error: None,
+                refreshed_logins: Vec::new(),
             },
             ClientFrame::WorkloadStatus {
                 workload_id: "wl-1".into(),
@@ -1833,15 +1859,66 @@ mod lease_protocol_tests {
             payload: serde_json::json!({"credentials": {"env": {"T": "supersecret"}}}),
             isolation: String::new(),
         };
+        let done = turn_complete_with_login("{\"refreshToken\":\"supersecret\"}");
         for dbg in [
             format!("{frame:?}"),
             format!("{job:?}"),
             format!("{turn_job:?}"),
             format!("{:?}", ServerFrame::NodeJobRequest(job.clone())),
+            format!("{done:?}"),
         ] {
             assert!(!dbg.contains("supersecret"), "leaked secret: {dbg}");
         }
         assert!(format!("{job:?}").contains("GITHUB_TOKEN"));
+        assert!(format!("{done:?}").contains("claude-code"));
+    }
+
+    fn turn_complete_with_login(login: &str) -> ClientFrame {
+        ClientFrame::TurnComplete {
+            turn_id: "t".into(),
+            run_id: "r".into(),
+            lease_id: "l".into(),
+            session_id: None,
+            exit_code: Some(0),
+            usage: RunnerTurnUsage::default(),
+            final_text: String::new(),
+            checkpoint_branch: None,
+            error: None,
+            refreshed_logins: vec![RefreshedLogin {
+                harness: "claude-code".into(),
+                scope: "ws".into(),
+                login: login.into(),
+            }],
+        }
+    }
+
+    /// A rotated login survives the wire, and a completion from a node that
+    /// predates the field still parses (with none).
+    #[test]
+    fn turn_complete_carries_refreshed_logins_compatibly() {
+        let done = turn_complete_with_login("{}");
+        let back: ClientFrame =
+            serde_json::from_str(&serde_json::to_string(&done).unwrap()).unwrap();
+        assert_eq!(back, done);
+        let old = r#"{"type":"turn_complete","turn_id":"t","run_id":"r","lease_id":"l"}"#;
+        match serde_json::from_str::<ClientFrame>(old).unwrap() {
+            ClientFrame::TurnComplete {
+                refreshed_logins, ..
+            } => assert!(refreshed_logins.is_empty()),
+            other => panic!("parsed {other:?}"),
+        }
+        let mut none = done;
+        if let ClientFrame::TurnComplete {
+            refreshed_logins, ..
+        } = &mut none
+        {
+            refreshed_logins.clear();
+        }
+        assert!(
+            !serde_json::to_string(&none)
+                .unwrap()
+                .contains("refreshed_logins")
+        );
     }
 
     #[test]
