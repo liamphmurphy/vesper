@@ -320,7 +320,22 @@ fn fetched(url: &str, title: &str, image: &str, width: i32, height: i32) -> Link
         image_width: Some(width),
         image_height: Some(height),
         image_hashes: vec![],
+        image_is_icon: false,
     }
+}
+
+#[test]
+fn page_icons_cannot_illustrate_a_subject_even_with_an_opaque_filename() {
+    let mut preview = fetched(
+        "https://www.example.org/profile",
+        "Cailee Spaeny",
+        "https://cdn.example.org/45a12.png",
+        512,
+        512,
+    );
+    assert!(depicts("Cailee Spaeny", &preview));
+    preview.image_is_icon = true;
+    assert!(!depicts("Cailee Spaeny", &preview));
 }
 
 #[test]

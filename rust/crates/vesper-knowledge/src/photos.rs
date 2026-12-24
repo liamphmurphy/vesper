@@ -114,13 +114,14 @@ impl Service {
             (i32::try_from(w).ok(), i32::try_from(h).ok())
         });
         Ok(sqlx::query_as::<_, LinkPreview>(
-            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height, image_is_icon) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
              ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = COALESCE(NULLIF(EXCLUDED.title,''),link_previews.title), \
                description = COALESCE(NULLIF(EXCLUDED.description,''),link_previews.description), site = COALESCE(NULLIF(EXCLUDED.site,''),link_previews.site), video_id = COALESCE(NULLIF(EXCLUDED.video_id,''),link_previews.video_id), \
                blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), \
                final_url = COALESCE(NULLIF(EXCLUDED.final_url,''),link_previews.final_url), image_source = COALESCE(NULLIF(EXCLUDED.image_source,''),link_previews.image_source), \
                image_width = COALESCE(EXCLUDED.image_width,link_previews.image_width), image_height = COALESCE(EXCLUDED.image_height,link_previews.image_height), \
+               image_is_icon = CASE WHEN EXCLUDED.blob_key = '' THEN link_previews.image_is_icon ELSE EXCLUDED.image_is_icon END, \
                fetched_at = now() \
              RETURNING *",
         )
@@ -137,6 +138,7 @@ impl Service {
         .bind(&p.image_url)
         .bind(width)
         .bind(height)
+        .bind(p.image_is_icon)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -145,8 +147,8 @@ impl Service {
     /// the stored image. An existing row for that URL is left alone.
     async fn alias_preview(&self, ws: Uuid, url: &str, row: &LinkPreview) -> Result<(), Error> {
         sqlx::query(
-            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+            "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_source, image_width, image_height, image_is_icon) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
              ON CONFLICT (workspace_id, url) DO NOTHING",
         )
         .bind(ws)
@@ -162,6 +164,7 @@ impl Service {
         .bind(&row.image_source)
         .bind(row.image_width)
         .bind(row.image_height)
+        .bind(row.image_is_icon)
         .execute(&self.pool)
         .await?;
         Ok(())

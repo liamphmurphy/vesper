@@ -444,6 +444,9 @@ fn url_path(raw: &str) -> String {
 /// appear in its title, address or description. A bare image has no page
 /// to check, so safety alone decides.
 pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
+    if preview.blob_key.is_empty() || preview.image_is_icon {
+        return false;
+    }
     let page = if preview.final_url.is_empty() {
         &preview.url
     } else {
@@ -458,7 +461,7 @@ pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
         height: preview.image_height.and_then(|h| u32::try_from(h).ok()),
     };
     // The image's own address counts as evidence for the logo words.
-    if preview.blob_key.is_empty() || !usable_image(&candidate, &preview.image_source) {
+    if !usable_image(&candidate, &preview.image_source) {
         return false;
     }
     if preview.title.trim().is_empty() {

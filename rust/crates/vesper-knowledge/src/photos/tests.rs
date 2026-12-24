@@ -30,6 +30,11 @@ async fn previews_are_fetched_once_and_cached_under_every_url_they_answer_for() 
             br#"<html><head><meta property="og:title" content="A silver gown"><meta property="og:image" content="/img/gown.jpg"></head></html>"#,
         ),
         "/img/gown.jpg" => Resp::bare(&raster(800, 1200, image::ImageFormat::Jpeg)),
+        "/profile" => Resp::ok(
+            "text/html",
+            br#"<title>Cailee Spaeny</title><link rel="apple-touch-icon" href="/45a12.png">"#,
+        ),
+        "/45a12.png" => Resp::bare(&raster(512, 512, image::ImageFormat::Png)),
         _ => Resp::status(404),
     })
     .await;
@@ -71,5 +76,16 @@ async fn previews_are_fetched_once_and_cached_under_every_url_they_answer_for() 
             .unwrap();
     assert_eq!(stored, (Some(800), Some(1200)));
     assert_eq!(hits.lock().unwrap().len(), fetched, "no new request");
+
+    // A large site icon still belongs on the link card. Its filename gives
+    // no clue what it is, so the cache must remember how it was declared.
+    let card = svc.preview(ws, &format!("{base}/profile")).await.unwrap();
+    assert!(!card.blob_key.is_empty());
+    assert_eq!(dimensions(&card), Some((512, 512)));
+    for url in ["/profile", "/45a12.png"] {
+        let cached = svc.preview(ws, &format!("{base}{url}")).await.unwrap();
+        assert_eq!(cached.blob_key, card.blob_key);
+        assert!(cached.image_is_icon, "{url}");
+    }
     db.close().await;
 }

@@ -381,6 +381,8 @@ pub struct Preview {
     /// The public URL the image was downloaded from, so a gallery can name
     /// it and a later preview of that URL needs no second download.
     pub image_url: String,
+    /// The page declared this URL as an icon, possibly also as its OG image.
+    pub image_is_icon: bool,
 }
 
 impl Preview {
@@ -768,6 +770,10 @@ impl Fetcher {
                 seen.push(target.clone());
                 if let Some((img, ty)) = self.image(&mut jar, &target, &page_url).await {
                     p.set_image(img, ty, &target);
+                    p.image_is_icon = pm
+                        .icons
+                        .iter()
+                        .any(|icon| base.join(icon).is_ok_and(|i| i == u));
                     break;
                 }
                 tried += 1;
