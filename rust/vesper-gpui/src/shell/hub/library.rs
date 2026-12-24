@@ -745,16 +745,22 @@ impl Workspace {
                     .px_6()
                     .child(label(format!("{count} selected")))
                     .when(
-                        cfg!(target_os = "macos")
-                            && l.kind != "moment"
-                            && l.kind != "link"
-                            && !l.includes_link(),
+                        l.kind != "moment" && l.kind != "link" && !l.includes_link(),
                         |v| {
-                            v.child(
-                                button("quick-look", "Quick Look")
-                                    .disabled(count == 0)
+                            v.when(cfg!(target_os = "macos"), |v| {
+                                v.child(
+                                    button("quick-look", "Quick Look")
+                                        .disabled(count == 0)
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.quick_look_selected(w, cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                button("save-copies", "Save copies…")
+                                    .disabled(count == 0 || count > 50)
                                     .on_click(
-                                        cx.listener(|s, _, w, cx| s.quick_look_selected(w, cx)),
+                                        cx.listener(|s, _, w, cx| s.save_selected_copies(w, cx)),
                                     ),
                             )
                         },

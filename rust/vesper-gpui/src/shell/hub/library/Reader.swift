@@ -220,10 +220,6 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
             try playRemoteAudio()
             return
         }
-        if CommandLine.arguments.dropFirst(2).first == "--quick-look" {
-            try PreviewSelection.show()
-            return
-        }
         if CommandLine.arguments.dropFirst(2).first == "--speak" {
             let voice = MessageVoice()
             try voice.start()
@@ -619,71 +615,6 @@ private final class MessageVoice: NSObject, AVAudioPlayerDelegate, @preconcurren
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
         if utterance === current { offset = range.location }
-    }
-}
-
-// Keep the files private to this preview and remove them as soon as the window closes.
-@MainActor
-private final class PreviewSelection: NSObject, NSWindowDelegate, NSDraggingSource {
-    private struct Item: Decodable { let name: String; let data: Data }
-    private var urls: [URL] = []
-    private var preview: Process?
-
-    static func show() throws {
-        let items = try JSONDecoder().decode([Item].self, from: FileHandle.standardInput.readDataToEndOfFile())
-        guard !items.isEmpty else { return }
-        let fm = FileManager.default
-        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: directory) }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-        let owner = PreviewSelection()
-        for (index, item) in items.enumerated() {
-            let name = (item.name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
-            let url = directory.appendingPathComponent("\(index+1)-\(name)")
-            try item.data.write(to: url, options: .withoutOverwriting)
-            owner.urls.append(url)
-        }
-        let win = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 440,height: 142), styleMask: [.titled,.closable], backing: .buffered, defer: false)
-        win.isReleasedWhenClosed = false
-        win.title = "Library · \(items.count) selected"
-        win.delegate = owner
-        let button = NSButton(title: "Quick Look", target: owner, action: #selector(openPreview))
-        button.frame = NSRect(x: 16,y: 14,width: 140,height: 32)
-        let drag = NSButton(title: "Drag selected files to Finder", target: owner, action: #selector(dragFiles))
-        drag.frame = NSRect(x: 16,y: 60,width: 408,height: 66)
-        drag.sendAction(on: .leftMouseDragged)
-        win.contentView?.addSubview(button)
-        win.contentView?.addSubview(drag)
-        win.center()
-        win.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
-        owner.openPreview()
-        withExtendedLifetime(owner) { app.run() }
-    }
-    @objc private func openPreview() {
-        guard preview?.isRunning != true else { return }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        task.arguments = ["-p"] + urls.map(\.path)
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        do { try task.run(); preview = task } catch { NSApp.presentError(error) }
-    }
-    @objc private func dragFiles(_ sender: NSButton) {
-        guard let event = NSApp.currentEvent else { return }
-        let items = urls.map { url in
-            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            item.setDraggingFrame(NSRect(x: 0,y: 0,width: 36,height: 36), contents: NSWorkspace.shared.icon(forFile: url.path))
-            return item
-        }
-        sender.beginDraggingSession(with: items, event: event, source: self)
-    }
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
-    func windowWillClose(_ notification: Notification) {
-        if let preview, preview.isRunning { preview.terminate(); preview.waitUntilExit() }
-        NSApp.stop(nil)
     }
 }
 
