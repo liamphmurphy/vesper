@@ -17,6 +17,7 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_db::secrets::{Service as SecretsService, SetInput};
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
+use vesper_node_proto::RefreshedLogin;
 use vesper_runner::chatmodels::{QueuedListings, SecretReader, save_refreshed_login};
 use vesper_runner::engine::microvm_backend::{MicroVmConfig, SaveAuthFn};
 use vesper_runner::engine::prepare::parse_codex_auth_scope;
@@ -90,6 +91,81 @@ pub(crate) fn configure_auth_savers(cfg: &mut MicroVmConfig, secrets: &Arc<Works
     cfg.save_claude_auth = Some(auth_saver(secrets, HARNESS_CLAUDE_CODE));
     cfg.save_codex_auth = Some(auth_saver(secrets, HARNESS_CODEX));
     cfg.save_antigravity_auth = Some(auth_saver(secrets, HARNESS_ANTIGRAVITY));
+}
+
+/// Where the microVM backend saves a login a VM rotated.
+pub(crate) enum LoginSaving<'a> {
+    /// `vesper app`: straight into its own workspace secrets.
+    Workspace(&'a Arc<WorkspaceSecrets>),
+    /// A zero-DB node (`vesper runner connect`): back to the control plane
+    /// when a turn in that workspace settles.
+    ControlPlane(&'a Arc<LoginOutbox>),
+}
+
+impl LoginSaving<'_> {
+    pub(crate) fn configure(&self, cfg: &mut MicroVmConfig) {
+        match self {
+            LoginSaving::Workspace(secrets) => configure_auth_savers(cfg, secrets),
+            LoginSaving::ControlPlane(outbox) => {
+                cfg.save_claude_auth = Some(outbox.saver(HARNESS_CLAUDE_CODE));
+                cfg.save_codex_auth = Some(outbox.saver(HARNESS_CODEX));
+                cfg.save_antigravity_auth = Some(outbox.saver(HARNESS_ANTIGRAVITY));
+            }
+        }
+    }
+}
+
+/// The logins a zero-DB node's VMs rotated, waiting to go back to the
+/// control plane in the next settled turn's `TurnComplete`. A refresh token
+/// is single-use: without this the control plane keeps the spent one and
+/// hands it to every later turn. The backend only saves a validated, newer
+/// refresh, so the newest per `(scope, harness)` wins. Having a saver also
+/// lets the backend's auth coordinator track rotations, so this node's next
+/// VM boots with the newest login even before the control plane has it.
+#[derive(Default)]
+pub(crate) struct LoginOutbox {
+    pending: std::sync::Mutex<std::collections::BTreeMap<(String, &'static str), String>>,
+}
+
+impl LoginOutbox {
+    fn saver(self: &Arc<Self>, harness: &'static str) -> SaveAuthFn {
+        let outbox = Arc::clone(self);
+        Arc::new(move |scope: String, auth: String| {
+            outbox
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert((scope, harness), auth);
+            Box::pin(async { Ok(()) })
+        })
+    }
+
+    /// Takes the logins waiting for workspace `ws` (a turn's
+    /// `PreparedTurnSpec::workspace_id`).
+    pub(crate) fn take(&self, ws: &str) -> Vec<RefreshedLogin> {
+        let Ok(ws) = Uuid::parse_str(ws) else {
+            return Vec::new();
+        };
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let keys: Vec<_> = pending
+            .keys()
+            .filter(|(scope, _)| parse_codex_auth_scope(scope).is_ok_and(|(s, _)| s == ws))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| {
+                let login = pending.remove(&key)?;
+                Some(RefreshedLogin {
+                    harness: key.1.to_owned(),
+                    scope: key.0,
+                    login,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Replaces `harness`'s login in the workspace the scope names, when it is a
@@ -188,5 +264,44 @@ mod tests {
         assert_eq!(secrets.reveal(ws, anthropic).await.unwrap(), next);
 
         db.close().await;
+    }
+
+    /// A zero-DB node has savers for every plan-login harness (so its VMs'
+    /// rotations are tracked at all), and what they save waits for a settled
+    /// turn of the same workspace, newest first, handed out once.
+    #[tokio::test]
+    async fn zero_db_node_queues_rotated_logins_for_the_control_plane() {
+        let outbox = Arc::new(LoginOutbox::default());
+        let mut cfg = MicroVmConfig::default();
+        LoginSaving::ControlPlane(&outbox).configure(&mut cfg);
+        let (claude, codex) = (
+            cfg.save_claude_auth.expect("claude saver"),
+            cfg.save_codex_auth.expect("codex saver"),
+        );
+        assert!(cfg.save_antigravity_auth.is_some(), "antigravity saver");
+
+        let (ws, other) = (Uuid::new_v4(), Uuid::new_v4());
+        claude(ws.to_string(), claude_login("a", 60_000))
+            .await
+            .unwrap();
+        let newest = claude_login("b", 3_600_000);
+        claude(ws.to_string(), newest.clone()).await.unwrap();
+        codex(ws.to_string(), "{\"codex\":1}".into()).await.unwrap();
+        claude(other.to_string(), claude_login("c", 60_000))
+            .await
+            .unwrap();
+
+        let mut got = outbox.take(&ws.to_string());
+        got.sort_by(|a, b| a.harness.cmp(&b.harness));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            (got[0].harness.as_str(), got[0].login.as_str()),
+            (HARNESS_CLAUDE_CODE, newest.as_str())
+        );
+        assert_eq!(got[0].scope, ws.to_string());
+        assert_eq!(got[1].harness, HARNESS_CODEX);
+        assert!(outbox.take(&ws.to_string()).is_empty(), "handed out once");
+        assert!(outbox.take("not-a-workspace").is_empty());
+        assert_eq!(outbox.take(&other.to_string()).len(), 1);
     }
 }

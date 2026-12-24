@@ -138,6 +138,8 @@ pub struct TurnSettlement {
     pub commit_sha: Option<String>,
     pub checkpoint_error: Option<String>,
     pub error: Option<String>,
+    /// Plan logins the turn's VM rotated, for the control plane to save.
+    pub refreshed_logins: Vec<vesper_node_proto::RefreshedLogin>,
 }
 
 /// Pluggable turn execution engine driven by [`crate::link::NodeLinkClient`].
@@ -1246,6 +1248,7 @@ impl ProcessTurnExecutor {
                     commit_sha: None,
                     checkpoint_error: None,
                     error: Some("turn execution timed out".to_string()),
+                    refreshed_logins: Vec::new(),
                 },
                 pump.into_transcript(),
             ));
@@ -1275,6 +1278,7 @@ impl ProcessTurnExecutor {
                 commit_sha: None,
                 checkpoint_error: None,
                 error,
+                refreshed_logins: Vec::new(),
             }
         } else {
             let error = if exited_ok {
@@ -1295,6 +1299,7 @@ impl ProcessTurnExecutor {
                 commit_sha: None,
                 checkpoint_error: None,
                 error,
+                refreshed_logins: Vec::new(),
             }
         };
 
@@ -2612,6 +2617,7 @@ impl ProcessTurnExecutor {
                         commit_sha: None,
                         checkpoint_error: None,
                         error: Some("cancelled".to_string()),
+                        refreshed_logins: Vec::new(),
                     },
                     Vec::new(),
                 ),

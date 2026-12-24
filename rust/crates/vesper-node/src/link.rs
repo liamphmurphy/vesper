@@ -1011,6 +1011,7 @@ impl SessionState {
                 commit_sha: None,
                 checkpoint_error: None,
                 error: Some("cancelled".to_string()),
+                refreshed_logins: Vec::new(),
             },
             Err(err) => TurnSettlement {
                 session_id: None,
@@ -1021,6 +1022,7 @@ impl SessionState {
                 commit_sha: None,
                 checkpoint_error: None,
                 error: Some(err.to_string()),
+                refreshed_logins: Vec::new(),
             },
         };
 
@@ -1046,7 +1048,7 @@ impl SessionState {
                 final_text: settlement.final_text,
                 checkpoint_branch: settlement.checkpoint_branch,
                 error: settlement.error,
-                refreshed_logins: Vec::new(),
+                refreshed_logins: settlement.refreshed_logins,
             });
 
         self.sync_gauges();
