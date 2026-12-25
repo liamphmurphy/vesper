@@ -347,7 +347,11 @@ pub(super) fn message(
         )
     } else {
         row.when(!has_header, |v| v.children(avatar))
-            .when(has_header, |v| v.pt_3().when(!personal, |v| v.pl_4()))
+            // The live header replaces the avatar. Keep its column, so the
+            // saved reply lands on the same lines instead of re-wrapping.
+            .when(has_header, |v| {
+                v.pt_3().when(!personal, |v| v.pl(px(diameter + 10.)))
+            })
             .child(
                 div()
                     .flex_1()
