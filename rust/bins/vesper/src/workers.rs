@@ -3690,39 +3690,66 @@ async fn promote_queued_runs_via_scheduler(
     leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
 ) {
-    // The chat is read with the run: `excluded_run_ids` was built at the start
-    // of the tick, before a chat message committed later in it may have
-    // queued this run, so a leased chat's run must be caught here too.
-    let candidates: Vec<(Uuid, String, Value, Option<Uuid>)> = sqlx::query_as(
-        "SELECT r.id, r.harness, r.resolved_spec, \
-                (SELECT c.id FROM chat_sessions c WHERE c.current_run_id = r.id LIMIT 1) \
-         FROM runs r \
-         WHERE r.workspace_id = $1 \
-           AND r.state = 'queued' \
-           AND r.mode = 'managed' \
-           AND ( \
-               r.purpose IN ('chat', 'space_coordinator') \
-               OR ( \
-                   SELECT count(*) FROM runs o \
-                   WHERE o.agent_id = r.agent_id \
-                     AND o.purpose NOT IN ('chat', 'space_coordinator') \
-                     AND o.state IN ('starting', 'running') \
-               ) < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1) \
-           ) \
-         ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at \
-         LIMIT 16",
-    )
-    .bind(workspace_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    // Every chat message queues its run again, so a page that stopped at the
+    // oldest queued runs let 16 that no node can take (a host chat whose
+    // machine is away, a harness nothing connected runs) hold back every
+    // newer chat. Runs already looked at are skipped by the next page, as
+    // `claim_turn_for_eligible_node` does for turns.
+    let mut seen: Vec<Uuid> = excluded_run_ids.to_vec();
+    for _ in 0..PROMOTE_MAX_PAGES {
+        // The chat is read with the run: `excluded_run_ids` was built at the
+        // start of the tick, before a chat message committed later in it may
+        // have queued this run, so a leased chat's run must be caught here too.
+        let candidates: Vec<(Uuid, String, Value, Option<Uuid>)> = sqlx::query_as(
+            "SELECT r.id, r.harness, r.resolved_spec, \
+                    (SELECT c.id FROM chat_sessions c WHERE c.current_run_id = r.id LIMIT 1) \
+             FROM runs r \
+             WHERE r.workspace_id = $1 \
+               AND r.state = 'queued' \
+               AND r.mode = 'managed' \
+               AND NOT (r.id = ANY($2)) \
+               AND ( \
+                   r.purpose IN ('chat', 'space_coordinator') \
+                   OR ( \
+                       SELECT count(*) FROM runs o \
+                       WHERE o.agent_id = r.agent_id \
+                         AND o.purpose NOT IN ('chat', 'space_coordinator') \
+                         AND o.state IN ('starting', 'running') \
+                   ) < greatest(coalesce((r.resolved_spec->>'max_concurrency')::int, 1), 1) \
+               ) \
+             ORDER BY r.purpose IN ('research', 'workflow', 'learning'), r.started_at \
+             LIMIT $3",
+        )
+        .bind(workspace_id)
+        .bind(&seen)
+        .bind(PROMOTE_PAGE_SIZE)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        let last_page = candidates.len() < PROMOTE_PAGE_SIZE as usize;
+        seen.extend(candidates.iter().map(|(run_id, ..)| *run_id));
+        promote_queued_candidates(pool, workspace_id, connected, candidates, leases, cancel).await;
+        if last_page || cancel.is_cancelled() {
+            return;
+        }
+    }
+}
 
+/// Queued runs one promotion page reads, and the pages one pass may read.
+const PROMOTE_PAGE_SIZE: i64 = 16;
+const PROMOTE_MAX_PAGES: usize = 8;
+
+async fn promote_queued_candidates(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    connected: &[ConnectedNodeSnapshot],
+    candidates: Vec<(Uuid, String, Value, Option<Uuid>)>,
+    leases: &NodeLeaseCoordinator,
+    cancel: &CancellationToken,
+) {
     for (run_id, harness, resolved_spec, chat_id) in candidates {
         if cancel.is_cancelled() {
             return;
-        }
-        if excluded_run_ids.contains(&run_id) {
-            continue;
         }
         if let Some(chat_id) = chat_id
             && leases
@@ -5561,6 +5588,147 @@ mod tests {
             }
             other => panic!("expected CancelTurn, got {other:?}"),
         }
+
+        db.close().await;
+    }
+
+    /// Every chat message queues its run, so queued runs no node can take
+    /// (here: host chats while only a microVM node is connected) must not
+    /// fill the promotion page and hold back a newer chat.
+    #[tokio::test]
+    async fn queued_runs_no_node_can_take_do_not_starve_a_newer_chat() {
+        use vesper_core::auth::hash_password;
+        use vesper_core::config::BlobConfig;
+        use vesper_db::testdb;
+        use vesper_node_proto::{NodeAdminState, NodeDiskStats};
+        use vesper_realtime::node_lease::NodeRegistration;
+
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let pool = db.pool.clone();
+        vesper_db::seed::run(&pool, &vesper_db::seed::Options::default(), hash_password)
+            .await
+            .expect("seed database");
+        ensure_node_lease_columns(&pool).await;
+        let me = vesper_db::identity::get_local_user(&pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let artifact_bucket = "artifacts".to_owned();
+        let blobs = Arc::new(blob::Store::new(&BlobConfig {
+            dir: dir.path().join("blobs"),
+            buckets: vec![artifact_bucket.clone(), "run-logs".to_owned()],
+            artifact_bucket: artifact_bucket.clone(),
+        }));
+        blobs.ensure_buckets().await.expect("ensure buckets");
+        let runs = Arc::new(vesper_http::runs_service(
+            pool.clone(),
+            Arc::clone(&blobs),
+            |_| {},
+        ));
+
+        let leases = NodeLeaseCoordinator::new();
+        let mut node_handle = leases
+            .register_node(NodeRegistration {
+                node_id: "node-microvm".into(),
+                workspace_id: me.workspace_id,
+                name: "MicroVM Node".into(),
+                hostname: "vm.local".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["claude-code".into()],
+                capabilities: Vec::new(),
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                sandbox_kind: Default::default(),
+                resources: Default::default(),
+                version: "0.2.0".into(),
+                running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
+            })
+            .expect("register node");
+        let compiler =
+            TurnCompiler::with_secret_box(pool.clone(), None, "http://localhost:8000".to_owned())
+                .with_blobs(Arc::clone(&blobs), artifact_bucket);
+        let cancel = CancellationToken::new();
+
+        async fn post(runs: &vesper_runner::runs::Service, me: &vesper_db::identity::User) -> Uuid {
+            let chat = runs
+                .start_chat(
+                    me.workspace_id,
+                    me.id,
+                    vesper_runner::runs::chat::ChatInput {
+                        title: "chat".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start chat");
+            let mut msg_in = vesper_runner::runs::chat::ChatMessageInput::default();
+            msg_in.body = "hello".into();
+            runs.post_chat_message(me.workspace_id, me.id, chat.id, msg_in)
+                .await
+                .expect("send chat message");
+            chat.id
+        }
+
+        for _ in 0..PROMOTE_PAGE_SIZE {
+            post(&runs, &me).await;
+        }
+        let stuck = sqlx::query(
+            "UPDATE runs SET resolved_spec = jsonb_set(resolved_spec, '{harness_options}', \
+                 coalesce(resolved_spec->'harness_options', '{}'::jsonb) || '{\"isolation\": \"host\"}') \
+             WHERE workspace_id = $1 AND state = 'queued'",
+        )
+        .bind(me.workspace_id)
+        .execute(&pool)
+        .await
+        .expect("make the older chats host-only")
+        .rows_affected();
+        assert_eq!(stuck, PROMOTE_PAGE_SIZE as u64);
+
+        let fresh = post(&runs, &me).await;
+        let fresh_turn: Uuid = sqlx::query_scalar(
+            "SELECT t.id FROM run_turns t JOIN chat_sessions c ON c.current_run_id = t.run_id \
+             WHERE c.id = $1",
+        )
+        .bind(fresh)
+        .fetch_one(&pool)
+        .await
+        .expect("fresh chat's turn");
+
+        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        match node_handle
+            .rx
+            .try_recv()
+            .expect("AssignTurn for the newer chat")
+        {
+            ServerFrame::AssignTurn { spec, .. } => {
+                assert_eq!(spec.turn_id, fresh_turn.to_string());
+            }
+            other => panic!("expected AssignTurn, got {other:?}"),
+        }
+        let still_queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM runs WHERE workspace_id = $1 AND state = 'queued'",
+        )
+        .bind(me.workspace_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count queued runs");
+        assert_eq!(
+            still_queued, PROMOTE_PAGE_SIZE,
+            "host chats wait for a host node"
+        );
 
         db.close().await;
     }
