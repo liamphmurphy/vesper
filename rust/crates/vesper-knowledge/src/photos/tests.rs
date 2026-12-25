@@ -89,3 +89,68 @@ async fn previews_are_fetched_once_and_cached_under_every_url_they_answer_for() 
     }
     db.close().await;
 }
+
+/// A preview cached with an AVIF (stored before the fetcher stopped asking
+/// for them) shows an empty frame forever unless it is fetched again. It is
+/// retried like a preview without an image: at most once a day.
+#[tokio::test]
+async fn a_cached_image_vesper_cannot_decode_is_fetched_again() {
+    let db = match testdb::new().await {
+        Ok(db) => db,
+        Err(e) if e.is_skip() => return,
+        Err(e) => panic!("{e}"),
+    };
+    seed::run(&db.pool, &seed::Options::default(), |_| {
+        Ok::<_, std::convert::Infallible>("test-hash".to_string())
+    })
+    .await
+    .unwrap();
+    let ws = vesper_db::identity::get_local_user(&db.pool)
+        .await
+        .unwrap()
+        .unwrap()
+        .workspace_id;
+    let (base, hits, _task) = serve(|r| match r.path.as_str() {
+        "/florence-pugh" => Resp::ok(
+            "text/html",
+            br#"<title>Florence Pugh</title><meta property="og:image" content="/portrait.jpg">"#,
+        ),
+        "/portrait.jpg" => Resp::bare(&raster(750, 1125, image::ImageFormat::Jpeg)),
+        _ => Resp::status(404),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(blob::Store::with_dir(dir.path(), vec!["artifacts".into()]));
+    let svc = Service::new(
+        db.pool.clone(),
+        Some(blobs),
+        "artifacts".into(),
+        Arc::new(Fetcher::unguarded(&base)),
+    );
+    let url = format!("{base}/florence-pugh");
+    let stuck = |age: &'static str| {
+        sqlx::query(
+            "INSERT INTO link_previews (workspace_id, url, kind, title, blob_key, image_type, fetched_at) \
+             VALUES ($1, $2, 'site', 'Florence Pugh', 'link-previews/stale', 'image/avif', now() - $3::interval) \
+             ON CONFLICT (workspace_id, url) DO UPDATE SET blob_key = EXCLUDED.blob_key, \
+               image_type = EXCLUDED.image_type, fetched_at = EXCLUDED.fetched_at",
+        )
+        .bind(ws)
+        .bind(url.clone())
+        .bind(age)
+    };
+
+    // Fetched within the day: kept, so a page that only offers AVIF isn't
+    // fetched on every request.
+    stuck("1 hour").execute(&db.pool).await.unwrap();
+    let cached = svc.preview(ws, &url).await.unwrap();
+    assert_eq!(cached.image_type, "image/avif");
+    assert_eq!(hits.lock().unwrap().len(), 0);
+
+    stuck("2 days").execute(&db.pool).await.unwrap();
+    let row = svc.preview(ws, &url).await.unwrap();
+    assert_eq!(row.image_type, "image/jpeg");
+    assert_eq!(dimensions(&row), Some((750, 1125)));
+    assert!(row.image_source.ends_with("/portrait.jpg"));
+    db.close().await;
+}

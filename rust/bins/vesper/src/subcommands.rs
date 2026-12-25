@@ -606,9 +606,11 @@ pub(crate) async fn build_remote_microvm_node(
             mv_for_cfg.set_nixpkgs_rev(&r);
         }
     });
+    let mut job_registry = crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));
+    crate::node_jobs::register_microvm_workspace_release(&mut job_registry, Arc::clone(&mv));
     Ok(RemoteMicroVmNode {
         executor,
-        job_registry: crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv)),
+        job_registry,
         workload_handler,
         config_handler,
         mv,
