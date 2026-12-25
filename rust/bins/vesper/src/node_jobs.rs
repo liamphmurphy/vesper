@@ -446,12 +446,23 @@ impl NodeJobHandler for StoragePruneJobHandler {
                 .get("active_run_ids")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
+            // A directory this new may belong to a run whose row the
+            // `active_run_ids` snapshot predates.
+            let min_age = Duration::from_secs(
+                req.payload
+                    .get(vesper_node_proto::STORAGE_PRUNE_MIN_AGE_SECS)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
             let mut freed_bytes: u64 = 0;
             let mut removed: usize = 0;
             match mv.list_run_dirs() {
                 Ok(entries) => {
                     for entry in entries {
+                        let fresh = !min_age.is_zero()
+                            && entry.modified.elapsed().map_or(true, |age| age < min_age);
                         if !entry.active
+                            && !fresh
                             && !active_run_ids.iter().any(|id| id == &entry.name)
                             && let Ok(freed) = mv.remove_orphan_run_dir(&entry.name)
                         {
@@ -488,6 +499,88 @@ impl NodeJobHandler for WorkspaceCleanupJobHandler {
             match mv.remove_workspace(&ctx.cancel, run_id_str).await {
                 Ok(()) => ok_result(&req, json!({ "removed": run_id_str })),
                 Err(err) => err_result(&req, err.to_string()),
+            }
+        })
+    }
+}
+
+/// Registers the [`NodeJobKind::WorkspaceRelease`] handler on a microVM
+/// node that answers to a remote control plane (`vesper runner connect`).
+/// `vesper app`'s own microVM node doesn't take release jobs: its runner's
+/// host sweeps checkpoint, keep or remove ended runs' workspaces themselves.
+pub fn register_microvm_workspace_release(reg: &mut NodeJobRegistry, mv: Arc<MicroVm>) {
+    reg.register(
+        NodeJobKind::WorkspaceRelease,
+        Arc::new(WorkspaceReleaseJobHandler(mv)),
+    );
+}
+
+/// Frees an ended run's VM disks once a check inside its workspace finds no
+/// unsaved work; a workspace holding some is kept, and the places reported.
+struct WorkspaceReleaseJobHandler(Arc<MicroVm>);
+
+impl WorkspaceReleaseJobHandler {
+    async fn release(
+        mv: &MicroVm,
+        cancel: &tokio_util::sync::CancellationToken,
+        req: &vesper_node_proto::WorkspaceReleaseRequest,
+    ) -> Result<vesper_node_proto::WorkspaceReleaseOutcome, String> {
+        use vesper_node_proto::WorkspaceReleaseOutcome;
+        use vesper_runner::engine::workspace_release as wr;
+        let run_id = Uuid::parse_str(req.run_id.trim())
+            .map_err(|_| "workspace_release: invalid run_id".to_string())?
+            .to_string();
+        let dirs = mv.list_run_dirs().map_err(|e| e.to_string())?;
+        let Some(entry) = dirs.iter().find(|e| e.name == run_id) else {
+            return Ok(WorkspaceReleaseOutcome {
+                missing: true,
+                ..WorkspaceReleaseOutcome::default()
+            });
+        };
+        if entry.active {
+            return Err("workspace_release: the run's VM is in use".to_string());
+        }
+        let out = wr::run_in_workspace(
+            mv,
+            cancel,
+            &run_id,
+            "vesper-release-check",
+            wr::release_check_script(&req.trusted_commits),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let kept = wr::parse_unsaved(&out);
+        if !kept.is_empty() {
+            // The VM the check booted stops on its idle timers.
+            return Ok(WorkspaceReleaseOutcome {
+                kept,
+                ..WorkspaceReleaseOutcome::default()
+            });
+        }
+        mv.remove_workspace(cancel, &run_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(WorkspaceReleaseOutcome {
+            removed: true,
+            ..WorkspaceReleaseOutcome::default()
+        })
+    }
+}
+
+impl NodeJobHandler for WorkspaceReleaseJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            let payload: vesper_node_proto::WorkspaceReleaseRequest =
+                match serde_json::from_value(req.payload.clone()) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        return err_result(&req, format!("workspace_release: bad payload: {err}"));
+                    }
+                };
+            match Self::release(&mv, &ctx.cancel, &payload).await {
+                Ok(outcome) => ok_result(&req, serde_json::to_value(&outcome).unwrap_or_default()),
+                Err(msg) => err_result(&req, msg),
             }
         })
     }
