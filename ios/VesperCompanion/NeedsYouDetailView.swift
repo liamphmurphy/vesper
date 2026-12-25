@@ -267,7 +267,7 @@ private struct InboxItemDetail: View {
                         await store.decide(item, approve: false)
                     }
                 } else if item.kind == "connector_approval" || item.kind == "secret_approval" || item.kind == "vm_dep_approval" {
-                    Text("Connector, secret, and microVM dependency approvals can only be decided on your Mac.")
+                    Text("Connector, secret, and microVM dependency approvals can only be decided in Vesper on desktop.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

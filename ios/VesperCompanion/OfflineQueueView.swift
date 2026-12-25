@@ -38,7 +38,7 @@ struct OfflineQueueView: View {
                     ContentUnavailableView(
                         "All Caught Up",
                         systemImage: "checkmark.icloud",
-                        description: Text("Quick Captures, chat drafts, calendar edits, and saved places created offline appear here until synced to your Mac.")
+                        description: Text("Quick Captures, chat drafts, calendar edits, and saved places created offline appear here until synced to your server.")
                     )
                 }
             } else {
@@ -56,7 +56,7 @@ struct OfflineQueueView: View {
                 } header: {
                     Text("Queued in Replay Order (\(queue.items.count))")
                 } footer: {
-                    Text("Changes replay automatically in order when your iPhone reconnects to your Mac or returns to the foreground. Swipe left to discard an unsynced item.")
+                    Text("Changes replay automatically in order when your iPhone reconnects to your server or returns to the foreground. Swipe left to discard an unsynced item.")
                 }
             }
         }
@@ -85,7 +85,7 @@ struct OfflineQueueView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("These offline edits have not synced to your Mac yet and cannot be recovered once discarded.")
+            Text("These offline edits have not synced to your server yet and cannot be recovered once discarded.")
         }
         .sensoryFeedback(.success, trigger: syncHapticTick)
     }
@@ -98,7 +98,7 @@ struct OfflineQueueView: View {
                     .foregroundStyle(isOnline ? Color.accentColor : .secondary)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(isOnline ? "Connected to Mac" : "Mac Unreachable")
+                    Text(isOnline ? "Connected to Server" : "Server Unreachable")
                         .font(.subheadline.weight(.semibold))
                     if let lastSyncedAt = queue.lastSyncedAt {
                         Text("Last synced \(lastSyncedAt.formatted(.relative(presentation: .named)))")
@@ -182,7 +182,7 @@ struct OfflineQueueView: View {
         let flushed = await connection.syncOfflineQueueNow()
         if flushed > 0 {
             syncHapticTick += 1
-            syncBanner = "Synced \(flushed) offline change\(flushed == 1 ? "" : "s") to your Mac."
+            syncBanner = "Synced \(flushed) offline change\(flushed == 1 ? "" : "s") to your server."
         }
     }
 }

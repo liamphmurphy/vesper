@@ -92,7 +92,7 @@ struct KnowledgeEditSheet: View {
             case .saved:
                 dismiss()
             case .suggested:
-                notice = "Your edit was kept as a suggestion. Review it in Needs You or in Vesper on your Mac."
+                notice = "Your edit was kept as a suggestion. Review it in Needs You or in Vesper on desktop."
             case .notApplied:
                 notice = "Vesper didn't apply this edit. Reload the page to see what it holds now."
             }

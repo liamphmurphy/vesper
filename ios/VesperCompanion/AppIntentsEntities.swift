@@ -10,7 +10,7 @@ enum CompanionIntentError: Error, CustomLocalizedStringResourceConvertible {
 
     var message: String {
         switch self {
-        case .notPaired: return "Vesper isn't paired with a Mac yet. Open Vesper and scan the pairing code first."
+        case .notPaired: return "Vesper isn't connected to a server yet. Open Vesper and sign in first."
         case .unreachable(let message), .failed(let message): return message
         }
     }
@@ -35,7 +35,7 @@ enum CompanionIntentSupport {
         guard let client = connection.apiClient else {
             if connection.state == .unpaired { throw CompanionIntentError.notPaired }
             throw CompanionIntentError.unreachable(
-                connection.lastError ?? "Couldn't reach your Mac on Wi-Fi or Tailscale."
+                connection.lastError ?? "Couldn't reach your Vesper server."
             )
         }
         return client

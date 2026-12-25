@@ -21,7 +21,7 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Vesper connects to your Mac over your local Wi-Fi network to save what you share.</string>
+	<string>Vesper can connect to a Vesper server on your local Wi-Fi network to save what you share.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>

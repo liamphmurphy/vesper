@@ -20,7 +20,7 @@ struct SpacesView: View {
                     ContentUnavailableView(
                         "No Spaces Yet",
                         systemImage: "square.stack.3d.up",
-                        description: Text("Spaces you create on your Mac will appear here with their chats, tasks, and context.")
+                        description: Text("Spaces you create in Vesper will appear here with their chats, tasks, and context.")
                     )
                 } else {
                     ForEach(spaces, id: \.id) { space in
