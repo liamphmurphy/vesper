@@ -45,6 +45,9 @@ public enum ChatMessageSegment: Sendable, Equatable {
     case researchPlan(ChatResearchPlanCard)
     case callout(ChatCalloutBlock)
     case checklist(ChatChecklistBlock)
+    /// A ` ```ui ` composition. Shells lower it with `rbUiLower` when they draw it, since what
+    /// shows depends on the person's control values and whether the reply is still streaming.
+    case composed(source: String)
     /// One of the newer rich reply blocks (`ChatRichBlockKind`). `index` counts rich blocks in the
     /// message from 0, so an interactive card can key its state to the message and its position.
     case richBlock(ChatRichBlock, source: String, index: Int)
@@ -126,6 +129,15 @@ public enum ChatTranscriptLogic {
             suppressInlineMaps: suppressInlineMaps
         )
         return mapSegments(parsed.segments)
+    }
+
+    /// The segment a composed layout's visual part draws as: `rbUiLower` turns a Chart, Timeline,
+    /// Diagram, Map or Itinerary into the body of the fence the shell already renders.
+    public static func visualSegment(fence: String, source: String) -> ChatMessageSegment? {
+        parseSegments("```\(fence)\n\(source)\n```").first { segment in
+            if case .markdown = segment { return false }
+            return true
+        }
     }
 
     // MARK: Multi-Persona @Mention Parsing
@@ -250,6 +262,7 @@ public enum ChatTranscriptLogic {
         case "product": parseRbProduct(source: source).map(ChatMessageSegment.product)
         case "workflow-run": parseRbWorkflowRun(source: source).map(ChatMessageSegment.workflowRun)
         case "research-plan": parseRbResearchPlan(source: source).map(ChatMessageSegment.researchPlan)
+        case "ui": .composed(source: source)
         // The move card is desktop-only for now; say what was suggested instead of dropping it.
         case "space-move": parseRbSpaceMove(source: source).map { ChatMessageSegment.markdown(spaceMoveNotice($0)) }
         default: nil

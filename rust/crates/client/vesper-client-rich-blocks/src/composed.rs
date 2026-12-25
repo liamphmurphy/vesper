@@ -1,5 +1,6 @@
 //! Local, per-reply interaction. The expression language has no general
 //! function dispatch, object access, network or user-defined loops.
+pub mod tree;
 mod visuals;
 use std::collections::BTreeMap;
 pub use vesper_proto::composition::{Document, Node, Resource, parse};

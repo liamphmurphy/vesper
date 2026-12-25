@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import VesperCore
 
-// MARK: - Message Row (All 30 ChatMessageSegment Cases + Attachments + Sources)
+// MARK: - Message Row (All 31 ChatMessageSegment Cases + Attachments + Sources)
 
 struct MessageRowView: View {
     let chatId: String
@@ -229,6 +229,9 @@ struct MessageRowView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        // Pictures in the reply load through its server-checked link previews.
+        .environment(\.chatReplyMessageId, message.id)
+        .environment(\.chatAPIClient, client)
     }
 
     @ViewBuilder
@@ -312,6 +315,8 @@ struct MessageRowView: View {
                 persistedState: message.checklistState,
                 client: client
             )
+        case .composed(let source):
+            ChatComposedLayoutView(source: source, mayBeStreaming: isRunning)
         case .richBlock(let block, _, _):
             ChatRichBlockFallbackView(block: block)
         case .invalidBlock(let kind, let error, let source):
