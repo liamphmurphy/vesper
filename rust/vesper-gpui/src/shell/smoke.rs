@@ -540,6 +540,86 @@ impl Workspace {
             panic!("Timeout in intervention step {step}");
         }).detach();
     }
+
+    /// Records the window through one turn that opens with a line, calls a
+    /// tool and answers with rich blocks, from the first delta until the saved
+    /// reply has been on screen a while, then shows the turn's start. Frames
+    /// go to `target/settle-frames` for review beside the logged turn state;
+    /// `settling_a_streamed_reply_keeps_its_text_and_pictures_in_place`
+    /// asserts the same handover frame by frame.
+    pub(super) fn settle_check(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let dir = std::path::Path::new("target/settle-frames");
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).unwrap();
+            let (mut sent, mut shots, mut settled_at) = (false, Vec::new(), None);
+            let started = std::time::Instant::now();
+            for tick in 0..4000 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let done = this
+                    .update_in(cx, |ws, w, cx| {
+                        let d = &mut ws.pages[0];
+                        let s = d.session.as_ref().unwrap();
+                        assert_eq!(s.error, None);
+                        // macOS stops painting a covered window, which
+                        // would freeze every recorded frame.
+                        if !w.is_window_active() {
+                            cx.activate(true);
+                            w.activate_window();
+                        }
+                        w.refresh();
+                        if !sent {
+                            if s.ready() {
+                                d.editor
+                                    .update(cx, |e, cx| e.set_value("read settle-demo", w, cx));
+                                ws.send(w, cx);
+                                sent = true;
+                            }
+                            return false;
+                        }
+                        let (busy, partial) = (s.busy, s.partial.as_ref().map_or(0, String::len));
+                        if shots.is_empty() && partial == 0 {
+                            return false;
+                        }
+                        if !busy && settled_at.is_none() && !d.items.is_empty() {
+                            settled_at = Some(shots.len());
+                        }
+                        shots.push(shrink(&w.render_to_image().unwrap()));
+                        let n = shots.len() - 1;
+                        println!(
+                            "settle-frame {n} t={}ms busy={busy} partial={partial} rows={}",
+                            started.elapsed().as_millis(),
+                            d.page.messages.len()
+                        );
+                        // Show the start of the turn for the last frames.
+                        if settled_at.is_some_and(|at| n == at + 60) {
+                            d.scroll.state.scroll_to(gpui::ListOffset::default());
+                        }
+                        settled_at.is_some_and(|at| n > at + 90)
+                    })
+                    .unwrap();
+                if done {
+                    for (n, shot) in shots.iter().enumerate() {
+                        shot.save(dir.join(format!("{n:04}.png"))).unwrap();
+                    }
+                    println!("settle-summary settled_frame={}", settled_at.unwrap());
+                    let _ = this.update(cx, |_, cx| cx.quit());
+                    return;
+                }
+                assert!(tick < 3999, "Timed out waiting for the turn to settle");
+            }
+        })
+        .detach();
+    }
+}
+
+// A third-size copy keeps a few seconds of frames in memory. Encoding PNGs
+// while recording would slow capture enough to hide short flashes.
+fn shrink(image: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = image.dimensions();
+    image::RgbaImage::from_fn(w / 3, h / 3, |x, y| *image.get_pixel(x * 3, y * 3))
 }
 
 impl Workspace {

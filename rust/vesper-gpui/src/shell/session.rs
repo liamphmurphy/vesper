@@ -399,6 +399,7 @@ impl Workspace {
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),
+            Some("--settle") => self.settle_check(window, cx),
             Some("--workflows") => self.workflows(window, cx),
             Some("--resume") => self.resume_check(window, cx),
             _ => {}

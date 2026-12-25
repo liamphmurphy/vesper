@@ -25,6 +25,7 @@ fn main() {
                 | "--engineering"
                 | "--workflows"
                 | "--interrupt"
+                | "--settle"
                 | "--spaces"
                 | "--auth-check"
                 | "--web-check"
