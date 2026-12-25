@@ -4027,6 +4027,9 @@ async fn dispatch_turns_via_scheduler(
             .with_excluded_chat_ids(pinned_chat_ids.iter().copied())
             .with_full_node_ids(full_nodes.iter().cloned());
 
+        // The claim stamps the turn's queue wait as it starts; what follows
+        // (the claim itself, compiling, sending) is the turn's dispatch time.
+        let dispatch_started = std::time::Instant::now();
         let claimed = match claim_turn_for_eligible_node(
             pool,
             &reqs,
@@ -4234,6 +4237,10 @@ async fn dispatch_turns_via_scheduler(
                 }
             }
         }
+        leases.record_dispatch_ms(
+            &claimed.turn.id.to_string(),
+            i64::try_from(dispatch_started.elapsed().as_millis()).unwrap_or(i64::MAX),
+        );
         record_context_reads(pool, &claimed.turn, run.agent_id, versions).await;
     }
 }

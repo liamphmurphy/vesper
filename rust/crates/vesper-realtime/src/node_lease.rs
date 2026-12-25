@@ -553,6 +553,9 @@ struct ActiveTurnLease {
     /// Only the current redacted segment. None after overflow or when adopting
     /// a lease mid-stream (the initial text could be missing).
     preview_text: Option<String>,
+    /// How long the control plane took from claiming the turn to sending it
+    /// here, for the turn's timing (see [`NodeLeaseCoordinator::record_dispatch_ms`]).
+    dispatch_ms: Option<i64>,
 }
 
 /// Records a session of `node_id` registering (`replaced_live`: over a live
@@ -1096,6 +1099,24 @@ impl NodeLeaseCoordinator {
         guard.leases.values().map(|l| l.run_id.clone()).collect()
     }
 
+    /// Records how long the control plane took from claiming `turn_id` to
+    /// sending it to its node (compiling the turn, then the send). The node
+    /// can't measure this, so the turn's timing gains it when stored.
+    pub fn record_dispatch_ms(&self, turn_id: &str, dispatch_ms: i64) {
+        if let Some(lease) = self.lock().leases.get_mut(turn_id) {
+            lease.dispatch_ms = Some(dispatch_ms.max(0));
+        }
+    }
+
+    /// What [`Self::record_dispatch_ms`] recorded for a turn still leased.
+    #[must_use]
+    pub fn dispatch_ms(&self, turn_id: &str) -> Option<i64> {
+        self.lock()
+            .leases
+            .get(turn_id)
+            .and_then(|lease| lease.dispatch_ms)
+    }
+
     /// Returns the ids of the turns currently leased to `node_id`.
     #[must_use]
     pub fn node_leased_turn_ids(&self, node_id: &str) -> Vec<String> {
@@ -1258,6 +1279,7 @@ impl NodeLeaseCoordinator {
                     blob_shas,
                     text_open: false,
                     preview_text: Some(String::new()),
+                    dispatch_ms: None,
                 },
             );
             tx
@@ -1893,6 +1915,7 @@ fn insert_adopted_lease(
             blob_shas: HashSet::new(),
             text_open: false,
             preview_text: None,
+            dispatch_ms: None,
         },
     );
     Ok(turn_id)

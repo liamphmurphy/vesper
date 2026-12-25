@@ -14047,6 +14047,11 @@ components:
         resume: { type: boolean }
         executor: { type: string }
         queue_wait_ms: { type: integer, format: int64, nullable: true }
+        dispatch_ms:
+          type: integer
+          format: int64
+          nullable: true
+          description: From the dispatcher claiming the turn to sending it to its node (compiling included).
         workspace_ms: { type: integer, format: int64, nullable: true }
         prepare_ms: { type: integer, format: int64, nullable: true }
         spawn_ms: { type: integer, format: int64, nullable: true }
@@ -14071,6 +14076,7 @@ components:
         first_text_from_send_p50_ms: { type: integer, format: int64, nullable: true }
         first_text_from_send_p95_ms: { type: integer, format: int64, nullable: true }
         queue_wait_p50_ms: { type: integer, format: int64, nullable: true }
+        dispatch_p50_ms: { type: integer, format: int64, nullable: true }
         workspace_p50_ms: { type: integer, format: int64, nullable: true }
         prepare_p50_ms: { type: integer, format: int64, nullable: true }
         spawn_p50_ms: { type: integer, format: int64, nullable: true }

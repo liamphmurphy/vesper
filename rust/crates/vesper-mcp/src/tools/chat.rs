@@ -415,7 +415,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_turn_timings",
-        "Inspect recent turn timing telemetry (queue wait, workspace/VM setup, prepare, spawn, first-text latency, session_mode, warm_session, resume, harness, model, effort, node_id) and stage percentiles across your non-temporary chats and runs, newest first. Works on every runner backend and harness. Other chats' titles and message contents are never exposed. Callable inside run_script.",
+        "Inspect recent turn timing telemetry (queue wait, dispatch, workspace/VM setup, prepare, spawn, first-text latency, session_mode, warm_session, resume, harness, model, effort, node_id) and stage percentiles across your non-temporary chats and runs, newest first. Works on every runner backend and harness. Other chats' titles and message contents are never exposed. Callable inside run_script.",
         json!({
             "type": "object",
             "additionalProperties": false,
