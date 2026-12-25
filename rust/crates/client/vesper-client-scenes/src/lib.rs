@@ -11,6 +11,7 @@ pub mod harness_character;
 pub mod mockup_svg;
 pub mod motion;
 pub mod node_graph;
+pub mod sky;
 pub mod slides;
 pub mod svg_path;
 
