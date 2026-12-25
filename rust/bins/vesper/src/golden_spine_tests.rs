@@ -2444,6 +2444,38 @@ async fn golden_spine_instant_expiry_only_removes_abandoned_reservations() {
     spine.stop().await;
 }
 
+/// Auto is the quick-answer path, so New Chat warms an Auto chat too: a
+/// different first model or effort switches the warm session in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_instant_reserves_auto_chats() {
+    let Some(spine) = Spine::configured(None, None, true).await else {
+        return;
+    };
+    let reserved = spine
+        .runs
+        .reserve_chat(
+            spine.workspace_id,
+            spine.user_id,
+            ChatInput {
+                model: "auto".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .expect("an Auto chat gets a prepared segment");
+    assert!(reserved.auto_model);
+    let run = spine.run_id(reserved.id).await;
+    assert!(
+        vesper_runner::store::runs::list_turns(&spine.pool, run)
+            .await
+            .unwrap()
+            .is_empty(),
+        "preparing never enqueues a turn"
+    );
+    spine.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn golden_spine_terminal_targets_exclude_process_runners_and_settled_turns() {
     let Some(spine) = Spine::configured_inner(None, None, false, true, true).await else {

@@ -99,6 +99,9 @@ impl Workspace {
         if std::env::var_os("VESPER_GPUI_PICKER").is_some() {
             self.model_picker = Some(0);
         }
+        if std::env::var_os("VESPER_GPUI_AUTO").is_some() {
+            d.extra["auto_model"] = json!(true);
+        }
         d.editor
             .update(cx, |s, cx| s.set_placeholder("Message Judy…", w, cx));
         d.canvases = vec![json!({}), json!({})];

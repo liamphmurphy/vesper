@@ -231,6 +231,11 @@ pub(super) fn turn_start_params(ws: &Workspace, t: &Turn, thread_id: &str) -> Va
         inputs.push(json!({"type": "localImage", "path": path}));
     }
     let mut params = payload(json!({"threadId": thread_id, "cwd": ws.dir, "input": inputs}));
+    // A warm thread keeps the model it opened with until a turn names
+    // another, and a turn's choice carries over to the turns after it.
+    if !t.spec.model.is_empty() {
+        params.insert("model".into(), Value::from(t.spec.model.clone()));
+    }
     let effort = option(&t.spec, "effort");
     if !effort.is_empty() {
         params.insert("effort".into(), Value::from(effort));

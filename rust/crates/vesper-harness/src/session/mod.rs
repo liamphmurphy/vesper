@@ -189,9 +189,11 @@ pub trait PersistentSession: Send {
         None
     }
 
-    /// Optionally move deferred model selection ahead of the first turn.
-    /// No prompt or inference. Other adapters already select at launch or
-    /// thread open, or only accept certain options with the turn itself.
+    /// Applies the spec's model and effort before a turn, with no prompt or
+    /// inference: once when the session opens, and on every reuse when the
+    /// adapter declares `live_selection`. An error means the session can't
+    /// take this selection; it's dropped and a fresh process starts. The
+    /// default suits adapters that select at launch or with each turn.
     fn prepare_model<'a>(
         &'a mut self,
         _cancel: CancellationToken,

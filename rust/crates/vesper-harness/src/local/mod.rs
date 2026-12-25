@@ -158,6 +158,8 @@ impl Harness for LocalHarness {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            // Every request names its model; Local has no effort control.
+            live_selection: true,
             restores_session: false,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::None,

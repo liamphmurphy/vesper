@@ -29,11 +29,31 @@ impl Service {
         let (mut chat, _) = self
             .start_chat_with_message(&mut tx, ws, user, input)
             .await?;
+        let live_selection = vesper_harness::registry::for_name(&chat.harness)
+            .is_ok_and(|a| a.capabilities().live_selection);
         if chat.repo_url.is_some()
-            || chat.auto_model
+            || (chat.auto_model && !live_selection)
             || is_coordinator_chat(&mut tx, &chat).await.map_err(db)?
         {
             return Ok(None);
+        }
+        if chat.auto_model {
+            // Warm the model a quick question starts on. A bigger first ask
+            // moves the warm session up in place (see auto_model).
+            let model = auto_model(ws, &chat.harness, &chat.model, "low", true);
+            if model != chat.model {
+                chat = one(qc::set_chat_selection(
+                    &mut *tx,
+                    &SetChatSelectionParams {
+                        id: chat.id,
+                        harness: chat.harness.clone(),
+                        model,
+                        effort: chat.effort.clone(),
+                        auto_model: true,
+                    },
+                )
+                .await)?;
+            }
         }
         let exec = desired_execution(&resolve_chat_execution(&mut tx, &chat).await?, true, false);
         if is_host_class(exec.isolation) {

@@ -251,7 +251,8 @@ impl SessionPool {
         ] {
             env.remove(k);
         }
-        let key = fingerprint(spec, ws, &env)?;
+        let live_selection = adapter.capabilities().live_selection;
+        let key = fingerprint(spec, ws, &env, live_selection)?;
         let mut init = turn.clone();
         init.prompt.clear();
         let Ok(inv) = driver.session_invocation(ws, &init) else {
@@ -280,7 +281,7 @@ impl SessionPool {
         let deadline = Instant::now() + timeout;
         let mut warm = None;
         // Drop an incompatible guest before starting another in the same workspace.
-        let hit = idle.filter(|_| reusable).and_then(|mut idle| {
+        let mut hit = idle.filter(|_| reusable).and_then(|mut idle| {
             (idle.key == key
                 && idle.seq.checked_add(1) == Some(spec.seq)
                 && (!idle.session_id.is_empty() || idle.seq == 0)
@@ -290,6 +291,22 @@ impl SessionPool {
                 && idle.live.guard.alive())
             .then_some((idle.live, idle.prepared))
         });
+        if live_selection && let Some((live, _)) = hit.as_mut() {
+            // The key leaves out the model and effort: move the warm session
+            // to this turn's. A session that can't switch is dropped (ending
+            // its process) and a fresh one opens with the turn's flags.
+            let applied = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(NodeError::Cancelled),
+                r = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    live.session.prepare_model(cancel.clone(), &turn.spec),
+                ) => matches!(r, Ok(Ok(()))),
+            };
+            if !applied {
+                hit = None;
+            }
+        }
         let mut live = if let Some((live, prepared)) = hit {
             timer.session_mode(if prepared { "prepared" } else { "reused" });
             if !prepared && let Some(prompt) = &spec.warm_prompt {
@@ -479,19 +496,31 @@ impl SessionPool {
     }
 }
 
+/// What a warm session must match to take the turn. With `live_selection`
+/// only whether a model and an effort are set counts: the session switches
+/// between values, but can't go back to the CLI's default.
 fn fingerprint(
     spec: &PreparedTurnSpec,
     ws: &Workspace,
     env: &BTreeMap<String, String>,
+    live_selection: bool,
 ) -> Result<[u8; 32], NodeError> {
+    let model = spec.model.as_deref().unwrap_or_default();
+    let effort = spec.effort.as_deref().unwrap_or_default();
+    let presence = |v: &str| if v.is_empty() { "" } else { "set" };
+    let (model, effort) = if live_selection {
+        (presence(model), presence(effort))
+    } else {
+        (model, effort)
+    };
     let context = (
         (
             &spec.workspace_id,
             &spec.run_id,
             &spec.chat_id,
             &spec.backend,
-            &spec.model,
-            &spec.effort,
+            model,
+            effort,
             &spec.system_append,
             &spec.rules_files,
             &spec.repo_checkouts,

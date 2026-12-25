@@ -352,6 +352,8 @@ impl Harness for ClaudeCode {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            // `set_model` and `apply_flag_settings` control requests.
+            live_selection: true,
             restores_session: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::InlineBytes,

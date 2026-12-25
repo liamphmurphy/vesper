@@ -305,6 +305,8 @@ impl Harness for Codex {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            // `turn/start` carries the model and effort.
+            live_selection: true,
             restores_session: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::FilePath,
