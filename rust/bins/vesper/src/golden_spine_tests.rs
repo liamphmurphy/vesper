@@ -705,6 +705,19 @@ impl Spine {
                         Arc::clone(&proc_exec),
                     )),
                 );
+                // As `vesper serve`'s loopback node and `vesper runner connect`.
+                job_registry.register(
+                    vesper_node_proto::NodeJobKind::WorkspaceRelease,
+                    Arc::new(vesper_node::ProcessWorkspaceReleaseHandler::new(
+                        Arc::clone(&proc_exec),
+                    )),
+                );
+                job_registry.register(
+                    vesper_node_proto::NodeJobKind::StoragePrune,
+                    Arc::new(vesper_node::ProcessStoragePruneHandler::new(Arc::clone(
+                        &proc_exec,
+                    ))),
+                );
                 Arc::new(LoopbackGitTurnExecutor {
                     inner: proc_exec as Arc<dyn TurnExecutor>,
                     git_ssh,

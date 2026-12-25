@@ -1111,3 +1111,142 @@ async fn golden_spine_multi_node_cancelled_turn_checkpoints_and_repo_cache_hit_s
     let _ = node_c.disconnect(&spine).await;
     spine.stop().await;
 }
+
+/// Marks `run_id` ended with a failed checkpoint push, the state that left a
+/// remote node's workspace on disk forever: `WorkspaceCleanup` never takes
+/// a run whose checkpoint can't vouch for its work.
+async fn end_with_checkpoint_error(pool: &PgPool, run_id: Uuid) {
+    sqlx::query(
+        "UPDATE runs SET state = 'completed', checkpoint_error = 'remote rejected push' WHERE id = $1",
+    )
+    .bind(run_id)
+    .execute(pool)
+    .await
+    .expect("end run with checkpoint_error");
+}
+
+async fn lifecycle_events(pool: &PgPool, run_id: Uuid, state: &str) -> Vec<serde_json::Value> {
+    sqlx::query_scalar(
+        "SELECT payload FROM run_events \
+         WHERE run_id = $1 AND type = 'lifecycle' AND payload->>'state' = $2 ORDER BY at",
+    )
+    .bind(run_id)
+    .bind(state)
+    .fetch_all(pool)
+    .await
+    .expect("query lifecycle events")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_remote_node_releases_unvouched_workspaces_and_prunes_orphans() {
+    let Some(spine) = Spine::start_mesh(false).await else {
+        return;
+    };
+    let node = spine
+        .spawn_node(SpineNodeSpec::microvm("node-r", 4).with_name("Node R"))
+        .await;
+    let bare = create_bare_origin_repo(spine._dir.path(), "release-repo");
+    let repo_url = format!("ssh://127.0.0.1{}", bare.display());
+
+    // 1. A chat whose checkout holds nothing beyond what origin has, and one
+    //    with an uncommitted file; both end with a failed checkpoint push.
+    let clean_chat = spine.new_space_chat("Pushed Everything").await;
+    attach_chat_repo(&spine.pool, clean_chat, &repo_url).await;
+    spine.post(clean_chat, "sh: echo nothing-to-save").await;
+    let clean_run = spine.run_id(clean_chat).await;
+    let _ = spine.settled_turn(clean_run, 1).await;
+
+    let dirty_chat = spine.new_space_chat("Unpushed Work").await;
+    attach_chat_repo(&spine.pool, dirty_chat, &repo_url).await;
+    spine
+        .post(dirty_chat, "sh: printf 'precious\\n' > wip.txt")
+        .await;
+    let dirty_run = spine.run_id(dirty_chat).await;
+    let _ = spine.settled_turn(dirty_run, 1).await;
+
+    end_with_checkpoint_error(&spine.pool, clean_run).await;
+    end_with_checkpoint_error(&spine.pool, dirty_run).await;
+    assert!(node.workspace(clean_run).is_dir());
+    assert!(node.workspace(dirty_run).is_dir());
+
+    // 2. The checkpoint-gated cleanup leaves both: nothing vouches for them.
+    crate::host_job_workers::tick_workspace_cleanup_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+    )
+    .await;
+    assert!(node.workspace(clean_run).is_dir());
+    assert!(node.workspace(dirty_run).is_dir());
+
+    // 3. The release pass asks the node to check: the clean workspace goes,
+    //    the one with unsaved work stays and says where that work is.
+    crate::host_job_workers::tick_workspace_release_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+    )
+    .await;
+    assert!(
+        !node.workspace(clean_run).exists(),
+        "an ended run with nothing unsaved must be released"
+    );
+    assert!(
+        node.workspace(dirty_run).join("wip.txt").is_file(),
+        "unsaved work must never be removed"
+    );
+    let cleaned = lifecycle_events(&spine.pool, clean_run, "workspace_cleaned").await;
+    assert_eq!(cleaned.len(), 1, "{cleaned:?}");
+    assert_eq!(cleaned[0]["node_id"], "node-r");
+    let kept = lifecycle_events(&spine.pool, dirty_run, "workspace_kept").await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["node_id"], "node-r");
+    assert_eq!(kept[0]["files"], json!(["."]));
+
+    // 4. A kept workspace isn't checked again every minute.
+    crate::host_job_workers::tick_workspace_release_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+    )
+    .await;
+    assert_eq!(
+        lifecycle_events(&spine.pool, dirty_run, "workspace_kept")
+            .await
+            .len(),
+        1
+    );
+
+    // 5. The scheduled orphan prune removes an old directory no run accounts
+    //    for, and leaves a fresh one and the kept workspace alone.
+    let workspaces = node.workspace(clean_run).parent().unwrap().to_path_buf();
+    let old_orphan = workspaces.join(Uuid::now_v7().to_string());
+    let new_orphan = workspaces.join(Uuid::now_v7().to_string());
+    std::fs::create_dir_all(&old_orphan).unwrap();
+    std::fs::write(old_orphan.join("left.txt"), "x").unwrap();
+    std::fs::create_dir_all(&new_orphan).unwrap();
+    let touched = std::process::Command::new("touch")
+        .args(["-t", "202001010000"])
+        .arg(&old_orphan)
+        .status()
+        .expect("age orphan dir");
+    assert!(touched.success());
+    crate::host_job_workers::tick_orphan_prune_via_node(
+        &spine.pool,
+        &spine.node_leases,
+        &spine.node_jobs,
+    )
+    .await;
+    assert!(!old_orphan.exists(), "an old orphan must be pruned");
+    assert!(
+        new_orphan.is_dir(),
+        "a fresh directory must wait out the grace"
+    );
+    assert!(node.workspace(dirty_run).join("wip.txt").is_file());
+
+    let _ = node.disconnect(&spine).await;
+    spine.stop().await;
+}
