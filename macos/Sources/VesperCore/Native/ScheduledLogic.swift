@@ -41,22 +41,7 @@ public enum ScheduledLogic {
         return shWsScheduledFilterIds(tasks: taskMeta(tasks), filter: filter.rawValue).compactMap { byId[$0] }
     }
 
-    /// Count of tasks whose latest run is waiting on the person.
-    public static func tasksNeedingYou(_ tasks: [API.ScheduledTask]) -> Int {
-        Int(shWsScheduledTasksNeedingYou(tasks: taskMeta(tasks)))
-    }
-
     // MARK: - Formatting & Schedule Descriptions
-
-    public static let weekdayButtons: [(day: Int, letter: String, full: String)] = [
-        (1, "M", "Monday"),
-        (2, "T", "Tuesday"),
-        (3, "W", "Wednesday"),
-        (4, "T", "Thursday"),
-        (5, "F", "Friday"),
-        (6, "S", "Saturday"),
-        (0, "S", "Sunday"),
-    ]
 
     public static func ordinal(_ n: Int) -> String {
         shWsScheduledOrdinal(n: Int64(n))
@@ -125,92 +110,9 @@ public enum ScheduledLogic {
         )
     }
 
-    /// Relative countdown to an upcoming scheduled run (e.g. "14h", "25m", "3d", "now").
-    public static func shortUntil(_ iso: String?, now: Date = Date()) -> String? {
-        shWsScheduledShortUntil(iso: iso, nowEpoch: now.timeIntervalSince1970)
-    }
-
     /// Compact duration between `startedAt` and `finishedAt` (or `now` if running), e.g. "38s", "2m 14s".
     public static func runDurationLabel(startedAt: String, finishedAt: String?, now: Date = Date()) -> String? {
         shWsScheduledRunDurationLabel(startedAt: startedAt, finishedAt: finishedAt, nowEpoch: now.timeIntervalSince1970)
-    }
-
-    /// Human-friendly timestamp for a run divider or run history card ("Today · 8:00 AM", "Yesterday · 8:00 AM", "Nov 29 · 8:00 AM").
-    public static func runTimestampLabel(
-        _ iso: String,
-        separator: String = " ",
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> String {
-        guard let date = APIDate.parse(iso) else { return iso }
-        let timeText = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) {
-            return "Today\(separator)\(timeText)"
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) {
-            return "Yesterday\(separator)\(timeText)"
-        }
-        let dayText = date.formatted(.dateTime.month(.abbreviated).day())
-        return "\(dayText)\(separator)\(timeText)"
-    }
-
-    /// Single-line caption for the briefing-style Run Divider inside a recurring chat transcript.
-    public static func runDividerSummary(
-        _ run: API.ChatMessageScheduledRun,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> String {
-        var parts: [String] = []
-        let lead: String
-        switch run.trigger.rawValue {
-        case "manual": lead = "Manual run"
-        case "catchup": lead = "Catch-up run"
-        default: lead = "Scheduled run"
-        }
-        parts.append(lead)
-        parts.append(runTimestampLabel(run.startedAt, separator: " ", now: now, calendar: calendar))
-        if run.freshContext {
-            parts.append("Fresh context")
-        }
-        if run.state == .running {
-            if let elapsed = runDurationLabel(startedAt: run.startedAt, finishedAt: nil, now: now) {
-                parts.append("Running · \(elapsed)")
-            } else {
-                parts.append("Running")
-            }
-        } else if run.state == .waiting {
-            parts.append("Waiting for approval")
-        } else {
-            if let dur = runDurationLabel(startedAt: run.startedAt, finishedAt: run.finishedAt, now: now) {
-                parts.append(dur)
-            }
-            if run.costMicros > 0 {
-                parts.append(moneyLabel(micros: run.costMicros))
-            }
-            if run.state == .failed {
-                parts.append("Failed")
-            }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// Counts user follow-up turns after each scheduled run trigger message (up to the next scheduled run).
-    public static func followUpCountsByRunMessageId(messages: [API.ChatMessage]) -> [String: Int] {
-        let inputs = messages.map {
-            ShWsScheduledMessageInput(id: $0.id, role: $0.role.rawValue, hasScheduledRun: $0.scheduledRun != nil)
-        }
-        return shWsScheduledFollowUpCounts(messages: inputs).mapValues(Int.init)
-    }
-
-    public typealias RunStats = ShWsScheduledRunStats
-
-    public static func recentRunStats(_ runs: [API.ScheduledRun], now: Date = Date()) -> RunStats {
-        shWsScheduledRecentRunStats(runs: runs, nowEpoch: now.timeIntervalSince1970)
-    }
-
-    public static func moneyLabel(micros: Int) -> String {
-        shWsScheduledMoneyLabel(micros: Int64(micros))
     }
 
     public static func runStateLabel(_ state: API.ScheduledRun.State) -> String {
@@ -220,10 +122,6 @@ public enum ScheduledLogic {
     public static func runStateTone(_ state: API.ScheduledRun.State) -> String {
         shWsScheduledRunStateTone(state: state.rawValue)
     }
-
-    // MARK: - Cron Validation & Helpers
-
-    public typealias CronValidation = ShWsScheduledCronValidation
 
     // MARK: - Form Draft & Validation
 
@@ -313,34 +211,6 @@ public enum ScheduledLogic {
                 freshContextPerRun: task.freshContextPerRun ?? true,
                 maxMinutes: task.maxMinutes,
                 maxCostMicros: task.maxCostMicros
-            )
-        }
-
-        public func toInput(parsedArgs: [String: JSONValue]? = nil) -> API.ScheduledTaskInput {
-            API.ScheduledTaskInput(
-                atTime: atTime,
-                chatId: kind == .prompt && !freshChatPerRun ? chatId : nil,
-                connectorIds: connectorIds,
-                cron: cron,
-                customAppArgs: kind == .customApp ? (parsedArgs ?? [:]) : nil,
-                customAppSlug: kind == .customApp ? customAppSlug : nil,
-                customAppTool: kind == .customApp ? customAppTool : nil,
-                enabled: enabled,
-                frequency: frequency,
-                freshChatPerRun: kind == .prompt ? freshChatPerRun : nil,
-                freshContextPerRun: kind == .prompt ? freshContextPerRun : nil,
-                instructions: instructions,
-                kind: kind,
-                maxCostMicros: kind == .customApp ? nil : maxCostMicros,
-                maxMinutes: maxMinutes,
-                monthDay: monthDay,
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                personaId: kind == .customApp ? nil : personaId,
-                revision: revision,
-                spaceId: kind == .customApp ? nil : spaceId,
-                timezone: timezone.trimmingCharacters(in: .whitespacesAndNewlines),
-                weekdays: weekdays,
-                workflowId: kind == .workflow ? workflowId : nil
             )
         }
     }

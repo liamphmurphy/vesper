@@ -28,12 +28,6 @@ pub struct CcCompLiveVoiceTurnState {
     pub saw_busy: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcCompLiveVoiceRevealSlice {
-    pub text: String,
-    pub done: bool,
-}
-
 // MARK: - Barge-In
 
 #[uniffi::export]
@@ -67,41 +61,6 @@ pub fn cc_comp_live_voice_utterance_ended(
         END_OF_UTTERANCE_SECS
     };
     !transcript.trim().is_empty() && (now_epoch_secs - last_change_epoch_secs) >= silence
-}
-
-#[uniffi::export]
-pub fn cc_comp_live_voice_reveal_slice(text: String, words: i64) -> CcCompLiveVoiceRevealSlice {
-    let mut remaining = words.max(0);
-    let mut byte_idx = 0usize;
-    let mut in_word = false;
-
-    for (idx, ch) in text.char_indices() {
-        let space = ch.is_whitespace();
-        if space && in_word {
-            remaining -= 1;
-            in_word = false;
-            if remaining < 0 {
-                byte_idx = idx;
-                break;
-            }
-        } else if !space && !in_word {
-            if remaining == 0 {
-                byte_idx = idx;
-                break;
-            }
-            in_word = true;
-        }
-        byte_idx = idx + ch.len_utf8();
-    }
-
-    if byte_idx >= text.len() || text[byte_idx..].chars().all(|c| c.is_whitespace()) {
-        CcCompLiveVoiceRevealSlice { text, done: true }
-    } else {
-        CcCompLiveVoiceRevealSlice {
-            text: text[..byte_idx].to_string(),
-            done: false,
-        }
-    }
 }
 
 #[uniffi::export]
@@ -245,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn utterance_ended_and_reveal_slice() {
+    fn utterance_ended_waits_for_silence() {
         assert!(!cc_comp_live_voice_utterance_ended(
             "  ".to_string(),
             1000.0,
@@ -271,26 +230,6 @@ mod tests {
             between,
             false
         ));
-
-        let text = "One two three four five.".to_string();
-        assert_eq!(
-            cc_comp_live_voice_reveal_slice(text.clone(), -1),
-            CcCompLiveVoiceRevealSlice {
-                text: String::new(),
-                done: false
-            }
-        );
-        assert_eq!(
-            cc_comp_live_voice_reveal_slice(text.clone(), 2),
-            CcCompLiveVoiceRevealSlice {
-                text: "One two ".to_string(),
-                done: false
-            }
-        );
-        assert_eq!(
-            cc_comp_live_voice_reveal_slice(text.clone(), 5),
-            CcCompLiveVoiceRevealSlice { text, done: true }
-        );
     }
 
     #[test]

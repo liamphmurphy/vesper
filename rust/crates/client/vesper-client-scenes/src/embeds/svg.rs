@@ -186,33 +186,6 @@ pub fn em_svg_document(source: String) -> String {
 }
 
 #[uniffi::export]
-pub fn em_svg_encode_uri_component(s: String) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.as_bytes() {
-        let ok = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if ok {
-            out.push(*b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn em_svg_data_url(source: String) -> String {
-    format!(
-        "data:image/svg+xml;charset=utf-8,{}",
-        em_svg_encode_uri_component(em_svg_document(source))
-    )
-}
-
-#[uniffi::export]
 pub fn em_svg_title(source: String) -> Option<String> {
     let caps = TITLE_RE.captures(&source)?;
     let t = caps.get(1)?.as_str().trim();
@@ -444,10 +417,6 @@ mod tests {
                 em_viz_palette_dark()
             ),
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><style>:root{background:#15141F}</style><rect fill="#1F1D2C"/></svg>"##
-        );
-        assert_eq!(
-            em_svg_data_url(r#"<svg>é & "x" (a)*~!'</svg>"#.into()),
-            "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%C3%A9%20%26%20%22x%22%20(a)*~!'%3C%2Fsvg%3E"
         );
     }
 

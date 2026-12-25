@@ -26,9 +26,4 @@ public enum CaptureOptions {
             defaultPersonaId: parsed.defaultPersonaId
         )
     }
-
-    /// GET /api/v1/chats?persona_id=all → { chats: [{id,title}] }, at most `limit`.
-    public static func parseChats(_ data: Data, limit: Int = 15) -> [ChatSummary] {
-        shBrCaptureOptionsParseChats(data: data, limit: Int64(limit))
-    }
 }

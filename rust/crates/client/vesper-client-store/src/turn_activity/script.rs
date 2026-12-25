@@ -145,20 +145,10 @@ impl TaScriptRun {
         self.code.split('\n').map(str::to_string).collect()
     }
 
-    /// The line the sandbox blamed, from the "(line N)" it appends to script errors.
-    pub fn error_line(&self) -> Option<i64> {
-        split_error_line(self.error.as_deref()?).line
-    }
-
     /// The error without its "(line N)" suffix, which the UI shows separately.
     pub fn error_message(&self) -> Option<String> {
         let error = self.error.as_deref().filter(|e| !e.is_empty())?;
         Some(split_error_line(error).message)
-    }
-
-    /// Whether a call to `tool` returned outside content, which the agent must treat as data.
-    pub fn is_untrusted(&self, tool: String) -> bool {
-        self.taint_sources.contains(&bare_tool(&tool))
     }
 
     /// Milliseconds the script has run: its reported duration once finished, else since it started.

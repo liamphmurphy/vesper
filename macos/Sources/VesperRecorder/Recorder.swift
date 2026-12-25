@@ -225,7 +225,7 @@ struct Recorder {
         var turns = await transcribe(url, speaker: "Microphone", duration: ms)
         if combined {
             let systemTurns = await transcribe(remote, speaker: "System", duration: ms)
-            let bleed = PeBleedSuppressor(remoteActiveRmsThreshold:0.015,remoteActivityWindowMs:450,bleedRatioThreshold:0.65,bargeInMicRmsThreshold:0.14,transcriptOverlapLagMs:3500,transcriptOverlapLeadMs:2500)
+            let bleed = PeBleedSuppressor(remoteActiveRmsThreshold:0.015,remoteActivityWindowMs:450,transcriptOverlapLagMs:3500,transcriptOverlapLeadMs:2500)
             var next = 0
             turns.removeAll { mic in
                 while next < systemTurns.count && systemTurns[next].start_ms <= mic.end_ms + 2500 {

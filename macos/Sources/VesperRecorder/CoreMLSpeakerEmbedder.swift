@@ -28,7 +28,6 @@ struct SpeakerSegmentationFrame: Equatable, Sendable {
     let activeSpeakerCount: Int
 
     var isSpeech: Bool { (1.0 - silenceProbability) >= 0.5 }
-    var isOverlap: Bool { isSpeech && activeSpeakerCount >= 2 }
 }
 
 /// Result of running frame-level speaker segmentation over a continuous 16 kHz mono audio buffer.
@@ -47,27 +46,6 @@ protocol SpeakerActivitySegmenter: Sendable {
     var maxChunkSamples: Int { get }
     /// Segments a continuous 16 kHz mono audio chunk into per-frame speech / solo-speaker / overlap states.
     func segment(samples16kHz: [Float]) -> SpeakerSegmentationResult?
-}
-
-/// Lifecycle state of the on-device CoreML diarization models (WeSpeaker + Pyannote segmentation).
-enum SpeakerModelStatus: Equatable, Sendable {
-    case notDownloaded
-    case downloading(progress: Double, detail: String)
-    case loading
-    case ready(modelName: String, embeddingDimension: Int, segmentationActive: Bool = false)
-    case failed(String)
-
-    var isReady: Bool {
-        if case .ready = self { return true }
-        return false
-    }
-
-    var isBusy: Bool {
-        switch self {
-        case .downloading, .loading: return true
-        default: return false
-        }
-    }
 }
 
 /// Fast audio utilities for converting arbitrary CoreAudio / ScreenCaptureKit PCM buffers into
@@ -931,7 +909,6 @@ enum CoreMLSpeakerModelStore {
     static let modelFolderName = "wespeaker_v2.mlmodelc"
     static let segmentationFolderName = "pyannote_segmentation.mlmodelc"
     static let displayName = "WeSpeaker + Pyannote (CoreML)"
-    static let embedderOnlyDisplayName = "WeSpeaker ResNet34 (CoreML)"
 
     private struct HFTreeEntry: Decodable {
         let type: String

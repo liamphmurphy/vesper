@@ -69,7 +69,6 @@ public struct SkillProposal: Codable, Sendable, Equatable, Identifiable {
     public var scopeDisplayLabel: String { displayInfo.scopeDisplayLabel }
 }
 
-
 public struct SkillMiningJob: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let workspaceId: String
@@ -131,58 +130,6 @@ public struct SkillProposalListResponse: Codable, Sendable, Equatable {
     public let proposals: [SkillProposal]
 }
 
-public struct SkillMiningJobListResponse: Codable, Sendable, Equatable {
-    public let jobs: [SkillMiningJob]
-}
-
-
-/// Pure UI state derivation for the live skill-learning indicator in chat headers and banners.
-public enum SkillLearningDisplay {
-    public enum Phase: String, Sendable, Equatable {
-        case learning
-        case queued
-        case learned
-    }
-
-    public struct HeaderPillSummary: Sendable, Equatable {
-        public let phase: Phase
-        public let label: String
-        public let detail: String
-        public let activeCount: Int
-        public let pendingProposalCount: Int
-
-        public init(phase: Phase, label: String, detail: String, activeCount: Int, pendingProposalCount: Int) {
-            self.phase = phase
-            self.label = label
-            self.detail = detail
-            self.activeCount = activeCount
-            self.pendingProposalCount = pendingProposalCount
-        }
-    }
-
-    /// Returns a compact header pill summary when this chat is actively learning
-    /// (running or queued) or has pending skill proposals ready for approval; returns
-    /// nil when idle so the header stays uncluttered.
-    public static func headerPillSummary(
-        jobs: [SkillMiningJob],
-        pendingProposals: [SkillProposal]
-    ) -> HeaderPillSummary? {
-        guard let summary = peSkillHeaderPillSummary(
-            jobs: jobs.map { PeSkillMiningJobDisplayInput(status: $0.status, sourceKind: $0.sourceKind) },
-            proposalKinds: pendingProposals.map(\.kind)
-        ),
-              let phase = Phase(rawValue: summary.phase)
-        else { return nil }
-        return HeaderPillSummary(
-            phase: phase,
-            label: summary.label,
-            detail: summary.detail,
-            activeCount: Int(summary.activeCount),
-            pendingProposalCount: Int(summary.pendingProposalCount)
-        )
-    }
-}
-
 public enum SkillProposalsAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
         peSkillRoutePath(route: route, id: id) ?? fallback
@@ -190,9 +137,5 @@ public enum SkillProposalsAPI {
 
     public static func list(status: String = "pending") -> APIRequest<SkillProposalListResponse> {
         .get(routePath("proposals", fallback: "/skill-proposals"), query: APIQuery.items(("status", status)))
-    }
-
-    public static func listMiningJobs(chatId: String? = nil, limit: Int = 10) -> APIRequest<SkillMiningJobListResponse> {
-        .get(routePath("mining_jobs", fallback: "/skill-mining-jobs"), query: APIQuery.items(("chat_id", chatId), ("limit", String(limit))))
     }
 }

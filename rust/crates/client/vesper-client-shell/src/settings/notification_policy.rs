@@ -106,26 +106,6 @@ fn kind_label(kind: &str) -> &'static str {
 }
 
 #[uniffi::export]
-pub fn sh_set_notif_count_needs_you(items: Vec<ShSetInboxItemInput>) -> i64 {
-    items
-        .iter()
-        .filter(|i| !i.resolved && !i.read && i.needs_you)
-        .count() as i64
-}
-
-/// `""` for <=0, the count, or `"99+"`.
-#[uniffi::export]
-pub fn sh_set_notif_format_dock_badge(count: i64) -> String {
-    if count <= 0 {
-        String::new()
-    } else if count > 99 {
-        "99+".into()
-    } else {
-        count.to_string()
-    }
-}
-
-#[uniffi::export]
 pub fn sh_set_notif_item_signature(id: String, created_at: String) -> String {
     format!("{id}:{created_at}")
 }
@@ -194,24 +174,6 @@ pub fn sh_set_notif_collect_new(
         alerts,
         seen: seen_set.into_iter().collect(),
     }
-}
-
-#[uniffi::export]
-pub fn sh_set_notif_should_refresh_inbox(event_type: String) -> bool {
-    if event_type == "reset" {
-        return true;
-    }
-    if matches!(
-        event_type.as_str(),
-        "run.events" | "chat.delta" | "run.event"
-    ) {
-        return false;
-    }
-    let entity = event_type.split('.').next().unwrap_or("");
-    matches!(
-        entity,
-        "inbox" | "run" | "approval" | "workflow" | "pr_feedback" | "scheduled" | "chat"
-    )
 }
 
 fn parse_minutes(hhmm: &str) -> Option<i64> {
@@ -342,11 +304,7 @@ mod tests {
     const APPROVAL: &str = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
     #[test]
-    fn badge_quiet_hours_and_decision_routing() {
-        assert_eq!(sh_set_notif_format_dock_badge(0), "");
-        assert_eq!(sh_set_notif_format_dock_badge(99), "99");
-        assert_eq!(sh_set_notif_format_dock_badge(140), "99+");
-
+    fn quiet_hours_and_decision_routing() {
         let overnight = ShSetQuietHours {
             enabled: true,
             start: "22:00".into(),
@@ -433,9 +391,5 @@ mod tests {
         assert_eq!(second.alerts.len(), 1);
         assert_eq!(second.alerts[0].title, "Question: Arch?");
         assert_eq!(second.alerts[0].body, "Tech Lead · arm64?");
-
-        assert!(sh_set_notif_should_refresh_inbox("reset".into()));
-        assert!(!sh_set_notif_should_refresh_inbox("run.events".into()));
-        assert!(sh_set_notif_should_refresh_inbox("run.updated".into()));
     }
 }

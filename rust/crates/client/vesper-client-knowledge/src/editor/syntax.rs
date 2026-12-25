@@ -2,7 +2,7 @@
 //! token scanning, wiki target parsing, embed dimensions, live-preview hidden/revealed ranges,
 //! hit testing, inline embed resolution/grouping/removal, image aspect fitting, and code-region checks.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use fancy_regex::Regex as FancyRegex;
@@ -10,7 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::editor::utf16::{
-    LineSlice, Utf16Range, byte_to_utf16, split_lines, utf16_len, utf16_replace, utf16_slice,
+    LineSlice, Utf16Range, byte_to_utf16, split_lines, utf16_len, utf16_slice,
 };
 
 // MARK: - Models
@@ -227,12 +227,6 @@ pub struct EmbedRemovalEdit {
 pub struct MinimalEditDelta {
     pub old_range: Utf16Range,
     pub new_range: Utf16Range,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Size2D {
-    pub width: f64,
-    pub height: f64,
 }
 
 // MARK: - Compiled Regexes
@@ -1164,29 +1158,6 @@ fn embed_matches_target(embed_ref: &str, target: &WikiTarget) -> bool {
 
 // MARK: - Inline Embed Resolution & Grouping
 
-/// Returns matched indices into `embeds` in document order, deduplicated by `embed.ref_str`.
-pub fn resolve_inline_embeds(markdown: &str, embeds: &[EmbedDescriptor]) -> Vec<usize> {
-    if embeds.is_empty() {
-        return Vec::new();
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut result = Vec::new();
-    for token in scan(markdown) {
-        let SyntaxKind::Embed { target } = token.kind else {
-            continue;
-        };
-        if let Some((idx, matched)) = embeds
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.available && embed_matches_target(&e.ref_str, &target))
-            && seen.insert(matched.ref_str.clone())
-        {
-            result.push(idx);
-        }
-    }
-    result
-}
-
 pub fn group_inline_embeds_by_paragraph(
     markdown: &str,
     embeds: &[EmbedDescriptor],
@@ -1331,175 +1302,6 @@ fn is_line_only_embed_tokens(line: &LineSlice, token_ranges: &[Utf16Range]) -> b
     true
 }
 
-pub const fn should_reveal_embed_source(
-    is_standalone_line: bool,
-    line_content_range: Utf16Range,
-    token_range: Utf16Range,
-    selection: Option<Utf16Range>,
-    is_focused: bool,
-    active_find_match: Option<Utf16Range>,
-) -> bool {
-    let check_range = if is_standalone_line {
-        line_content_range
-    } else {
-        token_range
-    };
-    if is_focused
-        && let Some(sel) = selection
-        && intersects(check_range, sel)
-    {
-        return true;
-    }
-    if let Some(m) = active_find_match
-        && intersects(check_range, m)
-    {
-        return true;
-    }
-    false
-}
-
-pub fn removing_embed(
-    token_range: Utf16Range,
-    line_content_range: Utf16Range,
-    line_range: Utf16Range,
-    markdown: &str,
-) -> Option<EmbedRemovalEdit> {
-    let units: Vec<u16> = markdown.encode_utf16().collect();
-    let len = units.len();
-    let token_end = token_range.end();
-    let line_content_end = line_content_range.end();
-    let line_end = line_range.end();
-
-    if token_range.length == 0
-        || token_end > len
-        || line_content_end > len
-        || line_end > len
-        || token_range.location < line_content_range.location
-        || token_end > line_content_end
-    {
-        return None;
-    }
-
-    let prefix = utf16_slice(
-        markdown,
-        Utf16Range::new(
-            line_content_range.location,
-            token_range.location - line_content_range.location,
-        ),
-    );
-    let suffix = utf16_slice(
-        markdown,
-        Utf16Range::new(token_end, line_content_end - token_end),
-    );
-    let prefix_blank = prefix.trim().is_empty();
-    let suffix_blank = suffix.trim().is_empty();
-
-    let (remove_start, remove_end) = if prefix_blank && suffix_blank {
-        let mut start = line_range.location;
-        let mut end = line_end;
-        let line_has_newline = end > line_content_end;
-
-        if line_has_newline {
-            let preceded_by_blank_line = start >= 2
-                && units[start - 1] == 0x0A
-                && (units[start - 2] == 0x0A
-                    || (start >= 3 && units[start - 2] == 0x0D && units[start - 3] == 0x0A));
-            let trailing_blank_newline_len = if end < len && units[end] == 0x0A {
-                1
-            } else if end + 1 < len && units[end] == 0x0D && units[end + 1] == 0x0A {
-                2
-            } else {
-                0
-            };
-            if preceded_by_blank_line && trailing_blank_newline_len > 0 {
-                end += trailing_blank_newline_len;
-            }
-        } else if start > 0 && units[start - 1] == 0x0A {
-            start -= 1;
-            if start > 0 && units[start - 1] == 0x0D {
-                start -= 1;
-            }
-        }
-        (start, end)
-    } else {
-        let mut start = token_range.location;
-        let mut end = token_end;
-        let is_space = |u: u16| u == 0x20 || u == 0x09;
-        let space_before = start > line_content_range.location && is_space(units[start - 1]);
-        let space_after = end < line_content_end && is_space(units[end]);
-
-        if (space_before && space_after) || (space_after && prefix_blank) {
-            end += 1;
-        } else if space_before && suffix_blank {
-            start -= 1;
-        }
-        (start, end)
-    };
-
-    let range = Utf16Range::new(remove_start, remove_end - remove_start);
-    let resulting = utf16_replace(markdown, range, "")?;
-    Some(EmbedRemovalEdit {
-        replacement_range: range,
-        replacement: String::new(),
-        caret_utf16: remove_start,
-        resulting_text: resulting,
-    })
-}
-
-pub fn fitted_inline_image_size(
-    natural_width: f64,
-    natural_height: f64,
-    max_width: f64,
-    max_height: f64,
-    explicit_dimensions: Option<EmbedDimensions>,
-    container_max_width: Option<f64>,
-) -> Size2D {
-    let clamped_max_w = max_width.max(1.0);
-    let clamped_max_h = max_height.max(1.0);
-    if let Some(explicit) = explicit_dimensions {
-        let cap_w = container_max_width.unwrap_or(clamped_max_w).max(60.0);
-        let target_w = explicit.width.min(cap_w).max(60.0);
-        if let Some(explicit_h) = explicit.height {
-            let target_h = explicit_h.clamp(40.0, 2400.0);
-            if natural_width <= 0.0 || natural_height <= 0.0 {
-                return Size2D {
-                    width: target_w.ceil(),
-                    height: target_h.ceil(),
-                };
-            }
-            let scale = (target_w / natural_width).min(target_h / natural_height);
-            return Size2D {
-                width: (natural_width * scale).ceil().max(1.0),
-                height: (natural_height * scale).ceil().max(1.0),
-            };
-        }
-        if natural_width <= 0.0 || natural_height <= 0.0 {
-            return Size2D {
-                width: target_w.ceil(),
-                height: (target_w * 0.75).ceil(),
-            };
-        }
-        let aspect_h = target_w * (natural_height / natural_width);
-        return Size2D {
-            width: target_w.ceil().max(1.0),
-            height: aspect_h.ceil().clamp(1.0, 2400.0),
-        };
-    }
-    if natural_width <= 0.0 || natural_height <= 0.0 {
-        return Size2D {
-            width: clamped_max_w.min(160.0),
-            height: clamped_max_h.min(120.0),
-        };
-    }
-    let scale = (clamped_max_w / natural_width)
-        .min(clamped_max_h / natural_height)
-        .min(1.0);
-    Size2D {
-        width: (natural_width * scale).ceil().max(1.0),
-        height: (natural_height * scale).ceil().max(1.0),
-    }
-}
-
 // MARK: - Code-Exclusion & Incremental Diff Helpers
 
 pub fn minimal_edit_delta(old_text: &str, new_text: &str) -> Option<MinimalEditDelta> {
@@ -1527,35 +1329,6 @@ pub fn minimal_edit_delta(old_text: &str, new_text: &str) -> Option<MinimalEditD
         old_range: Utf16Range::new(prefix, old_len - prefix - suffix),
         new_range: Utf16Range::new(prefix, new_len - prefix - suffix),
     })
-}
-
-pub fn line_span(range: Utf16Range, text: &str) -> Utf16Range {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let len = units.len();
-    if len == 0 {
-        return Utf16Range::new(0, 0);
-    }
-    let clamped_start = range.location.min(len);
-    let clamped_end = range.location.saturating_add(range.length).min(len);
-
-    let mut line_start = clamped_start;
-    while line_start > 0 && units[line_start - 1] != 0x0A {
-        line_start -= 1;
-    }
-
-    let mut line_end = clamped_end;
-    let ends_after_newline =
-        clamped_end > clamped_start && clamped_end > 0 && units[clamped_end - 1] == 0x0A;
-    if !ends_after_newline {
-        while line_end < len {
-            let ch = units[line_end];
-            line_end += 1;
-            if ch == 0x0A {
-                break;
-            }
-        }
-    }
-    Utf16Range::new(line_start, line_end - line_start)
 }
 
 pub fn is_inside_fenced_code_or_frontmatter(utf16_offset: usize, markdown: &str) -> bool {
@@ -1906,62 +1679,9 @@ impl From<KeEmbedDescriptor> for EmbedDescriptor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeInlineEmbedPlacement {
-    pub id: String,
-    pub occurrence_index: i64,
-    pub token_range: crate::editor::utf16::KeUtf16Range,
-    pub line_content_range: crate::editor::utf16::KeUtf16Range,
-    pub line_range: crate::editor::utf16::KeUtf16Range,
-    pub is_standalone_line: bool,
-    pub target: KeWikiTarget,
-    pub embed_index: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeInlineEmbedParagraph {
-    pub id: String,
-    pub group_index: i64,
-    pub line_content_range: crate::editor::utf16::KeUtf16Range,
-    pub line_range: crate::editor::utf16::KeUtf16Range,
-    pub is_standalone_line: bool,
-    pub placements: Vec<KeInlineEmbedPlacement>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeEmbedRemovalEdit {
-    pub replacement_range: crate::editor::utf16::KeUtf16Range,
-    pub replacement: String,
-    pub caret_utf16: i64,
-    pub resulting_text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct KeMinimalEditDelta {
-    pub old_range: crate::editor::utf16::KeUtf16Range,
-    pub new_range: crate::editor::utf16::KeUtf16Range,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct KeSize2D {
-    pub width: f64,
-    pub height: f64,
-}
-
 #[uniffi::export]
 pub fn ke_syntax_parse_embed_dimensions(raw: String) -> Option<KeEmbedDimensions> {
     EmbedDimensions::parse(&raw).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_parse_wiki_target(raw: String) -> Option<KeWikiTarget> {
-    parse_wiki_target(&raw).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_wiki_target_embed_dimensions(target: KeWikiTarget) -> Option<KeEmbedDimensions> {
-    let t: WikiTarget = target.into();
-    t.embed_dimensions().map(Into::into)
 }
 
 #[uniffi::export]
@@ -1976,14 +1696,6 @@ pub fn ke_syntax_wiki_target_display_label(
 #[uniffi::export]
 pub fn ke_syntax_scan(markdown: String) -> Vec<KeSyntaxToken> {
     scan(&markdown).into_iter().map(Into::into).collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_scan_headings(markdown: String) -> Vec<KeSyntaxToken> {
-    scan_headings(&markdown)
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[uniffi::export]
@@ -2025,166 +1737,6 @@ pub fn ke_syntax_live_preview_tokens(
         active_find_match.map(Into::into),
     )
     .into()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_hit_test_link(
-    utf16_offset: i64,
-    markdown: String,
-    tokens: Option<Vec<KeSyntaxToken>>,
-) -> Option<KeWikiTarget> {
-    if utf16_offset < 0 {
-        return None;
-    }
-    let converted: Option<Vec<SyntaxToken>> =
-        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
-    hit_test_link(utf16_offset as usize, &markdown, converted.as_deref()).map(Into::into)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_updating_embed_width(raw_token: String, width: Option<i64>) -> String {
-    updating_embed_width(&raw_token, width)
-}
-
-#[uniffi::export]
-pub fn ke_syntax_resolve_inline_embeds(
-    markdown: String,
-    embeds: Vec<KeEmbedDescriptor>,
-) -> Vec<i64> {
-    let converted: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
-    resolve_inline_embeds(&markdown, &converted)
-        .into_iter()
-        .map(|i| i as i64)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_group_inline_embeds_by_paragraph(
-    markdown: String,
-    embeds: Vec<KeEmbedDescriptor>,
-    tokens: Option<Vec<KeSyntaxToken>>,
-) -> Vec<KeInlineEmbedParagraph> {
-    let converted_embeds: Vec<EmbedDescriptor> = embeds.into_iter().map(Into::into).collect();
-    let converted_tokens: Option<Vec<SyntaxToken>> =
-        tokens.map(|ts| ts.into_iter().map(Into::into).collect());
-    group_inline_embeds_by_paragraph(&markdown, &converted_embeds, converted_tokens.as_deref())
-        .into_iter()
-        .map(|g| KeInlineEmbedParagraph {
-            id: g.id,
-            group_index: g.group_index as i64,
-            line_content_range: g.line_content_range.into(),
-            line_range: g.line_range.into(),
-            is_standalone_line: g.is_standalone_line,
-            placements: g
-                .placements
-                .into_iter()
-                .map(|p| KeInlineEmbedPlacement {
-                    id: p.id,
-                    occurrence_index: p.occurrence_index as i64,
-                    token_range: p.token_range.into(),
-                    line_content_range: p.line_content_range.into(),
-                    line_range: p.line_range.into(),
-                    is_standalone_line: p.is_standalone_line,
-                    target: p.target.into(),
-                    embed_index: p.embed_index as i64,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_should_reveal_embed_source(
-    is_standalone_line: bool,
-    line_content_range: crate::editor::utf16::KeUtf16Range,
-    token_range: crate::editor::utf16::KeUtf16Range,
-    selection: Option<crate::editor::utf16::KeUtf16Range>,
-    is_focused: bool,
-    active_find_match: Option<crate::editor::utf16::KeUtf16Range>,
-) -> bool {
-    should_reveal_embed_source(
-        is_standalone_line,
-        line_content_range.into(),
-        token_range.into(),
-        selection.map(Into::into),
-        is_focused,
-        active_find_match.map(Into::into),
-    )
-}
-
-#[uniffi::export]
-pub fn ke_syntax_removing_embed(
-    token_range: crate::editor::utf16::KeUtf16Range,
-    line_content_range: crate::editor::utf16::KeUtf16Range,
-    line_range: crate::editor::utf16::KeUtf16Range,
-    markdown: String,
-) -> Option<KeEmbedRemovalEdit> {
-    removing_embed(
-        token_range.into(),
-        line_content_range.into(),
-        line_range.into(),
-        &markdown,
-    )
-    .map(|e| KeEmbedRemovalEdit {
-        replacement_range: e.replacement_range.into(),
-        replacement: e.replacement,
-        caret_utf16: e.caret_utf16 as i64,
-        resulting_text: e.resulting_text,
-    })
-}
-
-#[uniffi::export]
-pub fn ke_syntax_fitted_inline_image_size(
-    natural_width: f64,
-    natural_height: f64,
-    max_width: f64,
-    max_height: f64,
-    explicit_dimensions: Option<KeEmbedDimensions>,
-    container_max_width: Option<f64>,
-) -> KeSize2D {
-    let s = fitted_inline_image_size(
-        natural_width,
-        natural_height,
-        max_width,
-        max_height,
-        explicit_dimensions.map(Into::into),
-        container_max_width,
-    );
-    KeSize2D {
-        width: s.width,
-        height: s.height,
-    }
-}
-
-#[uniffi::export]
-pub fn ke_syntax_minimal_edit_delta(
-    old_text: String,
-    new_text: String,
-) -> Option<KeMinimalEditDelta> {
-    minimal_edit_delta(&old_text, &new_text).map(|d| KeMinimalEditDelta {
-        old_range: d.old_range.into(),
-        new_range: d.new_range.into(),
-    })
-}
-
-#[uniffi::export]
-pub fn ke_syntax_line_span(
-    range: crate::editor::utf16::KeUtf16Range,
-    text: String,
-) -> crate::editor::utf16::KeUtf16Range {
-    line_span(range.into(), &text).into()
-}
-
-#[uniffi::export]
-pub fn ke_syntax_is_inside_code_region(
-    utf16_offset: i64,
-    markdown: String,
-    include_inline_code: bool,
-) -> bool {
-    if utf16_offset < 0 {
-        return false;
-    }
-    is_inside_code_region(utf16_offset as usize, &markdown, include_inline_code)
 }
 
 #[cfg(test)]
@@ -2321,14 +1873,13 @@ mod tests {
     }
 
     #[test]
-    fn minimal_edit_delta_and_line_span() {
+    fn minimal_edit_delta_finds_changed_range() {
         assert!(minimal_edit_delta("same", "same").is_none());
         let old = "First line\nSecond line\nThird line";
         let new = "First line\nSecond X line\nThird line";
         let delta = minimal_edit_delta(old, new).unwrap();
         assert_eq!(delta.old_range.length, 0);
         assert_eq!(delta.new_range.length, 2);
-        let span = line_span(delta.new_range, new);
-        assert_eq!(utf16_slice(new, span), "Second X line\n");
+        assert_eq!(utf16_slice(new, delta.new_range), "X ");
     }
 }

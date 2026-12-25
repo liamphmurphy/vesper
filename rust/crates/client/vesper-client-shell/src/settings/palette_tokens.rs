@@ -7,13 +7,6 @@ use std::sync::OnceLock;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Key-value pair used where ordered entries cross UniFFI (tuples are unsupported).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShSetKeyValue {
-    pub key: String,
-    pub value: String,
-}
-
 /// Custom palette overrides for a base preset.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShSetCustomPaletteOverrides {
@@ -149,13 +142,6 @@ pub fn sh_set_text_size_scale(size: String) -> f64 {
     }
 }
 
-/// Returns the percentage label for an `AppearanceTextSize` raw value (e.g. `"100%"`).
-#[uniffi::export]
-pub fn sh_set_text_size_percent_label(size: String) -> String {
-    let scale = sh_set_text_size_scale(size);
-    format!("{}%", (scale * 100.0).round() as i64)
-}
-
 /// Returns the next larger `AppearanceTextSize` raw value, clamped at `"xxxlarge"`.
 #[uniffi::export]
 pub fn sh_set_text_size_step_in(size: String) -> String {
@@ -195,16 +181,6 @@ pub fn sh_set_content_text_percent_label(value: f64) -> String {
     format!("{}%", (clamped * 100.0).round() as i64)
 }
 
-/// Resolves the effective color mode (`"dark"` or `"light"`) given an appearance mode and system mode.
-#[uniffi::export]
-pub fn sh_set_effective_color_mode(mode: String, system_mode: String) -> String {
-    match mode.as_str() {
-        "dark" => "dark".to_string(),
-        "light" => "light".to_string(),
-        _ => system_mode,
-    }
-}
-
 #[derive(Serialize)]
 struct SortedCustomOverrides<'a> {
     base: &'a str,
@@ -228,26 +204,6 @@ impl<'a> From<&'a ShSetCustomPaletteOverrides> for SortedCustomOverrides<'a> {
                 .collect(),
         }
     }
-}
-
-/// Serializes the `la-appearance` JSON payload consumed by the web shell.
-#[uniffi::export]
-pub fn sh_set_web_appearance_json(pref: ShSetAppearancePreference) -> String {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Payload<'a> {
-        custom: SortedCustomOverrides<'a>,
-        palette: &'a str,
-        text_size: &'a str,
-        version: i32,
-    }
-    let payload = Payload {
-        custom: SortedCustomOverrides::from(&pref.custom),
-        palette: &pref.palette,
-        text_size: &pref.text_size,
-        version: 1,
-    };
-    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Serializes the pretty-printed exportable `vesper-palette.json` payload.
@@ -618,24 +574,6 @@ fn dusk_light_map() -> HashMap<String, String> {
         .collect()
 }
 
-/// Ordered entries from `DUSK.dark`.
-#[uniffi::export]
-pub fn sh_set_palette_dusk_dark_entries() -> Vec<ShSetKeyValue> {
-    DUSK_DARK_RAW
-        .iter()
-        .map(|(k, v)| ShSetKeyValue {
-            key: (*k).to_string(),
-            value: (*v).to_string(),
-        })
-        .collect()
-}
-
-/// `DUSK.light` token dictionary.
-#[uniffi::export]
-pub fn sh_set_palette_dusk_light() -> HashMap<String, String> {
-    dusk_light_map()
-}
-
 fn color_keys_slice() -> &'static Vec<String> {
     static KEYS: OnceLock<Vec<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
@@ -645,12 +583,6 @@ fn color_keys_slice() -> &'static Vec<String> {
             .map(|(k, _)| (*k).to_string())
             .collect()
     })
-}
-
-/// Ordered color token keys editable/exportable as `#RRGGBB(AA)` colors.
-#[uniffi::export]
-pub fn sh_set_palette_color_keys() -> Vec<String> {
-    color_keys_slice().clone()
 }
 
 /// Editor groups for the palette customizer UI.
@@ -773,22 +705,10 @@ fn is_opaque_hex_str(value: &str) -> bool {
     rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Returns true if `value` is `#RRGGBB` or `#RRGGBBAA`.
-#[uniffi::export]
-pub fn sh_set_palette_is_hex(value: String) -> bool {
-    is_hex_str(&value)
-}
-
 /// Returns true if `value` is opaque `#RRGGBB`.
 #[uniffi::export]
 pub fn sh_set_palette_is_opaque_hex(value: String) -> bool {
     is_opaque_hex_str(&value)
-}
-
-/// Filters a token map to only hex color tokens.
-#[uniffi::export]
-pub fn sh_set_palette_color_tokens(tokens: HashMap<String, String>) -> HashMap<String, String> {
-    tokens.into_iter().filter(|(_, v)| is_hex_str(v)).collect()
 }
 
 fn parse_rgb(hex: &str) -> (i32, i32, i32) {
@@ -1558,12 +1478,6 @@ pub fn sh_set_palette_presets() -> Vec<ShSetPalettePreset> {
     presets_cache().clone()
 }
 
-/// Looks up a built-in palette preset by ID.
-#[uniffi::export]
-pub fn sh_set_palette_by_id(id: String) -> Option<ShSetPalettePreset> {
-    preset_by_id(&id).cloned()
-}
-
 /// Applies a macOS system accent color onto a resolved token map.
 #[uniffi::export]
 pub fn sh_set_palette_with_system_accent(
@@ -1801,7 +1715,7 @@ mod tests {
 
         let mut expected_keys: Vec<String> = presets[0].dark.keys().cloned().collect();
         expected_keys.sort();
-        let color_keys = sh_set_palette_color_keys();
+        let color_keys = color_keys_slice();
 
         for preset in &presets {
             for mode in ["light", "dark"] {
@@ -1818,7 +1732,7 @@ mod tests {
                 keys.sort();
                 assert_eq!(keys, expected_keys, "{} {}", preset.id, mode);
 
-                for key in &color_keys {
+                for key in color_keys {
                     assert!(
                         is_hex_str(resolved.get(key).map(String::as_str).unwrap_or("")),
                         "{} {} {}",
@@ -1867,7 +1781,7 @@ mod tests {
 
     #[test]
     fn macos_preset_and_system_accent_derivation() {
-        let mac = sh_set_palette_by_id("macos".into()).unwrap();
+        let mac = preset_by_id("macos").unwrap();
         assert_eq!(mac.dark["bg"], "#1e1e1e");
         assert_eq!(mac.light["bg"], "#ffffff");
 
@@ -1900,7 +1814,7 @@ mod tests {
 
     #[test]
     fn custom_overrides_preserve_base_and_recompute_dependents() {
-        let nord = sh_set_palette_by_id("nord".into()).unwrap();
+        let nord = preset_by_id("nord").unwrap();
         assert_eq!(
             sh_set_palette_resolved_raw_tokens(
                 ShSetAppearancePreference {
@@ -2032,7 +1946,6 @@ mod tests {
         assert_eq!(sh_set_text_size_step_in("default".into()), "large");
         assert_eq!(sh_set_text_size_step_in("xxxlarge".into()), "xxxlarge");
         assert_eq!(sh_set_text_size_step_out("xsmall".into()), "xsmall");
-        assert_eq!(sh_set_text_size_percent_label("larger".into()), "125%");
         assert_eq!(sh_set_clamp_content_text_scale(f64::NAN), 1.0);
         assert_eq!(sh_set_clamp_content_text_scale(2.5), 1.75);
         assert_eq!(sh_set_chat_avatar_resolved("large".into(), true), "medium");

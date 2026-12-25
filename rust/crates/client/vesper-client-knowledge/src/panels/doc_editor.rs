@@ -13,28 +13,6 @@ pub enum KlDocReviewDecision {
     Reject,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlDocReviewDecisionEntry {
-    pub id: i64,
-    pub decision: KlDocReviewDecision,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlDocVersionInput {
-    pub author_type: String,
-    pub seq: i64,
-}
-
-pub fn review_base(versions: &[KlDocVersionInput], reviewed_seq: i64) -> i64 {
-    let own_last = versions
-        .iter()
-        .filter(|v| v.author_type == "user")
-        .map(|v| v.seq)
-        .max()
-        .unwrap_or(0);
-    own_last.max(reviewed_seq)
-}
-
 fn is_fence(line: &str) -> Option<&'static str> {
     let trimmed = line.trim();
     if trimmed.starts_with("```") {
@@ -185,100 +163,6 @@ pub enum KlDocReviewSegment {
     },
 }
 
-pub fn review_segments(base: &str, head: &str) -> Vec<KlDocReviewSegment> {
-    let a = split_markdown_blocks(base);
-    let b = split_markdown_blocks(head);
-    let n = a.len();
-    let m = b.len();
-
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-    if n > 0 && m > 0 {
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                if a[i] == b[j] {
-                    dp[i][j] = dp[i + 1][j + 1] + 1;
-                } else {
-                    dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-                }
-            }
-        }
-    }
-
-    enum Step {
-        Same(String),
-        Del(String),
-        Add(String),
-    }
-    let mut steps = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if a[i] == b[j] {
-            steps.push(Step::Same(a[i].clone()));
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            steps.push(Step::Del(a[i].clone()));
-            i += 1;
-        } else {
-            steps.push(Step::Add(b[j].clone()));
-            j += 1;
-        }
-    }
-    while i < n {
-        steps.push(Step::Del(a[i].clone()));
-        i += 1;
-    }
-    while j < m {
-        steps.push(Step::Add(b[j].clone()));
-        j += 1;
-    }
-
-    let mut out: Vec<KlDocReviewSegment> = Vec::new();
-    let mut change_id = 0i64;
-    let mut same_idx = 0i64;
-
-    for step in steps {
-        match step {
-            Step::Same(blk) => {
-                if let Some(KlDocReviewSegment::Same { blocks, .. }) = out.last_mut() {
-                    blocks.push(blk);
-                } else {
-                    out.push(KlDocReviewSegment::Same {
-                        index: same_idx,
-                        blocks: vec![blk],
-                    });
-                    same_idx += 1;
-                }
-            }
-            Step::Del(blk) => {
-                if let Some(KlDocReviewSegment::Change { before, .. }) = out.last_mut() {
-                    before.push(blk);
-                } else {
-                    out.push(KlDocReviewSegment::Change {
-                        id: change_id,
-                        before: vec![blk],
-                        after: Vec::new(),
-                    });
-                    change_id += 1;
-                }
-            }
-            Step::Add(blk) => {
-                if let Some(KlDocReviewSegment::Change { after, .. }) = out.last_mut() {
-                    after.push(blk);
-                } else {
-                    out.push(KlDocReviewSegment::Change {
-                        id: change_id,
-                        before: Vec::new(),
-                        after: vec![blk],
-                    });
-                    change_id += 1;
-                }
-            }
-        }
-    }
-    out
-}
-
 pub fn resolve_review(
     segments: &[KlDocReviewSegment],
     decisions: &HashMap<i64, KlDocReviewDecision>,
@@ -396,160 +280,6 @@ pub fn outline_of(body: &str) -> Vec<KlDocHeadingItem> {
         }
     }
     out
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct KlDocQuoteRange {
-    pub start: i64,
-    pub end: i64,
-}
-
-fn byte_offset_to_utf16(s: &str, byte_offset: usize) -> i64 {
-    s[..byte_offset].encode_utf16().count() as i64
-}
-
-pub fn locate_quote(markdown: &str, quote: &str, near_utf16: i64) -> Option<KlDocQuoteRange> {
-    let words: Vec<&str> = quote.split_whitespace().collect();
-    if words.is_empty() {
-        return None;
-    }
-    let inline = r"(?:[*_~`]|\][^\n)]*\)|\[)*";
-    let between = r"(?:\s|[*_~`>#|\-]|\d+[.)]|\][^\n)]*\)|\[|\[[ xX]\])+";
-    let escaped_words: Vec<String> = words
-        .iter()
-        .map(|word| {
-            word.chars()
-                .map(|c| regex::escape(&c.to_string()))
-                .collect::<Vec<_>>()
-                .join(inline)
-        })
-        .collect();
-    let pattern = escaped_words.join(between);
-    let re = Regex::new(&pattern).ok()?;
-    let mut best: Option<(i64, i64)> = None;
-    for m in re.find_iter(markdown) {
-        let start_u16 = byte_offset_to_utf16(markdown, m.start());
-        let end_u16 = byte_offset_to_utf16(markdown, m.end());
-        match best {
-            None => best = Some((start_u16, end_u16)),
-            Some((bs, _)) => {
-                if (start_u16 - near_utf16).abs() < (bs - near_utf16).abs() {
-                    best = Some((start_u16, end_u16));
-                }
-            }
-        }
-    }
-    best.map(|(start, end)| KlDocQuoteRange { start, end })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KlDocPersonaMention {
-    pub instruction: String,
-    pub after_context: String,
-    pub line_location: i64,
-    pub line_length: i64,
-}
-
-pub fn detect_persona_mention(
-    text: &str,
-    cursor_utf16: i64,
-    persona_name: &str,
-) -> Option<KlDocPersonaMention> {
-    let target = persona_name
-        .split_whitespace()
-        .next()
-        .unwrap_or(persona_name)
-        .to_lowercase();
-    if target.is_empty() {
-        return None;
-    }
-
-    // Find line containing cursor_utf16 (matching NSString.lineRange(for:)).
-    let total_u16 = text.encode_utf16().count() as i64;
-    let clamped = cursor_utf16.clamp(0, total_u16);
-
-    // Split text into lines including their line terminators, tracking byte & UTF-16 ranges.
-    let mut line_start_byte = 0usize;
-    let mut line_start_u16 = 0i64;
-    let mut line_end_byte = text.len();
-    let mut line_end_u16 = total_u16;
-
-    let mut cur_byte = 0usize;
-    let mut cur_u16 = 0i64;
-    let bytes = text.as_bytes();
-    while cur_byte < bytes.len() {
-        let seg_start_byte = cur_byte;
-        let seg_start_u16 = cur_u16;
-        while cur_byte < bytes.len() && bytes[cur_byte] != b'\n' && bytes[cur_byte] != b'\r' {
-            let ch = text[cur_byte..].chars().next().unwrap();
-            cur_byte += ch.len_utf8();
-            cur_u16 += ch.len_utf16() as i64;
-        }
-        if cur_byte < bytes.len() {
-            if bytes[cur_byte] == b'\r'
-                && cur_byte + 1 < bytes.len()
-                && bytes[cur_byte + 1] == b'\n'
-            {
-                cur_byte += 2;
-                cur_u16 += 2;
-            } else {
-                cur_byte += 1;
-                cur_u16 += 1;
-            }
-        }
-        let seg_end_byte = cur_byte;
-        let seg_end_u16 = cur_u16;
-        if clamped < seg_end_u16 || (clamped == seg_end_u16 && seg_end_byte == bytes.len()) {
-            line_start_byte = seg_start_byte;
-            line_start_u16 = seg_start_u16;
-            line_end_byte = seg_end_byte;
-            line_end_u16 = seg_end_u16;
-            break;
-        }
-    }
-
-    let raw_line = text[line_start_byte..line_end_byte].trim_end_matches(['\r', '\n']);
-    let rest = raw_line.strip_prefix('@')?;
-    let space_idx = rest.find(char::is_whitespace)?;
-    let handle = rest[..space_idx]
-        .trim_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?'))
-        .to_lowercase();
-    if handle != target {
-        return None;
-    }
-    let instruction = rest[space_idx..].trim();
-    if instruction.is_empty() {
-        return None;
-    }
-
-    let prefix = &text[..line_start_byte];
-    let after_context = prefix
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_string();
-
-    Some(KlDocPersonaMention {
-        instruction: instruction.to_string(),
-        after_context,
-        line_location: line_start_u16,
-        line_length: line_end_u16 - line_start_u16,
-    })
-}
-
-pub fn sanitized_file_name(title: &str, ext: &str) -> String {
-    let bad_re = Regex::new(r#"[\\/:*?"<>|\x00-\x1f]+"#).unwrap();
-    let ws_re = Regex::new(r"\s+").unwrap();
-    let step1 = bad_re.replace_all(title, " ");
-    let step2 = ws_re.replace_all(&step1, " ");
-    let cleaned = step2.trim();
-    let stem: String = if cleaned.is_empty() {
-        "document".to_string()
-    } else {
-        cleaned.chars().take(120).collect()
-    };
-    format!("{stem}.{ext}")
 }
 
 // MARK: - HTML & DOCX Export
@@ -1114,75 +844,6 @@ pub fn export_docx_bytes(markdown: &str, title: &str) -> Vec<u8> {
 // MARK: - UniFFI Exports
 
 #[uniffi::export]
-pub fn kl_doc_review_base(versions: Vec<KlDocVersionInput>, reviewed_seq: i64) -> i64 {
-    review_base(&versions, reviewed_seq)
-}
-
-#[uniffi::export]
-pub fn kl_doc_split_markdown_blocks(markdown: String) -> Vec<String> {
-    split_markdown_blocks(&markdown)
-}
-
-#[uniffi::export]
-pub fn kl_doc_review_segments(base: String, head: String) -> Vec<KlDocReviewSegment> {
-    review_segments(&base, &head)
-}
-
-#[uniffi::export]
-pub fn kl_doc_resolve_review(
-    segments: Vec<KlDocReviewSegment>,
-    decisions: Vec<KlDocReviewDecisionEntry>,
-) -> String {
-    let map: HashMap<i64, KlDocReviewDecision> =
-        decisions.into_iter().map(|d| (d.id, d.decision)).collect();
-    resolve_review(&segments, &map)
-}
-
-#[uniffi::export]
-pub fn kl_doc_review_note(
-    segments: Vec<KlDocReviewSegment>,
-    decisions: Vec<KlDocReviewDecisionEntry>,
-    persona: String,
-) -> String {
-    let map: HashMap<i64, KlDocReviewDecision> =
-        decisions.into_iter().map(|d| (d.id, d.decision)).collect();
-    review_note(&segments, &map, &persona)
-}
-
-#[uniffi::export]
-pub fn kl_doc_outline_of(body: String) -> Vec<KlDocHeadingItem> {
-    outline_of(&body)
-}
-
-#[uniffi::export]
-pub fn kl_doc_strip_inline_markdown(md: String) -> String {
-    strip_inline_markdown(&md)
-}
-
-#[uniffi::export]
-pub fn kl_doc_locate_quote(
-    markdown: String,
-    quote: String,
-    near_utf16: i64,
-) -> Option<KlDocQuoteRange> {
-    locate_quote(&markdown, &quote, near_utf16)
-}
-
-#[uniffi::export]
-pub fn kl_doc_detect_persona_mention(
-    text: String,
-    cursor_utf16: i64,
-    persona_name: String,
-) -> Option<KlDocPersonaMention> {
-    detect_persona_mention(&text, cursor_utf16, &persona_name)
-}
-
-#[uniffi::export]
-pub fn kl_doc_sanitized_file_name(title: String, ext: String) -> String {
-    sanitized_file_name(&title, &ext)
-}
-
-#[uniffi::export]
 pub fn kl_doc_render_html(markdown: String, title: String) -> String {
     render_html(&markdown, &title)
 }
@@ -1197,18 +858,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_segments_resolution_and_note() {
-        let base = "# Title\n\nFirst paragraph.\n\nSecond paragraph.";
-        let head = "# Title\n\nRewritten first.\n\nSecond paragraph.\n\nAdded closing.";
-        let segs = review_segments(base, head);
-        let changes: Vec<i64> = segs
-            .iter()
-            .filter_map(|s| match s {
-                KlDocReviewSegment::Change { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(changes, vec![0, 1]);
+    fn review_resolution_and_note() {
+        let segs = vec![
+            KlDocReviewSegment::Same {
+                index: 0,
+                blocks: vec!["# Title".into()],
+            },
+            KlDocReviewSegment::Change {
+                id: 0,
+                before: vec!["First paragraph.".into()],
+                after: vec!["Rewritten first.".into()],
+            },
+            KlDocReviewSegment::Same {
+                index: 1,
+                blocks: vec!["Second paragraph.".into()],
+            },
+            KlDocReviewSegment::Change {
+                id: 1,
+                before: vec![],
+                after: vec!["Added closing.".into()],
+            },
+        ];
 
         let mut decisions = HashMap::new();
         decisions.insert(0, KlDocReviewDecision::Reject);
@@ -1224,25 +894,11 @@ mod tests {
     }
 
     #[test]
-    fn outline_quote_mention_and_docx_export() {
+    fn outline_and_docx_export() {
         let md = "# Intro\n\nBody text\n\n## **Details** [link](https://example.com)\n\n### Deep";
         let outline = outline_of(md);
         assert_eq!(outline.len(), 3);
         assert_eq!(outline[1].text, "Details link");
-
-        let qmd = "Hello **bold world** and *italic* text.";
-        let range = locate_quote(qmd, "bold world and italic", 0).unwrap();
-        assert!(range.end > range.start);
-
-        let mention_md = "Opening paragraph.\n@Judy tighten this section";
-        let mention = detect_persona_mention(
-            mention_md,
-            mention_md.encode_utf16().count() as i64,
-            "Judy Alvarez",
-        )
-        .unwrap();
-        assert_eq!(mention.instruction, "tighten this section");
-        assert_eq!(mention.after_context, "Opening paragraph.");
 
         let docx = export_docx_bytes(
             "# Quarterly Plan\n\nSummary with **bold**, *italic*, `code`, and [link](https://example.com).\n\n- First item\n- [x] Done task\n\n| Metric | Value |\n| --- | --- |\n| Latency | 12ms |",

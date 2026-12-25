@@ -51,12 +51,7 @@ pub struct Change {
     pub workspace_id: Option<Uuid>,
 }
 
-impl Change {
-    /// The keyword index kind, or `None` for a kind only other listeners use.
-    pub fn index_kind(&self) -> Option<Kind> {
-        Kind::parse(&self.kind)
-    }
-}
+impl Change {}
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Meta {

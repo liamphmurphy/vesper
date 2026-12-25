@@ -240,43 +240,6 @@ pub fn pe_rec_format_timestamp(ms: i64) -> String {
     format_timestamp(ms)
 }
 
-#[uniffi::export]
-pub fn pe_rec_unique_speakers(segments: Vec<PeRecSegment>) -> Vec<String> {
-    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
-    unique_speakers(&segs)
-}
-
-#[uniffi::export]
-pub fn pe_rec_merge_transcript(segments: Vec<PeRecSegment>) -> String {
-    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
-    merge_transcript_text(&segs)
-}
-
-#[uniffi::export]
-pub fn pe_rec_summarize_prompt(
-    id: String,
-    title: String,
-    source_kind: String,
-    duration_ms: i64,
-    transcript_text: String,
-    segments: Vec<PeRecSegment>,
-) -> String {
-    let segs: Vec<SegmentInput> = segments.into_iter().map(Into::into).collect();
-    summarize_prompt(
-        &id,
-        &title,
-        &source_kind,
-        duration_ms,
-        &transcript_text,
-        &segs,
-    )
-}
-
-#[uniffi::export]
-pub fn pe_rec_audio_url(base_url: String, id: String) -> String {
-    audio_url(&base_url, &id)
-}
-
 pub fn dispatch(op: &str, input_json: &str) -> Result<String, String> {
     match op {
         "recordings.format_duration" => {

@@ -22,8 +22,6 @@ const MARKER_CUSTOM_APP: &str = "\n\n<!-- vesper:custom-app-context -->\n";
 const MARKER_MAPS: &str = "\n\n<!-- vesper:maps-context -->\n";
 const SCHEDULED_PROMPT_NOTE: &str = "\n\n(Vesper: this is a scheduled task and nobody is watching it run. Don't ask questions: do the work and end with the result, which goes to the person's Inbox.)";
 
-const TRANSCRIPT_INITIAL_LIMIT: i64 = 30;
-
 /// Context lines stripped from a user message body.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CsStrippedContext {
@@ -132,14 +130,6 @@ pub struct CsParsedMessage {
     pub sources: Vec<CsListedSource>,
     pub mentions: Vec<String>,
     pub suppressed_map_count: i64,
-}
-
-/// Whether `ChatTranscriptView` should show an error, a loading skeleton, or the scroll view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CsTranscriptLoadState {
-    Error,
-    Loading,
-    Ready,
 }
 
 /// Half-open index range `[start, end)` of visible messages in the transcript.
@@ -445,46 +435,6 @@ fn link_citations_ref(markdown: &str, known: &HashSet<i64>) -> String {
         .join("\n")
 }
 
-/// Strips trailing sources list and inline `[n]` citation markers for plain summary previews.
-#[uniffi::export]
-pub fn cs_summary_text(markdown: String) -> String {
-    let body = cs_split_source_list(markdown).body;
-    let chars: Vec<char> = body.chars().collect();
-    let mut out = String::with_capacity(body.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '['
-            && let Some((end_idx, _)) = match_citation_bracket(&chars, i)
-        {
-            let next_is_link_or_ref = end_idx + 1 < chars.len()
-                && (chars[end_idx + 1] == '(' || chars[end_idx + 1] == ':');
-            if !next_is_link_or_ref {
-                if out.ends_with(' ') {
-                    out.pop();
-                }
-                i = end_idx + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    trim_ws_nl(&out).to_string()
-}
-
-/// Formats the source count breakdown label (`"2 in Vesper · 3 from the web"`, etc.).
-#[uniffi::export]
-pub fn cs_source_split_label(vesper: i64, web: i64) -> String {
-    if vesper > 0 && web > 0 {
-        return format!("{vesper} in Vesper · {web} from the web");
-    }
-    if vesper > 0 {
-        "in Vesper".to_string()
-    } else {
-        "from the web".to_string()
-    }
-}
-
 // MARK: - Message & Segment Parsing
 
 /// Coarse single-call message parser: strips context, splits sources, extracts mentions, and
@@ -539,45 +489,6 @@ pub fn cs_parse_transcript_segments(
         interactive_checklists,
         suppress_inline_maps,
     )
-}
-
-/// Returns `body_md` with suppressed ```` ```map ```` fences removed when inline maps are hidden.
-#[uniffi::export]
-pub fn cs_body_for_reply_folding(body_md: String, suppress_inline_maps: bool) -> String {
-    if !suppress_inline_maps {
-        return body_md;
-    }
-    let lines: Vec<&str> = body_md.split('\n').collect();
-    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
-    let mut i = 0;
-    while i < lines.len() {
-        if let Some(opener) = parse_fence_opener(lines[i]) {
-            let mut j = i + 1;
-            let mut code_lines: Vec<&str> = Vec::new();
-            while j < lines.len() {
-                if is_fence_closer(lines[j], opener.ch, opener.length) {
-                    break;
-                }
-                code_lines.push(lines[j]);
-                j += 1;
-            }
-            let next_index = if j < lines.len() { j + 1 } else { lines.len() };
-            let info_trimmed = trim_whitespaces(opener.info);
-            let info_opt = (!info_trimmed.is_empty()).then_some(info_trimmed);
-            if first_word(info_opt) == "map"
-                && parse_rb_map_canvas_overlay(code_lines.join("\n")).is_some()
-            {
-                i = next_index;
-                continue;
-            }
-            kept.extend_from_slice(&lines[i..next_index]);
-            i = next_index;
-            continue;
-        }
-        kept.push(lines[i]);
-        i += 1;
-    }
-    trim_ws_nl(&kept.join("\n")).to_string()
 }
 
 fn parse_segments_ref(
@@ -905,13 +816,6 @@ fn parse_segments_ref(
 
 // MARK: - Multi-Persona @Mention Parsing
 
-/// Extracts `@mentions` outside code fences and inline code, matching known multi-word persona
-/// names first.
-#[uniffi::export(default(known_names = []))]
-pub fn cs_parse_mentions(text: String, known_names: Vec<String>) -> Vec<String> {
-    parse_mentions_ref(&text, &known_names)
-}
-
 fn parse_mentions_ref(text: &str, known_names: &[String]) -> Vec<String> {
     let mut sorted_known: Vec<(String, Vec<char>)> = known_names
         .iter()
@@ -1014,39 +918,6 @@ fn parse_mentions_ref(text: &str, known_names: &[String]) -> Vec<String> {
 // MARK: - Transcript Load State & Tail Window
 
 #[uniffi::export]
-pub fn cs_transcript_load_state(
-    has_data: bool,
-    has_error: bool,
-    is_empty: bool,
-) -> CsTranscriptLoadState {
-    if has_error && is_empty {
-        return CsTranscriptLoadState::Error;
-    }
-    if !has_data {
-        return CsTranscriptLoadState::Loading;
-    }
-    CsTranscriptLoadState::Ready
-}
-
-#[uniffi::export]
-pub fn cs_transcript_effective_limit(
-    message_ids: Vec<String>,
-    visible_limit: i64,
-    target_message_id: Option<String>,
-    context_before: i64,
-) -> i64 {
-    let base = TRANSCRIPT_INITIAL_LIMIT.max(visible_limit);
-    let Some(target) = target_message_id.filter(|s| !s.is_empty()) else {
-        return base;
-    };
-    let Some(index) = message_ids.iter().position(|id| id == &target) else {
-        return base;
-    };
-    let start = (index as i64 - context_before.max(0)).max(0);
-    base.max(message_ids.len() as i64 - start)
-}
-
-#[uniffi::export]
 pub fn cs_transcript_visible_range(total_count: i64, visible_limit: i64) -> CsVisibleRange {
     if total_count <= 0 {
         return CsVisibleRange { start: 0, end: 0 };
@@ -1059,102 +930,7 @@ pub fn cs_transcript_visible_range(total_count: i64, visible_limit: i64) -> CsVi
     }
 }
 
-#[uniffi::export]
-pub fn cs_transcript_hidden_count(total_count: i64, visible_limit: i64) -> i64 {
-    cs_transcript_visible_range(total_count, visible_limit).start
-}
-
-#[uniffi::export]
-pub fn cs_transcript_expanded_limit(current_limit: i64, total_count: i64, page_size: i64) -> i64 {
-    let next = TRANSCRIPT_INITIAL_LIMIT.max(current_limit) + page_size.max(1);
-    total_count.max(TRANSCRIPT_INITIAL_LIMIT).min(next)
-}
-
-#[uniffi::export]
-pub fn cs_transcript_adjusted_limit_for_append(
-    current_limit: i64,
-    previous_count: i64,
-    new_count: i64,
-) -> i64 {
-    if current_limit <= TRANSCRIPT_INITIAL_LIMIT || new_count <= previous_count {
-        return current_limit;
-    }
-    current_limit + (new_count - previous_count)
-}
-
-#[uniffi::export]
-pub fn cs_transcript_earlier_button_label(hidden_count: i64, page_size: i64) -> String {
-    if hidden_count <= 0 {
-        return String::new();
-    }
-    let batch = hidden_count.min(page_size.max(1));
-    let unit = if batch == 1 { "message" } else { "messages" };
-    if hidden_count > batch {
-        format!("Show {batch} earlier {unit} ({hidden_count} hidden)")
-    } else {
-        format!("Show {batch} earlier {unit}")
-    }
-}
-
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
-
-#[uniffi::export(default(content_inset_bottom = 0.0))]
-pub fn cs_scroll_distance_from_bottom(
-    content_height: f64,
-    container_height: f64,
-    content_offset_y: f64,
-    content_inset_bottom: f64,
-) -> f64 {
-    let total_bottom = (content_height + content_inset_bottom).max(0.0);
-    let visible_bottom = content_offset_y + container_height.max(0.0);
-    (total_bottom - visible_bottom).max(0.0)
-}
-
-#[uniffi::export]
-pub fn cs_scroll_is_near_bottom(distance_from_bottom: f64, threshold: f64) -> bool {
-    distance_from_bottom <= threshold.max(0.0)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_on_new_message(
-    is_near_bottom: bool,
-    is_user_message: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && (is_user_message || is_near_bottom)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_on_running_start(
-    is_near_bottom: bool,
-    last_message_is_user: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && (is_near_bottom || last_message_is_user)
-}
-
-#[uniffi::export(default(is_active_tab = true))]
-pub fn cs_scroll_should_auto_scroll_while_streaming(
-    is_near_bottom: bool,
-    is_active_tab: bool,
-) -> bool {
-    is_active_tab && is_near_bottom
-}
-
-#[uniffi::export]
-pub fn cs_scroll_jump_pill_label(unread_replies: i64, is_running: bool) -> String {
-    if unread_replies > 1 {
-        return format!("{unread_replies} new replies");
-    }
-    if unread_replies == 1 {
-        return "New reply".to_string();
-    }
-    if is_running {
-        "Follow reply".to_string()
-    } else {
-        "Latest".to_string()
-    }
-}
 
 // MARK: - Private Helpers
 
@@ -1584,12 +1360,6 @@ mod tests {
         let linked = cs_link_citations(split.body, vec![1]);
         assert!(linked.contains("Answer [1](cite:1) and `[1]` and [9]."));
         assert!(linked.contains("array[1]"));
-
-        assert_eq!(
-            cs_summary_text("Answer [1].\n\nSources:\n1. https://example.com".to_string()),
-            "Answer."
-        );
-        assert_eq!(cs_source_split_label(2, 3), "2 in Vesper · 3 from the web");
     }
 
     #[test]
@@ -1641,9 +1411,9 @@ Two premiere looks:
     #[test]
     fn parses_mentions_ignoring_emails_inline_code_and_fences() {
         let text = "Hey @Tech Lead and @Meow, check foo@bar.com and `@Dr. Mara`!\n```\n@IgnoredInFence\n```\nAlso ping @Dr. Mara please.";
-        let mentions = cs_parse_mentions(
-            text.to_string(),
-            vec![
+        let mentions = parse_mentions_ref(
+            text,
+            &[
                 "Tech Lead".to_string(),
                 "Dr. Mara".to_string(),
                 "Meow".to_string(),
@@ -1731,19 +1501,7 @@ Sources:
     }
 
     #[test]
-    fn transcript_window_and_scroll_lock_rules() {
-        assert_eq!(
-            cs_transcript_load_state(false, false, true),
-            CsTranscriptLoadState::Loading
-        );
-        assert_eq!(
-            cs_transcript_load_state(false, true, true),
-            CsTranscriptLoadState::Error
-        );
-        assert_eq!(
-            cs_transcript_load_state(true, false, true),
-            CsTranscriptLoadState::Ready
-        );
+    fn transcript_visible_range_shows_the_latest_messages() {
         assert_eq!(
             cs_transcript_visible_range(100, 30),
             CsVisibleRange {
@@ -1751,19 +1509,6 @@ Sources:
                 end: 100
             }
         );
-        assert_eq!(cs_transcript_hidden_count(100, 30), 70);
-        assert_eq!(cs_transcript_expanded_limit(30, 100, 30), 60);
-        assert_eq!(cs_transcript_adjusted_limit_for_append(60, 80, 82), 62);
-        assert_eq!(
-            cs_transcript_earlier_button_label(70, 30),
-            "Show 30 earlier messages (70 hidden)"
-        );
-        assert_eq!(
-            cs_scroll_distance_from_bottom(2000.0, 600.0, 900.0, 40.0),
-            540.0
-        );
-        assert_eq!(cs_scroll_jump_pill_label(3, true), "3 new replies");
-        assert_eq!(cs_scroll_jump_pill_label(0, true), "Follow reply");
     }
 
     #[test]

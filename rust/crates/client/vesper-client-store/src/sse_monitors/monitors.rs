@@ -58,12 +58,6 @@ pub struct SeRunMonitorState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SeRunMonitorDetectResult {
-    pub alerts: Vec<SeDesktopAlert>,
-    pub notified: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SeRunMonitorReconcileResult {
     pub state: SeRunMonitorState,
     pub alerts: Vec<SeDesktopAlert>,
@@ -102,25 +96,6 @@ pub fn se_run_monitor_should_refresh(event_type: String) -> bool {
         return false;
     }
     event_type == "reset" || event_type.split('.').next() == Some("run")
-}
-
-/// Finds runs that were live at the previous poll and have now ended in a terminal state,
-/// returning one alert per eligible run and the updated deduplicated `notified` set.
-#[uniffi::export]
-pub fn se_run_monitor_detect_finished_runs(
-    previous_live: Vec<SeRunSummary>,
-    current_live: Vec<SeRunSummary>,
-    recent: Vec<SeRunSummary>,
-    notified: Vec<String>,
-) -> SeRunMonitorDetectResult {
-    let mut notified_set: HashSet<String> = notified.into_iter().collect();
-    let alerts = detect_finished_runs(&previous_live, &current_live, &recent, &mut notified_set);
-    let mut notified_out: Vec<String> = notified_set.into_iter().collect();
-    notified_out.sort();
-    SeRunMonitorDetectResult {
-        alerts,
-        notified: notified_out,
-    }
 }
 
 /// Returns true when at least one previously-live alert-eligible run is absent from
@@ -309,12 +284,6 @@ pub fn se_inbox_monitor_should_refresh(event_type: String) -> bool {
         entity,
         "inbox" | "run" | "approval" | "workflow" | "pr_feedback" | "scheduled" | "chat"
     )
-}
-
-/// Formats a dock badge count (`""` for `<= 0`, `"99+"` for `> 99`, otherwise decimal).
-#[uniffi::export]
-pub fn se_inbox_monitor_format_dock_badge(count: i64) -> String {
-    format_dock_badge(count)
 }
 
 /// Reconciles `InboxMonitor` state against the latest inbox items.
@@ -534,18 +503,18 @@ mod tests {
             },
         ];
 
-        let res =
-            se_run_monitor_detect_finished_runs(prev.clone(), live.clone(), recent.clone(), vec![]);
-        let titles: Vec<&str> = res.alerts.iter().map(|a| a.title.as_str()).collect();
+        let mut notified = HashSet::new();
+        let alerts = detect_finished_runs(&prev, &live, &recent, &mut notified);
+        let titles: Vec<&str> = alerts.iter().map(|a| a.title.as_str()).collect();
         assert_eq!(titles, vec!["Run finished: Work a", "Run failed: Work b"]);
-        assert_eq!(res.alerts[0].href, "/runs/a");
-        assert_eq!(res.alerts[0].kind, "run_finished");
-        assert!(res.alerts[0].body.contains("Opened PR #1"));
-        assert!(res.notified.contains(&"c".to_owned()));
-        assert!(res.notified.contains(&"d".to_owned()));
+        assert_eq!(alerts[0].href, "/runs/a");
+        assert_eq!(alerts[0].kind, "run_finished");
+        assert!(alerts[0].body.contains("Opened PR #1"));
+        assert!(notified.contains("c"));
+        assert!(notified.contains("d"));
 
-        let res2 = se_run_monitor_detect_finished_runs(prev, live, recent, res.notified);
-        assert!(res2.alerts.is_empty(), "must never alert twice");
+        let alerts2 = detect_finished_runs(&prev, &live, &recent, &mut notified);
+        assert!(alerts2.is_empty(), "must never alert twice");
     }
 
     #[test]
@@ -652,9 +621,9 @@ mod tests {
         let r3 = se_inbox_monitor_reconcile(r2.state, vec![a, b]);
         assert!(r3.alerts.is_empty());
 
-        assert_eq!(se_inbox_monitor_format_dock_badge(0), "");
-        assert_eq!(se_inbox_monitor_format_dock_badge(42), "42");
-        assert_eq!(se_inbox_monitor_format_dock_badge(100), "99+");
+        assert_eq!(format_dock_badge(0), "");
+        assert_eq!(format_dock_badge(42), "42");
+        assert_eq!(format_dock_badge(100), "99+");
 
         assert!(se_inbox_monitor_should_refresh("reset".into()));
         assert!(se_inbox_monitor_should_refresh("inbox.updated".into()));

@@ -162,20 +162,6 @@ SELECT {TURN_COLUMNS} FROM claimed
     .await
 }
 
-/// SetRunAssignedNode: binds or clears the compute node assigned to a run.
-pub async fn set_run_assigned_node<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    assigned_node_id: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE runs SET assigned_node_id = $2 WHERE id = $1")
-        .bind(id)
-        .bind(assigned_node_id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 /// ClaimQueuedRun: the oldest queued run whose agent has a free slot
 /// (max_concurrency from the frozen definition; waiting runs don't hold a
 /// slot).
@@ -217,15 +203,6 @@ WHERE id = $1 AND hold_started_at IS NOT NULL",
     .bind(id)
     .execute(db)
     .await?;
-    Ok(())
-}
-
-/// DeleteRunner.
-pub async fn delete_runner<'e>(db: impl PgExecutor<'e>, id: &str) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM runners WHERE id = $1")
-        .bind(id)
-        .execute(db)
-        .await?;
     Ok(())
 }
 
@@ -582,16 +559,6 @@ pub async fn live_runners<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<Vec<Runne
     .await
 }
 
-/// LiveWorkRunsCount: runs in flight for the Runs nav count; Personal
-/// Assistant chats belong to Chat.
-pub async fn live_work_runs_count<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i32> {
-    sqlx::query_scalar(
-        "SELECT count(*)::int FROM runs WHERE state IN ('starting', 'running') AND purpose NOT IN ('chat', 'space_coordinator', 'research', 'workflow', 'learning')",
-    )
-    .fetch_one(db)
-    .await
-}
-
 /// LockRunNoWait: plain read used by the runner (it locks inside its own
 /// transactions).
 pub async fn lock_run_no_wait<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<Option<Run>> {
@@ -630,47 +597,6 @@ pub async fn owns_run_execution<'e>(
     .bind(token)
     .fetch_one(db)
     .await
-}
-
-/// A push request with an open PR (sqlc's `PushRequestsWithOpenPRsRow` and
-/// `SpacePushRequestsWithOpenPRsRow`, which have the same shape).
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-pub struct OpenPrPushRequestRow {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub chat_id: Uuid,
-    pub repo_url: String,
-    pub branch: String,
-    pub run_id: Option<Uuid>,
-    pub pr_url: Option<String>,
-    pub pr_number: Option<i32>,
-    pub pr_state: Option<String>,
-}
-
-/// PushRequestsWithOpenPRs.
-pub async fn push_requests_with_open_prs<'e>(
-    db: impl PgExecutor<'e>,
-    min_age_s: i32,
-) -> sqlx::Result<Vec<OpenPrPushRequestRow>> {
-    sqlx::query_as(
-        "SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
-FROM push_requests p
-JOIN chat_sessions cs ON cs.id = p.chat_id
-WHERE p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
-  AND (p.pr_synced_at IS NULL OR p.pr_synced_at < now() - make_interval(secs => $1::int))
-ORDER BY p.pr_synced_at NULLS FIRST
-LIMIT 50",
-    )
-    .bind(min_age_s)
-    .fetch_all(db)
-    .await
-}
-
-/// QueuedRunsCount.
-pub async fn queued_runs_count<'e>(db: impl PgExecutor<'e>) -> sqlx::Result<i32> {
-    sqlx::query_scalar("SELECT count(*)::int FROM runs WHERE state = 'queued'")
-        .fetch_one(db)
-        .await
 }
 
 /// ReleaseSetupExecution.
@@ -958,22 +884,6 @@ ORDER BY name",
     .await
 }
 
-/// SetHostFolderWorkspaces.
-pub async fn set_host_folder_workspaces<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    host_folder_workspaces: bool,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE workspaces SET host_folder_workspaces = $2, updated_at = now() WHERE id = $1",
-    )
-    .bind(id)
-    .bind(host_folder_workspaces)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// SetIdleTurns.
 pub async fn set_idle_turns<'e>(
     db: impl PgExecutor<'e>,
@@ -1032,21 +942,6 @@ pub async fn set_run_context_tokens<'e>(
     Ok(())
 }
 
-/// SetRunCost: harness-reported cost replaces computed or self-reported
-/// cost.
-pub async fn set_run_cost<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    cost_source: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE runs SET cost_source = $2 WHERE id = $1")
-        .bind(id)
-        .bind(cost_source)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 /// SetRunDispatcher.
 pub async fn set_run_dispatcher<'e>(
     db: impl PgExecutor<'e>,
@@ -1056,20 +951,6 @@ pub async fn set_run_dispatcher<'e>(
     sqlx::query("UPDATE runs SET dispatched_by_user_id = $2 WHERE id = $1")
         .bind(id)
         .bind(dispatched_by_user_id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-/// SetRunReport.
-pub async fn set_run_report<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    report: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE runs SET report = $2 WHERE id = $1")
-        .bind(id)
-        .bind(report)
         .execute(db)
         .await?;
     Ok(())
@@ -1252,31 +1133,6 @@ WHERE id = $1",
     Ok(())
 }
 
-/// SpacePushRequestsWithOpenPRs: open PRs in one space for on-demand
-/// refresh (bypasses min_age_s).
-pub async fn space_push_requests_with_open_prs<'e>(
-    db: impl PgExecutor<'e>,
-    space_id: Option<Uuid>,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<Vec<OpenPrPushRequestRow>> {
-    sqlx::query_as(
-        "SELECT p.id, p.workspace_id, p.chat_id, p.repo_url, p.branch, p.run_id, p.pr_url, p.pr_number, p.pr_state
-FROM push_requests p
-JOIN chat_sessions cs ON cs.id = p.chat_id
-WHERE cs.space_id = $1 AND cs.workspace_id = $2 AND cs.created_by = $3
-  AND NOT cs.hidden AND NOT cs.archived
-  AND p.pr_url IS NOT NULL AND coalesce(p.pr_state, 'open') IN ('draft', 'open')
-ORDER BY p.pr_synced_at NULLS FIRST
-LIMIT 50",
-    )
-    .bind(space_id)
-    .bind(workspace_id)
-    .bind(user_id)
-    .fetch_all(db)
-    .await
-}
-
 /// StrandedRuns: managed runs left running with no turn to execute: a
 /// runner shut down mid-turn and finished the turn instead of leaving it for
 /// RequeueInterrupted. Only this runner's and dead runners' runs, since a
@@ -1297,32 +1153,6 @@ WHERE r.mode = 'managed' AND r.state = 'running' AND r.purpose NOT IN ('chat', '
     .bind(runner_id)
     .fetch_all(db)
     .await
-}
-
-/// TouchPushRequestPRSync.
-pub async fn touch_push_request_pr_sync<'e>(db: impl PgExecutor<'e>, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("UPDATE push_requests SET pr_synced_at = now() WHERE id = $1")
-        .bind(id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-/// UpdatePushRequestPRSync.
-pub async fn update_push_request_pr_sync<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    pr_state: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE push_requests SET pr_state = $2, pr_synced_at = now()
-WHERE id = $1",
-    )
-    .bind(id)
-    .bind(pr_state)
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 /// WorkspaceDefaultAutoRollover. The outer `None` is an unknown workspace.
@@ -1577,44 +1407,6 @@ pub async fn learning_course_for_run<'e>(
     .bind(run_id)
     .fetch_optional(db)
     .await
-}
-
-/// PreviousChatWorkspaces (`repositories.sql`): a chat's earlier segments
-/// whose workspaces haven't been checkpointed yet.
-pub async fn previous_chat_workspaces<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-    chat_id: Uuid,
-) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {RUN_COLUMNS} FROM runs r WHERE r.id <> $1 AND r.purpose = 'chat'
-AND r.state IN ('completed', 'failed', 'cancelled') AND r.workspace_volume IS NOT NULL AND r.checkpoint_at IS NULL
-AND r.id IN (SELECT m.run_id FROM chat_messages m WHERE m.session_id = $2)
-ORDER BY r.ended_at, r.id
-"
-    )))
-    .bind(run_id)
-    .bind(chat_id)
-    .fetch_all(db)
-    .await
-}
-
-/// FailStaleChatImageJobs (`chat_image_jobs.sql`): a runner that died
-/// mid-step leaves its job running; end it so it stops granting the step's
-/// tool allowances.
-pub async fn fail_stale_chat_image_jobs<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE chat_image_jobs SET state = 'failed', error = 'interrupted', failure_kind = 'error', finished_at = now()
-WHERE run_id = $1 AND state = 'running'
-",
-    )
-    .bind(run_id)
-    .execute(db)
-    .await
-    .map(|_| ())
 }
 
 /// DeleteDetachedChatVideoJobs (`chat_videos.sql`): removes up to

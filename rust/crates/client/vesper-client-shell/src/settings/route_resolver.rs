@@ -1,7 +1,5 @@
 //! Settings URL route resolution and sidebar keyword filtering (`SettingsRouteResolver.swift`).
 
-use std::collections::HashMap;
-
 /// Resolved settings destination pane and contextual parameters.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShSetSettingsDestination {
@@ -115,46 +113,6 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
         "updates" => Some("auto check feed version update install notarized"),
         _ => None,
     }
-}
-
-const ALL_PANES: &[&str] = &[
-    "you",
-    "appearance",
-    "memory",
-    "prompt-templates",
-    "personas",
-    "secrets",
-    "connectors",
-    "mail",
-    "calendar",
-    "messaging-bridge",
-    "repositories",
-    "workspace",
-    "local-models",
-    "runners",
-    "spaces",
-    "sign-in",
-    "general",
-    "notifications",
-    "shortcuts",
-    "files",
-    "workspaces",
-    "power",
-    "backups",
-    "security",
-    "companion",
-    "updates",
-];
-
-#[uniffi::export]
-pub fn sh_set_route_filter_keywords() -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for &p in ALL_PANES {
-        if let Some(kw) = filter_keywords_for(p) {
-            map.insert(p.to_string(), kw.to_string());
-        }
-    }
-    map
 }
 
 fn percent_decode(s: &str) -> String {

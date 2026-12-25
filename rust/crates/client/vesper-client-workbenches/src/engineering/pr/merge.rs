@@ -304,43 +304,6 @@ pub fn en_pr_merge_methods(merge_methods: Vec<String>) -> Vec<String> {
     methods(&merge_methods)
 }
 
-#[uniffi::export]
-pub fn en_pr_merge_default_method(merge_methods: Vec<String>, last_used: String) -> String {
-    default_method(&merge_methods, &last_used)
-}
-
-#[uniffi::export]
-pub fn en_pr_merge_chosen_method(
-    merge_methods: Vec<String>,
-    picked: Option<String>,
-    last_used: String,
-) -> String {
-    chosen_method(&merge_methods, picked.as_deref(), &last_used)
-}
-
-#[uniffi::export]
-pub fn en_pr_merge_blocking_first(runs: Vec<EnPrCheckRun>) -> Vec<i64> {
-    blocking_first(&runs)
-        .into_iter()
-        .map(|i| i as i64)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn en_pr_merge_method_label(method: String) -> String {
-    method_label(&method).to_string()
-}
-
-#[uniffi::export]
-pub fn en_pr_merge_ci_headline(ci: EnPrCiSummary) -> EnPrCiHeadline {
-    ci_headline(&ci)
-}
-
-#[uniffi::export]
-pub fn en_pr_merge_should_poll(state: String, ci_state: String, mergeable_state: String) -> bool {
-    should_poll(&state, &ci_state, &mergeable_state)
-}
-
 // --- Wire structs & dispatcher ---
 
 #[derive(Deserialize)]

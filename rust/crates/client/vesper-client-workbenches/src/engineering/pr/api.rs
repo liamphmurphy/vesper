@@ -107,15 +107,6 @@ pub fn en_api_pr_thread_item_id(
     thread_item_id(&thread_node_id, root_id, &path, line, &side)
 }
 
-#[uniffi::export]
-pub fn en_api_pr_detail_invalidation_prefixes(
-    owner: String,
-    repo: String,
-    number: i64,
-) -> Vec<Vec<String>> {
-    detail_invalidation_prefixes(&owner, &repo, number)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RoutePathReq {

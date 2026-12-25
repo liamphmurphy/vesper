@@ -3,15 +3,6 @@ import VesperClient
 
 // MARK: - Context Markers
 
-public enum ChatContextMarker {
-    public static let legacyWork = "\n\n<!-- vesper:work-context -->\n"
-    public static let knowledge = "\n\n<!-- vesper:knowledge-context -->\n"
-    public static let customApp = "\n\n<!-- vesper:custom-app-context -->\n"
-    public static let maps = "\n\n<!-- vesper:maps-context -->\n"
-    public static let scheduledPromptNote = "\n\n(Vesper: this is a scheduled task and nobody is watching it run. Don't ask questions: do the work and end with the result, which goes to the person's Inbox.)"
-    static let all = [knowledge, legacyWork, customApp, maps, scheduledPromptNote]
-}
-
 public typealias ChatStrippedContext = CsStrippedContext
 
 extension CsStrippedContext {
@@ -21,7 +12,6 @@ extension CsStrippedContext {
 }
 
 // MARK: - Sources & Citations
-
 
 // MARK: - Transcript Segments
 
@@ -72,14 +62,6 @@ public struct ParsedChatMessage: Sendable, Equatable {
     /// Number of valid ` ```map ` blocks omitted because the host renders them on a main map canvas.
     public var suppressedMapCount: Int
 
-    public var hasWorkflowRunSegment: Bool {
-        segments.contains { if case .workflowRun = $0 { return true }; return false }
-    }
-
-    public var hasCanvasSegment: Bool {
-        segments.contains { if case .canvas = $0 { return true }; return false }
-    }
-
     public init(
         typedBody: String,
         context: ChatStrippedContext,
@@ -102,21 +84,6 @@ public struct ParsedChatMessage: Sendable, Equatable {
 /// Thin Swift adapter backed by the Rust core (`store/chat_stream/transcript.rs`).
 public enum ChatTranscriptLogic {
     public static let citeScheme = "cite:"
-
-    // MARK: Sources Extraction & Citations
-
-    public static func splitSourceList(_ markdown: String) -> (body: String, sources: [ChatListedSource]) {
-        let result = csSplitSourceList(markdown: markdown)
-        return (result.body, result.sources.map(mapSource))
-    }
-
-    public static func linkCitations(_ markdown: String, numbers: [Int]) -> String {
-        csLinkCitations(markdown: markdown, numbers: numbers.map(Int64.init))
-    }
-
-    public static func sourceSplitLabel(vesper: Int, web: Int) -> String {
-        csSourceSplitLabel(vesper: Int64(vesper), web: Int64(web))
-    }
 
     // MARK: Message Segment Parser (Linear Single-Pass)
 
@@ -358,93 +325,5 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
     }
 }
 
-// MARK: - Transcript Load State & Tail Window
-
-/// Whether `ChatTranscriptView` should show an error, a loading skeleton, or the scroll view.
-public typealias ChatTranscriptLoadState = CsTranscriptLoadState
-
-/// Tail-windowing and load-state rules for the native chat transcript.
-/// Backed by the Rust core (`store/chat_stream/transcript.rs`).
-public enum ChatTranscriptWindow {
-    public static let initialLimit = 30
-    public static let pageSize = 30
-    public static let targetContextBefore = 5
-
-    /// Returns the effective visible count needed to show at least `visibleLimit` trailing messages
-    /// plus `targetMessageId` (with `contextBefore` earlier messages) when jumping to an older turn.
-    public static func effectiveLimit(
-        messageIds: [String],
-        visibleLimit: Int,
-        targetMessageId: String? = nil,
-        contextBefore: Int = targetContextBefore
-    ) -> Int {
-        Int(csTranscriptEffectiveLimit(
-            messageIds: messageIds,
-            visibleLimit: Int64(visibleLimit),
-            targetMessageId: targetMessageId,
-            contextBefore: Int64(contextBefore)
-        ))
-    }
-
-    /// Index slice of `messages` currently rendered in the transcript `VStack`.
-    public static func visibleRange(totalCount: Int, visibleLimit: Int) -> Range<Int> {
-        let range = csTranscriptVisibleRange(totalCount: Int64(totalCount), visibleLimit: Int64(visibleLimit))
-        return Int(range.start)..<Int(range.end)
-    }
-
-    /// Number of earlier messages omitted above `visibleRange`.
-    public static func hiddenCount(totalCount: Int, visibleLimit: Int) -> Int {
-        Int(csTranscriptHiddenCount(totalCount: Int64(totalCount), visibleLimit: Int64(visibleLimit)))
-    }
-
-    /// Expands `currentLimit` by `pageSize`, clamped to `totalCount`.
-    public static func expandedLimit(
-        currentLimit: Int,
-        totalCount: Int,
-        pageSize: Int = pageSize
-    ) -> Int {
-        Int(csTranscriptExpandedLimit(
-            currentLimit: Int64(currentLimit),
-            totalCount: Int64(totalCount),
-            pageSize: Int64(pageSize)
-        ))
-    }
-
-    /// Preserves the revealed top boundary when new messages append to an already-expanded window.
-    public static func adjustedLimitForAppend(
-        currentLimit: Int,
-        previousCount: Int,
-        newCount: Int
-    ) -> Int {
-        Int(csTranscriptAdjustedLimitForAppend(
-            currentLimit: Int64(currentLimit),
-            previousCount: Int64(previousCount),
-            newCount: Int64(newCount)
-        ))
-    }
-
-    /// Button title for revealing the next batch of hidden earlier messages.
-    public static func earlierButtonLabel(hiddenCount: Int, pageSize: Int = pageSize) -> String {
-        csTranscriptEarlierButtonLabel(hiddenCount: Int64(hiddenCount), pageSize: Int64(pageSize))
-    }
-}
-
 // MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
 
-/// Pure scroll-pinning rules for `ChatTranscriptView` so streaming turns and arriving replies
-/// follow along when pinned at the bottom without yanking the person while reading earlier turns.
-/// Backed by the Rust core (`store/chat_stream/transcript.rs`).
-public enum ChatScrollLockLogic: Sendable {
-    public static let bottomThreshold: Double = 72
-
-    public static func isNearBottom(
-        distanceFromBottom: Double,
-        threshold: Double = bottomThreshold
-    ) -> Bool {
-        csScrollIsNearBottom(distanceFromBottom: distanceFromBottom, threshold: threshold)
-    }
-
-    public static func jumpPillLabel(unreadReplies: Int, isRunning: Bool) -> String {
-        csScrollJumpPillLabel(unreadReplies: Int64(unreadReplies), isRunning: isRunning)
-    }
-}

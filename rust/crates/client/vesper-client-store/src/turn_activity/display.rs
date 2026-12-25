@@ -329,9 +329,7 @@ mod tests {
         let s = state(vec![quiet, streaming, reused]);
         assert_eq!(s.completed_count(), 5);
         assert_eq!(s.reused_count(), 1);
-        assert!(s.all_tier2_reused());
         assert_eq!(s.running_checks().len(), 2);
-        assert_eq!(s.active_check().map(|c| c.id), Some("lint".to_string()));
         assert_eq!(
             s.active_liveness(1_400.0),
             Some(TaGateLiveness::Active { seconds_ago: 5 })
@@ -340,12 +338,11 @@ mod tests {
             state(vec![]).active_liveness(1_400.0),
             Some(TaGateLiveness::StuckRed { seconds_ago: 400 })
         );
-        assert!(!state(vec![]).all_tier2_reused());
         let red = TaGateLiveness::StuckRed { seconds_ago: 400 };
-        assert!(red.is_quiet() && red.is_stuck());
-        assert!(!TaGateLiveness::Active { seconds_ago: 1 }.is_quiet());
-        assert!(!TaGateLiveness::QuietAmber { seconds_ago: 99 }.is_stuck());
-        assert_eq!(red.badge_label(), "Quiet 6m 40s · may be stuck");
+        assert_eq!(
+            crate::turn_activity::timing::liveness_badge_label(red),
+            "Quiet 6m 40s · may be stuck"
+        );
         assert_eq!(
             state(vec![check("lint", 1, TaPrGateCheckStatus::Pending)])
                 .structural_animation_token(),

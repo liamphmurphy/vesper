@@ -368,11 +368,6 @@ pub fn em_mermaid_theme(palette: EmVizPalette) -> EmMermaidTheme {
 }
 
 #[uniffi::export]
-pub fn em_mermaid_svg_num(v: f64) -> String {
-    svg::svg_num(v)
-}
-
-#[uniffi::export]
 pub fn em_mermaid_parse_source(source: String) -> Result<EmMermaidSource, EmMermaidError> {
     EmMermaidSource::parse(&source)
 }
@@ -869,32 +864,6 @@ pub fn em_gantt_parse_date(pattern: String, input: String) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn em_gantt_format_time(ms: i64, format: String) -> String {
-    gantt::format_time(ms, &format)
-}
-
-#[uniffi::export]
-pub fn em_gantt_ticks(
-    lo: i64,
-    hi: i64,
-    width: f64,
-    fixed: Option<EmGanttStep>,
-    format: Option<String>,
-) -> EmGanttTicks {
-    gantt::compute_ticks(lo, hi, width, fixed.as_ref(), format.as_deref())
-}
-
-#[uniffi::export]
-pub fn em_gantt_day_number(ms: i64) -> i64 {
-    gantt::day_number(ms)
-}
-
-#[uniffi::export]
-pub fn em_gantt_weekday(day_number: i64) -> i64 {
-    gantt::weekday(day_number) as i64
-}
-
-#[uniffi::export]
 pub fn em_mermaid_parse_class(
     doc: EmMermaidSource,
 ) -> Result<class_diagram::EmClassParsed, EmMermaidError> {
@@ -917,20 +886,6 @@ pub fn em_mermaid_parse_class(
         boxes,
         relations: parsed.relations,
     })
-}
-
-#[uniffi::export]
-pub fn em_mermaid_class_member(raw: String) -> EmClassMember {
-    MermaidClass::parse_member(&raw)
-}
-
-#[uniffi::export]
-pub fn em_mermaid_class_cardinality_candidates(
-    text: String,
-    pts: Vec<EmMermaidPoint>,
-    at_end: bool,
-) -> EmClassCardinalityCandidates {
-    MermaidClass::cardinality_candidates(&text, &pts, at_end)
 }
 
 #[uniffi::export]
@@ -1138,13 +1093,6 @@ flowchart LR
 
     #[test]
     fn class_diagram_parses_members_relations_and_renders() {
-        let m = em_mermaid_class_member("+getItems() List~Item~".into());
-        assert_eq!(m.text, "+getItems() : List<Item>");
-        let abs = em_mermaid_class_member("#draw(Canvas c) void*".into());
-        assert!(abs.is_abstract);
-        let st = em_mermaid_class_member("+create()$ Foo".into());
-        assert!(st.is_static);
-
         let src = r#"classDiagram
   Animal <|-- Duck
   class Duck {

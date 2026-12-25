@@ -112,21 +112,6 @@ public enum InboxLogic {
         shWsInboxStep(ids: ids, selected: selected, by: Int64(by))
     }
 
-    /// The connector approval's id from its inbox id ("connector_approval:<uuid>").
-    public static func connectorApprovalId(_ itemId: String) -> String? {
-        shWsInboxPrefixedNonEmptyId(itemId: itemId, prefix: "connector_approval:")
-    }
-
-    /// The API secret approval's id from its inbox id ("secret_approval:<uuid>").
-    public static func secretApprovalId(_ itemId: String) -> String? {
-        shWsInboxPrefixedNonEmptyId(itemId: itemId, prefix: "secret_approval:")
-    }
-
-    /// The VM dependency/capability approval's id from its inbox id ("vm_dep_approval:<uuid>").
-    public static func vmDepApprovalId(_ itemId: String) -> String? {
-        shWsInboxPrefixedNonEmptyId(itemId: itemId, prefix: "vm_dep_approval:")
-    }
-
     // MARK: - Sidebar NavModel
 
     public static let navId = "inbox"
@@ -238,24 +223,3 @@ public enum InboxLogic {
     }
 }
 
-/// Resolves a ticket or run's agent reference to the person's persona (web lib/work-persona.ts).
-public enum WorkPersona {
-    /// Agent identity hues in assignment order (web components/domain/avatars.tsx AGENT_HUES).
-    public static let hues = ["atlas", "quill", "sentry", "juno", "nova", "relay", "pike", "echo"]
-
-    public static func hue(_ colorIndex: Int) -> String {
-        shWsWorkPersonaHue(colorIndex: Int64(colorIndex))
-    }
-
-    /// Same UUID first, then handle, then case-insensitive name (historical records).
-    public static func match(_ personas: [API.Persona], id: String?, handle: String?, name: String) -> API.Persona? {
-        let inputs = personas.map { ShWsWorkPersonaInput(id: $0.id, name: $0.name) }
-        guard let matchedId = shWsWorkPersonaMatchId(personas: inputs, id: id, handle: handle, name: name) else {
-            return nil
-        }
-        return personas.first(where: { $0.id == matchedId })
-    }
-
-    /// How a persona is drawn.
-    public typealias Face = ShWsWorkPersonaFace
-}

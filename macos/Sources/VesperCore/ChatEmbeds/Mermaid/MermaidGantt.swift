@@ -30,19 +30,3 @@ struct GanttDateFormat {
     }
 }
 
-enum GanttTime {
-    static let minute: Int64 = 60_000
-    static let hour: Int64 = 3_600_000
-    static let day: Int64 = 86_400_000
-
-    typealias Step = EmGanttStep
-
-    static func weekday(_ dayNumber: Int64) -> Int {
-        Int(emGanttWeekday(dayNumber: dayNumber))
-    }
-
-    static func ticks(from lo: Int64, to hi: Int64, width: Double, fixed: Step?, format: String?) -> (times: [Int64], format: String) {
-        let res = emGanttTicks(lo: lo, hi: hi, width: width, fixed: fixed, format: format)
-        return (res.times, res.format)
-    }
-}

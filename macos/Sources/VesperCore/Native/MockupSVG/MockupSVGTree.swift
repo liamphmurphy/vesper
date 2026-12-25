@@ -185,12 +185,6 @@ public struct MockupSVGTree: Equatable, Sendable {
         return out
     }
 
-    public static func parentPath(of path: String) -> String? {
-        guard !path.isEmpty else { return nil }
-        guard let dot = path.lastIndex(of: ".") else { return "" }
-        return String(path[..<dot])
-    }
-
     public func node(at path: String) -> MockupSVGNode? {
         guard let idx = Self.indices(of: path) else { return nil }
         var n = root
@@ -215,18 +209,5 @@ public struct MockupSVGTree: Equatable, Sendable {
         }
         guard node.children.indices.contains(first) else { return false }
         return update(&node.children[first], idx.dropFirst(), body)
-    }
-
-    /// Every element's path in document order, the root ("") first.
-    public func elementPaths() -> [String] {
-        var out: [String] = []
-        func walk(_ n: MockupSVGNode, _ path: String) {
-            out.append(path)
-            for (i, c) in n.children.enumerated() where c.isElement {
-                walk(c, Self.childPath(path, i))
-            }
-        }
-        walk(root, "")
-        return out
     }
 }

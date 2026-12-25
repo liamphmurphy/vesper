@@ -14,7 +14,6 @@ use super::service::{DeliveryResult, DynNotifier, Service};
 use super::{
     DeviceTarget, LIVE_ACTIVITY_EVENT_END, LIVE_ACTIVITY_EVENT_START, LIVE_ACTIVITY_EVENT_UPDATE,
     LiveActivityAttributes, LiveActivityContentState, LiveActivityPush, PushError, clip_text,
-    validate_device_token, validate_environment,
 };
 
 /// Keep ended Live Activities on the Lock Screen briefly so the person can see
@@ -47,36 +46,6 @@ struct UserRunLiveActivityToken {
 }
 
 impl Service {
-    /// Stores the iOS ActivityKit push-to-start token on an active paired
-    /// companion device.
-    pub async fn register_live_activity_start_token(
-        &self,
-        device_id: Uuid,
-        raw_token: &str,
-        raw_env: &str,
-    ) -> Result<CompanionDevice, PushError> {
-        let token = validate_device_token(raw_token)
-            .map_err(|e| PushError::invalid("token", e.to_string()))?;
-        let env = validate_environment(raw_env)
-            .map_err(|e| PushError::invalid("environment", e.to_string()))?;
-        let dev = sqlx::query_as::<_, CompanionDevice>(
-            "UPDATE companion_devices
-             SET live_activity_start_token = $2,
-                 apns_environment = $3,
-                 live_activity_start_updated_at = now()
-             WHERE id = $1 AND revoked_at IS NULL
-             RETURNING id, user_id, name, platform, token_hash, created_at, last_used_at, revoked_at,
-                       apns_token, apns_environment, apns_updated_at,
-                       live_activity_start_token, live_activity_start_updated_at",
-        )
-        .bind(device_id)
-        .bind(&token)
-        .bind(env)
-        .fetch_optional(self.pool())
-        .await?;
-        dev.ok_or(PushError::NotFound)
-    }
-
     /// Clears the ActivityKit push-to-start token from a companion device.
     pub async fn clear_live_activity_start_token(&self, device_id: Uuid) -> Result<(), PushError> {
         sqlx::query(
@@ -88,36 +57,6 @@ impl Service {
         .execute(self.pool())
         .await?;
         Ok(())
-    }
-
-    /// Binds an iOS ActivityKit per-run push update token to a paired companion
-    /// device and a run belonging to the device's workspace.
-    pub async fn register_live_activity_token(
-        &self,
-        device_id: Uuid,
-        run_id: Uuid,
-        raw_token: &str,
-    ) -> Result<CompanionLiveActivityToken, PushError> {
-        let token = validate_device_token(raw_token)
-            .map_err(|e| PushError::invalid("token", e.to_string()))?;
-        let row = sqlx::query_as::<_, CompanionLiveActivityToken>(
-            "INSERT INTO companion_live_activity_tokens (device_id, run_id, push_token, updated_at)
-             SELECT cd.id, r.id, $3::text, now()
-             FROM companion_devices cd
-             JOIN users u ON u.id = cd.user_id
-             JOIN runs r ON r.id = $2::uuid AND r.workspace_id = u.workspace_id
-             WHERE cd.id = $1::uuid AND cd.revoked_at IS NULL
-             ON CONFLICT (device_id, run_id) DO UPDATE SET
-                 push_token = EXCLUDED.push_token,
-                 updated_at = now()
-             RETURNING device_id, run_id, push_token, updated_at",
-        )
-        .bind(device_id)
-        .bind(run_id)
-        .bind(&token)
-        .fetch_optional(self.pool())
-        .await?;
-        row.ok_or(PushError::NotFound)
     }
 
     /// Removes a device's ActivityKit push update token for one run.

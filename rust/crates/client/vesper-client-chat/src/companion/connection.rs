@@ -30,13 +30,6 @@ pub struct CcCompSessionTimeouts {
     pub sse_reconnect_delay_secs: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcCompForegroundProbeDecision {
-    NoAction,
-    Reconnect,
-    FlushOfflineQueue,
-}
-
 #[derive(Serialize)]
 struct PairRequestBody<'a> {
     code: &'a str,
@@ -117,21 +110,6 @@ pub fn cc_comp_should_schedule_disconnect_failover(
 }
 
 #[uniffi::export]
-pub fn cc_comp_foreground_probe_decision(
-    healthy: bool,
-    pending_offline_count: i64,
-    is_flushing: bool,
-) -> CcCompForegroundProbeDecision {
-    if !healthy {
-        CcCompForegroundProbeDecision::Reconnect
-    } else if pending_offline_count > 0 && !is_flushing {
-        CcCompForegroundProbeDecision::FlushOfflineQueue
-    } else {
-        CcCompForegroundProbeDecision::NoAction
-    }
-}
-
-#[uniffi::export]
 pub fn cc_comp_offline_sync_invalidation_prefixes() -> Vec<Vec<String>> {
     vec![
         vec!["calendar".to_string()],
@@ -201,23 +179,6 @@ mod tests {
         assert!(!cc_comp_should_schedule_disconnect_failover(
             true, true, false, true
         ));
-
-        assert_eq!(
-            cc_comp_foreground_probe_decision(false, 5, false),
-            CcCompForegroundProbeDecision::Reconnect
-        );
-        assert_eq!(
-            cc_comp_foreground_probe_decision(true, 2, false),
-            CcCompForegroundProbeDecision::FlushOfflineQueue
-        );
-        assert_eq!(
-            cc_comp_foreground_probe_decision(true, 2, true),
-            CcCompForegroundProbeDecision::NoAction
-        );
-        assert_eq!(
-            cc_comp_foreground_probe_decision(true, 0, false),
-            CcCompForegroundProbeDecision::NoAction
-        );
     }
 
     #[test]

@@ -56,11 +56,6 @@ pub(crate) fn outgrows_caption(text: &str) -> bool {
 }
 
 #[uniffi::export]
-pub fn cc_chat_live_caption_outgrows(text: String) -> bool {
-    outgrows_caption(&text)
-}
-
-#[uniffi::export]
 pub fn cc_chat_live_caption_voice(
     closed_segments: Vec<String>,
     live_text: String,
@@ -206,31 +201,6 @@ fn starts_markdown_block(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn outgrows_caption_rules() {
-        let at_limit = "a".repeat(MAX_CAPTION_CHARACTERS);
-        assert!(!cc_chat_live_caption_outgrows(at_limit.clone()));
-        assert!(cc_chat_live_caption_outgrows(format!("{at_limit}a")));
-        assert!(!cc_chat_live_caption_outgrows(format!("  {at_limit}\n\n")));
-        assert!(cc_chat_live_caption_outgrows("First.\n\nSecond.".into()));
-        assert!(cc_chat_live_caption_outgrows(
-            "Here:\n```swift\nlet x = 1".into()
-        ));
-        assert!(cc_chat_live_caption_outgrows(
-            "Steps:\n- read\n- fix".into()
-        ));
-        assert!(cc_chat_live_caption_outgrows("1. Read the card".into()));
-        assert!(cc_chat_live_caption_outgrows("## Plan".into()));
-        assert!(cc_chat_live_caption_outgrows("| a | b |".into()));
-        assert!(!cc_chat_live_caption_outgrows(
-            "#123 is the culprit.".into()
-        ));
-        assert!(!cc_chat_live_caption_outgrows("-1 means no limit.".into()));
-        assert!(!cc_chat_live_caption_outgrows(
-            "2026 was a big year.".into()
-        ));
-    }
 
     #[test]
     fn stream_blocks_handles_reconnect_without_duplicating_opening() {

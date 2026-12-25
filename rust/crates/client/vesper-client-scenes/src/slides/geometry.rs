@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::schema::{
     LINE_HEIGHT_MULTIPLIER, SlCrop, SlFrame, SlShapeKind, SlideElement, SlideGroupElement,
-    SlideParagraph, SlideRun, SlideTextBox, new_id,
+    SlideParagraph, new_id,
 };
 
 const KAPPA: f64 = 0.552_284_749_8;
@@ -1019,41 +1019,6 @@ pub fn fit_group(g: &SlideGroupElement) -> SlideGroupElement {
     out
 }
 
-pub fn with_frame(element: &SlideElement, frame: SlFrame) -> SlideElement {
-    let SlideElement::Group(mut g) = element.clone() else {
-        let mut copy = element.clone();
-        copy.set_frame(frame);
-        return copy;
-    };
-    let from = box_of(g.frame);
-    let dest = box_of(frame);
-    let sx = if from.r > from.l {
-        (dest.r - dest.l) / (from.r - from.l)
-    } else {
-        1.0
-    };
-    let sy = if from.b > from.t {
-        (dest.b - dest.t) / (from.b - from.t)
-    } else {
-        1.0
-    };
-    g.elements = g
-        .elements
-        .into_iter()
-        .map(|mut c| {
-            let cf = c.frame();
-            c.set_frame(SlFrame {
-                x: (dest.l + (cf.x - from.l) * sx).round(),
-                y: (dest.t + (cf.y - from.t) * sy).round(),
-                w: (cf.w * sx).round(),
-                h: (cf.h * sy).round(),
-            });
-            c
-        })
-        .collect();
-    SlideElement::Group(fit_group(&g))
-}
-
 pub fn group_elements(
     elements: &[SlideElement],
     ids: &HashSet<String>,
@@ -1125,35 +1090,6 @@ pub fn ungroup_elements(
     (out, freed)
 }
 
-pub fn remove_deep(elements: &[SlideElement], ids: &HashSet<String>) -> Vec<SlideElement> {
-    let mut out = Vec::new();
-    for el in elements {
-        if ids.contains(el.id()) {
-            continue;
-        }
-        if let SlideElement::Group(g) = el
-            && g.elements.iter().any(|c| ids.contains(c.id()))
-        {
-            let kept: Vec<SlideElement> = g
-                .elements
-                .iter()
-                .filter(|c| !ids.contains(c.id()))
-                .cloned()
-                .collect();
-            if kept.len() >= 2 {
-                let mut ng = g.clone();
-                ng.elements = kept;
-                out.push(SlideElement::Group(fit_group(&ng)));
-            } else {
-                out.extend(kept);
-            }
-            continue;
-        }
-        out.push(el.clone());
-    }
-    out
-}
-
 pub fn flatten(elements: &[SlideElement]) -> Vec<SlideElement> {
     let mut out = Vec::new();
     for el in elements {
@@ -1165,34 +1101,4 @@ pub fn flatten(elements: &[SlideElement]) -> Vec<SlideElement> {
         }
     }
     out
-}
-
-pub fn applying_plain_text(text: &str, box_data: &SlideTextBox) -> Vec<SlideParagraph> {
-    let fallback = SlideParagraph {
-        runs: vec![SlideRun::plain("", 44.0)],
-        align: None,
-        bullet: None,
-        level: None,
-        space_before: None,
-        line_spacing: None,
-    };
-    text.split('\n')
-        .enumerate()
-        .map(|(idx, line)| {
-            let template = if box_data.paragraphs.is_empty() {
-                &fallback
-            } else {
-                &box_data.paragraphs[idx.min(box_data.paragraphs.len() - 1)]
-            };
-            let mut new_run = template
-                .runs
-                .first()
-                .cloned()
-                .unwrap_or_else(|| SlideRun::plain("", 44.0));
-            new_run.text = line.to_string();
-            let mut p = template.clone();
-            p.runs = vec![new_run];
-            p
-        })
-        .collect()
 }

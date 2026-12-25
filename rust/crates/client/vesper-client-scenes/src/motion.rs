@@ -723,18 +723,6 @@ pub fn sc_transitioner_advance(mut state: ScTransitionerState, now: f64) -> ScTr
     state
 }
 
-/// Playback speed in `0...1` at wall time `now`.
-#[uniffi::export]
-pub fn sc_transitioner_playback_rate(state: ScTransitionerState, now: f64) -> f64 {
-    if !state.is_stopping {
-        return 1.0;
-    }
-    let Some(start) = state.wind_down_started_at else {
-        return 1.0;
-    };
-    (1.0 - (now - start).max(0.0) / WIND_DOWN_DURATION).max(0.0)
-}
-
 fn transitioner_current_opacity_ref(state: &ScTransitionerState, now: f64) -> f64 {
     let Some(fade_start) = state.fade_started_at else {
         return 1.0;
@@ -907,9 +895,6 @@ mod tests {
 
         // Wind-down coasts linearly to 0 over 600ms (exact integral = 0.3s virtual clock advance).
         t = sc_transitioner_set_stopping(t, true, 2.0);
-        assert!((sc_transitioner_playback_rate(t.clone(), 2.0) - 1.0).abs() < 1e-6);
-        assert!((sc_transitioner_playback_rate(t.clone(), 2.3) - 0.5).abs() < 1e-6);
-        assert!((sc_transitioner_playback_rate(t.clone(), 2.6) - 0.0).abs() < 1e-6);
 
         let clock_before_stop = t.current_clock;
         t = sc_transitioner_advance(t, 2.6);
@@ -921,7 +906,6 @@ mod tests {
 
         // Canceling stop resumes normal playback speed.
         t = sc_transitioner_set_stopping(t, false, 4.0);
-        assert!((sc_transitioner_playback_rate(t.clone(), 4.0) - 1.0).abs() < 1e-6);
         t = sc_transitioner_advance(t, 4.5);
         assert!((t.current_clock - clock_before_stop - 0.8).abs() < 1e-6);
     }

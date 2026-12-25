@@ -8,8 +8,6 @@ use serde::de::DeserializeOwned;
 use vesper_client_api::client::{
     ApiAuthMethod, ApiHttpClassification, api_auth_header, api_build_url, api_classify_http_error,
 };
-use vesper_client_api::generated::operations::{ApiOperationId, build_operation_path};
-use vesper_client_store::profiles::CrEndpointCandidate;
 
 use crate::config::Profile;
 use crate::error::{Result, TransportError};
@@ -69,41 +67,6 @@ impl VesperHttpClient {
             req = req.header(&hdr.name, &hdr.value);
         }
         matches!(req.send().await, Ok(resp) if resp.status().is_success())
-    }
-
-    /// Probes candidate endpoints for `profile` in priority order (Bonjour LAN ->
-    /// saved LAN -> primary URL -> Tailscale) and returns the first reachable client.
-    pub async fn connect_with_failover(
-        profile: &Profile,
-        bonjour_lan_hosts: &[String],
-        probe_timeout: Duration,
-    ) -> Result<(Self, CrEndpointCandidate)> {
-        profile.validate()?;
-        let candidates = profile.candidate_endpoints(bonjour_lan_hosts);
-        for candidate in candidates {
-            let client = Self::new(candidate.url.clone(), profile.auth.to_api_auth())?;
-            if client.probe_health(probe_timeout).await {
-                return Ok((client, candidate));
-            }
-        }
-        Err(TransportError::HttpStatus {
-            status: 503,
-            message: format!("no reachable endpoint for profile {}", profile.url),
-        })
-    }
-
-    /// Executes an OpenAPI operation by [`ApiOperationId`] and decodes the JSON response.
-    pub async fn call_operation<T: DeserializeOwned>(
-        &self,
-        op: ApiOperationId,
-        path_params: &[(&str, &str)],
-        query_params: &[(&str, &str)],
-        body: Option<&impl Serialize>,
-    ) -> Result<T> {
-        let spec = op.spec();
-        let path = build_operation_path(spec.path_template, path_params, query_params);
-        let method = Method::from_bytes(spec.method.as_bytes()).unwrap_or(Method::GET);
-        self.request_json(method, &path, body, &[]).await
     }
 
     /// Sends a JSON request to an `/api/v1/...` path and decodes the JSON response.

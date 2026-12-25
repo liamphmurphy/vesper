@@ -27,43 +27,6 @@ public enum PRMergeLogic {
         enPrMergeMethods(mergeMethods: pr.mergeMethods)
     }
 
-    /// The method to preselect: the last one used if it's still allowed, else the repository's first.
-    public static func defaultMethod(_ pr: PRDetail, lastUsed: String) -> String {
-        enPrMergeDefaultMethod(mergeMethods: pr.mergeMethods, lastUsed: lastUsed)
-    }
-
-    /// The method the panel shows: the one picked if the repo still allows it, else the default.
-    public static func chosenMethod(_ pr: PRDetail, picked: String?, lastUsed: String) -> String {
-        enPrMergeChosenMethod(mergeMethods: pr.mergeMethods, picked: picked, lastUsed: lastUsed)
-    }
-
-    /// Check runs ordered failing, then running, then the rest, so what blocks a merge is on top.
-    public static func blockingFirst(_ runs: [PRCheckRun]) -> [PRCheckRun] {
-        let indices = enPrMergeBlockingFirst(
-            runs: runs.map { EnPrCheckRun(status: $0.status, conclusion: $0.conclusion) }
-        )
-        return indices.compactMap { idx in
-            let i = Int(idx)
-            return i >= 0 && i < runs.count ? runs[i] : nil
-        }
-    }
-
-    /// The header's CI button: a short label, an SF Symbol and a pill tone.
-    public static func ciHeadline(_ ci: PRCISummary) -> (label: String, symbol: String, tone: String) {
-        let out = enPrMergeCiHeadline(ci: EnPrCiSummary(
-            state: ci.state,
-            failing: Int64(ci.failing),
-            pending: Int64(ci.pending)
-        ))
-        return (out.label, out.symbol, out.tone)
-    }
-
-    /// Whether the detail is still changing on GitHub's side (CI running, mergeability
-    /// unknown) and so worth refetching while the person has it open.
-    public static func shouldPoll(_ pr: PRDetail) -> Bool {
-        enPrMergeShouldPoll(state: pr.state, ciState: pr.ci.state, mergeableState: pr.mergeableState)
-    }
-
     /// How long to wait between refetches while `shouldPoll`.
     public static let pollInterval: Duration = .seconds(20)
 }

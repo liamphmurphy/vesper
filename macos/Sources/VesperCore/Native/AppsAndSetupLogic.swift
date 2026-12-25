@@ -56,54 +56,6 @@ public enum AppsHomeLogic {
     public static let showSecondaryToolsDefaultsKey = "VesperShowSecondaryTools"
     public static let pinnedSecondaryToolsDefaultsKey = "VesperPinnedSecondaryTools"
 
-    public enum ToolTier: String, Sendable, Equatable {
-        case core
-        case secondary
-    }
-
-    public struct ToolEntry: Sendable, Equatable, Identifiable {
-        public let href: String
-        public let label: String
-        public let icon: String
-        public let tier: ToolTier
-
-        public var id: String { href }
-
-        public init(href: String, label: String, icon: String, tier: ToolTier = .secondary) {
-            self.href = href
-            self.label = label
-            self.icon = icon
-            self.tier = tier
-        }
-
-        fileprivate init(_ raw: ShWsToolEntry) {
-            self.href = raw.href
-            self.label = raw.label
-            self.icon = raw.icon
-            self.tier = ToolTier(rawValue: raw.tier) ?? .secondary
-        }
-    }
-
-    public static func toolEntries(includeSecondary: Bool = true) -> [ToolEntry] {
-        shWsAppsToolEntries(includeSecondary: includeSecondary)
-            .map(ToolEntry.init)
-    }
-
-    public static func secondaryToolEntries() -> [ToolEntry] {
-        toolEntries(includeSecondary: true)
-            .filter { $0.tier == .secondary }
-    }
-
-    public static func visibleSecondaryTools(
-        showAllSecondary: Bool,
-        optedInHrefs: Set<String> = []
-    ) -> [ToolEntry] {
-        shWsAppsVisibleSecondaryTools(
-            showAllSecondary: showAllSecondary,
-            optedInHrefs: Array(optedInHrefs)
-        ).map(ToolEntry.init)
-    }
-
     public static func decodePinnedToolHrefs(_ raw: String) -> Set<String> {
         Set(shWsAppsDecodePinnedToolHrefs(raw: raw))
     }
@@ -113,32 +65,3 @@ public enum AppsHomeLogic {
     }
 }
 
-public enum LandingLogic {
-    public static func needsWizard(me: API.User?) -> Bool {
-        OnboardingLogic.needsWizard(me: me)
-    }
-
-    public static func mostUsedPersona(personas: [API.Persona], fallback: String?) -> String? {
-        let inputs = personas.map {
-            ShWsLandingPersonaInput(id: $0.id, chatCount: Int64($0.chatCount), lastUsedAt: $0.lastUsedAt)
-        }
-        return shWsLandingMostUsedPersona(personas: inputs, fallback: fallback)
-    }
-
-    public static func landingPath(
-        me: API.User?,
-        personas: [API.Persona],
-        defaultPersonaId: String?,
-        preferChat: Bool = false
-    ) -> String {
-        let inputs = personas.map {
-            ShWsLandingPersonaInput(id: $0.id, chatCount: Int64($0.chatCount), lastUsedAt: $0.lastUsedAt)
-        }
-        return shWsLandingPath(
-            needsWizard: needsWizard(me: me),
-            personas: inputs,
-            defaultPersonaId: defaultPersonaId,
-            preferChat: preferChat
-        )
-    }
-}

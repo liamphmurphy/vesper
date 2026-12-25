@@ -431,12 +431,6 @@ impl StdioSupervisor {
         }
     }
 
-    /// Reaps any supervised process that has been idle longer than its configured
-    /// `idle_timeout_sec`. Returns the number of processes stopped.
-    pub async fn reap_idle(&self) -> usize {
-        reap_idle_map(&self.entries).await
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn ensure_running_locked(
         &self,

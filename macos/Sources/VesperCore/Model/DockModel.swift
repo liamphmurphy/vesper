@@ -32,20 +32,4 @@ public enum DockModel {
         )
         return shSetDockBuildMenu(input: ffiInput)
     }
-
-    /// Dock progress: the run image download's fraction, or -1 for none.
-    public static func dockProgress(_ health: StackHealth) -> Double {
-        shSetDockProgress(
-            phase: health.phase.rawValue,
-            downloadedBytes: health.downloadedBytes,
-            totalBytes: health.totalBytes
-        )
-    }
-
-    public enum ShowHide: Equatable, Sendable { case show, hide }
-
-    /// Hide Vesper when it's the active app with a window showing, otherwise bring it forward.
-    public static func showHideAction(appFocused: Bool, visibleWindows: Int) -> ShowHide {
-        shSetDockShowHideAction(appFocused: appFocused, visibleWindows: Int64(visibleWindows)) == "hide" ? .hide : .show
-    }
 }

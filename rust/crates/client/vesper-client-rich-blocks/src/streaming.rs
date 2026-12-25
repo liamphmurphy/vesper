@@ -375,14 +375,6 @@ impl StreamingFenceState {
         self.has_visible_lines = true;
     }
 
-    /// Live status only needs the fence tag, without inspecting or copying its body.
-    pub fn pending_kind(&self) -> Option<&str> {
-        self.open_fence
-            .as_ref()
-            .map(|f| f.lang.as_str())
-            .filter(|lang| is_rich_fence(lang))
-    }
-
     /// The last completed media fence or source line. An unterminated
     /// closing delimiter may be followed by a pause before the next token.
     pub fn preview_revision(&self, raw: &str) -> usize {
@@ -669,25 +661,6 @@ impl RbStreamingDisplayBuffer {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.raw.clear();
         inner.fence.reset();
-    }
-
-    pub fn append_and_prepare(&self, chunk: String) -> RbStreamingMarkdownDisplay {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !chunk.is_empty() {
-            inner.raw.push_str(&chunk);
-            let inner_ref = &mut *inner;
-            inner_ref.fence.advance(&inner_ref.raw);
-        }
-        inner.fence.prepare(&inner.raw)
-    }
-
-    pub fn replace_and_prepare(&self, raw: String) -> RbStreamingMarkdownDisplay {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.raw = raw;
-        inner.fence.reset();
-        let inner_ref = &mut *inner;
-        inner_ref.fence.advance(&inner_ref.raw);
-        inner.fence.prepare(&inner.raw)
     }
 }
 
@@ -1963,16 +1936,12 @@ mod tests {
         let mut state = StreamingFenceState::default();
         let mut text = String::from("~~~mock");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), None);
         text.push_str("up\n{\"title\":");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), Some("mockup"));
         text.push_str("\"preview\"}\n~~~\n");
         state.advance(&text);
-        assert_eq!(state.pending_kind(), None);
         state.reset();
         state.advance("~~~rust\n```mockup\n");
-        assert_eq!(state.pending_kind(), None);
 
         // `ui` fences bump `preview_revision` mid-fence when an `<Image url="https://..."/>`
         // line completes, and again when the closing delimiter arrives.
@@ -1995,30 +1964,5 @@ mod tests {
             close_rev > mid_rev,
             "closing delimiter on ui fence should bump preview_revision"
         );
-    }
-
-    #[test]
-    fn incremental_display_buffer_matches_full_prepare_character_by_character() {
-        let cases = [
-            "Hello world\n\nSecond paragraph with `inline` code.",
-            "Intro line\n```swift\nlet x = 1\n```\nAfter code",
-            "Intro\n```chart\n{\"type\":\"bar\",\"title\":\"Sales\"}\n```\nDone",
-            "Answer body\n\n```followups\n- Next | detail | prompt\n```\n",
-            "Before\n```followups\n- A | b | c\n```\nMiddle\n~~~rust\nfn main() {}\n~~~\nEnd",
-            "Partial fence\n``",
-            "Ambiguous opener\n```ch",
-        ];
-        for sample in cases {
-            let buf = RbStreamingDisplayBuffer::new();
-            let mut prefix = String::new();
-            for ch in sample.chars() {
-                prefix.push(ch);
-                let mut chunk = String::new();
-                chunk.push(ch);
-                let got = buf.append_and_prepare(chunk);
-                let want = rb_streaming_prepare_for_display(prefix.clone());
-                assert_eq!(got, want, "mismatch on prefix: {prefix:?}");
-            }
-        }
     }
 }

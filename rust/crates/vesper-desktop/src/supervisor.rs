@@ -130,13 +130,6 @@ impl StdoutProtocolParser {
     pub fn stderr_tail(&self) -> &str {
         &self.stderr_tail
     }
-
-    pub fn reset_for_restart(&mut self) {
-        self.ready_url = None;
-        self.sign_in_code = None;
-        self.stdout_tail.clear();
-        self.stderr_tail.clear();
-    }
 }
 
 fn append_bounded_tail(tail: &mut String, line: &str, max_bytes: usize) {
@@ -203,11 +196,6 @@ impl RestartTracker {
             .min(self.policy.max_backoff);
         self.timestamps.push(now);
         Some(backoff)
-    }
-
-    pub fn recent_count(&self, now: Duration) -> usize {
-        let cutoff = now.saturating_sub(self.policy.window);
-        self.timestamps.iter().filter(|&&ts| ts > cutoff).count()
     }
 
     pub fn reset(&mut self) {

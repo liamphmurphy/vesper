@@ -17,9 +17,4 @@ public enum OwnerAuthAPI {
     public static func login(login: String, password: String, using client: APIClient, timeout: TimeInterval = 15) async -> OwnerCredentialsResult {
         await apiOwnerAuthLogin(config: client.rustSessionConfig, transport: client.asRustTransport(), login: login, password: password, timeoutSecs: timeout)
     }
-
-    /// Changes the owner username and password (needs the app's session; the server signs out other browsers).
-    public static func changePassword(login: String, password: String, using client: APIClient, timeout: TimeInterval = 15) async -> OwnerCredentialsResult {
-        await apiOwnerAuthChangePassword(config: client.rustSessionConfig, transport: client.asRustTransport(), login: login, password: password, timeoutSecs: timeout)
-    }
 }

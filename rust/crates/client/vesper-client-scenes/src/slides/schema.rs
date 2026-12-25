@@ -15,7 +15,6 @@ pub const SLIDE_HEIGHT: f64 = 1080.0;
 pub const SLIDE_INSET: f64 = 16.0;
 pub const LINE_HEIGHT_MULTIPLIER: f64 = 1.2;
 pub const BULLET_INDENT: f64 = 60.0;
-pub const STRIKE_POSITION: f64 = 0.26;
 
 /// Error returned across the Slides UniFFI boundary.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]

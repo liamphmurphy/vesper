@@ -11,7 +11,6 @@ extension EmErAttribute {
 
 /// Thin Swift adapter over Rust `scenes/embeds/mermaid/er.rs`.
 struct MermaidER {
-    typealias Cardinality = EmErCardinality
     typealias Column = EmErColumn
     typealias Attribute = EmErAttribute
     typealias Entity = EmErEntitySummary

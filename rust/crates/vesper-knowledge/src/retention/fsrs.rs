@@ -35,16 +35,6 @@ impl Rating {
         self as i16
     }
 
-    pub fn from_i16(v: i16) -> Option<Self> {
-        match v {
-            1 => Some(Self::Again),
-            2 => Some(Self::Hard),
-            3 => Some(Self::Good),
-            4 => Some(Self::Easy),
-            _ => None,
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Again => "again",

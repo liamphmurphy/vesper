@@ -3,50 +3,6 @@ import VesperClient
 
 /// Pure logic for reusable prompt templates / custom `/` and `#` commands.
 public enum ChatPromptTemplateLogic {
-    /// Suggests a short title and slug from an existing chat message body.
-    public static func suggestFromMessage(_ body: String) -> (title: String, slug: String) {
-        let rust = ccChatPromptTemplateSuggestFromMessage(body: body)
-        return (title: rust.title, slug: rust.slug)
-    }
-
-    /// Returns templates applicable to the current persona and space, deduplicating by slug
-    /// in favor of the most specific scope: Persona+Space > Space > Persona > Personal.
-    public static func applicableTemplates(
-        _ templates: [API.PromptTemplate],
-        personaId: String?,
-        spaceId: String?
-    ) -> [API.PromptTemplate] {
-        let byId = Dictionary(templates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ids = ccChatPromptTemplateApplicableIds(
-            templates: templates.map(rustInput),
-            personaId: personaId,
-            spaceId: spaceId
-        )
-        return ids.compactMap { byId[$0] }
-    }
-
-    /// Matches applicable templates for a completion query typed after `/` or `#`.
-    public static func matchingTemplates(
-        _ templates: [API.PromptTemplate],
-        query: String,
-        personaId: String?,
-        spaceId: String?
-    ) -> [API.PromptTemplate] {
-        let byId = Dictionary(templates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ids = ccChatPromptTemplateMatchingIds(
-            templates: templates.map(rustInput),
-            query: query,
-            personaId: personaId,
-            spaceId: spaceId
-        )
-        return ids.compactMap { byId[$0] }
-    }
-
-    /// Parses a `#slug [arg]` single-line prompt template invocation (in addition to `/slug [arg]`).
-    public static func parseHashTrigger(_ text: String) -> ChatParsedCommand? {
-        ccChatPromptTemplateParseHashTrigger(text: text).map { ChatParsedCommand(name: $0.name, arg: $0.arg) }
-    }
-
     /// Human-readable scope badge for a template in the composer completion menu and Settings.
     public static func scopeLabel(
         template: API.PromptTemplate,

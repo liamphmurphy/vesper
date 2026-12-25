@@ -506,16 +506,6 @@ fn semantic_service(state: &AppState) -> Arc<SemanticService> {
         .unwrap_or_else(|| Arc::clone(&state.services.semantic))
 }
 
-#[allow(dead_code)]
-pub(crate) fn folder_sync_service(
-    state: &AppState,
-) -> Arc<vesper_knowledge::wiki::FolderSyncService> {
-    state
-        .folder_sync
-        .clone()
-        .unwrap_or_else(|| Arc::clone(&state.services.folder_sync))
-}
-
 pub(crate) fn home_service(state: &AppState) -> Arc<HomeService> {
     Arc::clone(&state.services.home)
 }
@@ -1239,12 +1229,9 @@ async fn get_artifact(
     Ok(json_response(StatusCode::OK, &d))
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize)]
 struct PatchArtifactReq {
     title: Option<String>,
-    state: Option<String>,
-    metadata: Option<Value>,
 }
 
 async fn patch_artifact(

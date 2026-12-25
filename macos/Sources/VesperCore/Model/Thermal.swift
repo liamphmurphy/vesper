@@ -30,11 +30,6 @@ public enum Thermal {
         return nil
     }
 
-    /// Reads `pmset -g`: a line "lowpowermode 1" means Low Power Mode is on.
-    public static func parseLowPowerMode(_ pmsetOutput: String) -> Bool {
-        pmsetOutput.range(of: #"(?m)^\s*lowpowermode\s+1\s*$"#, options: .regularExpression) != nil
-    }
-
     /// The tray line while a cap is on, or nil.
     public static func easingOffLabel(limit: Int?, thermal: ThermalState, lowPowerMode: Bool) -> String? {
         guard let limit else { return nil }

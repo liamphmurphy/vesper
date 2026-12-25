@@ -61,9 +61,6 @@ pub fn for_scope(scope: &str) -> Option<&'static dyn Action> {
     }
 }
 
-/// Every registered scope.
-pub const REGISTERED_SCOPES: &[&str] = &["db:migrate"];
-
 /// Applies SQL to the database in the `db:staging` secret, in one transaction
 /// with statement and lock timeouts.
 #[derive(Debug, Clone, Copy, Default)]
@@ -183,14 +180,6 @@ async fn last_rows_affected(conn: &mut PgConnection, sql: &str) -> Result<u64, s
     Ok(rows)
 }
 
-/// Decodes stored jsonb detail; anything but a JSON object yields an empty map.
-pub fn detail_map(raw: &[u8]) -> Detail {
-    match serde_json::from_slice::<Value>(raw) {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,14 +213,6 @@ mod tests {
             m.describe(&detail(json!({"sql": "  SELECT 1;\n"}))),
             "SELECT 1;"
         );
-    }
-
-    #[test]
-    fn detail_map_decodes_objects_only() {
-        assert_eq!(detail_map(br#"{"sql":"x"}"#).get("sql"), Some(&json!("x")));
-        assert!(detail_map(b"null").is_empty());
-        assert!(detail_map(b"[1]").is_empty());
-        assert!(detail_map(b"{").is_empty());
     }
 
     #[test]

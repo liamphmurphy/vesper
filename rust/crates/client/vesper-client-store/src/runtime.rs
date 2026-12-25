@@ -32,9 +32,8 @@ use crate::sse_monitors::monitors::{
     se_inbox_monitor_should_refresh, se_run_monitor_should_refresh,
 };
 use crate::sse_monitors::sse::{
-    SeReconnectPolicy, SeReconnectState, SeServerEvent, SeSseParserState,
-    se_reconnect_on_connected, se_reconnect_on_disconnected, se_reconnect_state_new,
-    se_sse_parser_new, se_sse_parser_push_line,
+    SeReconnectState, SeServerEvent, SeSseParserState, se_reconnect_state_new, se_sse_parser_new,
+    se_sse_parser_push_line,
 };
 
 const DEFAULT_GC_IDLE_MS: i64 = 300_000;
@@ -126,14 +125,6 @@ pub struct CrActivationOutcome {
     pub should_flush_offline_queue: bool,
 }
 
-/// Outcome of establishing (or re-establishing) the `/events` SSE stream.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CrSseConnectedOutcome {
-    pub should_fire_reconnect: bool,
-    pub should_flush_offline_queue: bool,
-    pub invalidation_tick: u64,
-}
-
 /// Outcome of feeding one raw SSE line through [`CrClientRuntime::sse_push_line`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CrSseLineOutcome {
@@ -144,14 +135,6 @@ pub struct CrSseLineOutcome {
     pub run_event_result: Option<CsApplyRunEventResult>,
     pub refresh_runs: bool,
     pub refresh_inbox: bool,
-    pub invalidation_tick: u64,
-}
-
-/// Outcome of an SSE stream disconnect (combining backoff delay and failover trigger).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CrSseDisconnectedOutcome {
-    pub delay_ms: u64,
-    pub should_schedule_failover: bool,
     pub invalidation_tick: u64,
 }
 
@@ -170,7 +153,6 @@ struct RuntimeState {
     session_generation: u64,
     sse_parser: SeSseParserState,
     sse_reconnect: SeReconnectState,
-    sse_attempt_seed: u64,
     bonjour_lan_hosts: Vec<String>,
 }
 
@@ -183,7 +165,6 @@ impl Default for RuntimeState {
             session_generation: 0,
             sse_parser: se_sse_parser_new(),
             sse_reconnect: se_reconnect_state_new(),
-            sse_attempt_seed: 0,
             bonjour_lan_hosts: Vec::new(),
         }
     }
@@ -439,33 +420,6 @@ impl CrClientRuntime {
 
     // MARK: - Unified SSE Pipeline
 
-    /// Returns the current `Last-Event-ID` cursor to attach when opening `GET /events`.
-    pub fn sse_last_event_id(&self) -> Option<String> {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.sse_reconnect
-            .last_event_id
-            .clone()
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Records a successful `/events` SSE stream open and resets the line parser.
-    pub fn sse_on_connected(&self) -> CrSseConnectedOutcome {
-        let should_fire_reconnect = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = std::mem::take(&mut st.sse_reconnect);
-            let outcome = se_reconnect_on_connected(prev);
-            st.sse_reconnect = outcome.state;
-            st.sse_parser = se_sse_parser_new();
-            outcome.should_fire_reconnect
-        };
-        let tick = self.bump_tick();
-        CrSseConnectedOutcome {
-            should_fire_reconnect,
-            should_flush_offline_queue: should_fire_reconnect && self.offline_queue.count() > 0,
-            invalidation_tick: tick,
-        }
-    }
-
     /// Feeds one raw SSE line (`data: …`, `id: …`, `retry: …`) through the entire
     /// client pipeline (parser -> reconnect cursor -> `CsStreamStore` ->
     /// `QsQueryCoordinator` -> monitor refresh hints) in a single FFI call.
@@ -507,36 +461,6 @@ impl CrClientRuntime {
         now_epoch: f64,
     ) -> CrSseLineOutcome {
         self.apply_server_event_inner(event, now_ms, now_epoch)
-    }
-
-    /// Records an SSE stream disconnect and returns reconnect backoff delay + failover signal.
-    pub fn sse_on_disconnected(
-        &self,
-        base_delay_ms: u64,
-        max_delay_ms: u64,
-        jitter_pct: u32,
-    ) -> CrSseDisconnectedOutcome {
-        let policy = SeReconnectPolicy {
-            base_delay_ms,
-            max_delay_ms,
-            jitter_pct,
-        };
-        let (delay_ms, should_schedule_failover) = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.sse_attempt_seed = st.sse_attempt_seed.wrapping_add(1);
-            let seed = st.sse_attempt_seed;
-            let prev = std::mem::take(&mut st.sse_reconnect);
-            let outcome = se_reconnect_on_disconnected(prev, policy, seed);
-            st.sse_reconnect = outcome.state;
-            let failover = matches!(st.phase, CrConnectionPhase::Connected { .. });
-            (outcome.delay_ms, failover)
-        };
-        let tick = self.bump_tick();
-        CrSseDisconnectedOutcome {
-            delay_ms,
-            should_schedule_failover,
-            invalidation_tick: tick,
-        }
     }
 
     // MARK: - Unified Offline Queue Replay
@@ -747,11 +671,7 @@ mod tests {
         assert!(act.cold_start_refetch_keys.contains(&"/chats".to_string()));
         assert!(act.session_reset.is_none());
 
-        // 3. Single-call SSE fan-out updates reconnect cursor, chat stream, and query invalidation.
-        let conn = rt.sse_on_connected();
-        assert!(!conn.should_fire_reconnect);
-        let _ = rt.sse_push_line("id: 42".into(), 3_000, 3.0);
-        assert_eq!(rt.sse_last_event_id().as_deref(), Some("42"));
+        // 3. Single-call SSE fan-out updates chat stream and query invalidation.
 
         let delta_line = r#"data: {"type":"chat.delta","chat_id":"c1","run_id":"r1","turn_id":"t1","seq":1,"delta":"Hi","reset":false,"done":false}"#;
         let step1 = rt.sse_push_line(delta_line.into(), 3_100, 3.1);
@@ -772,36 +692,21 @@ mod tests {
         assert!(step3.refresh_runs);
         assert!(step3.refresh_inbox);
 
-        // 4. Offline replay planner: create + update on the same local_id coalesce, and
-        //    a second distinct action replays cleanly after the first pops.
+        // 4. Offline replay planner: queued actions replay in FIFO order, one at a time.
         rt.offline_queue()
-            .enqueue_create_calendar_event(
-                "act-1".into(),
-                "local-ev-1".into(),
-                r#"{"title":"Standup"}"#.into(),
-                4_000,
-            )
-            .expect("enqueue create");
+            .enqueue_quick_capture("act-1".into(), "Standup\nDaily Standup".into(), 4_000)
+            .expect("enqueue first capture");
         rt.offline_queue()
-            .enqueue_update_calendar_event(
-                "act-2".into(),
-                "local-ev-1".into(),
-                Some("Standup".into()),
-                r#"{"title":"Daily Standup"}"#.into(),
-                4_100,
-            )
-            .expect("enqueue coalesced update");
-        rt.offline_queue()
-            .enqueue_quick_capture("act-3".into(), "Buy coffee\nLight roast".into(), 4_200)
-            .expect("enqueue capture");
+            .enqueue_quick_capture("act-2".into(), "Buy coffee\nLight roast".into(), 4_200)
+            .expect("enqueue second capture");
 
         let req1 = rt
             .begin_next_offline_replay()
             .expect("begin 1")
             .expect("has req 1");
         assert_eq!(req1.method, "POST");
-        assert_eq!(req1.path, "/api/v1/calendar/events");
-        assert_eq!(req1.local_id.as_deref(), Some("local-ev-1"));
+        assert_eq!(req1.path, "/api/v1/knowledge/capture");
+        assert_eq!(req1.local_id, None);
         assert!(
             req1.body_json
                 .as_deref()
@@ -825,10 +730,7 @@ mod tests {
                 .contains("Buy coffee")
         );
 
-        // 5. Disconnect triggers backoff + failover signal.
-        let disc = rt.sse_on_disconnected(1_000, 30_000, 0);
-        assert_eq!(disc.delay_ms, 1_000);
-        assert!(disc.should_schedule_failover);
+        // 5. Foreground decisions.
         assert_eq!(
             rt.foreground_decision(false, false),
             CrForegroundAction::Reconnect

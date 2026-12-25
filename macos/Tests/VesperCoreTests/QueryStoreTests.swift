@@ -394,11 +394,6 @@ final class LiveUpdatesTests: XCTestCase {
         XCTAssertFalse(inv.matches(key("/chats/inbox", "/chats/{id}")))
     }
 
-    func testQuietHintsSkipTheDashboards() {
-        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "video.updated"), ["videos"])
-        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "video.created"), ["videos", "dashboard", "epics", "agent-overviews"])
-    }
-
     func testRunEventsWithIdsArePathPrefixes() {
         let inv = LiveUpdates.invalidation(for: ServerEvent(type: "run.events", ids: ["r1"]))
         XCTAssertTrue(inv.matches(key("/runs/r1/events", "/runs/{id}/events")))
@@ -414,10 +409,6 @@ final class LiveUpdatesTests: XCTestCase {
         XCTAssertTrue(chat.matches(key("/persona-dock", "/persona-dock")))
         XCTAssertTrue(chat.matches(key("/chat-search", "/chat-search")))
         XCTAssertTrue(chat.matches(key("/chats/c1/videos", "/chats/{id}/videos")))
-    }
-
-    func testUnknownEntitiesOnlyRefreshDashboards() {
-        XCTAssertEqual(seLiveUpdateInvalidatedRoots(eventType: "mystery.updated"), ["dashboard", "epics", "agent-overviews"])
     }
 
     func testSSELineCarriesIds() {

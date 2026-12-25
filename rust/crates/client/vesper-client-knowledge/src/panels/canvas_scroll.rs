@@ -76,64 +76,6 @@ pub fn interpret_scroll(
     KlCanvasScrollAction::Pan { dx, dy }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum KlCanvasBackdropColor {
-    ExplicitHex { hex: String },
-    ThemeSurfaceSunken,
-}
-
-pub fn resolve_design_backdrop(page_background_hex: Option<&str>) -> KlCanvasBackdropColor {
-    if let Some(hex) = page_background_hex {
-        let trimmed = hex.trim();
-        if !trimmed.is_empty() {
-            return KlCanvasBackdropColor::ExplicitHex {
-                hex: trimmed.to_string(),
-            };
-        }
-    }
-    KlCanvasBackdropColor::ThemeSurfaceSunken
-}
-
-pub fn is_hex_dark(hex: &str) -> bool {
-    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
-    let chars: Vec<char> = s.chars().collect();
-    let (r, g, b) = if chars.len() == 3 || chars.len() == 4 {
-        let parse_dup = |c: char| -> Option<f64> {
-            let mut buf = String::with_capacity(2);
-            buf.push(c);
-            buf.push(c);
-            u8::from_str_radix(&buf, 16).ok().map(|v| v as f64 / 255.0)
-        };
-        match (
-            parse_dup(chars[0]),
-            parse_dup(chars[1]),
-            parse_dup(chars[2]),
-        ) {
-            (Some(r), Some(g), Some(b)) => (r, g, b),
-            _ => return false,
-        }
-    } else if chars.len() >= 6 {
-        let parse_pair = |a: char, b: char| -> Option<f64> {
-            let mut buf = String::with_capacity(2);
-            buf.push(a);
-            buf.push(b);
-            u8::from_str_radix(&buf, 16).ok().map(|v| v as f64 / 255.0)
-        };
-        match (
-            parse_pair(chars[0], chars[1]),
-            parse_pair(chars[2], chars[3]),
-            parse_pair(chars[4], chars[5]),
-        ) {
-            (Some(r), Some(g), Some(b)) => (r, g, b),
-            _ => return false,
-        }
-    } else {
-        return false;
-    };
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    luminance < 0.5
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct KlDesignCamera {
     pub x: f64,
@@ -216,26 +158,6 @@ impl KlDesignCamera {
             z,
         }
     }
-}
-
-#[uniffi::export]
-pub fn kl_canvas_interpret_scroll(
-    input: KlCanvasScrollInput,
-    zoom_sensitivity: f64,
-) -> KlCanvasScrollAction {
-    interpret_scroll(&input, zoom_sensitivity)
-}
-
-#[uniffi::export]
-pub fn kl_canvas_resolve_design_backdrop(
-    page_background_hex: Option<String>,
-) -> KlCanvasBackdropColor {
-    resolve_design_backdrop(page_background_hex.as_deref())
-}
-
-#[uniffi::export]
-pub fn kl_canvas_is_hex_dark(hex: String) -> bool {
-    is_hex_dark(&hex)
 }
 
 #[uniffi::export]
@@ -358,13 +280,6 @@ mod tests {
             DEFAULT_ZOOM_SENSITIVITY,
         );
         assert_eq!(pan, KlCanvasScrollAction::Pan { dx: -48.0, dy: 0.0 });
-        assert!(is_hex_dark("#110F19"));
-        assert!(is_hex_dark("#000"));
-        assert!(!is_hex_dark("#FFFFFF"));
-        assert_eq!(
-            resolve_design_backdrop(Some("  ")),
-            KlCanvasBackdropColor::ThemeSurfaceSunken
-        );
     }
 
     #[test]

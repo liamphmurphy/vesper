@@ -172,24 +172,11 @@ public struct ChatWeekSpec: Sendable, Equatable, Hashable {
 
     // MARK: Derived
 
-    /// Rows in the all-day strip; 0 hides it.
-    public var allDayLaneCount: Int { Int((allDayBars.map(\.lane).max() ?? -1) + 1) }
-
     /// Midnight starting shown day `index`.
     public func dayStart(_ index: Int) -> Date {
         let cal = calendar
         let first = ActDay.date(start, calendar: cal) ?? Date(timeIntervalSince1970: 0)
         return cal.date(byAdding: .day, value: index, to: first) ?? first
-    }
-
-    /// The shown day containing `date`, nil outside the range (for highlighting today).
-    public func dayIndex(containing date: Date) -> Int? {
-        (0..<days).first { date >= dayStart($0) && date < dayStart($0 + 1) }
-    }
-
-    /// A column header: "Mon 7".
-    public func dayLabel(_ index: Int) -> String {
-        ActDay.format(dayStart(index), "EEE d", timeZone: timeZone)
     }
 
     /// A full day: "Mon 7 Dec".
@@ -239,19 +226,11 @@ public struct ChatWeekSpec: Sendable, Equatable, Hashable {
 
 // MARK: - recipe
 
-/// Ingredients that scale with the servings, steps with timers, and nutrition per serving.
-public typealias ChatRecipeSpec = RbRecipe
-
 extension RbRecipe {
-    public typealias Ingredient = RbRecipeIngredient
     public typealias Step = RbRecipeStep
-    public typealias Nutrient = RbRecipeNutrient
 }
 
 // MARK: - itinerary
-
-/// A trip as days of timed items, each day with a map of what it pins.
-public typealias ChatItinerarySpec = RbItinerary
 
 extension RbItineraryKind {
     public var symbol: String {
@@ -272,21 +251,6 @@ extension RbItinerary {
     public typealias Kind = RbItineraryKind
     public typealias Item = RbItineraryItem
     public typealias Day = RbItineraryDay
-}
-
-// MARK: - briefing
-
-/// Editorial hero card(s) for news roundups, digests, highlights, and single-item spotlights.
-public typealias ChatBriefingLayout = RbBriefingLayout
-public typealias ChatBriefingItem = RbBriefingItem
-public typealias ChatBriefingSpec = RbBriefing
-
-extension RbBriefingItem {
-    /// Library/attachment image reference when `image` is a local Vesper ID or `/api/v1/` path.
-    public var localImageRef: ChatImageRef? {
-        guard let image, externalImageUrl() == nil else { return nil }
-        return ChatImageRef.resolve(image)
-    }
 }
 
 extension RbBriefing {

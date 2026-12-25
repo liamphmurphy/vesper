@@ -69,11 +69,6 @@ pub fn cc_chat_entity_ref_extract(markdown: String) -> Vec<CcChatEntityRef> {
     result
 }
 
-#[uniffi::export]
-pub fn cc_chat_entity_ref_parse_bracket(inner: String) -> Option<CcChatEntityRef> {
-    parse_bracket_ref(&inner)
-}
-
 fn parse_bracket_ref(inner: &str) -> Option<CcChatEntityRef> {
     let trimmed = inner.trim();
     if trimmed.is_empty() {
@@ -107,28 +102,6 @@ fn parse_bracket_ref(inner: &str) -> Option<CcChatEntityRef> {
             ref_path: page_target.to_string(),
         })
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_entity_ref_compact_tokens(total: i64) -> String {
-    if total >= 1_000_000 {
-        format!("{:.1}M tok", (total as f64) / 1_000_000.0)
-    } else if total >= 1_000 {
-        format!("{:.1}k tok", (total as f64) / 1_000.0)
-    } else {
-        format!("{total} tok")
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_entity_ref_compact_cost(cost: f64) -> Option<String> {
-    if !cost.is_finite() || cost <= 0.0 {
-        return None;
-    }
-    if cost < 0.01 {
-        return Some("<$0.01".to_string());
-    }
-    Some(format!("${cost:.2}"))
 }
 
 #[uniffi::export]
@@ -268,12 +241,6 @@ Real ref: [[Visible/Page]].";
 
     #[test]
     fn formats_tokens_cost_and_folder_path() {
-        assert_eq!(cc_chat_entity_ref_compact_tokens(14_200), "14.2k tok");
-        assert_eq!(
-            cc_chat_entity_ref_compact_cost(0.004),
-            Some("<$0.01".into())
-        );
-        assert_eq!(cc_chat_entity_ref_compact_cost(0.045), Some("$0.04".into()));
         assert_eq!(
             cc_chat_entity_ref_folder_path(Some("Architecture/ADR/Chat".into())),
             Some("Architecture/ADR".into())

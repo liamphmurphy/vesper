@@ -44,18 +44,6 @@ pub struct TableModel {
     pub is_editing_raw_markdown: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TabNavigationResult {
-    pub table: TableModel,
-    pub next: TableCellCoordinate,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BoolTableResult {
-    pub changed: bool,
-    pub table: TableModel,
-}
-
 fn fence_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})(.*)$").unwrap())
@@ -226,32 +214,6 @@ impl TableModel {
         }
         self.alignments[col_index] = alignment;
         self.is_dirty = true;
-    }
-
-    pub fn resize_column(&mut self, col_index: usize, width: f64) {
-        if col_index >= self.column_widths.len() {
-            return;
-        }
-        self.column_widths[col_index] = clamp_width(width);
-    }
-
-    pub fn apply_raw_markdown(&mut self, raw: &str) -> bool {
-        let trimmed = raw.trim_matches(|c| c == '\n' || c == '\r');
-        let parsed = parse_tables(trimmed);
-        if parsed.len() != 1 || parsed[0].original_raw_text != trimmed {
-            return false;
-        }
-        let first = &parsed[0];
-        self.headers = first.headers.clone();
-        self.rows = first.rows.clone();
-        self.alignments = first.alignments.clone();
-        self.line_ending = first.line_ending.clone();
-        self.column_widths
-            .resize(self.headers.len(), DEFAULT_COLUMN_WIDTH);
-        if trimmed != self.original_raw_text {
-            self.is_dirty = true;
-        }
-        true
     }
 
     pub fn serialize_markdown(&self) -> String {
@@ -699,128 +661,6 @@ impl From<KeTableModel> for TableModel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeBoolTableResult {
-    pub changed: bool,
-    pub table: KeTableModel,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct KeTabNavigationResult {
-    pub table: KeTableModel,
-    pub next: KeTableCellCoordinate,
-}
-
-#[uniffi::export]
-pub fn ke_table_parse_tables(markdown: String) -> Vec<KeTableModel> {
-    parse_tables(&markdown)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn ke_table_set_cell_text(
-    table: KeTableModel,
-    text: String,
-    coord: KeTableCellCoordinate,
-) -> KeTableModel {
-    let mut t: TableModel = table.into();
-    t.set_cell_text(text, coord.into());
-    t.into()
-}
-
-#[uniffi::export]
-pub fn ke_table_navigate_tab(
-    table: KeTableModel,
-    coord: KeTableCellCoordinate,
-    backwards: bool,
-) -> KeTabNavigationResult {
-    let mut t: TableModel = table.into();
-    let next = t.navigate_tab(coord.into(), backwards);
-    KeTabNavigationResult {
-        table: t.into(),
-        next: next.into(),
-    }
-}
-
-#[uniffi::export]
-pub fn ke_table_add_row(
-    table: KeTableModel,
-    body_index: Option<i64>,
-    cells: Option<Vec<String>>,
-) -> KeTableModel {
-    let mut t: TableModel = table.into();
-    t.add_row(body_index.map(|i| i.max(0) as usize), cells);
-    t.into()
-}
-
-#[uniffi::export]
-pub fn ke_table_remove_row(table: KeTableModel, body_index: i64) -> KeBoolTableResult {
-    let mut t: TableModel = table.into();
-    let changed = t.remove_row(body_index.max(0) as usize);
-    KeBoolTableResult {
-        changed,
-        table: t.into(),
-    }
-}
-
-#[uniffi::export]
-pub fn ke_table_add_column(
-    table: KeTableModel,
-    index: Option<i64>,
-    header: String,
-    alignment: KeTableAlignment,
-    width: f64,
-) -> KeTableModel {
-    let mut t: TableModel = table.into();
-    t.add_column(
-        index.map(|i| i.max(0) as usize),
-        header,
-        alignment.into(),
-        width,
-    );
-    t.into()
-}
-
-#[uniffi::export]
-pub fn ke_table_remove_column(table: KeTableModel, index: i64) -> KeBoolTableResult {
-    let mut t: TableModel = table.into();
-    let changed = t.remove_column(index.max(0) as usize);
-    KeBoolTableResult {
-        changed,
-        table: t.into(),
-    }
-}
-
-#[uniffi::export]
-pub fn ke_table_set_alignment(
-    table: KeTableModel,
-    alignment: KeTableAlignment,
-    index: i64,
-) -> KeTableModel {
-    let mut t: TableModel = table.into();
-    t.set_alignment(alignment.into(), index.max(0) as usize);
-    t.into()
-}
-
-#[uniffi::export]
-pub fn ke_table_resize_column(table: KeTableModel, index: i64, width: f64) -> KeTableModel {
-    let mut t: TableModel = table.into();
-    t.resize_column(index.max(0) as usize, width);
-    t.into()
-}
-
-#[uniffi::export]
-pub fn ke_table_apply_raw_markdown(table: KeTableModel, raw: String) -> KeBoolTableResult {
-    let mut t: TableModel = table.into();
-    let changed = t.apply_raw_markdown(&raw);
-    KeBoolTableResult {
-        changed,
-        table: t.into(),
-    }
-}
-
 /// `original_raw_text` verbatim while untouched, so a no-op open/save is byte-for-byte
 /// identical; Tiptap-padded GFM once anything was edited.
 #[uniffi::export]
@@ -845,7 +685,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_edit_navigate_resize_and_tiptap_serialize() {
+    fn table_edit_navigate_and_tiptap_serialize() {
         let md = "| Name | Status |\n| --- | --- |\n| Alpha | Done |";
         let mut tables = parse_tables(md);
         assert_eq!(tables.len(), 1);
@@ -868,36 +708,28 @@ mod tests {
 
         t.add_column(None, "Owner".into(), TableAlignment::None, 160.0);
         assert_eq!(t.column_count(), 3);
-        t.resize_column(0, 240.0);
-        assert_eq!(t.column_widths[0], 240.0);
         assert!(t.remove_column(2));
         assert_eq!(t.column_count(), 2);
 
         let serialized = t.serialize_tiptap_formatted();
         assert!(serialized.contains("| Beta Release | Done   |"));
         assert!(serialized.contains("| ------------ | ------ |"));
-
-        let edited_raw = "| Key | Val |\n| --- | --- |\n| k1  | v1  |";
-        assert!(t.apply_raw_markdown(edited_raw));
-        assert_eq!(t.headers, vec!["Key", "Val"]);
-        assert_eq!(t.cell_text(TableCellCoordinate { row: 1, column: 1 }), "v1");
     }
 
     #[test]
     fn ke_table_model_serializes_verbatim_until_edited() {
         let md = "|a|b|\n|-|-|\n|1|2|";
-        let table = ke_table_parse_tables(md.into()).remove(0);
+        let model = parse_tables(md).remove(0);
+        let table: KeTableModel = model.clone().into();
         assert_eq!(ke_table_serialize(table.clone()), md);
         assert_eq!(
             ke_table_serialize_tiptap_formatted(table.clone()),
             "| a   | b   |\n| --- | --- |\n| 1   | 2   |"
         );
 
-        let edited = ke_table_set_cell_text(
-            table,
-            "one".into(),
-            KeTableCellCoordinate { row: 1, column: 0 },
-        );
+        let mut edited_model = model;
+        edited_model.set_cell_text("one".into(), TableCellCoordinate { row: 1, column: 0 });
+        let edited: KeTableModel = edited_model.into();
         assert!(edited.is_dirty);
         assert_eq!(
             ke_table_serialize(edited),

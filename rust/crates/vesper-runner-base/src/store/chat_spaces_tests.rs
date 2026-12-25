@@ -99,29 +99,6 @@ async fn spaces_crud_and_stats() {
     assert_eq!(a.vm_deps, json!({}));
     let b = e.space("Beta").await;
 
-    // App spaces: created once, hidden from the list.
-    let app_arg = CreateAppSpaceParams {
-        workspace_id: e.ws,
-        user_id: e.me,
-        name: "Docs".into(),
-        description: String::new(),
-        color: "green".into(),
-        instructions: String::new(),
-        app_name: "docs".into(),
-    };
-    let app = create_app_space(p, &app_arg).await.unwrap().unwrap();
-    let again = create_app_space(p, &app_arg).await.unwrap().unwrap();
-    assert_eq!(app.id, again.id);
-    assert_eq!(app.app.as_deref(), Some("docs"));
-    let got = get_app_space(p, e.ws, e.me, "docs").await.unwrap().unwrap();
-    assert_eq!(got.id, app.id);
-    assert!(
-        get_app_space(p, e.ws, e.me, "nope")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
     let listed: Vec<Uuid> = list_chat_spaces(p, e.ws, e.me)
         .await
         .unwrap()
@@ -186,12 +163,6 @@ async fn spaces_crud_and_stats() {
     assert!(!up.space_memory);
     assert_eq!(up.vm_deps, json!({"apt": ["jq"]}));
     assert_eq!(up.pr_gates, json!({"preset": "standard"}));
-
-    let vm = set_chat_space_vm_deps(p, &json!({"pip": ["x"]}), a.id, e.ws, e.me)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(vm.vm_deps, json!({"pip": ["x"]}));
 
     let pg = set_chat_space_pr_gates(p, &json!({"preset": "strict"}), a.id, e.ws, e.me)
         .await
@@ -333,7 +304,6 @@ async fn sources_repositories_and_tasks() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(count_chat_space_sources(p, s.id).await.unwrap(), Some(2));
     let ids: Vec<Uuid> = list_chat_space_sources(p, s.id)
         .await
         .unwrap()
@@ -474,12 +444,6 @@ async fn knowledge_links() {
     assert!(!pinned.is_default_target);
     assert!(pinned.pinned);
 
-    rename_space_knowledge_links_folder(p, "Docs", "Guides", e.ws, e.me)
-        .await
-        .unwrap();
-    rename_space_knowledge_links_page(p, "Renamed", e.ws, e.me, "Other")
-        .await
-        .unwrap();
     let paths: Vec<(Uuid, String)> = list_chat_space_knowledge_links(p, s.id)
         .await
         .unwrap()
@@ -489,9 +453,9 @@ async fn knowledge_links() {
     assert_eq!(
         paths,
         vec![
-            (folder.id, "Guides".to_string()),
-            (page.id, "Guides/Intro".to_string()),
-            (other.id, "Renamed".to_string()),
+            (folder.id, "Docs".to_string()),
+            (page.id, "Docs/Intro".to_string()),
+            (other.id, "Other".to_string()),
         ]
     );
     assert_eq!(

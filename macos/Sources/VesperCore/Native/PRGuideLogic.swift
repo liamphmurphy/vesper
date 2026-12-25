@@ -4,11 +4,6 @@ import VesperClient
 /// Pure logic for the PR Workbench's guided review: the order to read a pull
 /// request in, what starts folded away, and where the reviewer goes next.
 public enum PRGuideLogic: Sendable {
-    public static let viewUnviewed = "unviewed"
-    public static let viewViewed = "viewed"
-    public static let viewChanged = "changed"
-    public static let categoryMechanical = "mechanical"
-
     private static func rustFile(_ file: PRGuideFile) -> EnPrGuideFile {
         EnPrGuideFile(path: file.path, category: file.category, view: file.view)
     }
@@ -27,48 +22,6 @@ public enum PRGuideLogic: Sendable {
               idx >= 0, idx < guide.files.count
         else { return nil }
         return guide.files[idx]
-    }
-
-    /// The pull request's files in reading order: files with stops by their
-    /// riskiest stop, then the rest that need reading, then mechanical files.
-    /// Without a guide the order is GitHub's.
-    public static func readingOrder(_ files: [PRFile], guide: PRReviewGuide?) -> [PRFile] {
-        let indices = enPrGuideReadingOrder(
-            filenames: files.map(\.filename),
-            guide: guide.map(rustGuide)
-        )
-        return indices.compactMap { idx in
-            let i = Int(idx)
-            return i >= 0 && i < files.count ? files[i] : nil
-        }
-    }
-
-    /// Whether a file's diff starts folded: it needs no reading, or the
-    /// reviewer already viewed this exact diff. A file that changed since it
-    /// was viewed opens again.
-    public static func startsFolded(_ file: PRGuideFile?) -> Bool {
-        enPrGuideStartsFolded(file: file.map(rustFile))
-    }
-
-    /// The guide after marking `path` viewed or not, with its counts redone,
-    /// so the screen answers at once and the server's answer confirms it.
-    public static func settingViewed(_ viewed: Bool, path: String, in guide: PRReviewGuide, at viewedAt: String = "") -> PRReviewGuide {
-        let resp = enPrGuideSettingViewed(
-            viewed: viewed,
-            path: path,
-            viewedAt: viewedAt,
-            files: guide.files.map(rustFile)
-        )
-        guard resp.changed,
-              let index = resp.fileIndex.map(Int.init),
-              index >= 0, index < guide.files.count
-        else { return guide }
-        var next = guide
-        next.files[index].view = resp.newView
-        next.files[index].viewedAt = resp.newViewedAt
-        next.summary.viewed = Int(resp.viewedCount)
-        next.summary.changedSinceViewed = Int(resp.changedSinceViewedCount)
-        return next
     }
 
     /// The stop `step` places from `currentId` in guide order (wrapping), or
@@ -98,16 +51,6 @@ public enum PRGuideLogic: Sendable {
             stopId: stopId,
             stops: guide.stops.map { EnPrGuideStop(id: $0.id, path: $0.path) }
         ).map(Int.init)
-    }
-
-    /// "5 of 12 files viewed · 1 changed since · 3 need no reading".
-    public static func progressLine(_ summary: PRGuideSummary) -> String {
-        enPrGuideProgressLine(
-            files: Int64(summary.files),
-            viewed: Int64(summary.viewed),
-            changedSinceViewed: Int64(summary.changedSinceViewed),
-            mechanical: Int64(summary.mechanical)
-        )
     }
 
     /// The share of files that need reading which the reviewer has viewed.

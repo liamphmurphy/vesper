@@ -1,7 +1,5 @@
 //! Drag-and-drop file classification, multipart encoding, and send-files requests (`Model/Drop.swift`).
 
-use std::collections::HashSet;
-
 use serde_json::{Map, Value};
 
 use super::common::{ShBrApiCall, ShBrError, is_uuid};
@@ -10,134 +8,9 @@ pub const MAX_ATTACHMENT_BYTES: i64 = 25 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrDroppedFile {
-    pub path: String,
-    pub size: i64,
-    pub is_file: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrAcceptedFile {
-    pub path: String,
-    pub name: String,
-    pub size: i64,
-    pub mime: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrRejectedFile {
-    pub name: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShBrClassifyDropResult {
-    pub accepted: Vec<ShBrAcceptedFile>,
-    pub rejected: Vec<ShBrRejectedFile>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrMultipartBody {
     pub body: Vec<u8>,
     pub content_type: String,
-}
-
-fn mime_for_extension(ext: &str) -> Option<&'static str> {
-    match ext {
-        "pdf" => Some("application/pdf"),
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "txt" => Some("text/plain"),
-        "md" | "markdown" => Some("text/markdown"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        "zip" => Some("application/zip"),
-        _ => None,
-    }
-}
-
-fn last_path_component(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return if path.is_empty() {
-            String::new()
-        } else {
-            "/".to_string()
-        };
-    }
-    match trimmed.rfind('/') {
-        Some(idx) => trimmed[idx + 1..].to_string(),
-        None => trimmed.to_string(),
-    }
-}
-
-fn path_extension_lower(name: &str) -> Option<String> {
-    let dot = name.rfind('.')?;
-    if dot == 0 || dot + 1 >= name.len() {
-        return None;
-    }
-    Some(name[dot + 1..].to_ascii_lowercase())
-}
-
-#[uniffi::export]
-pub fn sh_br_drop_classify_files(files: Vec<ShBrDroppedFile>) -> ShBrClassifyDropResult {
-    let mut accepted = Vec::new();
-    let mut rejected = Vec::new();
-    let mut seen = HashSet::new();
-
-    for f in files {
-        let name = last_path_component(&f.path);
-        if !seen.insert(f.path.clone()) {
-            continue;
-        }
-        if !f.is_file {
-            rejected.push(ShBrRejectedFile {
-                name,
-                reason: "Folders can't be attached; zip it first.".to_string(),
-            });
-            continue;
-        }
-        let mime = path_extension_lower(&name).and_then(|e| mime_for_extension(&e));
-        let Some(mime) = mime else {
-            rejected.push(ShBrRejectedFile {
-                name,
-                reason: "Unsupported type (PDF, images, text, Markdown, CSV, JSON or zip)."
-                    .to_string(),
-            });
-            continue;
-        };
-        if f.size <= 0 {
-            rejected.push(ShBrRejectedFile {
-                name,
-                reason: "The file is empty.".to_string(),
-            });
-            continue;
-        }
-        if f.size > MAX_ATTACHMENT_BYTES {
-            rejected.push(ShBrRejectedFile {
-                name,
-                reason: "Over the 25 MB limit.".to_string(),
-            });
-            continue;
-        }
-        if accepted.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
-            rejected.push(ShBrRejectedFile {
-                name,
-                reason: format!("A message takes at most {MAX_ATTACHMENTS_PER_MESSAGE} files."),
-            });
-            continue;
-        }
-        accepted.push(ShBrAcceptedFile {
-            path: f.path,
-            name,
-            size: f.size,
-            mime: mime.to_string(),
-        });
-    }
-
-    ShBrClassifyDropResult { accepted, rejected }
 }
 
 #[uniffi::export]
@@ -257,69 +130,7 @@ mod tests {
     const UUID1: &str = "0f9a3c1e-2b4d-4e6f-8a1b-3c5d7e9f1a2b";
 
     #[test]
-    fn classify_multipart_and_send_files() {
-        let res = sh_br_drop_classify_files(vec![
-            ShBrDroppedFile {
-                path: "/u/a.PDF".into(),
-                size: 10,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/b.png".into(),
-                size: 10,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/a.PDF".into(),
-                size: 10,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/folder".into(),
-                size: 0,
-                is_file: false,
-            },
-            ShBrDroppedFile {
-                path: "/u/c.exe".into(),
-                size: 10,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/empty.txt".into(),
-                size: 0,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/huge.zip".into(),
-                size: MAX_ATTACHMENT_BYTES + 1,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/c.md".into(),
-                size: 1,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/d.csv".into(),
-                size: 1,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/e.json".into(),
-                size: 1,
-                is_file: true,
-            },
-            ShBrDroppedFile {
-                path: "/u/f.txt".into(),
-                size: 1,
-                is_file: true,
-            },
-        ]);
-        assert_eq!(res.accepted.len(), 5);
-        assert_eq!(res.accepted[0].mime, "application/pdf");
-        assert_eq!(res.rejected.len(), 5);
-        assert!(res.rejected.last().unwrap().reason.contains("at most 5"));
-
+    fn multipart_and_send_files() {
         let mp = sh_br_drop_build_multipart_body(
             "we\"ird\r\nname.txt".into(),
             "text/plain".into(),

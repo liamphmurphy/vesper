@@ -1,7 +1,6 @@
 import Foundation
 import VesperClient
 
-
 extension AppearanceChatAvatarSize {
     public var points: Double {
         shSetChatAvatarMetrics(size: rawValue).points
@@ -21,17 +20,6 @@ extension AppearanceTextSize {
     public var scale: Double {
         shSetTextSizeScale(size: rawValue)
     }
-    public var percentLabel: String {
-        shSetTextSizePercentLabel(size: rawValue)
-    }
-    public var canStepIn: Bool { self != Self.allCases.last }
-    public var canStepOut: Bool { self != Self.allCases.first }
-    public func steppedIn() -> AppearanceTextSize {
-        AppearanceTextSize(rawValue: shSetTextSizeStepIn(size: rawValue)) ?? self
-    }
-    public func steppedOut() -> AppearanceTextSize {
-        AppearanceTextSize(rawValue: shSetTextSizeStepOut(size: rawValue)) ?? self
-    }
 }
 
 extension CustomPaletteOverrides {
@@ -45,8 +33,6 @@ extension CustomPaletteOverrides {
 
 /// Persisted appearance settings: stored as `la-theme` + `la-appearance`.
 public struct AppearancePreference: Codable, Sendable, Equatable {
-    public static let contentTextScaleRange: ClosedRange<Double> = 0.80...1.75
-
     public var mode: AppearanceMode
     public var palette: String
     public var textSize: AppearanceTextSize
@@ -102,29 +88,6 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
         self.custom = CustomPaletteOverrides(ffi: ffi.custom)
     }
 
-    /// Percentage label for `contentTextScale` (e.g. "100%", "125%").
-    public var contentTextPercentLabel: String {
-        shSetContentTextPercentLabel(value: contentTextScale)
-    }
-
-    public static let macOSDefault = AppearancePreference()
-
-    /// The resolved color mode for a given system color scheme.
-    public func effectiveColorMode(system: ColorMode) -> ColorMode {
-        let resolved = shSetEffectiveColorMode(mode: mode.rawValue, systemMode: system == .dark ? "dark" : "light")
-        return resolved == "dark" ? .dark : .light
-    }
-
-    /// Serializes the `la-appearance` localStorage JSON payload (the format the web app used).
-    public func webAppearanceJSON() -> String {
-        shSetWebAppearanceJson(pref: ffiValue)
-    }
-
-    /// Exports palette settings (`{ version: 1, palette, custom }`) matching `appearance-section.tsx`.
-    public func exportPaletteJSON() throws -> Data {
-        Data(shSetExportPaletteJson(pref: ffiValue).utf8)
-    }
-
     public enum ImportError: Error, LocalizedError, Equatable {
         case tooLarge
         case invalidFormat
@@ -134,19 +97,6 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
             case .tooLarge: return "Use a palette JSON file smaller than 40 KB."
             case .invalidFormat: return "This file is not a Vesper palette."
             }
-        }
-    }
-
-    /// Parses an imported `vesper-palette.json` file with the 40 KB cap, preserving `mode`
-    /// and `textSize` from `preserving`.
-    public static func importPaletteJSON(_ data: Data, preserving current: AppearancePreference) throws -> AppearancePreference {
-        switch shSetImportPaletteJson(rawBytes: data, preserving: current.ffiValue) {
-        case .ok(let preference):
-            return AppearancePreference(ffi: preference)
-        case .tooLarge:
-            throw ImportError.tooLarge
-        case .invalidFormat:
-            throw ImportError.invalidFormat
         }
     }
 
@@ -164,59 +114,11 @@ public typealias PalettePreset = ShSetPalettePreset
 
 extension ShSetPalettePreset: Identifiable {}
 
-public typealias ContrastWarning = ShSetContrastWarning
-
 extension ShSetContrastWarning: Identifiable {
     public var id: String { name }
 }
 
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
 public enum PaletteTokens {
-    /// Ordered entries from `DUSK.dark`.
-    public static let duskDarkEntries: [(String, String)] = shSetPaletteDuskDarkEntries().map { ($0.key, $0.value) }
-
-    public static let duskDark: [String: String] = Dictionary(uniqueKeysWithValues: duskDarkEntries)
-
-    public static let duskLight: [String: String] = shSetPaletteDuskLight()
-
-    /// Ordered color token keys editable/exportable as `#RRGGBB(AA)` colors (`COLOR_KEYS`).
-    public static let colorKeys: [String] = shSetPaletteColorKeys()
-
-    public static let editorGroups: [(label: String, keys: [String])] = shSetPaletteEditorGroups().map { ($0.label, $0.keys) }
-
-    public static let advancedColorKeys: [String] = shSetPaletteAdvancedColorKeys()
-
     public static let presets: [PalettePreset] = shSetPalettePresets()
-
-    public static func withSystemAccent(_ tokens: [String: String], accent: String, mode: ColorMode) -> [String: String] {
-        shSetPaletteWithSystemAccent(tokens: tokens, accent: accent, mode: mode == .dark ? "dark" : "light")
-    }
-
-    public static func resolvedRawTokens(
-        for preference: AppearancePreference,
-        mode: ColorMode,
-        systemAccent: String? = nil
-    ) -> [String: String] {
-        shSetPaletteResolvedRawTokens(
-            preference: preference.ffiValue,
-            mode: mode == .dark ? "dark" : "light",
-            systemAccent: systemAccent
-        )
-    }
-
-    public static func themeTokens(
-        for preference: AppearancePreference,
-        systemColorMode: ColorMode,
-        systemAccent: String? = nil
-    ) -> ThemeTokens {
-        let mode = preference.effectiveColorMode(system: systemColorMode)
-        let raw = resolvedRawTokens(for: preference, mode: mode, systemAccent: systemAccent)
-        return ThemeTokens(
-            mode: mode,
-            colors: shSetPaletteColorTokens(tokens: raw),
-            textSize: preference.textSize.rawValue,
-            contentTextScale: preference.contentTextScale,
-            chatAvatarSize: preference.chatAvatarSize
-        )
-    }
 }

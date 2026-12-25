@@ -5,7 +5,6 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use vesper_client_api::generated::operations::ApiOperationId;
 use vesper_transport::{
     AuthConfig, Profile, SseConfig, SseEvent, TransportConfig, TransportError, VesperHttpClient,
     browser_link_login, companion_pair, spawn_sse_stream,
@@ -64,47 +63,6 @@ fn config_roundtrip_and_loopback_guard() {
         remote_no_auth.validate(),
         Err(TransportError::NonLoopbackNoAuth { .. })
     ));
-}
-
-#[tokio::test]
-async fn connect_with_failover_falls_back_to_reachable_endpoint() {
-    // Bind and immediately drop a dead port to simulate an unreachable LAN host.
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
-
-    let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let live_addr = live.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (mut sock, _) = live.accept().await.unwrap();
-        let mut buf = vec![0u8; 2048];
-        let _ = sock.read(&mut buf).await;
-        let body = r#"{"ok":true}"#;
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = sock.write_all(resp.as_bytes()).await;
-    });
-
-    let profile = Profile {
-        url: format!("http://{dead_addr}"),
-        auth: AuthConfig::Bearer {
-            token: "tok".to_string(),
-        },
-        tailscale_hosts: vec![format!("http://{live_addr}")],
-        ..Profile::default()
-    };
-    let (client, candidate) =
-        VesperHttpClient::connect_with_failover(&profile, &[], Duration::from_secs(2))
-            .await
-            .expect("failover should reach live endpoint");
-    assert_eq!(client.base_url(), format!("http://{live_addr}"));
-    assert_eq!(
-        candidate.transport,
-        vesper_client_store::profiles::CrTransportKind::Tailscale
-    );
-    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -180,37 +138,22 @@ async fn browser_link_login_polls_until_approved() {
 }
 
 #[tokio::test]
-async fn companion_pair_and_openapi_operation_call() {
+async fn companion_pair_stores_the_device_token() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let (status, body) = if req.starts_with("POST /api/v1/companion/pair") {
-                (
-                    "201 Created",
-                    r#"{"device_id":"dev-9","device_name":"macbook","device_token":"vcd_pair_999","host_name":"vesper"}"#,
-                )
-            } else if req.starts_with("GET /api/v1/inbox") {
-                assert!(
-                    req.contains("authorization: Bearer vcd_pair_999")
-                        || req.contains("Authorization: Bearer vcd_pair_999"),
-                    "missing bearer header: {req}"
-                );
-                ("200 OK", r#"{"items":[]}"#)
-            } else {
-                ("404 Not Found", r#"{"error":"not found"}"#)
-            };
-            let resp = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            sock.write_all(resp.as_bytes()).await.unwrap();
-        }
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]);
+        assert!(req.starts_with("POST /api/v1/companion/pair"), "{req}");
+        let body = r#"{"device_id":"dev-9","device_name":"macbook","device_token":"vcd_pair_999","host_name":"vesper"}"#;
+        let resp = format!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
     });
 
     let profile = companion_pair(
@@ -222,12 +165,12 @@ async fn companion_pair_and_openapi_operation_call() {
     )
     .await
     .unwrap();
-    let client = VesperHttpClient::from_profile(&profile).unwrap();
-    let val: serde_json::Value = client
-        .call_operation(ApiOperationId::ListInbox, &[], &[], Option::<&()>::None)
-        .await
-        .unwrap();
-    assert_eq!(val["items"], serde_json::json!([]));
+    assert!(
+        matches!(&profile.auth, AuthConfig::Bearer { token } if token == "vcd_pair_999"),
+        "{:?}",
+        profile.auth
+    );
+    VesperHttpClient::from_profile(&profile).unwrap();
     server.await.unwrap();
 }
 

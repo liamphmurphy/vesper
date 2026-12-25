@@ -4,36 +4,12 @@
 use crate::bridge::bridge_origin::sh_br_normalized_host;
 use crate::nav::routing::{ShNavNavigationKind, sh_nav_classify_navigation};
 use crate::settings::route_resolver::sh_set_route_resolve;
-use serde::{Deserialize, Serialize};
 
 /// Normalized restore plan for `AppModel.restoreOrOpenFirstWindow`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShRestoredSessionPlan {
     pub paths: Vec<String>,
     pub active_index: u32,
-}
-
-/// Tab-group descriptor used when rebuilding windows across compact/separate layouts.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShTabGroupLayoutEntry {
-    pub group_id: String,
-    pub active_index: u32,
-    pub is_last_key: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionLayoutDoc {
-    #[serde(default)]
-    tabs: Vec<String>,
-    #[serde(default)]
-    active_index: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bounds: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    split_layout: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    focused_split_leaf_index: Option<i64>,
 }
 
 fn parse_url_parts(raw: &str) -> Option<(String, Option<u16>, String, Option<String>)> {
@@ -140,31 +116,6 @@ pub fn sh_session_plan_restore(
     }
 }
 
-/// Parses, normalizes, and re-serializes a session layout JSON payload so restored tabs and
-/// active index are always valid.
-#[uniffi::export]
-pub fn sh_session_normalize_json(
-    raw_json: String,
-    server_url: Option<String>,
-    playground_ports: Vec<u16>,
-) -> Option<String> {
-    let mut doc: SessionLayoutDoc = serde_json::from_str(&raw_json).ok()?;
-    let plan = sh_session_plan_restore(doc.tabs, doc.active_index, server_url, playground_ports);
-    doc.tabs = plan.paths;
-    doc.active_index = i64::from(plan.active_index);
-    serde_json::to_string(&doc).ok()
-}
-
-/// Orders tab groups so the last-key window group is placed last (frontmost on rebuild),
-/// preserving relative order of all other groups.
-#[uniffi::export]
-pub fn sh_session_order_tab_groups(
-    mut groups: Vec<ShTabGroupLayoutEntry>,
-) -> Vec<ShTabGroupLayoutEntry> {
-    groups.sort_by_key(|g| g.is_last_key);
-    groups
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,40 +136,5 @@ mod tests {
         );
         assert_eq!(plan.paths, vec!["/home", "/chats/1?tab=runs"]);
         assert_eq!(plan.active_index, 0);
-    }
-
-    #[test]
-    fn normalizes_session_json() {
-        let raw =
-            r#"{"tabs":["http://localhost:8080/home","http://localhost:3100/pg"],"activeIndex":5}"#;
-        let normalized =
-            sh_session_normalize_json(raw.into(), Some("http://localhost:8080".into()), vec![3100]);
-        assert_eq!(
-            normalized.as_deref(),
-            Some(r#"{"tabs":["/home"],"activeIndex":0}"#)
-        );
-    }
-
-    #[test]
-    fn orders_last_key_group_last() {
-        let ordered = sh_session_order_tab_groups(vec![
-            ShTabGroupLayoutEntry {
-                group_id: "g1".into(),
-                active_index: 0,
-                is_last_key: true,
-            },
-            ShTabGroupLayoutEntry {
-                group_id: "g2".into(),
-                active_index: 1,
-                is_last_key: false,
-            },
-            ShTabGroupLayoutEntry {
-                group_id: "g3".into(),
-                active_index: 0,
-                is_last_key: false,
-            },
-        ]);
-        let ids: Vec<&str> = ordered.iter().map(|g| g.group_id.as_str()).collect();
-        assert_eq!(ids, vec!["g2", "g3", "g1"]);
     }
 }

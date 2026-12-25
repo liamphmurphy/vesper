@@ -575,52 +575,6 @@ pub async fn create_war_room_session(
     Ok(sess)
 }
 
-/// Validates and queues a War Room session for runner execution.
-pub async fn enqueue_war_room_deliberation(
-    pool: &PgPool,
-    ws: Uuid,
-    user_id: Uuid,
-    session_id: Uuid,
-    phase: &str,
-) -> Result<WarRoomSessionDetail, AppError> {
-    let norm_phase = normalize_phase(phase)?;
-    let sess = get_session_row(pool, ws, user_id, session_id).await?;
-    if sess.persona_ids.len() + sess.ephemeral_personas.len() < MIN_PERSONAS {
-        return Err(AppError::invalid(
-            "persona_ids",
-            format!("session requires at least {MIN_PERSONAS} personas"),
-        ));
-    }
-    if norm_phase == PHASE_RED_TEAM || norm_phase == PHASE_SYNTHESIZE {
-        let blind = list_entries(pool, ws, sess.id, Some(PHASE_BLIND)).await?;
-        if norm_phase == PHASE_RED_TEAM && blind.len() < MIN_PERSONAS {
-            return Err(AppError::conflict(format!(
-                "run the blind phase first; at least {MIN_PERSONAS} blind entries are required for red-team cross-examination"
-            )));
-        }
-        if norm_phase == PHASE_SYNTHESIZE && blind.is_empty() {
-            return Err(AppError::conflict(
-                "run the blind phase before synthesizing",
-            ));
-        }
-    }
-    sqlx::query(
-        "UPDATE war_room_sessions
-         SET status = $4, requested_phase = $5, error_message = '', updated_at = now()
-         WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
-    )
-    .bind(session_id)
-    .bind(ws)
-    .bind(user_id)
-    .bind(STATUS_QUEUED)
-    .bind(norm_phase)
-    .execute(pool)
-    .await
-    .map_err(db)?;
-
-    get_war_room_session(pool, ws, user_id, session_id).await
-}
-
 /// Loads a War Room session with its personas and blind/red-team entries.
 pub async fn get_war_room_session(
     pool: &PgPool,
@@ -1000,11 +954,6 @@ impl Runner {
             }
         }
         self.war_rooms.fetch_sub(1, Ordering::SeqCst);
-    }
-
-    /// Whether any War Room deliberations are currently executing.
-    pub fn war_rooms_in_flight(&self) -> bool {
-        self.war_rooms.load(Ordering::SeqCst) > 0
     }
 
     /// Marks in-flight War Room sessions left behind by a crashed or restarted

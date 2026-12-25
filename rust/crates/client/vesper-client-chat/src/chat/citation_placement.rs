@@ -136,28 +136,6 @@ pub fn cc_chat_citation_display_title(
 }
 
 #[uniffi::export]
-pub fn cc_chat_citation_display_destination(
-    source_url: String,
-    source_ref: Option<String>,
-    preview_site: Option<String>,
-) -> String {
-    if !source_url.is_empty() {
-        if let Some(site) = preview_site
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return site.to_string();
-        }
-        return host_label(&source_url).unwrap_or(source_url);
-    }
-    if let Some(r) = source_ref.as_deref().filter(|s| !s.is_empty()) {
-        return r.to_string();
-    }
-    "Knowledge".to_string()
-}
-
-#[uniffi::export]
 pub fn cc_chat_citation_destination(
     source_url: String,
     source_ref: Option<String>,
@@ -265,14 +243,6 @@ mod tests {
 
     #[test]
     fn resolves_web_and_knowledge_metadata() {
-        assert_eq!(
-            cc_chat_citation_display_destination(
-                "https://www.swift.org/documentation".into(),
-                None,
-                None
-            ),
-            "swift.org"
-        );
         assert_eq!(
             cc_chat_citation_destination(String::new(), Some("Architecture/ADR 175".into())),
             Some(CcChatCitationDestination::KnowledgePath {

@@ -3,10 +3,6 @@ import VesperClient
 
 // MARK: - cron
 
-/// Cron schedules in plain words, with their next runs. The Rust core parses the schedules and
-/// describes them; the next runs need the zone database and Calendar, so they're computed here.
-public typealias ChatCronSpec = RbCron
-
 extension RbCron {
     public typealias Entry = RbCronEntry
     public typealias Schedule = RbCronSchedule
@@ -15,92 +11,12 @@ extension RbCron {
     public func timeZone(fallback: TimeZone = .current) -> TimeZone {
         timezone.flatMap(TimeZone.init(identifier:)) ?? fallback
     }
-
-    /// Whether the block named a time zone this system doesn't know.
-    public var hasUnknownTimeZone: Bool {
-        guard let timezone else { return false }
-        return TimeZone(identifier: timezone) == nil
-    }
-
-    // MARK: Formatting
-
-    /// "Tue Dec 1, 03:00" in `timeZone`, with the year when it isn't `now`'s.
-    public static func absoluteText(_ date: Date, timeZone: TimeZone, now: Date) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        formatter.dateFormat = sameYear ? "EEE MMM d, HH:mm" : "EEE MMM d yyyy, HH:mm"
-        return formatter.string(from: date)
-    }
 }
 
 // MARK: - Schedule
 
 extension RbCronSchedule {
     // MARK: Matching
-
-    /// Vixie's day rule: when both day fields are restricted, either one matching is enough.
-    func dayMatches(day: Int, weekday: Int) -> Bool {
-        let dom = daysOfMonth.contains(Int64(day))
-        let dow = daysOfWeek.contains(Int64(weekday))
-        return domStar || dowStar ? dom && dow : dom || dow
-    }
-
-    /// The next `count` run times after `now` in `timeZone`. Across a DST change it follows
-    /// Vixie cron: in the hour that's skipped, a job at a fixed time runs when the clock
-    /// jumps and one with `*` in its minute or hour field simply skips it; in the hour that
-    /// repeats, a fixed-time job runs once and a `*` job runs in both.
-    public func nextRuns(after now: Date, count: Int, timeZone: TimeZone) -> [Date] {
-        guard !isReboot, count > 0, !minutes.isEmpty, !hours.isEmpty else { return [] }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let fixedTime = !minuteStar && !hourStar
-        var results: [Date] = []
-        let start = calendar.dateComponents([.year, .month, .day], from: now)
-        guard var noon = calendar.date(from: DateComponents(year: start.year, month: start.month, day: start.day, hour: 12)) else { return [] }
-        // Eight years covers every Feb 29 and weekday combination; a schedule that never
-        // matches (Feb 30) gives up there.
-        for _ in 0 ..< 366 * 8 {
-            let day = calendar.dateComponents([.year, .month, .day, .weekday], from: noon)
-            if let y = day.year, let mo = day.month, let d = day.day, let wd = day.weekday,
-               months.contains(Int64(mo)), dayMatches(day: d, weekday: wd - 1) {
-                let dayStart = calendar.startOfDay(for: noon)
-                let isDSTDay = calendar.timeZone.nextDaylightSavingTimeTransition(after: dayStart.addingTimeInterval(-1))
-                    .map { $0 < dayStart.addingTimeInterval(26 * 3600) } ?? false
-                if isDSTDay {
-                    // A gap or a repeated hour can reorder or merge times: build the day whole.
-                    var instants: [Date] = []
-                    for h in hours {
-                        for mi in minutes {
-                            instants += occurrences(year: y, month: mo, day: d, hour: Int(h), minute: Int(mi), calendar: calendar, fixedTime: fixedTime)
-                        }
-                    }
-                    for instant in Set(instants).sorted() where instant > now && instant != results.last {
-                        results.append(instant)
-                        if results.count == count { return results }
-                    }
-                } else {
-                    // Any other day's times are in order, each an hour's start plus its
-                    // minutes, so the walk stops at the `count`th without building the rest.
-                    for h in hours {
-                        guard let hourStart = calendar.date(from: DateComponents(year: y, month: mo, day: d, hour: Int(h))) else { continue }
-                        for mi in minutes {
-                            let instant = hourStart.addingTimeInterval(TimeInterval(mi * 60))
-                            guard instant > now else { continue }
-                            results.append(instant)
-                            if results.count == count { return results }
-                        }
-                    }
-                }
-            }
-            guard let next = calendar.date(byAdding: .day, value: 1, to: noon) else { break }
-            noon = next
-        }
-        return results
-    }
 
     /// The instants a local wall-clock time names: none or one in a DST gap (see
     /// `nextRuns`), two in the repeated hour, one otherwise.

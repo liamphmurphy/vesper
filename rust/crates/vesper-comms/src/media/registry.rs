@@ -5,9 +5,7 @@ use std::sync::{Arc, RwLock};
 
 use super::descriptor::{Descriptor, ResolvedConfig};
 use super::errors::{ErrorKind, ProviderError};
-use super::provider::{
-    Capability, ImageGenerator, MusicGenerator, Provider, SpeechGenerator, VideoGenerator,
-};
+use super::provider::{Capability, Provider};
 
 pub type AvailabilityFn = Arc<dyn Fn(&ResolvedConfig) -> (bool, String) + Send + Sync>;
 pub type ProviderFactoryFn =
@@ -90,74 +88,6 @@ impl Registry {
     /// Reports whether provider `id` is registered and supports `cap`.
     pub fn has_capability(&self, id: &str, cap: Capability) -> bool {
         self.lookup(id).is_some_and(|e| e.descriptor.supports(cap))
-    }
-
-    /// Returns all registered entries that advertise `cap`, in registration order.
-    pub fn entries_for_capability(&self, cap: Capability) -> Vec<Entry> {
-        self.entries()
-            .into_iter()
-            .filter(|e| e.descriptor.supports(cap))
-            .collect()
-    }
-
-    pub fn build_music(
-        &self,
-        id: &str,
-        cfg: &ResolvedConfig,
-    ) -> Result<Arc<dyn MusicGenerator>, ProviderError> {
-        let prov = self.build(id, cfg)?;
-        prov.as_music().ok_or_else(|| {
-            ProviderError::new(
-                id,
-                ErrorKind::Unavailable,
-                format!("media: provider \"{id}\" does not implement MusicGenerator"),
-            )
-        })
-    }
-
-    pub fn build_video(
-        &self,
-        id: &str,
-        cfg: &ResolvedConfig,
-    ) -> Result<Arc<dyn VideoGenerator>, ProviderError> {
-        let prov = self.build(id, cfg)?;
-        prov.as_video().ok_or_else(|| {
-            ProviderError::new(
-                id,
-                ErrorKind::Unavailable,
-                format!("media: provider \"{id}\" does not implement VideoGenerator"),
-            )
-        })
-    }
-
-    pub fn build_image(
-        &self,
-        id: &str,
-        cfg: &ResolvedConfig,
-    ) -> Result<Arc<dyn ImageGenerator>, ProviderError> {
-        let prov = self.build(id, cfg)?;
-        prov.as_image().ok_or_else(|| {
-            ProviderError::new(
-                id,
-                ErrorKind::Unavailable,
-                format!("media: provider \"{id}\" does not implement ImageGenerator"),
-            )
-        })
-    }
-
-    pub fn build_speech(
-        &self,
-        id: &str,
-        cfg: &ResolvedConfig,
-    ) -> Result<Arc<dyn SpeechGenerator>, ProviderError> {
-        let prov = self.build(id, cfg)?;
-        prov.as_speech().ok_or_else(|| {
-            ProviderError::new(
-                id,
-                ErrorKind::Unavailable,
-                format!("media: provider \"{id}\" does not implement SpeechGenerator"),
-            )
-        })
     }
 }
 

@@ -32,11 +32,6 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
     case sheetChart
     case invalid(kind: String, error: String)
 
-    public var isInvalid: Bool {
-        if case .invalid = self { return true }
-        return false
-    }
-
     public var errorMessage: String? {
         if case .invalid(_, let error) = self { return error }
         return nil
@@ -191,29 +186,6 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
             fenceLength: Int64(fenceLength),
             infoString: infoString
         )
-    }
-
-    /// Replaces the inner body of the block and re-parses its payload.
-    /// Returns `true` if the body changed.
-    @discardableResult
-    public mutating func applyBody(_ newBody: String) -> Bool {
-        let normalized = Self.normalizeLineEndings(newBody, to: "\n")
-        let current = Self.normalizeLineEndings(body, to: "\n")
-        guard normalized != current else { return false }
-        body = newBody
-        payload = Self.parsePayload(info: infoString, body: newBody)
-            ?? .invalid(kind: tag, error: "Unsupported rich block kind '\(tag)'.")
-        isDirty = true
-        return true
-    }
-
-    private static func normalizeLineEndings(_ text: String, to target: String) -> String {
-        keRichBlockNormalizeLineEndings(text: text, target: target)
-    }
-
-    /// Ensures the serialized fence marker is strictly longer than any matching fence run in `body`.
-    public static func minimumSafeFenceLength(for body: String, char: Character) -> Int {
-        Int(keRichBlockMinimumSafeFenceLength(body: body, fenceChar: String(char)))
     }
 
     // Stays in Swift: UniFFI 0.33 writes a string default like "\n" into Swift unescaped.
@@ -375,11 +347,5 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
             body: scanned.body,
             payload: payload
         )
-    }
-
-    /// Scans `markdown` for closed fenced rich blocks outside YAML frontmatter and other fenced code blocks.
-    /// Unclosed fences are skipped so a user typing a new fence in prose isn't interrupted.
-    public static func parseRichBlocks(in markdown: String) -> [KnowledgeRichBlockModel] {
-        keRichBlockParseRichBlocks(markdown: markdown).compactMap(fromScanned)
     }
 }

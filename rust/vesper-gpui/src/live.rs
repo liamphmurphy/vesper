@@ -827,7 +827,6 @@ async fn run(
     reservation: Option<String>,
 ) -> Result<Observation> {
     if let Intent::Send {
-        text,
         options,
         edit: false,
         ..

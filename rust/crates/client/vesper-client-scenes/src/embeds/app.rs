@@ -3,9 +3,6 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub const EM_APP_MIN_HEIGHT: f64 = 120.0;
-pub const EM_APP_MAX_HEIGHT: f64 = 720.0;
-
 const CDNS: [&str; 3] = [
     "https://cdn.jsdelivr.net",
     "https://unpkg.com",
@@ -37,14 +34,6 @@ pub fn em_app_csp() -> String {
         "base-uri 'none'".to_string(),
     ]
     .join("; ")
-}
-
-#[uniffi::export]
-pub fn em_app_height(h: Option<f64>) -> f64 {
-    match h {
-        Some(v) if v.is_finite() => v.ceil().clamp(EM_APP_MIN_HEIGHT, EM_APP_MAX_HEIGHT),
-        _ => EM_APP_MIN_HEIGHT,
-    }
 }
 
 #[uniffi::export]
@@ -96,30 +85,6 @@ pub fn em_app_allows_navigation(
     u.eq_ignore_ascii_case("about:blank")
 }
 
-#[uniffi::export]
-pub fn em_app_json_string(s: String) -> String {
-    serde_json::to_string(&s).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-#[uniffi::export]
-pub fn em_app_resize_script(handler: String) -> String {
-    let quoted = em_app_json_string(handler);
-    format!(
-        r#"(() => {{
-  let last = 0;
-  const post = () => {{
-    const root = document.documentElement;
-    if (!root) return;
-    const h = Math.ceil(root.getBoundingClientRect().height);
-    if (h !== last) {{ last = h; window.webkit.messageHandlers[{quoted}].postMessage(h); }}
-  }};
-  addEventListener("load", post);
-  if (document.documentElement) new ResizeObserver(post).observe(document.documentElement);
-  post();
-}})();"#
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,13 +100,6 @@ mod tests {
         assert!(doc.ends_with("sans-serif}</style><p>hi</p>"));
         assert!(!doc.contains("<!DOCTYPE"));
         assert_eq!(em_app_escape_attribute("a&\"b".into()), "a&amp;&quot;b");
-
-        assert_eq!(em_app_height(None), 120.0);
-        assert_eq!(em_app_height(Some(50.0)), 120.0);
-        assert_eq!(em_app_height(Some(300.2)), 301.0);
-        assert_eq!(em_app_height(Some(10_000.0)), 720.0);
-        assert_eq!(em_app_height(Some(f64::NAN)), 120.0);
-        assert_eq!(em_app_height(Some(f64::INFINITY)), 120.0);
 
         assert!(em_app_allows_navigation(
             Some("about:blank".into()),
@@ -166,9 +124,5 @@ mod tests {
 
         let rules: serde_json::Value = serde_json::from_str(&em_app_content_rule_list()).unwrap();
         assert_eq!(rules.as_array().unwrap().len(), 7);
-        assert!(
-            em_app_resize_script("vesperAppHeight".into())
-                .contains(r#"messageHandlers["vesperAppHeight"]"#)
-        );
     }
 }

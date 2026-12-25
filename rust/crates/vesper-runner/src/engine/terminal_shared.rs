@@ -268,13 +268,6 @@ pub async fn pump_display_websocket(socket: WebSocket, stream: Box<dyn ByteStrea
     }
 }
 
-/// Bridges an already-upgraded WebSocket (SwiftTerm / `DevTerminalConnection`
-/// wire format: binary frames = PTY I/O, JSON `{"type":"resize",...}` frames =
-/// terminal resize) to an interactive [`DevPty`] without mutex contention.
-pub async fn pump_pty_websocket(ws: WebSocket, pty: Box<dyn DevPty>) {
-    pump_pty_websocket_until(ws, pty, std::future::pending()).await;
-}
-
 /// Close the guest PTY on revocation too, even if the other end is stalled.
 pub async fn pump_pty_websocket_until(
     mut ws: WebSocket,

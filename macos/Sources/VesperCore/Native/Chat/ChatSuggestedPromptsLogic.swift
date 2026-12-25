@@ -39,45 +39,6 @@ public enum ChatSuggestedPromptsPreference {
 
 /// Active follow-up suggestions anchored to the latest idle assistant reply.
 
-/// Shared typography sizing for the suggested follow-up prompts rail, tied to both
-/// Settings → Appearance → Interface text size (`typeScale`) and Content text size (`contentScale`).
-public enum ChatSuggestedPromptsTypography: Sendable {
-    public static func effectiveScale(for theme: ThemeTokens) -> Double {
-        ccChatSuggestedPromptsEffectiveScale(typeScale: theme.typeScale, contentScale: theme.contentScale)
-    }
-
-    public static func headerFontSize(scale: Double) -> Double {
-        ccChatSuggestedPromptsSizes(scale: scale).headerFontSize
-    }
-
-    public static func titleFontSize(scale: Double, compact: Bool = false) -> Double {
-        let sizes = ccChatSuggestedPromptsSizes(scale: scale)
-        return compact ? sizes.titleFontSizeCompact : sizes.titleFontSize
-    }
-
-    public static func subtitleFontSize(scale: Double, compact: Bool = false) -> Double {
-        let sizes = ccChatSuggestedPromptsSizes(scale: scale)
-        return compact ? sizes.subtitleFontSizeCompact : sizes.subtitleFontSize
-    }
-
-    public static func actionLabelFontSize(scale: Double) -> Double {
-        ccChatSuggestedPromptsSizes(scale: scale).actionLabelFontSize
-    }
-
-    public static func iconFontSize(scale: Double) -> Double {
-        ccChatSuggestedPromptsSizes(scale: scale).iconFontSize
-    }
-
-    public static func actionBadgeSize(scale: Double) -> Double {
-        ccChatSuggestedPromptsSizes(scale: scale).actionBadgeSize
-    }
-
-    /// Minimum width per card in the horizontal multi-column layout before switching to stacked rows.
-    public static func minColumnWidth(scale: Double) -> Double {
-        ccChatSuggestedPromptsSizes(scale: scale).minColumnWidth
-    }
-}
-
 /// Pure gating and formatting logic shared by macOS (`ChatTranscriptView`) and iOS (`ChatDetailView`)
 /// for the chat-bottom follow-up suggestion rail.
 public enum ChatSuggestedPromptsLogic {

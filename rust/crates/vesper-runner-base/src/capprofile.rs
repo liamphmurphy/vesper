@@ -129,91 +129,9 @@ pub fn valid(id: &str) -> bool {
     lookup(id).is_some()
 }
 
-/// Composes multiple capability profile layers (e.g., Space + Trigger +
-/// Messaging Bridge) and returns the most restrictive profile. Unrecognized or
-/// empty IDs are ignored; if none are valid, `full_workbench` is returned.
-pub fn effective_profile<S: AsRef<str>>(ids: &[S]) -> Profile {
-    let mut best = catalog()
-        .into_iter()
-        .find(|p| p.id == FULL_WORKBENCH)
-        .unwrap_or_else(|| Profile {
-            id: FULL_WORKBENCH.into(),
-            name: "Full Workbench".into(),
-            summary: String::new(),
-            rank: 4,
-            ticket_edits: "allow".into(),
-            page_control: "direct".into(),
-            allow_shell: true,
-            allow_external_writes: true,
-            allowed_prefixes: Vec::new(),
-            blocked_prefixes: Vec::new(),
-        });
-    for raw in ids {
-        if let Some(p) = lookup(raw.as_ref())
-            && p.rank < best.rank
-        {
-            best = p;
-        }
-    }
-    best
-}
-
-/// Checks whether `tool_name` is permitted under `profile_id`.
-/// Returns `Ok(())` when allowed or `Err(reason)` when blocked.
-pub fn allows_tool(profile_id: &str, tool_name: &str) -> Result<(), String> {
-    let Some(p) = lookup(profile_id) else {
-        return Ok(());
-    };
-    let tool = tool_name.trim().to_ascii_lowercase();
-    if tool.is_empty() {
-        return Ok(());
-    }
-    for prefix in &p.blocked_prefixes {
-        if tool.starts_with(prefix.as_str()) || tool == *prefix {
-            return Err(format!(
-                "tool {:?} is blocked by capability profile {:?} ({})",
-                tool_name, p.name, p.id
-            ));
-        }
-    }
-    if !p.allowed_prefixes.is_empty() {
-        for prefix in &p.allowed_prefixes {
-            if tool.starts_with(prefix.as_str()) || tool == *prefix {
-                return Ok(());
-            }
-        }
-        return Err(format!(
-            "tool {:?} is not permitted by capability profile {:?} ({})",
-            tool_name, p.name, p.id
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn effective_profile_takes_most_restrictive() {
-        let eff = effective_profile(&["full_workbench", "sandboxed_repo", "propose_only"]);
-        assert_eq!(eff.id, PROPOSE_ONLY);
-        let eff2 = effective_profile(&["propose_only", "read_only"]);
-        assert_eq!(eff2.id, READ_ONLY);
-        let eff3 = effective_profile(&["unknown", ""]);
-        assert_eq!(eff3.id, FULL_WORKBENCH);
-    }
-
-    #[test]
-    fn allows_tool_enforcement() {
-        assert!(allows_tool("read_only", "search_knowledge").is_ok());
-        assert!(allows_tool("read_only", "write_note").is_err());
-        assert!(allows_tool("propose_only", "propose_skill").is_ok());
-        assert!(allows_tool("propose_only", "request_push").is_err());
-        assert!(allows_tool("sandboxed_repo", "request_push").is_ok());
-        assert!(allows_tool("sandboxed_repo", "send_channel_notification").is_err());
-        assert!(allows_tool("full_workbench", "send_channel_notification").is_ok());
-    }
 
     #[test]
     fn list_and_valid() {

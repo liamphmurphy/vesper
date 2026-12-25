@@ -535,19 +535,6 @@ pub async fn revoke_runner_node<'e>(
     .await
 }
 
-/// Fetches a compute node by id.
-pub async fn get_runner_node<'e>(
-    db: impl PgExecutor<'e>,
-    node_id: &str,
-) -> sqlx::Result<Option<RunnerNode>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes WHERE id = $1"
-    )))
-    .bind(node_id)
-    .fetch_optional(db)
-    .await
-}
-
 /// Lists active (non-revoked) compute nodes in `workspace_id`, ordered by enrollment time.
 pub async fn list_workspace_runner_nodes<'e>(
     db: impl PgExecutor<'e>,

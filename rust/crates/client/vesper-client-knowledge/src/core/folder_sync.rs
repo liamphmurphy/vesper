@@ -161,15 +161,6 @@ impl KnFolderSyncEngine {
         st.watched.insert(sync_id, local_path);
     }
 
-    /// Records that an OS watcher stream stopped for `sync_id`.
-    pub fn mark_stopped(&self, sync_id: String) {
-        let mut st = self.lock_state();
-        st.watched.remove(&sync_id);
-        st.pending_generation.remove(&sync_id);
-        st.suppressed_hashes.retain(|(sid, _), _| sid != &sync_id);
-        st.cached_bases.retain(|(sid, _), _| sid != &sync_id);
-    }
-
     /// Clears all watched streams, pending debounces, and in-flight state.
     pub fn reset(&self) {
         let mut st = self.lock_state();

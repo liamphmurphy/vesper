@@ -77,21 +77,6 @@ const BUILT_IN_BRIDGE_KEYS: &[(&str, &str, &str)] = &[
 ];
 
 #[uniffi::export]
-pub fn sh_ws_custom_app_standalone_path(slug: String) -> String {
-    format!("/apps/{slug}?standalone=1")
-}
-
-#[uniffi::export]
-pub fn sh_ws_custom_app_workbench_path(slug: String) -> String {
-    format!("/apps/{slug}")
-}
-
-#[uniffi::export]
-pub fn sh_ws_custom_app_frame_autosave_name(slug: String) -> String {
-    format!("VesperCustomAppWindow.{slug}")
-}
-
-#[uniffi::export]
 pub fn sh_ws_custom_app_vm_state_label(state: String) -> String {
     match state.as_str() {
         "running" => "Running".to_string(),
@@ -106,48 +91,6 @@ pub fn sh_ws_custom_app_is_pending_request(mode: String, requested: Option<Strin
         Some(req) if req != "denied" => mode != "allowed",
         _ => false,
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_custom_app_vm_endpoint_path(slug: String, suffix: String) -> String {
-    let encoded = percent_encode_url_path(&slug);
-    if suffix.is_empty() {
-        format!("/api/v1/custom-apps/{encoded}/vm")
-    } else {
-        format!("/api/v1/custom-apps/{encoded}/vm/{suffix}")
-    }
-}
-
-fn percent_encode_url_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-            )
-        {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
 }
 
 fn describe_external_capability(key: &str) -> (String, String) {
@@ -371,25 +314,9 @@ mod tests {
     }
 
     #[test]
-    fn paths_and_vm_labels() {
-        assert_eq!(
-            sh_ws_custom_app_standalone_path("budget".into()),
-            "/apps/budget?standalone=1"
-        );
-        assert_eq!(
-            sh_ws_custom_app_workbench_path("budget".into()),
-            "/apps/budget"
-        );
-        assert_eq!(
-            sh_ws_custom_app_frame_autosave_name("budget".into()),
-            "VesperCustomAppWindow.budget"
-        );
+    fn vm_state_labels() {
         assert_eq!(sh_ws_custom_app_vm_state_label("running".into()), "Running");
         assert_eq!(sh_ws_custom_app_vm_state_label("paused".into()), "Paused");
         assert_eq!(sh_ws_custom_app_vm_state_label("other".into()), "Stopped");
-        assert_eq!(
-            sh_ws_custom_app_vm_endpoint_path("budget".into(), "stop".into()),
-            "/api/v1/custom-apps/budget/vm/stop"
-        );
     }
 }

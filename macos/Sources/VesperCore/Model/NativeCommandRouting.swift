@@ -7,26 +7,6 @@ import VesperClient
 /// rail, appearance) still goes to the page.
 /// Backed by the Rust core (`shell/nav/command_routing.rs`).
 public enum NativeCommandRouting {
-    public static func isScreenCommand(_ command: NativeCommand, navigatorId: String? = nil) -> Bool {
-        let (kind, navId): (String, String?) = switch command {
-        case .toolbarAction: ("toolbarAction", nil)
-        case .titleAction: ("titleAction", nil)
-        case .inspectorVisibility: ("inspectorVisibility", nil)
-        case .inspectorSelectTab: ("inspectorSelectTab", nil)
-        case .inspectorAction: ("inspectorAction", nil)
-        case .inspectorChange: ("inspectorChange", nil)
-        case .inspectorToggle: ("inspectorToggle", nil)
-        case .panelEvent: ("panelEvent", nil)
-        case .navActivate(let nav, _, _): ("navActivate", nav)
-        case .navAction(let nav, _, _, _): ("navAction", nav)
-        case .navPicker(let nav, _, _): ("navPicker", nav)
-        case .navFilter(let nav, _, _, _): ("navFilter", nav)
-        case .navSearch(let nav, _, _): ("navSearch", nav)
-        case .navToggle(let nav, _, _): ("navToggle", nav)
-        default: ("other", nil)
-        }
-        return shNavIsScreenCommand(commandKind: kind, commandNavId: navId, navigatorId: navigatorId)
-    }
 }
 
 extension NativeCommand {

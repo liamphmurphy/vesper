@@ -26,10 +26,6 @@ public struct ChatChartError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-public typealias ChatChartType = RbChartType
-
-public typealias ChatWaterfallItem = RbChartWaterfallItem
-
 extension RbChartWaterfallItem: Identifiable {
     public typealias Kind = RbChartWaterfallKind
 
@@ -38,15 +34,11 @@ extension RbChartWaterfallItem: Identifiable {
     }
 }
 
-public typealias ChatSankeyNode = RbChartSankeyNode
-
 extension RbChartSankeyNode: Identifiable {
     public init(id: String, label: String) {
         self.init(id: id, label: label, group: nil)
     }
 }
-
-public typealias ChatSankeyLink = RbChartSankeyLink
 
 extension RbChartSankeyLink: Identifiable {
     public var id: String { "\(from)->\(to)" }
@@ -54,7 +46,6 @@ extension RbChartSankeyLink: Identifiable {
 
 public typealias ChatSankeyData = RbChartSankeyData
 public typealias ChatChartPoint = RbChartPoint
-public typealias ChatChartSeries = RbChartSeries
 
 extension RbChartSeries {
     public init(name: String, values: [Double?]) {
@@ -66,8 +57,6 @@ extension RbChartSeries {
     }
 }
 
-public typealias ChatChartAxis = RbChartAxis
-
 extension RbChartAxis {
     public init() {
         self.init(label: nil, unit: nil)
@@ -77,7 +66,6 @@ extension RbChartAxis {
         self.init(label: label, unit: nil)
     }
 }
-
 
 public typealias ChatHeatmapData = RbChartHeatmapData
 public typealias ChatCalendarDay = RbChartCalendarDay
@@ -101,7 +89,6 @@ extension RbChartSpec {
 }
 
 // MARK: - Stat Tiles / KPI Row (`stats` fence, LAZYAGENTS-321)
-
 
 extension ChatStatsSpec {
     public static func isStatsFence(_ info: String?) -> Bool {

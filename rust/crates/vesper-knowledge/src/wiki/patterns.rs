@@ -41,10 +41,6 @@ pub const PATTERN_TOPICS: [&str; 7] = [
     "Process",
 ];
 
-/// The body layout proposals follow after the header.
-pub const PATTERN_TEMPLATE: &str =
-    "## When to use\n\n## Rule\n\n## Example\n\n## When not to use\n\n## Related\n";
-
 /// The canonical spelling of a topic.
 pub fn valid_topic(t: &str) -> Result<&'static str, AppError> {
     let t = t.trim();
@@ -130,11 +126,6 @@ pub fn parse_pattern_path(path: &str) -> Option<PatternPathParts> {
         title: segs[2].to_owned(),
         proposed: false,
     })
-}
-
-/// Whether a path lives in the `Patterns/` area.
-pub fn is_pattern_path(path: &str) -> bool {
-    normalize_path(path).to_lowercase().starts_with("patterns/")
 }
 
 /// Lowercases, dedupes and checks the 2-5 tags of a pattern.

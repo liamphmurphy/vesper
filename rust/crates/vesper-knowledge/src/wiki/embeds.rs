@@ -37,16 +37,6 @@ pub struct Embed {
     pub data: Option<Map<String, Value>>,
 }
 
-/// Returns a single level. It never recursively expands cycles or lets the
-/// visibility of the containing page grant access to its targets.
-pub async fn resolve_embeds(
-    conn: &mut PgConnection,
-    ws: Uuid,
-    body: &str,
-) -> Result<Vec<Embed>, AppError> {
-    resolve_page_embeds(conn, ws, Uuid::nil(), body).await
-}
-
 fn first_segment(raw: &str) -> &str {
     raw.split('/').next().unwrap_or("")
 }
@@ -398,9 +388,12 @@ mod tests {
         let body = format!("{frame}\n\n{image}\n");
         let mut conn = e.pool().acquire().await.expect("conn");
 
-        let got = pageview::person(e.me, resolve_embeds(&mut conn, e.ws, &body))
-            .await
-            .expect("resolve");
+        let got = pageview::person(
+            e.me,
+            resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), &body),
+        )
+        .await
+        .expect("resolve");
         let m = by_ref(got);
         let d = &m[&frame];
         assert!(d.available && d.kind == "design", "{d:?}");
@@ -417,7 +410,7 @@ mod tests {
             "{l:?}"
         );
 
-        let run = pageview::run(resolve_embeds(&mut conn, e.ws, &body))
+        let run = pageview::run(resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), &body))
             .await
             .expect("run");
         assert!(run.iter().all(|e| !e.available), "{run:?}");
@@ -433,9 +426,12 @@ mod tests {
             .expect("asset");
         let body = "![[map.png|400]]\n\n![[attachments/map.png|320x200]]\n\n![[missing.png|400]]\n";
         let mut conn = e.pool().acquire().await.expect("conn");
-        let got = pageview::person(e.me, resolve_embeds(&mut conn, e.ws, body))
-            .await
-            .expect("resolve");
+        let got = pageview::person(
+            e.me,
+            resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), body),
+        )
+        .await
+        .expect("resolve");
         let m = by_ref(got);
         for r in ["![[map.png|400]]", "![[attachments/map.png|320x200]]"] {
             let emb = &m[r];
@@ -451,7 +447,7 @@ mod tests {
 
         // A run with no person viewer cannot resolve private unreferenced
         // attachments by filename.
-        let run = pageview::run(resolve_embeds(&mut conn, e.ws, body))
+        let run = pageview::run(resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), body))
             .await
             .expect("run");
         assert!(run.iter().all(|e| !e.available), "{run:?}");
@@ -531,9 +527,12 @@ mod tests {
         .join("\n\n")
             + "\n";
         let mut conn = e.pool().acquire().await.expect("conn");
-        let got = pageview::person(e.me, resolve_embeds(&mut conn, e.ws, &body))
-            .await
-            .expect("resolve");
+        let got = pageview::person(
+            e.me,
+            resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), &body),
+        )
+        .await
+        .expect("resolve");
         let m = by_ref(got);
         for r in [&uuid_with_label, &by_title, &by_title_case, &by_filename] {
             let emb = &m[r];
@@ -553,7 +552,7 @@ mod tests {
         assert!(!m[&non_embeddable].available);
         assert!(!m[&missing].available);
 
-        let run = pageview::run(resolve_embeds(&mut conn, e.ws, &body))
+        let run = pageview::run(resolve_page_embeds(&mut conn, e.ws, Uuid::nil(), &body))
             .await
             .expect("run");
         assert!(run.iter().all(|e| !e.available), "{run:?}");

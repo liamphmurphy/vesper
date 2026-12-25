@@ -31,16 +31,6 @@ extension EmBlockKind: RawRepresentable {
     }
 }
 
-extension EmbeddedBlockKind {
-    /// Whether the block is drawn once into a vector image (everything but apps, which stay live, and
-    /// mockup cards, which load their version from the server).
-    public var isRenderedOnce: Bool { emBlockIsRenderedOnce(kind: self) }
-
-    /// Whether "Save to Library" applies: the diagrams (POST /library/diagrams takes any SVG document
-    /// from an assistant reply). Math and apps aren't diagrams.
-    public var savesToLibrary: Bool { emBlockSavesToLibrary(kind: self) }
-}
-
 /// What a rendered embed is cached under: the message it's in, the theme it was drawn with, and the
 /// source (hashed), plus the variant (a step-through's frame, display or inline math, a size). Two
 /// identical blocks in one message share an entry, which is what we want: they'd draw the same.

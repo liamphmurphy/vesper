@@ -14,7 +14,6 @@ use super::eval::{DiffFile, GateResult, STATUS_FAILED};
 use super::{GATE_BUILD, GATE_CODEGEN_SYNC, GATE_LINT, GATE_TESTS};
 use crate::chatmodels::subscription::go_path_clean;
 
-pub const GATES_FILE_PATH: &str = ".vesper/gates.yaml";
 pub const MAX_COMMANDS_PER_CATEGORY: usize = 8;
 pub const MAX_V2_CHECKS: usize = 64;
 pub const MAX_V2_ARTIFACTS: usize = 32;

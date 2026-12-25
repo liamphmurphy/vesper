@@ -173,21 +173,6 @@ UPDATE library_items SET message_id = $1 WHERE id IN (SELECT library_item_id FRO
     .map(|_| ())
 }
 
-/// `GetChatVideoJob` (`chat_videos.sql`).
-pub async fn get_chat_video_job<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-) -> sqlx::Result<Option<ChatVideoJob>> {
-    sqlx::query_as(
-        r#"SELECT id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, width, height, fps, duration_ms, script_path, script_lines, script_tail, stage, state, checks, frames_done, frames_total, stage_note, render_started_at, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_codec, output_duration_ms, library_item_id, created_at, updated_at, finished_at FROM chat_video_jobs WHERE id = $1 AND workspace_id = $2"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .fetch_optional(db)
-    .await
-}
-
 /// `RunningChatVideoJobs` (`chat_videos.sql`): the jobs a run is working on, oldest first.
 pub async fn running_chat_video_jobs<'e>(
     db: impl PgExecutor<'e>,
@@ -340,19 +325,6 @@ WHERE f.job_id = $1 AND f.kind = $2 AND f.idx = $3 AND j.workspace_id = $4"#,
     .bind(idx)
     .bind(workspace_id)
     .fetch_optional(db)
-    .await
-}
-
-/// `ListChatVideoJobs` (`chat_videos.sql`): a chat's videos, oldest first.
-pub async fn list_chat_video_jobs<'e>(
-    db: impl PgExecutor<'e>,
-    chat_id: Option<Uuid>,
-) -> sqlx::Result<Vec<ChatVideoJob>> {
-    sqlx::query_as(
-        r#"SELECT id, workspace_id, user_id, chat_id, run_id, turn_id, message_id, persona_id, title, width, height, fps, duration_ms, script_path, script_lines, script_tail, stage, state, checks, frames_done, frames_total, stage_note, render_started_at, error, failure_kind, error_log, output_blob_key, output_filename, output_content_type, output_size_bytes, output_codec, output_duration_ms, library_item_id, created_at, updated_at, finished_at FROM chat_video_jobs WHERE chat_id = $1 ORDER BY created_at, id"#,
-    )
-    .bind(chat_id)
-    .fetch_all(db)
     .await
 }
 

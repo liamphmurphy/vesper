@@ -231,11 +231,6 @@ pub fn sh_br_capture_format_accelerator(accelerator: String) -> String {
         .join("")
 }
 
-#[uniffi::export]
-pub fn sh_br_capture_canonical_modifier(modifier: String) -> String {
-    canonical_modifier_str(&modifier).to_string()
-}
-
 fn canonical_modifier_str(m: &str) -> &str {
     match m {
         "Cmd" | "CommandOrControl" | "CmdOrCtrl" | "Super" | "Meta" => "Command",

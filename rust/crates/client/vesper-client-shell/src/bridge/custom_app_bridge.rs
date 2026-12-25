@@ -49,19 +49,6 @@ pub struct ShBrCustomAppBridgeOrigin {
     pub port: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrNavigationDecision {
-    Allow,
-    Cancel,
-    OpenExternally { url: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrAskDockDecision {
-    RequireUserConfirmation { prompt: String },
-    Ignore,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrSqlStatement {
     pub query: String,
@@ -160,38 +147,6 @@ pub enum ShBrCustomAppBridgeMessage {
 #[uniffi::export]
 pub fn sh_br_ca_validate_slug(slug: String) -> Option<String> {
     validate_slug_with_reserved(&slug, BRIDGE_RESERVED_SLUGS)
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_valid_nix_package(name: String) -> bool {
-    if name == "." || name == ".." || name.contains("..") {
-        return false;
-    }
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && b[0].is_ascii_alphanumeric()
-        && b.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_valid_mount_name(name: String) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 48
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_is_valid_host_mount_path(path: String) -> bool {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    trimmed.starts_with('/') || (trimmed.starts_with("~/") && trimmed.chars().count() > 2)
 }
 
 #[uniffi::export]
@@ -330,11 +285,6 @@ pub fn sh_br_ca_theme_vars(
             "ui-monospace, \"SF Mono\", Menlo, monospace".into(),
         ),
     ])
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_format_theme_vars_css(vars: HashMap<String, String>) -> String {
-    format_theme_vars_css_ref(&vars)
 }
 
 fn format_theme_vars_css_ref(vars: &HashMap<String, String>) -> String {
@@ -836,22 +786,6 @@ pub fn sh_br_ca_hls_relay_stream_id(raw: Option<String>) -> Option<String> {
     }
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_local_media_embed(raw_url: String, slug: String) -> Option<ShBrVideoEmbed> {
-    let id = sh_br_ca_local_media_id(Some(raw_url))?;
-    if validate_slug_with_reserved(&slug, BRIDGE_RESERVED_SLUGS).is_some() {
-        return None;
-    }
-    Some(ShBrVideoEmbed {
-        provider: ShBrVideoProvider::Local,
-        embed_url: format!("/api/v1/custom-apps/{slug}/media/{id}/content"),
-        external_url: String::new(),
-        title_fallback: "Downloaded video".to_string(),
-        stream_id: None,
-        relay_id: None,
-    })
-}
-
 const YT_HOSTS: &[&str] = &[
     "youtube.com",
     "www.youtube.com",
@@ -1077,25 +1011,6 @@ pub fn sh_br_ca_resolve_video_embed(
     }
 
     None
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_external_link_label(provider: ShBrVideoProvider, external_url: String) -> String {
-    match provider {
-        ShBrVideoProvider::Youtube => return "Open on YouTube".to_string(),
-        ShBrVideoProvider::Twitch => return "Open on Twitch".to_string(),
-        ShBrVideoProvider::Local | ShBrVideoProvider::Hls => {}
-    }
-    if let Some(parsed) = parse_url(&external_url) {
-        let host = parsed.host.to_ascii_lowercase();
-        if host == "twitch.tv" || host.ends_with(".twitch.tv") {
-            return "Open on Twitch".to_string();
-        }
-        if host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be" {
-            return "Open on YouTube".to_string();
-        }
-    }
-    "Open link".to_string()
 }
 
 // MARK: - Bridge Message Parsing
@@ -1434,38 +1349,7 @@ pub fn sh_br_ca_parse_bridge_message(
     }
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_with_context(
-    body: String,
-    slug: String,
-    name: String,
-    seq: i64,
-    active_nav: Option<String>,
-    error: Option<String>,
-) -> String {
-    let mut parts = vec![format!(
-        "Viewing Custom App \"{name}\" (/apps/{slug}, version v{seq})."
-    )];
-    if let Some(nav) = active_nav.as_deref().filter(|s| !s.is_empty()) {
-        parts.push(format!("Active nav view: {nav}."));
-    }
-    if let Some(err) = error.as_deref().filter(|s| !s.is_empty()) {
-        parts.push(format!("Latest runtime error in sandbox: {err}"));
-    }
-    let suffix = format!(
-        "\n\n<!-- vesper:custom-app-context -->\n{}",
-        parts.join("\n")
-    );
-    if body.ends_with(&suffix) {
-        body
-    } else {
-        format!("{body}{suffix}")
-    }
-}
-
 // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
-
-const TRUSTED_EMBED_FRAME_HOSTS: &[&str] = &["youtube-nocookie.com", "youtube.com", "twitch.tv"];
 
 fn sanitize_ask_dock_prompt_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -1478,20 +1362,6 @@ fn sanitize_ask_dock_prompt_str(raw: &str) -> Option<String> {
 #[uniffi::export]
 pub fn sh_br_ca_sanitize_ask_dock_prompt(raw: String) -> Option<String> {
     sanitize_ask_dock_prompt_str(&raw)
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_evaluate_ask_dock(
-    prompt: String,
-    has_pending_confirmation: bool,
-) -> ShBrAskDockDecision {
-    if has_pending_confirmation {
-        return ShBrAskDockDecision::Ignore;
-    }
-    match sanitize_ask_dock_prompt_str(&prompt) {
-        Some(sanitized) => ShBrAskDockDecision::RequireUserConfirmation { prompt: sanitized },
-        None => ShBrAskDockDecision::Ignore,
-    }
 }
 
 #[uniffi::export]
@@ -1550,133 +1420,6 @@ pub fn sh_br_ca_parse_bridge_origin_parts(
     })
 }
 
-#[uniffi::export]
-pub fn sh_br_ca_is_trusted_bridge_frame(
-    is_main_frame: bool,
-    origin_protocol: String,
-    origin_host: String,
-    origin_port: i64,
-    frame_url: Option<String>,
-    expected_app_url: Option<String>,
-) -> bool {
-    if !is_main_frame {
-        return false;
-    }
-    let Some(expected_str) = expected_app_url.as_deref() else {
-        return false;
-    };
-    let Some(expected_origin) = bridge_origin_from_url(expected_str) else {
-        return false;
-    };
-    let Some(actual_origin) =
-        sh_br_ca_parse_bridge_origin_parts(origin_protocol, origin_host, origin_port)
-    else {
-        return false;
-    };
-    if actual_origin != expected_origin {
-        return false;
-    }
-    if let Some(furl) = frame_url.as_deref() {
-        let Some(frame_origin) = bridge_origin_from_url(furl) else {
-            return false;
-        };
-        if frame_origin != expected_origin {
-            return false;
-        }
-    }
-    true
-}
-
-fn normalized_path(path: &str) -> &str {
-    if path.len() > 1 && path.ends_with('/') {
-        &path[..path.len() - 1]
-    } else {
-        path
-    }
-}
-
-fn urls_match_app_host(url: &str, expected: &str) -> bool {
-    let Some(actual_origin) = bridge_origin_from_url(url) else {
-        return false;
-    };
-    let Some(expected_origin) = bridge_origin_from_url(expected) else {
-        return false;
-    };
-    if actual_origin != expected_origin {
-        return false;
-    }
-    let Some(actual_parsed) = parse_url(url) else {
-        return false;
-    };
-    let Some(expected_parsed) = parse_url(expected) else {
-        return false;
-    };
-    normalized_path(&actual_parsed.path) == normalized_path(&expected_parsed.path)
-}
-
-fn is_trusted_video_embed_frame_url(url: &str) -> bool {
-    let Some(parsed) = parse_url(url) else {
-        return false;
-    };
-    if parsed.scheme != "https" || parsed.host.is_empty() {
-        return false;
-    }
-    let host = parsed.host.to_ascii_lowercase();
-    TRUSTED_EMBED_FRAME_HOSTS
-        .iter()
-        .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
-}
-
-#[uniffi::export]
-pub fn sh_br_ca_navigation_decision(
-    url: Option<String>,
-    is_main_frame: bool,
-    is_new_window: bool,
-    is_link_activated: bool,
-    expected_app_url: Option<String>,
-) -> ShBrNavigationDecision {
-    if is_new_window {
-        if is_link_activated
-            && let Some(safe) = parse_safe_url_str(url.as_deref(), &["https", "http"])
-        {
-            return ShBrNavigationDecision::OpenExternally { url: safe };
-        }
-        return ShBrNavigationDecision::Cancel;
-    }
-
-    if is_main_frame {
-        if is_link_activated {
-            if let Some(safe) = parse_safe_url_str(url.as_deref(), &["https", "http"]) {
-                return ShBrNavigationDecision::OpenExternally { url: safe };
-            }
-            return ShBrNavigationDecision::Cancel;
-        }
-        let Some(u) = url.as_deref() else {
-            return ShBrNavigationDecision::Cancel;
-        };
-        if u.eq_ignore_ascii_case("about:blank") {
-            return ShBrNavigationDecision::Allow;
-        }
-        if let Some(expected) = expected_app_url.as_deref()
-            && urls_match_app_host(u, expected)
-        {
-            return ShBrNavigationDecision::Allow;
-        }
-        return ShBrNavigationDecision::Cancel;
-    }
-
-    let Some(u) = url.as_deref() else {
-        return ShBrNavigationDecision::Cancel;
-    };
-    if u.eq_ignore_ascii_case("about:srcdoc") || u.eq_ignore_ascii_case("about:blank") {
-        return ShBrNavigationDecision::Allow;
-    }
-    if is_trusted_video_embed_frame_url(u) {
-        return ShBrNavigationDecision::Allow;
-    }
-    ShBrNavigationDecision::Cancel
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1688,14 +1431,6 @@ mod tests {
         assert!(sh_br_ca_validate_slug("slides".into()).is_some());
         assert!(sh_br_ca_validate_slug("designs".into()).is_some());
         assert!(sh_br_ca_validate_slug("Bad_Slug".into()).is_some());
-        assert!(sh_br_ca_is_valid_nix_package(
-            "python3Packages.pandas".into()
-        ));
-        assert!(!sh_br_ca_is_valid_nix_package("python3..bad".into()));
-        assert!(sh_br_ca_is_valid_mount_name("receipts_1".into()));
-        assert!(!sh_br_ca_is_valid_mount_name("Bad".into()));
-        assert!(sh_br_ca_is_valid_host_mount_path("~/Docs".into()));
-        assert!(!sh_br_ca_is_valid_host_mount_path("relative/path".into()));
         assert_eq!(sh_br_ca_format_bytes(0), "0 B");
         assert_eq!(sh_br_ca_format_bytes(2048), "2 KB");
         assert_eq!(sh_br_ca_format_bytes(1536), "1.5 KB");
@@ -1768,16 +1503,10 @@ mod tests {
             sh_br_ca_hls_relay_stream_id(Some(format!("vesper-hls:{uuid}"))),
             Some(uuid.into())
         );
-        assert_eq!(
-            sh_br_ca_local_media_embed(format!("vesper-media:{uuid}"), "media".into())
-                .unwrap()
-                .embed_url,
-            format!("/api/v1/custom-apps/media/media/{uuid}/content")
-        );
     }
 
     #[test]
-    fn bridge_message_and_security_guards() {
+    fn bridge_message_requires_matching_token() {
         let msg = sh_br_ca_parse_bridge_message(
             r#"{"channel":"vesper:custom-app","id":"r1","type":"sql","payload":{"query":"SELECT 1","params":[1,"a"]},"bridgeToken":"tok"}"#.into(),
             Some("tok".into()),
@@ -1796,77 +1525,6 @@ mod tests {
                 Some("tok".into()),
             ),
             None
-        );
-
-        assert_eq!(
-            sh_br_ca_evaluate_ask_dock("  Summarize  ".into(), false),
-            ShBrAskDockDecision::RequireUserConfirmation {
-                prompt: "Summarize".into()
-            }
-        );
-        assert_eq!(
-            sh_br_ca_evaluate_ask_dock("Summarize".into(), true),
-            ShBrAskDockDecision::Ignore
-        );
-
-        let app_url = Some("http://127.0.0.1:8000/apps/budget".to_string());
-        assert!(sh_br_ca_is_trusted_bridge_frame(
-            true,
-            "http".into(),
-            "127.0.0.1".into(),
-            8000,
-            app_url.clone(),
-            app_url.clone()
-        ));
-        assert!(!sh_br_ca_is_trusted_bridge_frame(
-            false,
-            "http".into(),
-            "127.0.0.1".into(),
-            8000,
-            app_url.clone(),
-            app_url.clone()
-        ));
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("http://127.0.0.1:8000/apps/budget/".into()),
-                true,
-                false,
-                false,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::Allow
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://evil.example/".into()),
-                true,
-                false,
-                false,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::Cancel
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://example.com/docs".into()),
-                true,
-                false,
-                true,
-                app_url.clone()
-            ),
-            ShBrNavigationDecision::OpenExternally {
-                url: "https://example.com/docs".into()
-            }
-        );
-        assert_eq!(
-            sh_br_ca_navigation_decision(
-                Some("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ".into()),
-                false,
-                false,
-                false,
-                app_url
-            ),
-            ShBrNavigationDecision::Allow
         );
     }
 }

@@ -186,32 +186,6 @@ pub fn sh_br_stack_format_rate(bytes_per_second: i64) -> String {
 }
 
 #[uniffi::export]
-pub fn sh_br_stack_format_eta(
-    downloaded_bytes: i64,
-    total_bytes: i64,
-    bytes_per_second: Option<i64>,
-) -> Option<String> {
-    let rate = bytes_per_second?;
-    if rate <= 0 || total_bytes <= downloaded_bytes {
-        return None;
-    }
-    let seconds = ((total_bytes - downloaded_bytes) as f64 / rate as f64).ceil() as i64;
-    if seconds <= 1 {
-        return Some("~1s".to_string());
-    }
-    if seconds < 60 {
-        return Some(format!("~{seconds}s"));
-    }
-    let mins = seconds / 60;
-    let rem = seconds % 60;
-    if rem == 0 {
-        Some(format!("~{mins}m"))
-    } else {
-        Some(format!("~{mins}m {rem}s"))
-    }
-}
-
-#[uniffi::export]
 pub fn sh_br_stack_sandbox_prep_percent(fraction: Option<f64>) -> Option<i64> {
     fraction.map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as i64)
 }
@@ -778,16 +752,12 @@ mod tests {
     }
 
     #[test]
-    fn formatting_eta_restart_and_tail() {
+    fn formatting_restart_and_tail() {
         assert_eq!(sh_br_stack_darwin_major("24.1.0".into()), Some(24));
         assert_eq!(sh_br_stack_darwin_major("garbage".into()), None);
         assert_eq!(sh_br_stack_format_bytes(1536 * MB), "1.5 GB");
         assert_eq!(sh_br_stack_format_bytes(5 * MB), "5 MB");
         assert_eq!(sh_br_stack_format_rate(20 * MB), "20.0 MB/s");
-        assert_eq!(
-            sh_br_stack_format_eta(0, 125 * MB, Some(MB)),
-            Some("~2m 5s".into())
-        );
         assert!(sh_br_stack_should_auto_restart(
             vec![999.0, 998.0],
             1000.0,

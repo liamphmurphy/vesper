@@ -6,7 +6,6 @@
 mod workloads;
 pub use workloads::start_workloads;
 
-#[allow(unused_imports)]
 pub use crate::app_wiring::*;
 
 use std::collections::HashMap;

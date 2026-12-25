@@ -10,21 +10,6 @@ import VesperClient
 
 // MARK: - Shared helpers
 
-/// Countdown math for rest and step timers. A timer is stored as its end date, not a ticking
-/// counter, so it stays right however often its row is rebuilt.
-public enum ActClock {
-    /// Seconds left until `end`, never negative.
-    public static func remaining(until end: Date, now: Date) -> TimeInterval {
-        max(0, end.timeIntervalSince(now))
-    }
-
-    /// How much of a `duration`-second timer ending at `end` has run, 0 to 1.
-    public static func progress(until end: Date, duration: TimeInterval, now: Date) -> Double {
-        guard duration > 0 else { return 1 }
-        return min(1, max(0, 1 - remaining(until: end, now: now) / duration))
-    }
-}
-
 /// Calendar days written as yyyy-MM-dd.
 enum ActDay {
     static let posix = Locale(identifier: "en_US_POSIX")
@@ -79,11 +64,6 @@ extension RbAsk {
 
     // MARK: Dates
 
-    /// A date picker's value as yyyy-MM-dd in the person's calendar.
-    public static func dateString(from date: Date, calendar: Calendar = .current) -> String {
-        ActDay.string(date, calendar: calendar)
-    }
-
     /// A yyyy-MM-dd answer as a date for the picker.
     public static func date(from string: String, calendar: Calendar = .current) -> Date? {
         ActDay.date(string, calendar: calendar)
@@ -131,9 +111,6 @@ extension RbAskAnswer {
 
 // MARK: - quiz
 
-/// Flashcards rated again/hard/good/easy, logged to FSRS when a card has an id.
-public typealias ChatQuizSpec = RbQuiz
-
 extension RbQuiz {
     public typealias Card = RbQuizCard
 
@@ -147,10 +124,6 @@ extension RbQuiz {
 
 // MARK: - workout
 
-/// Exercises expanded into sets to tick off, each tick starting a rest timer.
-public typealias ChatWorkoutSpec = RbWorkout
-
 extension RbWorkout {
-    public typealias SetRow = RbWorkoutSet
     public typealias Exercise = RbWorkoutExercise
 }

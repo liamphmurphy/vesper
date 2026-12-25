@@ -64,15 +64,6 @@ public enum CitationBubblePlacement: Sendable {
         )
     }
 
-    /// Secondary host or Knowledge path shown as the source's link label.
-    public static func displayDestination(source: ChatListedSource, previewSite: String?) -> String {
-        ccChatCitationDisplayDestination(
-            sourceUrl: source.url,
-            sourceRef: source.ref,
-            previewSite: previewSite
-        )
-    }
-
     /// Actionable destination: external URL string for web sources, or `/wiki/...` path for Knowledge refs.
     public static func destination(source: ChatListedSource) -> Destination? {
         ccChatCitationDestination(sourceUrl: source.url, sourceRef: source.ref)

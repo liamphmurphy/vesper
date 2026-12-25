@@ -20,7 +20,6 @@ use uuid::Uuid;
 use super::address::{parse_address, q_encode_word};
 use super::types::{AccountCredentials, Result, email_domain, internal};
 
-pub const DEFAULT_SMTP_HOST: &str = "smtp.mail.me.com";
 pub const DEFAULT_SMTP_PORT: i32 = 587;
 const SMTP_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const SMTP_IO_TIMEOUT: Duration = Duration::from_secs(60);

@@ -84,20 +84,6 @@ async fn agents_ensure_assistant() {
     assert_eq!(spec.instructions, ASSISTANT_INSTRUCTIONS);
     assert!(spec.scopes.is_empty());
 
-    let roster = store::list_agents(&mut *conn, ws).await.unwrap();
-    assert!(
-        roster.iter().all(|r| r.id != a.id),
-        "the assistant is in the roster"
-    );
-    let id = Identity {
-        name: "PA".into(),
-        ..Identity::default()
-    };
-    let err = svc
-        .save_definition(ws, me.user_id, &a.handle, id, spec, "Edit it")
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("managed by Vesper"), "{err}");
     let err = svc.delete(ws, &a.handle).await.unwrap_err();
     assert!(err.to_string().contains("can't be deleted"), "{err}");
     drop(conn);
@@ -409,118 +395,14 @@ async fn agents_definitions_and_versions() {
     let me = seeded_owner(&db).await;
     let ws = me.workspace_id;
     let mut conn = db.pool.acquire().await.unwrap();
-    let svc = Service {
-        pool: db.pool.clone(),
-    };
     let atlas = work_record(&mut conn, ws, me.user_id, "atlas").await;
 
-    let (mut spec, cur) = current_spec(&mut conn, &atlas).await.unwrap();
+    let (spec, cur) = current_spec(&mut conn, &atlas).await.unwrap();
     assert_eq!(cur.unwrap().version, 1);
     assert_eq!(spec.scopes["db:migrate"], Mode::RequiresApproval);
     let resolved = resolve(&mut conn, &atlas).await.unwrap();
     assert_eq!(resolved.mode("db:migrate"), Mode::RequiresApproval);
     resolve_runnable(&mut conn, &atlas).await.unwrap();
-
-    // Saving writes v2 and syncs the agent row.
-    spec.model = "opus-5.5-long".into();
-    let id = Identity {
-        name: "Atlas".into(),
-        role: "Backend".into(),
-        ..Identity::default()
-    };
-    let a = svc
-        .save_definition(ws, me.user_id, "atlas", id, spec.clone(), "Longer context")
-        .await
-        .unwrap();
-    let (_, cur) = current_spec(&mut conn, &a).await.unwrap();
-    assert_eq!(cur.unwrap().version, 2);
-    assert_eq!(
-        (a.model.as_str(), a.role.as_str()),
-        ("opus-5.5-long", "Backend")
-    );
-
-    // Validation surfaces as AppError for the API.
-    let mut bad = spec.clone();
-    bad.harness = "aider".into();
-    let id = Identity {
-        name: "Atlas".into(),
-        ..Identity::default()
-    };
-    match svc
-        .save_definition(ws, me.user_id, "atlas", id, bad, "")
-        .await
-    {
-        Err(AppError::Invalid { field, .. }) if field == "harness" => {}
-        other => panic!("bad harness: {other:?}"),
-    }
-    let id = Identity {
-        name: " ".into(),
-        ..Identity::default()
-    };
-    match svc
-        .save_definition(ws, me.user_id, "atlas", id, spec.clone(), "")
-        .await
-    {
-        Err(AppError::Invalid { field, .. }) if field == "name" => {}
-        other => panic!("blank name: {other:?}"),
-    }
-    let id = Identity {
-        name: "Atlas".into(),
-        ..Identity::default()
-    };
-    assert!(matches!(
-        svc.save_definition(ws, me.user_id, "nobody", id, spec, "")
-            .await,
-        Err(AppError::NotFound)
-    ));
-    drop(conn);
-    db.close().await;
-}
-
-// A work record owned by a persona takes the persona's name, and saving a
-// new model mirrors it onto the persona's defaults.
-#[tokio::test]
-async fn agents_save_definition_syncs_owner_persona() {
-    let Some(db) = migrated().await else { return };
-    let me = seeded_owner(&db).await;
-    let ws = me.workspace_id;
-    let mut conn = db.pool.acquire().await.unwrap();
-    let svc = Service {
-        pool: db.pool.clone(),
-    };
-    let rec = work_record(&mut conn, ws, me.user_id, "temp").await;
-    persona::give_persona(&mut conn, &rec, me.user_id)
-        .await
-        .unwrap();
-    // The name is taken by the first persona, so the next gets "Temp 2".
-    let rec2 = work_record(&mut conn, ws, me.user_id, "temp2").await;
-    persona::give_persona(&mut conn, &rec2, me.user_id)
-        .await
-        .unwrap();
-    let p2 = crate::personas::store::persona_owner_of(&mut *conn, rec2.id, ws)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(p2.name, "Temp 2");
-    assert_eq!(p2.color, persona::hue_color(rec2.color_index));
-    assert_eq!(p2.default_model, default_spec().model);
-
-    let mut spec = default_spec();
-    spec.model = "opus-5.5".into();
-    let id = Identity {
-        name: "Ignored".into(),
-        ..Identity::default()
-    };
-    let a = svc
-        .save_definition(ws, me.user_id, "temp2", id, spec, "")
-        .await
-        .unwrap();
-    assert_eq!(a.name, "Temp 2");
-    let p2 = crate::personas::store::persona_owner_of(&mut *conn, rec2.id, ws)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(p2.default_model, "opus-5.5");
     drop(conn);
     db.close().await;
 }
@@ -544,18 +426,15 @@ async fn agents_delete_archives_agent() {
         "archived agent still resolvable by handle"
     );
     let all = store::list_all_agents(&mut *conn, ws).await.unwrap();
-    let live = store::list_agents(&mut *conn, ws).await.unwrap();
-    assert_eq!(all.len(), live.len() + 1);
+    assert!(
+        all.iter()
+            .any(|r| r.handle == "temp" && r.archived_at.is_some()),
+        "archived agent missing from list_all_agents"
+    );
     assert!(matches!(
         svc.delete(ws, "temp").await,
         Err(AppError::NotFound)
     ));
-    // The archived record's handle is free again.
-    assert!(
-        !store::agent_handle_taken(&mut *conn, ws, "temp")
-            .await
-            .unwrap()
-    );
     drop(conn);
     db.close().await;
 }

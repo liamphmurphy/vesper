@@ -168,11 +168,6 @@ impl RbCompareSpec {
         self.criteria.iter().any(|c| !c.scores.is_empty())
     }
 
-    /// The first option the spec marks as recommended, which the card pins left.
-    pub fn recommended_option(&self) -> Option<RbCompareMatrixOption> {
-        self.options.iter().find(|o| o.recommended).cloned()
-    }
-
     /// Weighted average score per option id. `weights` holds the person's slider overrides by
     /// criterion id; a criterion without one uses its own weight, or 1. Negative weights count as 0.
     pub fn weighted_totals(&self, weights: HashMap<u32, f64>) -> HashMap<String, f64> {
@@ -244,7 +239,6 @@ mod tests {
         }"#;
         let spec = parse_rb_compare(json.into()).unwrap();
         assert!(spec.has_weights_and_scores());
-        assert_eq!(spec.recommended_option().map(|o| o.id), Some("a".into()));
 
         let totals = spec.weighted_totals(HashMap::new());
         assert_eq!(totals["a"], (9.0 * 3.0 + 3.0) / 4.0);

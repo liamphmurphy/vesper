@@ -91,9 +91,6 @@ pub const ANTIGRAVITY_AUTH_SCOPE_ENV: &str = "VESPER_ANTIGRAVITY_AUTH_SCOPE";
 /// A Claude OAuth token goes straight to the CLI under this name.
 pub const CLAUDE_OAUTH_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
-/// What setup prints once it has restored a checkpoint.
-pub const CHECKPOINT_RECOVERED: &str = "→ recovered checkpoint";
-
 /// The git config key the pre-push hook records each branch it lets the chat
 /// create under; the runner reads it after each turn.
 pub use crate::repositories::BRANCH_CONFIG as CHAT_BRANCH_CONFIG;
@@ -486,51 +483,6 @@ pub async fn chat_commit_author(
     Ok((author.name, email))
 }
 
-/// Writes a revealed harness secret `v` into `env` using the same rules as
-/// [`Runner::secret_env`], replacing any stale turn-start snapshot.
-pub(crate) fn apply_harness_auth_secret(
-    ws: Uuid,
-    harness: &str,
-    v: String,
-    env: &mut HashMap<String, String>,
-) {
-    match harness {
-        HARNESS_CLAUDE_CODE => {
-            if claude_oauth_token(&v) {
-                env.remove(CLAUDE_AUTH_ENV);
-                env.remove(CLAUDE_AUTH_SCOPE_ENV);
-                env.insert(CLAUDE_OAUTH_ENV.to_string(), v);
-            } else if parse_claude_auth(&v).is_some() {
-                env.remove(CLAUDE_OAUTH_ENV);
-                env.insert(CLAUDE_AUTH_ENV.to_string(), v);
-                env.insert(
-                    CLAUDE_AUTH_SCOPE_ENV.to_string(),
-                    codex_auth_scope(ws, None),
-                );
-            } else {
-                env.insert("ANTHROPIC_API_KEY".to_string(), v);
-            }
-        }
-        HARNESS_CODEX => {
-            if parse_codex_auth(&v).is_some() {
-                env.insert(CODEX_AUTH_ENV.to_string(), v);
-                env.insert(CODEX_AUTH_SCOPE_ENV.to_string(), codex_auth_scope(ws, None));
-            } else {
-                env.insert("CODEX_API_KEY".to_string(), v.clone());
-                env.insert("OPENAI_API_KEY".to_string(), v);
-            }
-        }
-        HARNESS_ANTIGRAVITY if parse_antigravity_auth(&v).is_some() => {
-            env.insert(ANTIGRAVITY_AUTH_ENV.to_string(), v);
-            env.insert(
-                ANTIGRAVITY_AUTH_SCOPE_ENV.to_string(),
-                codex_auth_scope(ws, None),
-            );
-        }
-        _ => {}
-    }
-}
-
 impl Runner {
     /// Decides which secrets a run gets (see [`decide_secrets`]).
     pub async fn plan_secrets(
@@ -616,40 +568,6 @@ impl Runner {
             }
         }
         Ok(env)
-    }
-
-    /// Re-reads the workspace's current harness credential from `self.secrets`
-    /// and updates the corresponding auth keys in `env`. Used by in-turn
-    /// subagents so a long-running parent's stale turn-start snapshot isn't
-    /// reused after a token refresh. Leaves `env` untouched when no secret
-    /// store is configured or the secret isn't present.
-    pub async fn refresh_harness_auth_env(
-        &self,
-        ws: Uuid,
-        harness: &str,
-        env: &mut HashMap<String, String>,
-    ) {
-        let Some(secrets) = &self.secrets else {
-            return;
-        };
-        let secret_name = key_secret(harness);
-        if secret_name.is_empty() {
-            return;
-        }
-        let v = match secrets.reveal(ws, secret_name).await {
-            Ok(v) => v,
-            Err(AppError::NotFound | AppError::NoSecretsKey(_)) => return,
-            Err(err) => {
-                tracing::warn!(workspace = %ws, harness, %err, "refresh harness auth env");
-                return;
-            }
-        };
-        match harness {
-            HARNESS_CLAUDE_CODE | HARNESS_CODEX | HARNESS_ANTIGRAVITY => {
-                apply_harness_auth_secret(ws, harness, v, env);
-            }
-            _ => {}
-        }
     }
 
     /// See [`scrub_git_env`].

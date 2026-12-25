@@ -3,12 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use axum::routing::post;
-use axum::{Json, Router};
-use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
-use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use chrono::{Duration as ChronoDuration, Utc};
+use serde_json::json;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use vesper_guest_proto::{
@@ -860,89 +856,4 @@ async fn proactive_host_refresh_mid_turn_pushes_to_running_vm() {
     rel.notify_waiters();
     assert_eq!(p.wait().await.expect("wait"), 0);
     b.close().await.expect("close");
-}
-
-#[tokio::test]
-async fn claude_and_codex_oauth_refreshers_http_roundtrip() {
-    let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
-    let seen2 = Arc::clone(&seen);
-
-    let app = Router::new().route(
-        "/oauth/token",
-        post(move |Json(body): Json<Value>| {
-            let seen2 = Arc::clone(&seen2);
-            async move {
-                seen2
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(body.clone());
-                let rt = body["refresh_token"].as_str().unwrap_or_default();
-                if rt.starts_with("sk-ant-ort") {
-                    Json(json!({
-                        "access_token": "sk-ant-oat01-rotated",
-                        "refresh_token": "sk-ant-ort01-rotated",
-                        "expires_in": 3600
-                    }))
-                } else {
-                    let hdr = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .encode(br#"{"alg":"RS256"}"#);
-                    let exp = (Utc::now() + ChronoDuration::hours(2)).timestamp();
-                    let pl = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .encode(json!({ "sub": "u-1", "exp": exp }).to_string());
-                    Json(json!({
-                        "access_token": format!("{hdr}.{pl}.sig"),
-                        "refresh_token": "codex-r-rotated",
-                        "id_token": format!("{hdr}.{pl}.sig"),
-                        "expires_in": 3600
-                    }))
-                }
-            }
-        }),
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let url = format!("http://{addr}/oauth/token");
-
-    // Claude refresher round-trip.
-    let exp_old = (Utc::now() + ChronoDuration::minutes(1)).timestamp_millis();
-    let cur_claude = claude_json("sk-ant-oat01-old", "sk-ant-ort01-old", exp_old);
-    let claude_fn = claude_oauth_refresher(&url, "claude-cid");
-    let next_claude = claude_fn(cur_claude.clone()).await.expect("claude refresh");
-    assert!(claude_auth_refreshed(&cur_claude, &next_claude));
-    let v: Value = serde_json::from_str(&next_claude).expect("json");
-    assert_eq!(v["customField"], "keep-me", "unknown fields preserved");
-    assert_eq!(v["claudeAiOauth"]["accountUuid"], "acct-1");
-
-    // Codex refresher round-trip.
-    let hdr = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256"}"#);
-    let old_exp = (Utc::now() - ChronoDuration::minutes(5)).timestamp();
-    let old_pl = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(json!({ "sub": "u-1", "exp": old_exp }).to_string());
-    let old_jwt = format!("{hdr}.{old_pl}.sig");
-    let cur_codex = json!({
-        "auth_mode": "chatgpt",
-        "last_refresh": (Utc::now() - ChronoDuration::hours(1))
-            .to_rfc3339_opts(SecondsFormat::Secs, true),
-        "tokens": {
-            "access_token": old_jwt,
-            "refresh_token": "codex-r-old",
-            "id_token": old_jwt,
-            "account_id": "acct-codex"
-        },
-        "extra": 42
-    })
-    .to_string();
-    let codex_fn = codex_oauth_refresher(&url, "codex-cid");
-    let next_codex = codex_fn(cur_codex.clone()).await.expect("codex refresh");
-    assert!(codex_auth_refreshed(&cur_codex, &next_codex));
-    let vc: Value = serde_json::from_str(&next_codex).expect("json");
-    assert_eq!(vc["extra"], 42, "unknown fields preserved");
-    assert_eq!(vc["tokens"]["account_id"], "acct-codex");
-
-    assert_eq!(seen.lock().unwrap_or_else(|e| e.into_inner()).len(), 2);
-    server.abort();
 }

@@ -33,12 +33,6 @@ public struct TabList<Element> {
         return i
     }
 
-    /// Adds a tab right after the active one (what ⌘T and links do).
-    @discardableResult
-    public mutating func insertAfterActive(_ item: Element, select: Bool = true) -> Int {
-        insert(item, at: items.isEmpty ? 0 : activeIndex + 1, select: select)
-    }
-
     public mutating func select(_ index: Int) {
         if items.indices.contains(index) { activeIndex = index }
     }
@@ -71,33 +65,6 @@ public struct TabList<Element> {
         items.insert(item, at: Int(res.targetIndex))
         activeIndex = Int(res.activeIndex)
     }
-
-    /// Indexes of every tab except `index`.
-    public func indicesOfOthers(than index: Int) -> [Int] { items.indices.filter { $0 != index } }
-
-    /// Indexes of the tabs after `index`.
-    public func indicesToTheRight(of index: Int) -> [Int] {
-        guard index + 1 < items.count else { return [] }
-        return Array((index + 1)..<items.count)
-    }
-
-    public mutating func selectNext() {
-        activeIndex = Int(shNavTabSelectNext(count: UInt32(items.count), activeIndex: UInt32(max(0, activeIndex))))
-    }
-
-    public mutating func selectPrevious() {
-        activeIndex = Int(shNavTabSelectPrevious(count: UInt32(items.count), activeIndex: UInt32(max(0, activeIndex))))
-    }
-
-    /// ⌘1–8 select that tab, ⌘9 the last one. Returns false when there is no such tab.
-    @discardableResult
-    public mutating func selectNumbered(_ n: Int) -> Bool {
-        guard let target = shNavTabSelectNumbered(count: UInt32(items.count), number: Int64(n)) else {
-            return false
-        }
-        activeIndex = Int(target)
-        return true
-    }
 }
 
 /// What closing one tab does. Closing the app's only tab leaves Vesper open on a new chat with the
@@ -124,33 +91,6 @@ public func sessionState(urls: [String?], activeIndex: Int, bounds: WindowBounds
 }
 
 /// Live background activity badge shown in the compact toolbar tab strip.
-
-/// Pure status, tooltip, and horizontal overflow fade rules for `TabStripView`.
-public enum TabStripLogic: Sendable {
-    public typealias Overflow = ShNavTabStripOverflow
-
-    public static func tooltip(
-        title: String,
-        activity: TabActivityStatus?,
-        isActive: Bool
-    ) -> String {
-        shNavTabStripTooltip(title: title, activity: activity?.rawValue, isActive: isActive)
-    }
-
-    public static func chatTabActivity(
-        state: API.ChatState?,
-        unread: Int,
-        hasPendingAttention: Bool,
-        isActiveTab: Bool
-    ) -> TabActivityStatus? {
-        shNavChatTabActivity(
-            chatState: state?.rawValue,
-            unread: Int64(unread),
-            hasPendingAttention: hasPendingAttention,
-            isActiveTab: isActiveTab
-        ).flatMap(TabActivityStatus.init(rawValue:))
-    }
-}
 
 extension ShNavTabStripOverflow {
     public init() {

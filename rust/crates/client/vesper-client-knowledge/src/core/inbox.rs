@@ -16,16 +16,6 @@ pub fn sanitized_folder(raw: &str) -> String {
     raw.trim().trim_matches('/').to_string()
 }
 
-#[uniffi::export]
-pub fn kn_inbox_is_inbox_page(path: Option<String>) -> bool {
-    is_inbox_page(path.as_deref())
-}
-
-#[uniffi::export]
-pub fn kn_inbox_sanitized_folder(raw: String) -> String {
-    sanitized_folder(&raw)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

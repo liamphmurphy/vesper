@@ -16,94 +16,11 @@ public enum ChatCodeReviewLogic {
         }
     }
 
-    public typealias CommentSide = EnPrCommentSide
-    public typealias LineComment = EnPrLineComment
-
-    public struct FileGroup: Sendable, Equatable, Identifiable {
-        public let dir: String
-        public let files: [API.ChatCodeChange]
-        public var id: String { dir }
-    }
-
-    public enum DiffDisplayItem: Sendable, Equatable, Identifiable {
-        case hunkHeader(hunkId: Int, header: String)
-        case row(hunkId: Int, row: RunFilesLogic.DiffRow, tokenIndex: Int?)
-
-        public var id: String {
-            switch self {
-            case .hunkHeader(let hunkId, _): "h:\(hunkId)"
-            case .row(let hunkId, let row, _): "r:\(hunkId):\(row.id)"
-            }
-        }
-    }
-
-    /// Flattens parsed hunks into a single virtualizable sequence with precomputed Shiki line indices
-    /// so SwiftUI's `LazyVStack` only materializes visible diff rows.
-    public static func flattenHunks(_ hunks: [RunFilesLogic.DiffHunk]) -> [DiffDisplayItem] {
-        let items = enPrCrFlattenHunks(
-            hunks: hunks.map { EnPrFlattenHunkInput(rowKinds: $0.rows.map(\.kind.rawValue)) }
-        )
-        return items.compactMap { item in
-            let hunkIndex = Int(item.hunkIndex)
-            guard hunkIndex >= 0, hunkIndex < hunks.count else { return nil }
-            let hunk = hunks[hunkIndex]
-            if item.kind == "header" {
-                return .hunkHeader(hunkId: hunk.id, header: hunk.header)
-            }
-            guard let rowIndex = item.rowIndex.map(Int.init), rowIndex >= 0, rowIndex < hunk.rows.count else {
-                return nil
-            }
-            return .row(hunkId: hunk.id, row: hunk.rows[rowIndex], tokenIndex: item.tokenIndex.map(Int.init))
-        }
-    }
-
-    public static func commentKey(path: String, line: Int, side: CommentSide) -> String {
-        enPrCrCommentKey(path: path, line: Int64(line), side: side)
-    }
-
     public static func totals(for files: [API.ChatCodeChange]) -> (additions: Int, deletions: Int) {
         let out = enPrCrTotals(
             files: files.map { EnPrFileStats(additions: Int64($0.additions), deletions: Int64($0.deletions)) }
         )
         return (Int(out.additions), Int(out.deletions))
-    }
-
-    public static func groupedFiles(_ files: [API.ChatCodeChange]) -> [FileGroup] {
-        let groups = enPrCrGroupedFiles(paths: files.map(\.path))
-        return groups.map { g in
-            FileGroup(
-                dir: g.dir,
-                files: g.indices.compactMap { idx in
-                    let i = Int(idx)
-                    return i >= 0 && i < files.count ? files[i] : nil
-                }
-            )
-        }
-    }
-
-    public static func lastTurnChanges(
-        messages: [API.ChatMessage],
-        review: API.CodeReview?,
-        primaryRepo: String?
-    ) -> [API.ChatCodeChange] {
-        let out = enPrCrLastTurnChanges(
-            messages: messages.map { msg in
-                EnPrTurnMessageInput(
-                    role: msg.role.rawValue,
-                    changeRepos: (msg.codeChanges ?? []).map(\.repository)
-                )
-            },
-            reviewRepo: review?.repository,
-            primaryRepo: primaryRepo
-        )
-        guard let msgIdx = out.messageIndex.map(Int.init),
-              msgIdx >= 0, msgIdx < messages.count,
-              let changes = messages[msgIdx].codeChanges
-        else { return [] }
-        return out.changeIndices.compactMap { idx in
-            let i = Int(idx)
-            return i >= 0 && i < changes.count ? changes[i] : nil
-        }
     }
 
     public static func formatBytes(_ bytes: Int) -> String {

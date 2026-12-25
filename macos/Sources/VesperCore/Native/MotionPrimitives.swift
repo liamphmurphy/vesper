@@ -129,9 +129,6 @@ public enum MotionEasing: Sendable, Equatable {
     case cubicBezier(Double, Double, Double, Double)
     case steps(Int)
 
-    /// Matches `--motion-ease: cubic-bezier(0.16, 1, 0.3, 1)` in `globals.css`.
-    public static let motionEase = MotionEasing.cubicBezier(0.16, 1, 0.3, 1)
-
     var scEasing: ScEasing {
         switch self {
         case .linear: .linear
@@ -305,12 +302,6 @@ public struct MotionAnimation: Sendable, Equatable {
         return copy
     }
 
-    public func withDuration(_ seconds: Double) -> MotionAnimation {
-        var copy = self
-        copy.duration = seconds
-        return copy
-    }
-
     /// Sorted unique keyframe stops in CSS percentage (`0...100`) for parity assertions.
     public var keyframeStopsPercent: [Double] {
         scMotionKeyframeStopsPercent(keyframes: keyframes.map(\.scKeyframe))
@@ -343,12 +334,8 @@ public struct MotionAnimation: Sendable, Equatable {
 /// Pure state machine matching `activity-scene.tsx`'s hold (`800ms`), crossfade (`240ms`),
 /// and stop wind-down (`600ms`) timings.
 public struct ActivitySceneTransitioner: Sendable, Equatable {
-    /// Minimum time a scene stays visible before switching (`HOLD_MS = 800`).
-    public static let holdDuration: Double = 0.8
     /// Crossfade duration between outgoing and incoming scenes (`FADE_MS = 240`).
     public static let fadeDuration: Double = 0.24
-    /// Duration to coast virtual animation rate linearly to 0 when stopping (`WIND_DOWN_MS = 600`).
-    public static let windDownDuration: Double = 0.6
 
     private var state: ScTransitionerState
 
@@ -377,28 +364,6 @@ public struct ActivitySceneTransitioner: Sendable, Equatable {
 
     public mutating func advance(to now: Double) {
         state = scTransitionerAdvance(state: state, now: now)
-    }
-
-    /// Advances to `now` and returns all four crossfade blend values in a single FFI round-trip.
-    public mutating func advanceFrame(to now: Double) -> (
-        currentOpacity: Double,
-        currentScale: Double,
-        previousOpacity: Double,
-        previousScale: Double
-    ) {
-        let frame = scTransitionerAdvanceFrame(state: state, now: now)
-        state = frame.state
-        return (
-            currentOpacity: frame.currentOpacity,
-            currentScale: frame.currentScale,
-            previousOpacity: frame.previousOpacity,
-            previousScale: frame.previousScale
-        )
-    }
-
-    /// Playback speed in `0...1` at wall time `now`.
-    public func playbackRate(at now: Double) -> Double {
-        scTransitionerPlaybackRate(state: state, now: now)
     }
 
     /// Opacity `0...1` of the incoming `current` layer at wall time `now`.

@@ -16,7 +16,6 @@ pub use service::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use uuid::Uuid;
 
     #[test]
@@ -121,45 +120,6 @@ mod tests {
             .await
             .expect("approve");
         assert_eq!(approved.status, "approved");
-
-        // Active skills precedence: persona > workspace
-        svc.upsert_active_skill(ActiveSkill {
-            id: Uuid::nil(),
-            workspace_id: ws_id,
-            scope: "workspace".into(),
-            target_id: String::new(),
-            name: "rust-fmt".into(),
-            description: "ws desc".into(),
-            body: "ws body".into(),
-            enabled: true,
-            source_proposal_id: Some(p.id),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        })
-        .await
-        .expect("upsert ws skill");
-        svc.upsert_active_skill(ActiveSkill {
-            id: Uuid::nil(),
-            workspace_id: ws_id,
-            scope: "persona".into(),
-            target_id: "judy".into(),
-            name: "rust-fmt".into(),
-            description: "persona desc".into(),
-            body: "persona body".into(),
-            enabled: true,
-            source_proposal_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        })
-        .await
-        .expect("upsert persona skill");
-
-        let resolved = svc
-            .resolve_chat_skills(ws_id, None, &["Judy"])
-            .await
-            .expect("resolve chat skills");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].description, "persona desc");
 
         // Mining job enqueue -> claim -> finish
         let (job, created) = svc

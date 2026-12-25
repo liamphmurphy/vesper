@@ -302,12 +302,6 @@ pub fn ke_rich_block_is_supported_fence_info(info: Option<String>) -> bool {
 }
 
 #[uniffi::export]
-pub fn ke_rich_block_minimum_safe_fence_length(body: String, fence_char: String) -> i64 {
-    let ch = fence_char.chars().next().unwrap_or('`');
-    minimum_safe_fence_length(&body, ch) as i64
-}
-
-#[uniffi::export]
 pub fn ke_rich_block_fenced_markdown(tag: String, body: String, line_ending: String) -> String {
     fenced_markdown(&tag, &body, &line_ending)
 }
@@ -334,19 +328,6 @@ pub fn ke_rich_block_serialize(
         fence_length.max(0) as usize,
         &info_string,
     )
-}
-
-#[uniffi::export]
-pub fn ke_rich_block_normalize_line_endings(text: String, target: String) -> String {
-    normalize_line_endings(&text, &target)
-}
-
-#[uniffi::export]
-pub fn ke_rich_block_parse_rich_blocks(markdown: String) -> Vec<KeScannedRichBlock> {
-    parse_rich_blocks(&markdown)
-        .into_iter()
-        .map(Into::into)
-        .collect()
 }
 
 #[cfg(test)]

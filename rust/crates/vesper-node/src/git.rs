@@ -774,21 +774,6 @@ fn pinned_checkout(dir: &Path) -> Option<PinnedCheckout> {
         .and_then(|m| m.get(&pin_key(dir)).cloned())
 }
 
-/// Records the origin URL the control plane gave for the checkout at `dir`,
-/// so later checkpoint and push jobs reset `origin` to it before a
-/// credentialed push. [`prepare_repo_checkouts`] calls this for every
-/// checkout it prepares; a job that learns the URL another way (e.g. a push
-/// stage payload after a node restart) can call it too.
-pub fn pin_checkout_origin(dir: &Path, origin_url: &str) -> Result<(), NodeError> {
-    validate_remote_url(origin_url)?;
-    let trusted = pinned_checkout(dir)
-        .filter(|p| same_github_repo_or_url(&p.origin_url, origin_url.trim()))
-        .map(|p| p.trusted_commits)
-        .unwrap_or_default();
-    record_pinned_checkout(dir, origin_url.trim(), trusted, false);
-    Ok(())
-}
-
 fn record_pinned_checkout(
     dir: &Path,
     origin_url: &str,

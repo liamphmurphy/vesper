@@ -23,10 +23,8 @@ use std::io;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
-use serde::Deserialize;
-use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use vesper_guest_proto::FileWrite;
 
@@ -48,14 +46,6 @@ pub type RefreshAuthFn =
 pub const DEFAULT_AUTH_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// How far ahead of access-token expiry the host refreshes proactively.
 pub const DEFAULT_AUTH_REFRESH_EARLY: Duration = Duration::from_secs(5 * 60);
-
-/// Default OAuth token endpoint and public PKCE client ID for Claude Code.
-pub const DEFAULT_CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
-pub const DEFAULT_CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-
-/// Default OAuth token endpoint and public PKCE client ID for Codex CLI.
-pub const DEFAULT_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-pub const DEFAULT_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const HOST_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 const GUEST_SYNC_IO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -610,162 +600,6 @@ async fn push_to_active_vms(
             }
         });
     join_all(futs).await;
-}
-
-fn oauth_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(HOST_REFRESH_TIMEOUT)
-        .build()
-        .unwrap_or_default()
-}
-
-#[derive(Deserialize)]
-struct OAuthRefreshResponse {
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    refresh_token: String,
-    #[serde(default)]
-    id_token: String,
-    #[serde(default)]
-    expires_in: i64,
-    #[serde(default)]
-    error: String,
-}
-
-/// Builds a host-side OAuth refresher for Claude Code's `.credentials.json`
-/// bundle. Preserves all account metadata and unknown JSON fields while
-/// updating `accessToken`, `refreshToken` (when rotated), and `expiresAt`.
-pub fn claude_oauth_refresher(
-    token_url: impl Into<String>,
-    client_id: impl Into<String>,
-) -> RefreshAuthFn {
-    let token_url = Arc::new(token_url.into());
-    let client_id = Arc::new(client_id.into());
-    let client = oauth_http_client();
-    Arc::new(move |current: String| {
-        let token_url = Arc::clone(&token_url);
-        let client_id = Arc::clone(&client_id);
-        let client = client.clone();
-        Box::pin(async move {
-            let parsed = parse_claude_auth(&current)
-                .ok_or_else(|| io::Error::other("invalid Claude OAuth bundle"))?;
-            let mut root: Value = serde_json::from_str(&current)
-                .map_err(|e| io::Error::other(format!("decode Claude OAuth JSON: {e}")))?;
-            let resp = client
-                .post(token_url.as_str())
-                .header(reqwest::header::ACCEPT, "application/json")
-                .json(&serde_json::json!({
-                    "grant_type": "refresh_token",
-                    "refresh_token": parsed.claude_ai_oauth.refresh_token,
-                    "client_id": client_id.as_str(),
-                }))
-                .send()
-                .await
-                .map_err(|e| io::Error::other(format!("Claude OAuth refresh request: {e}")))?;
-            let status = resp.status();
-            let body: OAuthRefreshResponse = resp
-                .json()
-                .await
-                .map_err(|e| io::Error::other(format!("Claude OAuth refresh decode: {e}")))?;
-            if !status.is_success() {
-                return Err(io::Error::other(format!(
-                    "Claude OAuth refresh refused ({status} {})",
-                    body.error
-                )));
-            }
-            if body.access_token.is_empty() || body.expires_in <= 0 {
-                return Err(io::Error::other(
-                    "Claude OAuth refresh response missing access_token or expires_in",
-                ));
-            }
-            let expires_at =
-                (Utc::now() + chrono::Duration::seconds(body.expires_in)).timestamp_millis();
-            let oauth = root
-                .get_mut("claudeAiOauth")
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| io::Error::other("missing claudeAiOauth object"))?;
-            oauth.insert("accessToken".into(), Value::String(body.access_token));
-            if !body.refresh_token.is_empty() {
-                oauth.insert("refreshToken".into(), Value::String(body.refresh_token));
-            }
-            oauth.insert("expiresAt".into(), Value::from(expires_at));
-            serde_json::to_string(&root)
-                .map_err(|e| io::Error::other(format!("encode Claude OAuth JSON: {e}")))
-        })
-    })
-}
-
-/// Builds a host-side OAuth refresher for Codex's `auth.json` ChatGPT bundle.
-/// Preserves `auth_mode`, `account_id`, and unknown JSON fields while updating
-/// `tokens.access_token`, `tokens.refresh_token` / `tokens.id_token` (when
-/// returned), and `last_refresh`.
-pub fn codex_oauth_refresher(
-    token_url: impl Into<String>,
-    client_id: impl Into<String>,
-) -> RefreshAuthFn {
-    let token_url = Arc::new(token_url.into());
-    let client_id = Arc::new(client_id.into());
-    let client = oauth_http_client();
-    Arc::new(move |current: String| {
-        let token_url = Arc::clone(&token_url);
-        let client_id = Arc::clone(&client_id);
-        let client = client.clone();
-        Box::pin(async move {
-            let parsed = parse_codex_auth(&current)
-                .ok_or_else(|| io::Error::other("invalid Codex OAuth bundle"))?;
-            let mut root: Value = serde_json::from_str(&current)
-                .map_err(|e| io::Error::other(format!("decode Codex OAuth JSON: {e}")))?;
-            let resp = client
-                .post(token_url.as_str())
-                .header(reqwest::header::ACCEPT, "application/json")
-                .json(&serde_json::json!({
-                    "grant_type": "refresh_token",
-                    "refresh_token": parsed.tokens.refresh_token,
-                    "client_id": client_id.as_str(),
-                }))
-                .send()
-                .await
-                .map_err(|e| io::Error::other(format!("Codex OAuth refresh request: {e}")))?;
-            let status = resp.status();
-            let body: OAuthRefreshResponse = resp
-                .json()
-                .await
-                .map_err(|e| io::Error::other(format!("Codex OAuth refresh decode: {e}")))?;
-            if !status.is_success() {
-                return Err(io::Error::other(format!(
-                    "Codex OAuth refresh refused ({status} {})",
-                    body.error
-                )));
-            }
-            if body.access_token.is_empty() {
-                return Err(io::Error::other(
-                    "Codex OAuth refresh response missing access_token",
-                ));
-            }
-            let obj = root
-                .as_object_mut()
-                .ok_or_else(|| io::Error::other("Codex OAuth root is not an object"))?;
-            obj.insert(
-                "last_refresh".into(),
-                Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)),
-            );
-            let tokens = obj
-                .get_mut("tokens")
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| io::Error::other("missing tokens object"))?;
-            tokens.insert("access_token".into(), Value::String(body.access_token));
-            if !body.refresh_token.is_empty() {
-                tokens.insert("refresh_token".into(), Value::String(body.refresh_token));
-            }
-            if !body.id_token.is_empty() {
-                tokens.insert("id_token".into(), Value::String(body.id_token));
-            }
-            serde_json::to_string(&root)
-                .map_err(|e| io::Error::other(format!("encode Codex OAuth JSON: {e}")))
-        })
-    })
 }
 
 #[cfg(test)]

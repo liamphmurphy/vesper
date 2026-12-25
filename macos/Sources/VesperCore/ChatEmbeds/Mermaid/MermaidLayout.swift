@@ -1,9 +1,6 @@
 import Foundation
 import VesperClient
 
-typealias MermaidGraphInput = EmGraphInput
-typealias MermaidGraphLayout = EmGraphLayout
-
 enum MermaidLayered {
     static func layout(_ g: EmGraphInput, diagram: String) throws(NativeMermaidError) -> EmGraphLayout {
         do {

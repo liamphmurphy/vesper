@@ -20,27 +20,6 @@ public enum ChatInspectorLogic {
     public static let closeActionId = "close"
     public static let reviewActionId = "review"
 
-    /// Sub-modes inside the consolidated Live Turn Workbench (`turnTabId`).
-    public typealias WorkbenchMode = CcChatWorkbenchMode
-
-    /// Pending mid-turn steers still waiting for runner delivery, oldest first.
-    public static func pendingSteers(from steers: [API.ChatSteer]) -> [API.ChatSteer] {
-        let byId = Dictionary(steers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ids = ccChatInspectorPendingSteerIds(steers: steers.map {
-            CcChatSteerInput(id: $0.id, isPending: $0.state == .pending, createdAt: $0.createdAt)
-        })
-        return ids.compactMap { byId[$0] }
-    }
-
-    /// Compact `basename:line` (or `basename:start-end`) label for an anchored steer.
-    public static func steerLocationLabel(_ steer: API.ChatSteer) -> String? {
-        ccChatInspectorSteerLocationLabel(
-            filePath: steer.filePath?.value,
-            lineNumber: steer.lineNumber?.value.map(Int64.init),
-            endLineNumber: steer.endLineNumber?.value.map(Int64.init)
-        )
-    }
-
     public struct Input: Sendable {
         public var chatId: String?
         public var session: API.ChatSession?
@@ -270,8 +249,6 @@ public enum ChatInspectorLogic {
         return sections
     }
 
-    public typealias TurnFileItem = CcChatTurnFileItem
-    public typealias TurnPreviewItem = CcChatTurnPreviewItem
     public typealias TurnSummary = CcChatTurnSummary
 
     public static func buildTurnSummary(
@@ -311,19 +288,6 @@ public enum ChatInspectorLogic {
             recentMessageBodies: messages.suffix(6).map(\.bodyMd),
             canvases: rustCanvases
         )
-    }
-
-    public static func hasCodeReview(
-        forceShowCode: Bool,
-        session: API.ChatSession?,
-        codeReviews: [API.CodeReview],
-        messages: [API.ChatMessage]
-    ) -> Bool {
-        forceShowCode
-            || !(session?.repoUrl ?? "").isEmpty
-            || !(session?.repositories ?? []).isEmpty
-            || !codeReviews.isEmpty
-            || messages.contains(where: { !($0.codeChanges ?? []).isEmpty })
     }
 
     public static func buildInspectorModel(_ input: Input) -> InspectorModel {

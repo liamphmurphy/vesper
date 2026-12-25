@@ -20,27 +20,6 @@ public enum CalendarAPI {
 
     // --- Sources ---
 
-    public static func listSources() -> APIRequest<CalendarSourceListResponse> { .get("/calendar/sources") }
-
-    public static func upsertSource(
-        id: String? = nil, kind: String, name: String, caldavUrl: String? = nil,
-        username: String? = nil, password: String? = nil, color: String? = nil, enabled: Bool? = nil
-    ) -> APIRequest<CalendarSource> {
-        .post("/calendar/sources", body: .json(UpsertCalendarSourceBody(
-            id: id, kind: kind, name: name, caldavUrl: caldavUrl,
-            username: username, password: password, color: color, enabled: enabled
-        )))
-    }
-
-    public static func deleteSource(id: String) -> APIRequest<APIEmpty> {
-        .delete("/calendar/sources/\(APIPath.escape(id))", template: "/calendar/sources/{id}", decode: .empty)
-    }
-
-    public static func syncCalDAVSource(id: String, start: String? = nil, end: String? = nil) -> APIRequest<CalendarSyncResult> {
-        let body: APIRequestBody? = (start != nil || end != nil) ? .json(SyncCalDAVSourceBody(start: start, end: end)) : nil
-        return .post("/calendar/sources/\(APIPath.escape(id))/sync", template: "/calendar/sources/{id}/sync", body: body)
-    }
-
     // --- EventKit Bridge Sync ---
 
     public static func syncEventKit(_ payload: EventKitSyncRequest) -> APIRequest<EventKitSyncResponse> {
@@ -78,19 +57,7 @@ public enum CalendarAPI {
         ))
     }
 
-    public static func updateEvent(id: String, body: UpdateCalendarEventBody) -> APIRequest<CalendarEvent> {
-        .patch("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", body: .json(body))
-    }
-
-    public static func deleteEvent(id: String) -> APIRequest<APIEmpty> {
-        .delete("/calendar/events/\(APIPath.escape(id))", template: "/calendar/events/{id}", decode: .empty)
-    }
-
     // --- Reminders ---
-
-    public static func createReminder(body: CreateCalendarReminderBody) -> APIRequest<CalendarReminder> {
-        .post("/calendar/reminders", body: .json(body))
-    }
 
     public static func updateReminder(id: String, body: UpdateCalendarReminderBody) -> APIRequest<CalendarReminder> {
         .patch("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", body: .json(body))
@@ -106,19 +73,7 @@ public enum CalendarAPI {
         ))
     }
 
-    public static func deleteReminder(id: String) -> APIRequest<APIEmpty> {
-        .delete("/calendar/reminders/\(APIPath.escape(id))", template: "/calendar/reminders/{id}", decode: .empty)
-    }
-
     // --- Saved Places ---
-
-    public static func upsertPlace(_ body: UpsertSavedPlaceBody) -> APIRequest<SavedPlace> {
-        .post("/calendar/places", body: .json(body))
-    }
-
-    public static func deletePlace(id: String) -> APIRequest<APIEmpty> {
-        .delete("/calendar/places/\(APIPath.escape(id))", template: "/calendar/places/{id}", decode: .empty)
-    }
 
     // --- Proposals ---
 
@@ -126,10 +81,6 @@ public enum CalendarAPI {
         status: String? = nil, limit: Int? = nil, sessionId: String? = nil
     ) -> APIRequest<CalendarProposalListResponse> {
         .get("/calendar/proposals", query: APIQuery.items(("status", status), ("limit", limit), ("session_id", sessionId)))
-    }
-
-    public static func approveProposalsBatch(ids: [String]) -> APIRequest<CalendarBatchApproveProposalsResponse> {
-        .post("/calendar/proposals/approve-batch", body: .json(CalendarBatchApproveProposalsBody(ids: ids)))
     }
 
     public static func approveProposal(id: String) -> APIRequest<CalendarApproveProposalResponse> {
@@ -199,50 +150,5 @@ public enum CalendarLogic: Sendable {
             dueTzOffsetSecs: dueOffset
         )
         return (title: res.title, detail: res.detail)
-    }
-
-    /// Extracts structured display fields for rendering a calendar proposal in chat cards and review modals.
-    public static func proposalDetails(
-        _ proposal: CalendarProposal,
-        timeZone: TimeZone = .current
-    ) -> CalendarProposalDetails {
-        let resolvedTZ: TimeZone = {
-            if let tzName = proposal.payload["timezone"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !tzName.isEmpty,
-               let parsed = TimeZone(identifier: tzName) {
-                return parsed
-            }
-            return timeZone
-        }()
-
-        let defaultOffset = Int64(resolvedTZ.secondsFromGMT())
-        let startOffset = proposal.payload["start_at"]?.stringValue
-            .flatMap { APIDate.parse($0) }
-            .map { Int64(resolvedTZ.secondsFromGMT(for: $0)) } ?? defaultOffset
-        let endOffset = proposal.payload["end_at"]?.stringValue
-            .flatMap { APIDate.parse($0) }
-            .map { Int64(resolvedTZ.secondsFromGMT(for: $0)) } ?? defaultOffset
-        let dueOffset = proposal.payload["due_at"]?.stringValue
-            .flatMap { APIDate.parse($0) }
-            .map { Int64(resolvedTZ.secondsFromGMT(for: $0)) } ?? defaultOffset
-
-        let res = peCalProposalDetails(
-            kind: proposal.kind,
-            payload: wireProposalPayload(proposal.payload),
-            reason: proposal.reason,
-            startTzOffsetSecs: startOffset,
-            endTzOffsetSecs: endOffset,
-            dueTzOffsetSecs: dueOffset
-        )
-        return CalendarProposalDetails(
-            title: res.title,
-            kindLabel: res.kindLabel,
-            dateTimeText: res.dateTimeText,
-            calendarName: res.calendarName,
-            location: res.location,
-            notes: res.notes,
-            reason: res.reason,
-            isAllDay: res.isAllDay
-        )
     }
 }

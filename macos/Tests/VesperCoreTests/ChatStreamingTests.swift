@@ -98,9 +98,6 @@ final class ChatStreamingTests: XCTestCase {
         while let t = entryB.task { await t.value }
         XCTAssertEqual(server.hits("/api/v1/chats/chat-b/messages"), 2)
         XCTAssertEqual(entryB.data, StreamCounter(n: 20))
-
-        tabA.releaseScope()
-        tabB.releaseScope()
     }
 
     func testStreamingMarkdownStabilizesRichAndCodeFences() {
@@ -712,48 +709,6 @@ final class ChatStreamingTests: XCTestCase {
         XCTAssertEqual(pacer.revealedText, markdown)
     }
 
-    func testStreamingFadeTimelinePreservesInFlightPrefixAndHandlesRewrites() {
-        var timeline = StreamingFadeTimeline(fadeDuration: 0.20)
-
-        // Fresh initial render fades 0 -> 1.
-        timeline.recordRenderedText("Hello ", at: 1.0, fadeIfInitial: true)
-        var alphas = timeline.activeAlphas(at: 1.0)
-        XCTAssertEqual(alphas.count, 1)
-        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
-        XCTAssertEqual(alphas[0].alpha, 0.0, accuracy: 0.001)
-
-        // Appending at t=1.10 preserves the prefix run's in-flight alpha and starts only the new range at 0.
-        timeline.recordRenderedText("Hello world", at: 1.10, fadeIfInitial: true)
-        alphas = timeline.activeAlphas(at: 1.10)
-        XCTAssertEqual(alphas.count, 2)
-        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
-        XCTAssertEqual(alphas[0].alpha, csFadeEaseOutCubic(progress: 0.5), accuracy: 0.001)
-        XCTAssertEqual(alphas[1].run.nsRange, NSRange(location: 6, length: 5))
-        XCTAssertEqual(alphas[1].alpha, 0.0, accuracy: 0.001)
-
-        // Markdown rewrite on the tail clips past the unchanged prefix without touching earlier text.
-        timeline.recordRenderedText("Hello bold", at: 1.15, fadeIfInitial: true)
-        alphas = timeline.activeAlphas(at: 1.15)
-        XCTAssertEqual(alphas.count, 2)
-        XCTAssertEqual(alphas[0].run.nsRange, NSRange(location: 0, length: 6))
-        XCTAssertEqual(alphas[1].run.nsRange, NSRange(location: 6, length: 4))
-        XCTAssertEqual(alphas[1].alpha, 0.0, accuracy: 0.001)
-
-        // Once duration elapses, all runs prune cleanly.
-        alphas = timeline.activeAlphas(at: 1.50)
-        XCTAssertTrue(alphas.isEmpty)
-        XCTAssertFalse(timeline.hasActiveRuns)
-
-        // Mid-stream seed (`fadeIfInitial: false`) leaves existing text crisp and only fades later appends.
-        var seeded = StreamingFadeTimeline(fadeDuration: 0.20)
-        seeded.recordRenderedText("Already streamed", at: 5.0, fadeIfInitial: false)
-        XCTAssertFalse(seeded.hasActiveRuns)
-        seeded.recordRenderedText("Already streamed more", at: 5.1, fadeIfInitial: true)
-        let seededAlphas = seeded.activeAlphas(at: 5.1)
-        XCTAssertEqual(seededAlphas.count, 1)
-        XCTAssertEqual(seededAlphas[0].run.nsRange, NSRange(location: 16, length: 5))
-    }
-
     func testChatStreamingTurnTracksSegmentMetadataAcrossResets() {
         var clock = Date(timeIntervalSince1970: 1_000)
         let store = ChatStreamStore(throttleInterval: .zero, now: { clock })
@@ -853,7 +808,7 @@ final class ChatStreamingTests: XCTestCase {
         ]
         let mergedRunning = store.mergedEvents(persisted: persistedRunning, runId: "r1")
         let foldedLive = ChatTurnActivity.fold(events: mergedRunning, since: "2026-12-05T03:00:00Z")
-        XCTAssertEqual(foldedLive.prGateLive?.activeCheck()?.progressLabel, "25 / 25 Go pkgs")
+        XCTAssertEqual(foldedLive.prGateLive?.checks.first(where: { $0.status == .running })?.progressLabel, "25 / 25 Go pkgs")
 
         // Once a newer persisted "finished" event arrives, the older ephemeral progress frame is ignored.
         let persistedFinished = persistedRunning + [

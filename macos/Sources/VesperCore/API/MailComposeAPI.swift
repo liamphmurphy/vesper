@@ -22,16 +22,6 @@ extension MailDraft {
 
 // MARK: - Request Bodies
 
-private struct UpdateMailSMTPBody: Codable, Sendable, Equatable {
-    var smtpHost: String
-    var smtpPort: Int
-
-    enum CodingKeys: String, CodingKey {
-        case smtpHost = "smtp_host"
-        case smtpPort = "smtp_port"
-    }
-}
-
 private struct ApproveMailDraftBody: Codable, Sendable, Equatable {
     var mode: String
 }
@@ -43,19 +33,6 @@ private struct RejectMailDraftBody: Codable, Sendable, Equatable {
 // MARK: - API Request Builders
 
 public enum MailComposeAPI {
-    public static let draftsInvalidation = QueryInvalidation(prefixes: [["mail", "drafts"]])
-    public static let smtpInvalidation = QueryInvalidation(prefixes: [["mail", "smtp"]])
-
-    /// GET /api/v1/mail/smtp
-    public static func getSMTPConfig() -> APIRequest<MailSMTPConfig> {
-        APIRequest.get("/mail/smtp")
-    }
-
-    /// PUT /api/v1/mail/smtp
-    public static func updateSMTPConfig(smtpHost: String, smtpPort: Int) -> APIRequest<MailSMTPConfig> {
-        APIRequest.put("/mail/smtp", body: .json(UpdateMailSMTPBody(smtpHost: smtpHost, smtpPort: smtpPort)))
-    }
-
     /// GET /api/v1/mail/drafts
     public static func listDrafts(status: String? = nil, limit: Int? = nil) -> APIRequest<MailDraftsResponse> {
         APIRequest.get("/mail/drafts", query: APIQuery.items(("status", status), ("limit", limit)))

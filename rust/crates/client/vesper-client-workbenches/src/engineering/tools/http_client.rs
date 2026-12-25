@@ -801,91 +801,11 @@ pub fn interpolate_preview(
 // --- Typed UniFFI exports ---
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlHttpMethodInfo {
-    pub short_label: String,
-    pub tone: String,
-    pub color_token: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnTlHttpActiveVars {
-    pub plain: HashMap<String, String>,
-    pub secrets: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EnTlHttpVariableResolution {
     pub resolved: String,
     pub unresolved_variables: Vec<String>,
     pub secret_references: Vec<String>,
     pub substituted_variables: HashMap<String, String>,
-}
-
-#[uniffi::export]
-pub fn en_tl_http_method_info(method: String) -> EnTlHttpMethodInfo {
-    let (short_label, tone, color_token) = method_info(&method);
-    EnTlHttpMethodInfo {
-        short_label,
-        tone: tone.to_string(),
-        color_token: color_token.to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn en_tl_http_clamp_timeout_ms(ms: i64) -> i64 {
-    clamp_timeout_ms(ms)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_run_timeout_seconds(timeout_ms: i64) -> f64 {
-    run_timeout_seconds(timeout_ms)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_auth_label(auth_type: String) -> String {
-    auth_label(&auth_type).to_string()
-}
-
-#[uniffi::export]
-pub fn en_tl_http_resolve_inherited_auth(
-    workspace_name: String,
-    workspace_auth_type: String,
-    folders: Vec<EnTlHttpFolderSummary>,
-    folder_id: Option<String>,
-) -> EnTlHttpInheritedAuthResult {
-    resolve_inherited_auth(
-        &workspace_name,
-        &workspace_auth_type,
-        &folders,
-        folder_id.as_deref(),
-    )
-}
-
-#[uniffi::export]
-pub fn en_tl_http_inherited_enabled_header_count(
-    workspace_headers: Vec<EnTlHttpKeyValue>,
-    folders: Vec<EnTlHttpFolderSummary>,
-    folder_id: Option<String>,
-) -> i64 {
-    inherited_enabled_header_count(&workspace_headers, &folders, folder_id.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_tl_http_format_json(raw: String) -> Option<String> {
-    format_json(&raw)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_content_type(headers: HashMap<String, Vec<String>>) -> Option<String> {
-    content_type(&headers)
-}
-
-#[uniffi::export(default(content_type = None))]
-pub fn en_tl_http_format_body_preview(
-    raw: String,
-    content_type: Option<String>,
-) -> EnTlHttpBodyPreview {
-    format_body_preview(&raw, content_type.as_deref())
 }
 
 #[uniffi::export]
@@ -896,88 +816,6 @@ pub fn en_tl_http_format_bytes(bytes: i64) -> String {
 #[uniffi::export]
 pub fn en_tl_http_status_tone(status_code: i64, error: Option<String>) -> String {
     status_tone(status_code, error.as_deref()).to_string()
-}
-
-#[uniffi::export]
-pub fn en_tl_http_status_badge_text(
-    status_code: i64,
-    status_text: String,
-    error: Option<String>,
-) -> String {
-    status_badge_text(status_code, &status_text, error.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_tl_http_env_color_token(color: String) -> String {
-    env_color_token(&color).to_string()
-}
-
-#[uniffi::export]
-pub fn en_tl_http_default_env_color(name: String) -> String {
-    default_env_color(&name).to_string()
-}
-
-#[uniffi::export]
-pub fn en_tl_http_matches_filter(name: String, url: String, method: String, query: String) -> bool {
-    matches_filter(&name, &url, &method, &query)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_visible_tree_rows(
-    folders: Vec<EnTlHttpFolderSummary>,
-    requests: Vec<EnTlHttpRequestSummary>,
-    filter: String,
-    collapsed_folders: Vec<String>,
-) -> Vec<EnTlHttpTreeRow> {
-    visible_tree_rows(&folders, &requests, &filter, &collapsed_folders)
-}
-
-#[uniffi::export]
-pub fn en_tl_http_effective_workspace_id(
-    workspace_ids: Vec<String>,
-    selected_id: Option<String>,
-    remembered_id: Option<String>,
-) -> Option<String> {
-    effective_workspace_id(
-        &workspace_ids,
-        selected_id.as_deref(),
-        remembered_id.as_deref(),
-    )
-}
-
-#[uniffi::export]
-pub fn en_tl_http_effective_request_id(
-    request_ids: Vec<String>,
-    selected_id: Option<String>,
-) -> Option<String> {
-    effective_request_id(&request_ids, selected_id.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_tl_http_active_variables(
-    default_vars: Vec<EnTlHttpEnvVar>,
-    env_vars: Option<Vec<EnTlHttpEnvVar>>,
-) -> EnTlHttpActiveVars {
-    let (plain, secrets) = active_variables(&default_vars, env_vars.as_deref());
-    EnTlHttpActiveVars {
-        plain: plain.into_iter().collect(),
-        secrets: secrets.into_iter().collect(),
-    }
-}
-
-#[uniffi::export]
-pub fn en_tl_http_interpolate_preview(
-    raw: String,
-    default_vars: Vec<EnTlHttpEnvVar>,
-    env_vars: Option<Vec<EnTlHttpEnvVar>>,
-) -> EnTlHttpVariableResolution {
-    let res = interpolate_preview(&raw, &default_vars, env_vars.as_deref());
-    EnTlHttpVariableResolution {
-        resolved: res.resolved,
-        unresolved_variables: res.unresolved_variables,
-        secret_references: res.secret_references,
-        substituted_variables: res.substituted_variables.into_iter().collect(),
-    }
 }
 
 #[uniffi::export]

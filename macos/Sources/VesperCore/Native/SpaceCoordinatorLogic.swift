@@ -49,9 +49,6 @@ public enum SpaceCoordinatorLogic {
         }
     }
 
-    /// Standard token cap presets offered in Space Coordinator settings.
-    public static let budgetPresets: [Int] = [50_000, 100_000, 250_000, 500_000]
-
     /// Default token increment when continuing a budget-paused child thread.
     public static let defaultContinueTokens = 50_000
 
@@ -82,10 +79,6 @@ public enum SpaceCoordinatorLogic {
 
     public static func tierLabel(_ tier: API.SpaceCoordinatorTier) -> String {
         shWsSpaceCoordTierLabel(tier: tier.rawValue)
-    }
-
-    public static func budgetPausedReasonLabel(_ reason: API.SpaceCoordinatorThread.BudgetPausedReason?) -> String {
-        shWsSpaceCoordBudgetPausedReasonLabel(reason: reason?.rawValue)
     }
 
     public static func budgetLabel(used: Int, cap: Int?) -> String {

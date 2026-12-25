@@ -25,19 +25,6 @@ pub struct ShWsInboxGroupOutput {
     pub item_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsWorkPersonaInput {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsWorkPersonaFace {
-    Photo { url: String },
-    Character { svg: String },
-    Initial,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ShWsInboxNavAction {
     SelectView { view: String },
@@ -81,10 +68,6 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ("suggestion", "Wiki edits", &["suggestion"]),
     ("merged", "Merged PRs", &["merged"]),
     ("pr_approved", "Approved PRs", &["pr_approved"]),
-];
-
-const AGENT_HUES: &[&str] = &[
-    "atlas", "quill", "sentry", "juno", "nova", "relay", "pike", "echo",
 ];
 
 #[uniffi::export]
@@ -230,45 +213,8 @@ pub fn sh_ws_inbox_step(ids: Vec<String>, selected: Option<String>, by: i64) -> 
 }
 
 #[uniffi::export]
-pub fn sh_ws_inbox_is_external_href(href: String) -> bool {
-    href.starts_with("http://") || href.starts_with("https://")
-}
-
-#[uniffi::export]
 pub fn sh_ws_inbox_approval_id(item_id: String) -> Option<String> {
     item_id.strip_prefix("approval:").map(|s| s.to_string())
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_prefixed_non_empty_id(item_id: String, prefix: String) -> Option<String> {
-    let rest = item_id.strip_prefix(&prefix)?;
-    if rest.is_empty() {
-        None
-    } else {
-        Some(rest.to_string())
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_chat_id_from_href(href: String) -> Option<String> {
-    let clean = href.split('#').next().unwrap_or(&href);
-    let clean = clean.split('?').next().unwrap_or(clean);
-    let parts: Vec<&str> = clean.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.len() == 2 && parts[0] == "chat" && !parts[1].is_empty() {
-        Some(parts[1].to_string())
-    } else {
-        None
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_push_request_id(item_id: String) -> Option<String> {
-    for prefix in ["pr_ci_failed:push:", "pr_review_comments:push:"] {
-        if let Some(rest) = item_id.strip_prefix(prefix) {
-            return Some(rest.to_string());
-        }
-    }
-    None
 }
 
 #[uniffi::export]
@@ -304,62 +250,6 @@ pub fn sh_ws_inbox_headline(kind: String, agent: String) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn sh_ws_inbox_open_label(kind: String) -> String {
-    match kind.as_str() {
-        "workflow_gate" | "connector_approval" | "secret_approval" | "vm_dep_approval" => {
-            "Review \u{2197}"
-        }
-        "scheduled" => "Open result \u{2197}",
-        "goal_paused" => "Open goal \u{2197}",
-        "planning" => "Review drafts \u{2197}",
-        "suggestion" => "Review wiki edit \u{2197}",
-        "review" | "dispatch" | "mention" => "Open ticket \u{2197}",
-        _ => "Open \u{2197}",
-    }
-    .to_string()
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
-}
-
-#[uniffi::export]
-pub fn sh_ws_inbox_with_mention(body: String, handle: String) -> String {
-    let text = body.trim();
-    if handle.is_empty() {
-        return text.to_string();
-    }
-    let handle_lower = handle.to_ascii_lowercase();
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (idx, &(byte_pos, ch)) in chars.iter().enumerate() {
-        if ch != '@' {
-            continue;
-        }
-        if idx > 0 {
-            let prev = chars[idx - 1].1;
-            if is_word_char(prev) || prev == '@' {
-                continue;
-            }
-        }
-        let after_at = &text[byte_pos + 1..];
-        if after_at.len() >= handle.len() {
-            let candidate = &after_at[..handle.len()];
-            if candidate.to_ascii_lowercase() == handle_lower {
-                let next_char = after_at[handle.len()..].chars().next();
-                let boundary_ok = match next_char {
-                    None => true,
-                    Some(c) => !is_word_char(c) && c != '-',
-                };
-                if boundary_ok {
-                    return text.to_string();
-                }
-            }
-        }
-    }
-    format!("@{handle} {text}")
-}
-
-#[uniffi::export]
 pub fn sh_ws_inbox_nav_action(
     command_kind: String,
     navigator_id: String,
@@ -385,62 +275,6 @@ pub fn sh_ws_inbox_nav_action(
         }
         _ => None,
     }
-}
-
-#[uniffi::export]
-pub fn sh_ws_work_persona_hue(color_index: i64) -> String {
-    let idx = color_index.rem_euclid(AGENT_HUES.len() as i64) as usize;
-    AGENT_HUES[idx].to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_work_persona_match_id(
-    personas: Vec<ShWsWorkPersonaInput>,
-    id: Option<String>,
-    handle: Option<String>,
-    name: String,
-) -> Option<String> {
-    if personas.is_empty() {
-        return None;
-    }
-    if let Some(ref target_id) = id
-        && let Some(found) = personas.iter().find(|p| &p.id == target_id)
-    {
-        return Some(found.id.clone());
-    }
-    if let Some(ref target_handle) = handle
-        && let Some(found) = personas.iter().find(|p| &p.id == target_handle)
-    {
-        return Some(found.id.clone());
-    }
-    let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return None;
-    }
-    personas
-        .iter()
-        .find(|p| p.name.trim().to_ascii_lowercase() == lower)
-        .map(|p| p.id.clone())
-}
-
-#[uniffi::export]
-pub fn sh_ws_work_persona_face(
-    avatar_url: Option<String>,
-    character_svg: Option<String>,
-    prefer_character: bool,
-) -> ShWsWorkPersonaFace {
-    let photo = avatar_url.filter(|s| !s.is_empty());
-    let character = character_svg.filter(|s| !s.is_empty());
-    if prefer_character && let Some(svg) = character {
-        return ShWsWorkPersonaFace::Character { svg };
-    }
-    if let Some(url) = photo {
-        return ShWsWorkPersonaFace::Photo { url };
-    }
-    if let Some(svg) = character {
-        return ShWsWorkPersonaFace::Character { svg };
-    }
-    ShWsWorkPersonaFace::Initial
 }
 
 #[cfg(test)]
@@ -520,34 +354,6 @@ mod tests {
         assert_eq!(
             sh_ws_inbox_step(vec!["a".into(), "b".into()], Some("a".into()), -1).as_deref(),
             Some("b")
-        );
-        assert_eq!(
-            sh_ws_inbox_with_mention("  yes, go ahead ".into(), "pike".into()),
-            "@pike yes, go ahead"
-        );
-        assert_eq!(
-            sh_ws_inbox_with_mention("thanks @Pike!".into(), "pike".into()),
-            "thanks @Pike!"
-        );
-        assert_eq!(
-            sh_ws_inbox_with_mention("ask @pike-2".into(), "pike".into()),
-            "@pike ask @pike-2"
-        );
-    }
-
-    #[test]
-    fn ids_hrefs_and_persona_face() {
-        assert_eq!(
-            sh_ws_inbox_chat_id_from_href("/chat/abc-123?message=m1#top".into()).as_deref(),
-            Some("abc-123")
-        );
-        assert_eq!(sh_ws_inbox_chat_id_from_href("/chat".into()), None);
-        assert_eq!(sh_ws_work_persona_hue(-1), "echo");
-        assert_eq!(
-            sh_ws_work_persona_face(Some("https://a.png".into()), Some("<svg/>".into()), true),
-            ShWsWorkPersonaFace::Character {
-                svg: "<svg/>".into()
-            }
         );
     }
 }

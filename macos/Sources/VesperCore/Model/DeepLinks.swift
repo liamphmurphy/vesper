@@ -4,8 +4,6 @@ import VesperClient
 // Port of desktop/src/deeplink.ts: vesper:// links, strictly validated. Only these shapes pass:
 //   run/<uuid> ticket/<KEY-1> epic/<uuid> page/<uuid> chat/<uuid> space/<uuid> spaces inbox mission capture
 
-public let vesperScheme = "vesper"
-
 public typealias DeepLinkTarget = ShBrDeepLinkTarget
 
 public enum DeepLinkResult: Sendable, Equatable {

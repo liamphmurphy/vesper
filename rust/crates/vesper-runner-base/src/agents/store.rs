@@ -156,20 +156,6 @@ pub async fn create_agent<'e>(
     .await
 }
 
-/// ListAgents (`catalog.sql`): the roster of agents that work on tickets;
-/// the Personal Assistant isn't one.
-pub async fn list_agents<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-) -> sqlx::Result<Vec<Agent>> {
-    sqlx::query_as(
-        "SELECT * FROM agents WHERE workspace_id = $1 AND archived_at IS NULL AND kind <> 'assistant' ORDER BY color_index, name",
-    )
-    .bind(workspace_id)
-    .fetch_all(db)
-    .await
-}
-
 /// ListAllAgents (`catalog.sql`): includes archived agents, for naming them
 /// in history.
 pub async fn list_all_agents<'e>(
@@ -194,21 +180,6 @@ pub async fn get_agent_by_handle<'e>(
     .bind(workspace_id)
     .bind(handle)
     .fetch_optional(db)
-    .await
-}
-
-/// AgentHandleTaken.
-pub async fn agent_handle_taken<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    handle: &str,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agents WHERE workspace_id = $1 AND handle = $2 AND archived_at IS NULL)::bool",
-    )
-    .bind(workspace_id)
-    .bind(handle)
-    .fetch_one(db)
     .await
 }
 

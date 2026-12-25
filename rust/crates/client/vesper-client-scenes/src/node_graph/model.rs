@@ -97,12 +97,6 @@ pub struct NgViewport {
     pub velocity: NgPoint,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
-pub struct NgMomentumResult {
-    pub viewport: NgViewport,
-    pub active: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum NgPortKind {
     Input,
@@ -192,14 +186,6 @@ pub fn ng_viewport_clamp_scale(value: f64) -> f64 {
 }
 
 #[uniffi::export]
-pub fn ng_viewport_graph_to_screen(vp: NgViewport, point: NgPoint) -> NgPoint {
-    NgPoint::new(
-        point.x * vp.scale + vp.offset.x,
-        point.y * vp.scale + vp.offset.y,
-    )
-}
-
-#[uniffi::export]
 pub fn ng_viewport_screen_to_graph(vp: NgViewport, point: NgPoint) -> NgPoint {
     NgPoint::new(
         (point.x - vp.offset.x) / vp.scale,
@@ -217,65 +203,6 @@ pub fn ng_viewport_zoom(mut vp: NgViewport, factor: f64, around: NgPoint) -> NgV
     vp.scale = target;
     vp.offset.x = around.x - graph_anchor.x * vp.scale;
     vp.offset.y = around.y - graph_anchor.y * vp.scale;
-    vp
-}
-
-#[uniffi::export]
-pub fn ng_viewport_step_momentum(mut vp: NgViewport, dt: f64, damping: f64) -> NgMomentumResult {
-    if dt <= 0.0 {
-        return NgMomentumResult {
-            viewport: vp,
-            active: false,
-        };
-    }
-    let speed = vp.velocity.x.hypot(vp.velocity.y);
-    if speed < 1.0 {
-        vp.velocity = NgPoint::ZERO;
-        return NgMomentumResult {
-            viewport: vp,
-            active: false,
-        };
-    }
-    vp.offset.x += vp.velocity.x * dt;
-    vp.offset.y += vp.velocity.y * dt;
-    let decay = damping.powf(dt * 60.0);
-    vp.velocity.x *= decay;
-    vp.velocity.y *= decay;
-    let active = vp.velocity.x.hypot(vp.velocity.y) >= 1.0;
-    NgMomentumResult {
-        viewport: vp,
-        active,
-    }
-}
-
-#[uniffi::export]
-pub fn ng_viewport_fit_to_view(
-    mut vp: NgViewport,
-    content_bounds: NgRect,
-    viewport_size: NgSize,
-    padding: f64,
-    max_fit_scale: f64,
-) -> NgViewport {
-    if content_bounds.size.width <= 0.0
-        || content_bounds.size.height <= 0.0
-        || viewport_size.width <= padding * 2.0
-        || viewport_size.height <= padding * 2.0
-    {
-        return vp;
-    }
-    let avail_w = viewport_size.width - padding * 2.0;
-    let avail_h = viewport_size.height - padding * 2.0;
-    let fit = (avail_w / content_bounds.size.width)
-        .min(avail_h / content_bounds.size.height)
-        .min(max_fit_scale);
-    vp.scale = ng_viewport_clamp_scale(fit);
-    let scaled_w = content_bounds.size.width * vp.scale;
-    let scaled_h = content_bounds.size.height * vp.scale;
-    vp.offset = NgPoint::new(
-        (viewport_size.width - scaled_w) * 0.5 - content_bounds.min_x() * vp.scale,
-        (viewport_size.height - scaled_h) * 0.5 - content_bounds.min_y() * vp.scale,
-    );
-    vp.velocity = NgPoint::ZERO;
     vp
 }
 
@@ -414,7 +341,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn viewport_zoom_momentum_and_fit() {
+    fn viewport_zoom_keeps_anchor_fixed() {
         let vp = NgViewport {
             offset: NgPoint::new(10.0, 20.0),
             scale: 1.0,
@@ -427,23 +354,6 @@ mod tests {
         let after = ng_viewport_screen_to_graph(zoomed, anchor);
         assert!((before.x - after.x).abs() < 1e-6);
         assert!((before.y - after.y).abs() < 1e-6);
-
-        let moving = NgViewport {
-            velocity: NgPoint::new(120.0, 0.0),
-            ..zoomed
-        };
-        let res = ng_viewport_step_momentum(moving, 1.0 / 60.0, 0.90);
-        assert!(res.active);
-        assert!(res.viewport.velocity.x < 120.0);
-
-        let fitted = ng_viewport_fit_to_view(
-            res.viewport,
-            NgRect::new(0.0, 0.0, 800.0, 400.0),
-            NgSize::new(472.0, 472.0),
-            36.0,
-            1.15,
-        );
-        assert!((fitted.scale - 0.5).abs() < 1e-6);
     }
 
     #[test]

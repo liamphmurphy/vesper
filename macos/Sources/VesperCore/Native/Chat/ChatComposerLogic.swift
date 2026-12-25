@@ -16,37 +16,8 @@ extension CcChatSlashCommand: Identifiable {
     }
 }
 
-public typealias ChatParsedCommand = CcChatParsedCommand
-
-public typealias ChatCompareOption = CcChatCompareOption
-
 extension CcChatCompareOption: Identifiable {
     public var id: String { "\(harness):\(model)" }
-}
-
-
-/// Persistent preference for streaming reasoning blocks inline in Chat transcripts (`false` by default).
-public enum ChatLiveThinkingPreference {
-    public static let defaultsKey = "VesperShowLiveThinking"
-
-    public static func read(from defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: defaultsKey)
-    }
-
-    public static func write(_ enabled: Bool, to defaults: UserDefaults = .standard) {
-        defaults.set(enabled, forKey: defaultsKey)
-    }
-}
-
-public enum ChatSlashCommandLogic {
-    public static func matchingCommands(query: String, isRunning: Bool = false) -> [ChatSlashCommand] {
-        _ = isRunning
-        return ccChatComposerMatchingCommands(query: query)
-    }
-
-    public static func applyCommandCompletion(_ command: ChatSlashCommand) -> String {
-        ccChatComposerApplyCommandCompletion(name: command.name, hasArgs: command.args != nil)
-    }
 }
 
 // MARK: - @persona Mention Completion
@@ -68,7 +39,6 @@ extension CcChatMentionCandidate: Identifiable {
         )
     }
 }
-
 
 public enum ChatMentionLogic {
     /// Detects an active `@query` mention immediately before `cursorUTF16`.
@@ -110,73 +80,13 @@ public enum ChatMentionLogic {
 public enum ChatAttachmentRules {
     public static let maxBytes = 25 * 1024 * 1024
     public static let maxCount = 5
-    public static let allowedExtensions: [String] = [
-        "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "zip",
-    ]
 
     public static func canAdd(currentCount: Int, filename: String, sizeBytes: Int) -> String? {
         ccChatComposerAttachmentCanAdd(currentCount: Int64(currentCount), filename: filename, sizeBytes: Int64(sizeBytes))
     }
-
-    public static func pastedImageName(contentType: String, index: Int) -> String {
-        ccChatComposerPastedImageName(contentType: contentType, index: Int64(index))
-    }
-
-    /// Supported clipboard/drag image UTI identifiers in preference order.
-    public static let pastedImageTypeIdentifiers: [String] = [
-        "public.png",
-        "public.jpeg",
-        "com.compuserve.gif",
-        "org.webmproject.webp",
-        "public.tiff",
-        "public.heic",
-    ]
-}
-
-public struct ChatComposerAttachment: Sendable, Equatable, Identifiable {
-    public enum UploadState: Sendable, Equatable {
-        case pending
-        case uploading
-        case uploaded(id: String)
-        case failed(String)
-    }
-
-    public let id: String
-    public var filename: String
-    public var contentType: String
-    public var sizeBytes: Int
-    public var localURL: URL?
-    public var uploadState: UploadState
-
-    public var uploadedId: String? {
-        if case .uploaded(let id) = uploadState { return id }
-        return nil
-    }
-
-    public var badge: String { ccChatComposerAttachmentBadge(filename: filename) }
-
-    public var isImage: Bool { contentType.lowercased().hasPrefix("image/") }
-
-    public init(
-        id: String = UUID().uuidString,
-        filename: String,
-        contentType: String,
-        sizeBytes: Int,
-        localURL: URL? = nil,
-        uploadState: UploadState = .pending
-    ) {
-        self.id = id
-        self.filename = filename
-        self.contentType = contentType
-        self.sizeBytes = sizeBytes
-        self.localURL = localURL
-        self.uploadState = uploadState
-    }
 }
 
 // MARK: - Context Chips & Work/Knowledge Serialization
-
-public typealias ChatKnowledgePassage = CcChatKnowledgePassage
 
 public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, Hashable {
@@ -224,86 +134,10 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         )
     }
 
-    public var asAPIContextRef: API.ChatContextRef? {
-        switch kind {
-        case .artifact: API.ChatContextRef(id: refId, kind: .artifact)
-        case .section: API.ChatContextRef(anchor: anchor, id: refId, kind: .section)
-        case .page: API.ChatContextRef(id: refId, kind: .page)
-        case .canvas: API.ChatContextRef(id: refId, kind: .canvas)
-        case .recording: API.ChatContextRef(id: refId, kind: .recording)
-        case .mail: API.ChatContextRef(id: refId, kind: .mail)
-        case .calendar: API.ChatContextRef(id: refId, kind: .calendar)
-        case .annotation: API.ChatContextRef(id: refId, kind: .annotation)
-        case .sheet: API.ChatContextRef(id: refId, kind: .sheet)
-        case .knowledgePage, .knowledgeFolder: nil
-        }
-    }
-
     public var sfSymbol: String { ccChatContextChipSymbol(kind: kind.rawValue) }
 }
 
 /// Active `[[query` inline context-pinning trigger detected at the composer caret.
-
-public enum ChatComposerContextLogic {
-    /// Detects an open `[[query` token ending at `cursorUTF16` (no closing `]]` or newline).
-    public static func detectWikiLinkTrigger(in text: String, cursorUTF16: Int) -> ChatWikiLinkTrigger? {
-        ccChatComposerDetectWikiLinkTrigger(text: text, cursorUtf16: Int64(cursorUTF16)).map {
-            ChatWikiLinkTrigger(startUTF16: Int($0.startUtf16), endUTF16: Int($0.endUtf16), query: $0.query)
-        }
-    }
-
-    /// Removes the `[[query` token from `text` after a context chip is selected.
-    public static func stripWikiLinkTrigger(_ trigger: ChatWikiLinkTrigger, from text: String) -> (text: String, cursorUTF16: Int) {
-        let res = ccChatComposerStripWikiLinkTrigger(
-            text: text,
-            startUtf16: Int64(trigger.startUTF16),
-            endUtf16: Int64(trigger.endUTF16)
-        )
-        return (res.text, Int(res.cursorUtf16))
-    }
-
-    /// Maps a `SemanticRelatedItem` from workspace search into an attachable `ChatContextChip`.
-    public static func chip(from item: SemanticRelatedItem) -> ChatContextChip? {
-        let label = item.title.isEmpty ? peSrchKindDisplayName(kind: item.kind) : item.title
-        guard let raw = ccChatContextChipKindForSearch(searchKind: item.kind),
-              let kind = ChatContextChip.Kind(rawValue: raw) else { return nil }
-        return ChatContextChip(
-            kind: kind,
-            label: label,
-            refId: item.id,
-            refKey: kind == .page ? item.subtitle : nil
-        )
-    }
-
-    public static func addChip(_ chip: ChatContextChip, to chips: [ChatContextChip]) -> [ChatContextChip] {
-        guard ccChatContextCanAddChip(existingKeys: chips.map(\.key), key: chip.key) else { return chips }
-        return chips + [chip]
-    }
-
-    public static func removeChip(key: String, from chips: [ChatContextChip]) -> [ChatContextChip] {
-        chips.filter { $0.key != key }
-    }
-
-    public static func toAPIContextRefs(_ chips: [ChatContextChip]) -> [API.ChatContextRef]? {
-        let refs = chips.compactMap(\.asAPIContextRef)
-        return refs.isEmpty ? nil : refs
-    }
-
-    /// Appends knowledge-context markers from active chips onto `typed`.
-    public static func serializeBody(_ typed: String, chips: [ChatContextChip], passages: [ChatKnowledgePassage] = []) -> String {
-        let knowledgeViewing = chips.first(where: { $0.kind == .knowledgePage && $0.pinned })?.label
-        let knowledgePages = chips.filter { $0.kind == .knowledgePage && !$0.pinned }.map(\.label)
-        let knowledgeFolders = chips.filter { $0.kind == .knowledgeFolder }.map(\.label)
-
-        return ccChatComposerWithKnowledgeContext(
-            body: typed,
-            viewingPagePath: knowledgeViewing,
-            attachedPages: knowledgePages,
-            attachedFolders: knowledgeFolders,
-            passages: passages
-        )
-    }
-}
 
 // MARK: - Per-Chat Draft Store
 
@@ -412,26 +246,7 @@ extension CcChatSendMode: Identifiable {
         ccChatSendModePlaceholder(mode: self, personaName: personaName)
     }
 
-    /// Cycles through `runningModes` (Tab / Shift+Tab while a reply is running).
-    public func cycled(backward: Bool = false) -> ChatSendMode {
-        ccChatSendModeCycled(mode: self, backward: backward)
-    }
-
     public static let runningModes: [ChatSendMode] = [.queue, .steer, .aside, .interrupt]
-}
-
-public enum ChatComposerSendLogic {
-    public static func resolveSendMode(
-        isRunning: Bool,
-        preferredWhileRunning: ChatSendMode,
-        parsedCommand: ChatParsedCommand?
-    ) -> ChatSendMode {
-        ccChatComposerResolveSendMode(
-            isRunning: isRunning,
-            preferredWhileRunning: preferredWhileRunning,
-            parsedCommandName: parsedCommand?.name
-        )
-    }
 }
 
 /// Pure capability-driven copy and affordance helpers for Chat Composer and
@@ -454,10 +269,6 @@ public enum ChatHarnessCapabilityLogic {
         caps?.vision ?? true
     }
 
-    public static func diffLineSteerHelpText(path: String, line: Int, supportsSteer: Bool) -> String {
-        ccChatCapabilityDiffLineSteerHelp(path: path, line: Int64(line), supportsSteer: supportsSteer)
-    }
-
     public static func offlineTierBadgeSummary(_ caps: API.HarnessCapabilities?) -> String? {
         guard let caps else { return nil }
         return ccChatCapabilityOfflineTierBadge(
@@ -467,23 +278,6 @@ public enum ChatHarnessCapabilityLogic {
             steer: caps.steer,
             nativeSkills: caps.nativeSkills
         )
-    }
-}
-
-public typealias ChatDictationAnchor = CcChatDictationAnchor
-
-public enum ChatComposerDictationLogic {
-    /// Splits `text` at a UTF-16 cursor offset (clamped to valid bounds) into prefix and suffix.
-    public static func anchor(in text: String, cursorUTF16: Int) -> ChatDictationAnchor {
-        ccChatDictationAnchor(text: text, cursorUtf16: Int64(cursorUTF16))
-    }
-
-    /// Composes `anchor` with `spoken` text, adding separating spaces only when adjacent text
-    /// doesn't already have whitespace, and returns the updated text plus the UTF-16 cursor
-    /// offset immediately after `spoken`.
-    public static func compose(anchor: ChatDictationAnchor, spoken: String) -> (text: String, cursorUTF16: Int) {
-        let rust = ccChatDictationCompose(anchor: anchor, spoken: spoken)
-        return (rust.text, Int(rust.cursorUtf16))
     }
 }
 
@@ -535,7 +329,6 @@ public enum ChatHarnessUsageLogic {
 }
 
 // MARK: - Model & Reasoning Effort Picker
-
 
 public enum ChatModelEffortPickerLogic {
     public static func effortLabel(_ effort: API.ChatEffort) -> String {
@@ -598,19 +391,6 @@ public enum ChatModelEffortPickerLogic {
 }
 
 // MARK: - Responsive Composer Controls Layout
-
-/// Pure width-aware layout solver for `ChatComposerView.controlsBar`.
-///
-/// Keeps all controls on one left/right-split row whenever they fit (preserving the wide
-/// `ChatScreen` layout), and switches to semantic wrapped rows when the container is narrower
-/// (right-rail side chats, popped-out inspectors, or narrow windows) so controls never clip or
-/// push the composer wider than its column.
-public enum ChatComposerControlsLayoutLogic {
-    public typealias ControlGroup = CcChatControlGroup
-    public typealias Item = CcChatControlItem
-    public typealias Frame = CcChatControlFrame
-    public typealias Result = CcChatControlLayoutResult
-}
 
 extension CcChatControlFrame {
     public var maxX: Double { x + width }

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +30,6 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use super::egress::INTERNAL_CACHE_HOST;
@@ -277,7 +276,6 @@ pub struct CacheStore {
     nix_key_pair: Ed25519KeyPair,
     counters: HashMap<&'static str, CacheCounters>,
     write_mu: Mutex<()>,
-    compact_mu: AsyncMutex<()>,
 }
 
 impl std::fmt::Debug for CacheStore {
@@ -349,7 +347,6 @@ impl CacheStore {
             nix_key_pair,
             counters,
             write_mu: Mutex::new(()),
-            compact_mu: AsyncMutex::new(()),
         })
     }
 
@@ -736,47 +733,6 @@ impl CacheStore {
                 })
             })
             .collect()
-    }
-
-    /// Packs a cache kind directory into a generation-stamped EROFS drive if
-    /// `mkfs.erofs` is available on `PATH`.
-    pub async fn compact_to_erofs(&self, kind: &str) -> Result<PathBuf, CacheError> {
-        let _guard = self.compact_mu.lock().await;
-        let mkfs = find_in_path("mkfs.erofs").ok_or(CacheError::MkfsNotFound)?;
-        let src_dir = self.cfg.dir.join(kind);
-        fs::metadata(&src_dir)?;
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let out_name = format!("cache-{kind}-{nanos}.erofs");
-        let dst = self.cfg.dir.join("erofs").join(out_name);
-        let tmp = PathBuf::from(format!("{}.tmp", dst.display()));
-        let _ = fs::remove_file(&tmp);
-
-        let label = format!("cache-{kind}");
-        let output = tokio::process::Command::new(mkfs)
-            .arg("-L")
-            .arg(&label)
-            .arg(&tmp)
-            .arg(&src_dir)
-            .output()
-            .await?;
-        if !output.status.success() {
-            let _ = fs::remove_file(&tmp);
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return Err(CacheError::MkfsFailed(combined));
-        }
-        if let Err(err) = fs::rename(&tmp, &dst) {
-            let _ = fs::remove_file(&tmp);
-            return Err(CacheError::Io(err));
-        }
-        Ok(dst)
     }
 
     fn now(&self) -> SystemTime {
@@ -2306,22 +2262,6 @@ struct LruEntry {
     path: PathBuf,
     size: u64,
     mod_time: SystemTime,
-}
-
-fn find_in_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    // Also allow explicit relative/absolute paths without PATH lookup.
-    let p = Path::new(bin);
-    if p.components().any(|c| matches!(c, Component::RootDir)) && p.is_file() {
-        return Some(p.to_path_buf());
-    }
-    None
 }
 
 #[cfg(test)]

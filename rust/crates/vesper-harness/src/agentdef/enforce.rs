@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode};
+use super::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL};
 use crate::gocompat::{is_false, is_zero_i64, null_default};
 
 /// What Vesper can enforce or observe on a harness. Field order and
@@ -353,47 +353,4 @@ pub fn catalog() -> BTreeMap<&'static str, ScopeInfo> {
             ),
         ),
     ])
-}
-
-/// How a resolved scope is held on a harness, with a sentence for the UI's
-/// "How" column.
-pub fn enforcement_for(scope: &str, mode: &Mode, harness: &str) -> (Enforcement, String) {
-    let info = catalog().remove(scope).unwrap_or_default();
-    let caps = caps_of(harness);
-    let (e, why): (Enforcement, String) = match () {
-        _ if scope == "tracker:epics" && *mode == Mode::Allowed => {
-            (Enforcement::ByBroker, "check_epic_criterion is served by Vesper".into())
-        }
-        _ if scope == "tracker:epics" => (
-            Enforcement::ByBroker,
-            "check_epic_criterion is refused unless allowed (requires_approval counts as denied in v1)".into(),
-        ),
-        _ if info.api_only && *mode == Mode::Allowed => {
-            (Enforcement::ByBroker, "Edits go through Vesper and publish directly".into())
-        }
-        _ if info.api_only && *mode == Mode::RequiresApproval => {
-            (Enforcement::ByBroker, "Edits are saved as suggestions a person accepts".into())
-        }
-        _ if info.api_only => (Enforcement::ByBroker, "Only the agent's own memory pages can be written".into()),
-        _ if *mode == Mode::RequiresApproval && info.brokered => {
-            (Enforcement::ByBroker, "Runs server-side after a person approves".into())
-        }
-        _ if *mode == Mode::RequiresApproval => {
-            if caps.permission_prompt {
-                (Enforcement::ByHarness, "Each use prompts for approval through Vesper".into())
-            } else {
-                (Enforcement::ByNothing, "This harness can't pause for approval; the agent is told to ask first".into())
-            }
-        }
-        _ if !info.secret.is_empty() && *mode == Mode::Denied => {
-            (Enforcement::ByCredential, format!("The {} secret is never injected", info.secret))
-        }
-        _ if !info.secret.is_empty() => {
-            (Enforcement::ByCredential, format!("The {} secret is injected into the container", info.secret))
-        }
-        _ if caps.tool_gating && *mode == Mode::Denied => (Enforcement::ByHarness, "Matching tools are disallowed".into()),
-        _ if caps.tool_gating => (Enforcement::ByHarness, "Matching tools are allowed".into()),
-        _ => (Enforcement::ByNothing, "Sandbox mode only; the agent is instructed".into()),
-    };
-    (e, why)
 }

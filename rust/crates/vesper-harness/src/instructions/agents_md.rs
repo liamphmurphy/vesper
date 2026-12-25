@@ -49,9 +49,6 @@ pub fn persona_tone_sentence(tone: &str) -> Option<&'static str> {
     }
 }
 
-/// The tones with a sentence, for tests and pickers.
-pub const PERSONA_TONES: [&str; 5] = ["neutral", "friendly", "concise", "formal", "playful"];
-
 /// Renders the instructions file for every harness. `existing` is the
 /// repo's own AGENTS.md, kept outside our marked section.
 pub fn agents_md(

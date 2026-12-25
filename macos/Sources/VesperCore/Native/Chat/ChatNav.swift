@@ -6,42 +6,12 @@ import VesperClient
 /// adapter precomputes the locale-bound strings (relative times, cadence) and maps the result.
 public enum ChatNav {
     public static let id = "chats"
-    public static let newChatAction = "new-chat"
     public static let newSpaceAction = "new-space"
-    public static let newScheduledAction = "new-scheduled"
-    public static let scheduledSectionId = "chats-scheduled"
-    public static let allSchedulesItemId = "all-schedules"
-    public static let personaPicker = "persona"
-    public static let viewAction = "chats-view"
-    public static let viewActive = "view-active"
-    public static let viewArchived = "view-archived"
-    public static let viewAllSchedules = "view-all-schedules"
     public static let searchId = "chat-search"
-    public static let spaceFilter = "chat-space"
-    public static let personaFilter = "chat-persona"
-    public static let startWithPrefix = "start-with:"
     public static let hitPrefix = "hit:"
     public static let spacePrefix = "space:"
 
-    public enum MenuAction {
-        public static let openInNewTab = "open-new-tab"
-        public static let rename = "rename"
-        public static let pin = "pin"
-        public static let unpin = "unpin"
-        public static let archive = "archive"
-        public static let restore = "restore"
-        public static let delete = "delete"
-        public static let runScheduledNow = "run-scheduled-now"
-        public static let toggleScheduledEnabled = "toggle-scheduled-enabled"
-        public static let editSchedule = "edit-schedule"
-    }
-
     public typealias ViewMode = ShNavChatViewMode
-
-    public enum RowMark: String, Sendable, Equatable, Hashable {
-        case running
-        case unread
-    }
 
     public struct ChatRow: Sendable, Equatable {
         public var id: String
@@ -127,7 +97,6 @@ public enum ChatNav {
         }
     }
 
-
     public typealias SearchHit = ShNavChatSearchHit
     public typealias SearchState = ShNavChatSearchState
     public typealias Action = ShNavChatAction
@@ -155,11 +124,6 @@ public enum ChatNav {
     }
 
     // MARK: - Helpers
-
-    /// Running wins over unread; the currently open chat never shows an unread dot.
-    public static func rowMark(state: String, unread: Int, isOpen: Bool) -> RowMark? {
-        shNavChatRowMark(state: state, unread: Int64(unread), isOpen: isOpen).flatMap(RowMark.init(rawValue:))
-    }
 
     public static func avatar(name: String, color: String?, imageUrl: String?, origin: URL?) -> Avatar {
         let literal = shNavChatAvatarColor(color: color)

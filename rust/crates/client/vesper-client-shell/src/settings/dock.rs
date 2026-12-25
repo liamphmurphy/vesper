@@ -148,16 +148,6 @@ pub fn sh_set_dock_progress(
     ((done as f64) / (total as f64)).clamp(0.0, 1.0)
 }
 
-/// Returns `"hide"` when Vesper is focused with visible windows, else `"show"`.
-#[uniffi::export]
-pub fn sh_set_dock_show_hide_action(app_focused: bool, visible_windows: i64) -> String {
-    if app_focused && visible_windows > 0 {
-        "hide".into()
-    } else {
-        "show".into()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,7 +155,7 @@ mod tests {
     const P1: &str = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
     #[test]
-    fn new_chat_href_progress_and_show_hide() {
+    fn new_chat_href_and_progress() {
         assert_eq!(sh_set_dock_new_chat_href(None), "/chat?new");
         assert_eq!(
             sh_set_dock_new_chat_href(Some(P1.into())),
@@ -187,9 +177,6 @@ mod tests {
             sh_set_dock_progress("downloading".into(), Some(1), Some(0)),
             -1.0
         );
-        assert_eq!(sh_set_dock_show_hide_action(true, 1), "hide");
-        assert_eq!(sh_set_dock_show_hide_action(false, 1), "show");
-        assert_eq!(sh_set_dock_show_hide_action(true, 0), "show");
     }
 
     #[test]

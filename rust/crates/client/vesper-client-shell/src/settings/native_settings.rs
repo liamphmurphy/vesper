@@ -100,12 +100,6 @@ fn is_valid_terminal_command_str(s: &str) -> bool {
     re.is_match(s)
 }
 
-/// Normalizes an absolute folder path, or `""` for none.
-#[uniffi::export]
-pub fn sh_set_normalize_folder(value: String, fallback: String) -> String {
-    normalize_folder_str(&value, &fallback)
-}
-
 fn normalize_folder_str(s: &str, fallback: &str) -> String {
     if s.is_empty() {
         return String::new();
@@ -124,12 +118,6 @@ fn normalize_folder_str(s: &str, fallback: &str) -> String {
     }
 }
 
-/// Normalizes an absolute CA certificate file path (no colons).
-#[uniffi::export]
-pub fn sh_set_normalize_ca_file_path(value: String) -> Option<String> {
-    normalize_ca_file_path_str(&value)
-}
-
 fn normalize_ca_file_path_str(s: &str) -> Option<String> {
     if s.is_empty() || s.contains(':') {
         return None;
@@ -140,30 +128,6 @@ fn normalize_ca_file_path_str(s: &str) -> Option<String> {
     } else {
         Some(normalized)
     }
-}
-
-/// Normalizes a list of absolute CA certificate file paths, deduplicating in order (max 32).
-#[uniffi::export]
-pub fn sh_set_normalize_ca_file_paths(values: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in values {
-        let Some(path) = normalize_ca_file_path_str(&item) else {
-            continue;
-        };
-        if !out.contains(&path) {
-            out.push(path);
-            if out.len() >= 32 {
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// Only `https` feeds (or `http` on `localhost`/`127.0.0.1`) are accepted.
-#[uniffi::export]
-pub fn sh_set_normalize_feed_url(value: String, fallback: String) -> String {
-    normalize_feed_url_str(&value, &fallback)
 }
 
 fn normalize_feed_url_str(raw: &str, fallback: &str) -> String {
@@ -868,16 +832,6 @@ mod tests {
         ] {
             assert!(!sh_set_is_valid_terminal_command(bad.into()), "{bad}");
         }
-
-        assert_eq!(
-            sh_set_normalize_folder("/Users/liam/Backups/".into(), "".into()),
-            "/Users/liam/Backups"
-        );
-        assert_eq!(sh_set_normalize_folder("".into(), "/x".into()), "");
-        assert_eq!(
-            sh_set_normalize_folder("~/Backups".into(), "/x".into()),
-            "/x"
-        );
 
         let migrated: Value = serde_json::from_str(&sh_set_normalize_native_settings_json(
             json!({"stack": {"extraCaFile": "/Users/me/zscaler-root.pem"}}).to_string(),

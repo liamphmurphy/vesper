@@ -18,11 +18,8 @@ struct PCMChunkFramerTests {
         #expect(framer.totalSamples == 2)
     }
 
-    @Test("computes prebuffer byte threshold and duration")
-    func prebufferAndDuration() {
+    @Test("computes prebuffer byte threshold")
+    func prebufferThreshold() {
         #expect(PCMChunkFramer.bytes(forSeconds: 0.12, sampleRate: 24_000) == 5_760)
-        var framer = PCMChunkFramer(sampleRate: 24_000)
-        _ = framer.decode(Data(repeating: 0, count: 48_000))
-        #expect(abs(framer.decodedDuration - 1.0) < 0.0001)
     }
 }

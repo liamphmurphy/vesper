@@ -293,11 +293,6 @@ pub fn apply_code_change_budget(mut input: Vec<CodeChange>) -> Vec<CodeChange> {
     input
 }
 
-/// Bounds a branch tree snapshot without changed-file prioritization.
-pub fn apply_code_tree_budget(input: Vec<CodeReviewFile>) -> (Vec<CodeReviewFile>, bool) {
-    apply_code_tree_budget_with_changed(input, &HashSet::new())
-}
-
 /// Enforces tree count, per-file, oversize, binary and total text-content
 /// limits, prioritizing unchanged files in the budget since changed files
 /// already carry their diffs.
@@ -601,7 +596,7 @@ diff --git a/mode.sh b/mode.sh\nold mode 100644\nnew mode 100755\n"
             };
             CODE_REVIEW_MAX_TREE_FILES + 5
         ];
-        let (trimmed, trunc) = apply_code_tree_budget(many);
+        let (trimmed, trunc) = apply_code_tree_budget_with_changed(many, &HashSet::new());
         assert!(trimmed.len() == CODE_REVIEW_MAX_TREE_FILES && trunc);
     }
 }

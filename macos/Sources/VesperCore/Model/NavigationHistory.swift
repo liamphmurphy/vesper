@@ -17,8 +17,6 @@ public struct NavigationHistory: Sendable, Equatable {
     }
 
     public var current: String { entries[index] }
-    public var canGoBack: Bool { index > 0 }
-    public var canGoForward: Bool { index + 1 < entries.count }
     public var count: Int { entries.count }
 
     private var rustState: ShNavHistoryState {
@@ -44,14 +42,6 @@ public struct NavigationHistory: Sendable, Equatable {
     /// Moves back one entry and returns its path, or `nil` when already at the start.
     public mutating func goBack() -> String? {
         let result = shNavHistoryGoBack(state: rustState)
-        entries = result.state.entries
-        index = Int(result.state.index)
-        return result.path
-    }
-
-    /// Moves forward one entry and returns its path, or `nil` when already at the end.
-    public mutating func goForward() -> String? {
-        let result = shNavHistoryGoForward(state: rustState)
         entries = result.state.entries
         index = Int(result.state.index)
         return result.path
