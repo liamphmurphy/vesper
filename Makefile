@@ -91,8 +91,13 @@ gen-icons: ## Regenerate macOS AppIcon.icns and menu bar tray template PNGs via 
 lint-macos: ## Check macOS/iOS Swift entrypoints, VesperCore Rust-boundary & LOC ratchet, and script policy
 	@$(XTASK) lint-macos
 
-lint-rust: ## Run cargo fmt --check, clippy, the vesper-node zero-DB dependency guard and the run-transition guard
+# rust/vesper-gpui is its own workspace that path-depends on the client crates,
+# so a dependency change there must update its Cargo.lock too, or `make mac-app`
+# fails on --locked. `cargo update --workspace --locked` checks that by
+# resolving the lock (registry index only), without downloading or building GPUI.
+lint-rust: ## Run cargo fmt --check, clippy, the vesper-node zero-DB dependency guard, the run-transition guard and the GPUI lockfile check
 	cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+	cargo update --workspace --locked --manifest-path rust/vesper-gpui/Cargo.toml
 	@$(XTASK) check-node-deps
 	@$(XTASK) check-run-transitions
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
