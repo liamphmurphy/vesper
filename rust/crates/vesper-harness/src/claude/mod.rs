@@ -481,6 +481,10 @@ struct Line {
     event: Option<Value>,
     /// Set on a sub agent's lines; `None` is the main agent.
     parent_tool_use_id: Option<String>,
+    /// An assistant message the CLI wrote itself to report a failed API
+    /// call (model `<synthetic>`), never the model's reply.
+    #[serde(deserialize_with = "null_default")]
+    is_api_error_message: bool,
     // result
     #[serde(deserialize_with = "null_default")]
     is_error: bool,
@@ -623,6 +627,9 @@ pub struct ClaudeParser {
     reply: ReplyScanner,
     activity: ActivityTracker,
     on_text_delta: Option<StrCallback>,
+    /// The CLI reported `authentication_failed`: its login or key was
+    /// rejected, and no retry will help until the person signs in again.
+    signed_out: bool,
 }
 
 impl ClaudeParser {
@@ -635,6 +642,7 @@ impl ClaudeParser {
             reply: ReplyScanner::new(),
             activity: ActivityTracker::new(),
             on_text_delta: None,
+            signed_out: false,
         }
     }
 
@@ -726,6 +734,25 @@ impl ClaudeParser {
     fn message(&mut self, l: &Line) -> Vec<Event> {
         let assistant = l.kind == "assistant";
         let sub = l.parent_tool_use_id.is_some(); // a sub agent's message, on the main stream
+        if assistant && l.is_api_error_message {
+            // The same text ends the turn as its error (the result line), so
+            // posting it as the reply too showed the failure twice. Keep it
+            // as the error in case no result line follows.
+            if !sub {
+                let text = go_unmarshal::<Message>(l.message.as_ref())
+                    .into_iter()
+                    .flat_map(|m| m.content.into_iter().flatten())
+                    .filter(|b| b.kind == "text")
+                    .map(|b| b.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.trim().is_empty() {
+                    self.res.is_error = true;
+                    self.res.error = self.error_text(&text);
+                }
+            }
+            return Vec::new();
+        }
         let Some(msg) = go_unmarshal::<Message>(l.message.as_ref()) else {
             // User (and some assistant) messages can be a plain string.
             if let Some(Value::Object(m)) = &l.message
@@ -859,17 +886,33 @@ impl ClaudeParser {
         .into()
     }
 
+    /// What the person reads for a failed turn: the CLI's own words, plus
+    /// what to do when the login was rejected. Host runs use the runner
+    /// machine's own `claude` login; microVM runs use the one in Settings.
+    fn error_text(&self, detail: &str) -> String {
+        if self.signed_out {
+            format!(
+                "Claude Code is signed out ({detail}). Sign in again in Settings → \
+                 Credentials & API Secrets for microVM runs, or run `claude` and sign in \
+                 on the runner's machine for host runs."
+            )
+        } else {
+            detail.to_string()
+        }
+    }
+
     fn result_line(&mut self, l: Line) -> Vec<Event> {
         self.res.is_error = l.is_error;
         if !l.result.is_empty() && !l.is_error {
             self.res.final_text = l.result.clone();
         }
         if l.is_error {
-            self.res.error = if l.result.is_empty() {
-                l.terminal_reason.clone()
+            let detail = if l.result.is_empty() {
+                &l.terminal_reason
             } else {
-                l.result.clone()
+                &l.result
             };
+            self.res.error = self.error_text(detail);
         }
         let u = &mut self.res.usage;
         if let Some(wu) = &l.usage {
@@ -951,6 +994,9 @@ impl Parser for ClaudeParser {
         }
         if !l.session_id.is_empty() {
             self.res.session_id = l.session_id.clone();
+        }
+        if l.error == "authentication_failed" {
+            self.signed_out = true;
         }
         if usage_limit(&l.error)
             || (l.kind == "result"
