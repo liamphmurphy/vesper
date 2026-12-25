@@ -118,6 +118,11 @@ pub(super) fn revision() -> u64 {
 pub(super) fn raw(key: u32) -> u32 {
     CURRENT.with_borrow(|p| p.colors.get(&key).copied().unwrap_or(key))
 }
+/// The shared palette token a role resolves from.
+#[cfg(test)]
+pub(super) fn role_token(key: u32) -> Option<&'static str> {
+    ROLES.iter().find(|r| r.0 == key).map(|r| r.1)
+}
 pub(super) fn rgb(key: u32) -> Rgba {
     gpui::rgb(raw(key))
 }
