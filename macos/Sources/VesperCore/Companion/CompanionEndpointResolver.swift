@@ -1,7 +1,7 @@
 import Foundation
 import VesperClient
 
-/// A candidate HTTPS endpoint for reaching the paired Mac, tagged with its transport.
+/// A candidate HTTPS endpoint for reaching the paired server, tagged with its transport.
 public struct CompanionCandidateEndpoint: Sendable, Equatable {
     public var url: URL
     public var transport: CompanionTransportKind
@@ -12,7 +12,8 @@ public struct CompanionCandidateEndpoint: Sendable, Equatable {
     }
 }
 
-/// Resolves the best reachable HTTPS endpoint for a paired Mac:
+/// Resolves the best reachable HTTPS endpoint for a paired server. A standalone
+/// server has a single HTTPS address; the desktop app's listener is tried as:
 /// 1. Live Bonjour-discovered LAN host (handles DHCP IP changes on home Wi-Fi)
 /// 2. Saved LAN hosts from pairing
 /// 3. Tailscale MagicDNS / Tailscale IPv4 hosts (when away from home)
@@ -39,6 +40,31 @@ public enum CompanionEndpointResolver {
             }
             return CompanionCandidateEndpoint(url: url, transport: transport)
         }
+    }
+
+    /// Resolves the endpoint for a stored pairing: a standalone server has one
+    /// address, the desktop app's listener has LAN and Tailscale candidates.
+    public static func resolve(
+        host: CompanionPairedHost,
+        bonjourLANHosts: [String] = [],
+        probe: HealthProbe
+    ) async -> CompanionCandidateEndpoint? {
+        if let serverURL = host.serverBaseURL {
+            return await resolve(serverURL: serverURL, probe: probe)
+        }
+        return await resolve(
+            lanHosts: host.lanHosts,
+            tailscaleHosts: host.tailscaleHosts,
+            port: host.port,
+            bonjourLANHosts: bonjourLANHosts,
+            probe: probe
+        )
+    }
+
+    /// A standalone server is reachable at its HTTPS origin or not at all.
+    public static func resolve(serverURL: URL, probe: HealthProbe) async -> CompanionCandidateEndpoint? {
+        guard !Task.isCancelled, await probe(serverURL) else { return nil }
+        return CompanionCandidateEndpoint(url: serverURL, transport: .server)
     }
 
     /// Probes candidates in priority order (LAN first, then Tailscale) and returns the first
@@ -68,13 +94,24 @@ public enum CompanionEndpointResolver {
     /// Default pinned-TLS health probe with a tight 2-second timeout so LAN→Tailscale failover
     /// feels instantaneous when leaving home Wi-Fi.
     public static func makeHealthProbe(fingerprintSHA256: String, timeout: TimeInterval = 2.0) -> HealthProbe {
+        makeHealthProbe(trust: .pinned(fingerprintSHA256: fingerprintSHA256), timeout: timeout)
+    }
+
+    /// A standalone server sits behind the internet or a tailnet rather than
+    /// the LAN, so callers give it a longer timeout than the 2-second default.
+    public static func makeHealthProbe(trust: CompanionServerTrust, timeout: TimeInterval = 2.0) -> HealthProbe {
         makeHealthProbe(timeout: timeout) {
-            CompanionTLSPinning.makePinnedSession(
-                fingerprintSHA256: fingerprintSHA256,
+            CompanionTLSPinning.makeSession(
+                trust: trust,
                 timeoutForRequest: timeout,
                 timeoutForResource: timeout
             )
         }
+    }
+
+    /// The probe for a stored pairing, with the timeout its route needs.
+    public static func makeHealthProbe(for host: CompanionPairedHost) -> HealthProbe {
+        makeHealthProbe(trust: host.trust, timeout: host.serverBaseURL == nil ? 2.0 : 8.0)
     }
 
     static func makeHealthProbe(
