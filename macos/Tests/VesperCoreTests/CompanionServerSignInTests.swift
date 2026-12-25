@@ -49,19 +49,31 @@ final class CompanionServerSignInTests: XCTestCase {
         var all: [CompanionServerTrust] { lock.withLock { items } }
     }
 
+    /// Records the manager's state from inside its health probe, mid-pairing.
+    final class ObservedManager: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [CompanionConnectionState?] = []
+        @MainActor weak var manager: CompanionConnectionManager?
+        func record(_ state: CompanionConnectionState?) { lock.withLock { seen.append(state) } }
+        var states: [CompanionConnectionState?] { lock.withLock { seen } }
+    }
+
     override func tearDown() {
         StubProtocol.handler = nil
         StubProtocol.lock.withLock { StubProtocol.seen = [] }
         super.tearDown()
     }
 
-    private func makeManager(store: MemoryStore) -> CompanionConnectionManager {
+    private func makeManager(
+        store: MemoryStore,
+        probe: @escaping CompanionEndpointResolver.HealthProbe = { _ in true }
+    ) -> CompanionConnectionManager {
         let cacheDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vesper-companion-signin-\(UUID().uuidString)", isDirectory: true)
         let manager = CompanionConnectionManager(
             store: store,
             cacheDirectory: cacheDir,
-            probeOverride: { _ in true },
+            probeOverride: probe,
             sseConnectorOverride: { _ in AsyncThrowingStream { $0.finish() } }
         )
         manager.pairSessionFactory = { _ in
@@ -93,9 +105,16 @@ final class CompanionServerSignInTests: XCTestCase {
         }
 
         var opened: [URL] = []
-        try await manager.signIn(serverAddress: "Vesper.Tailnet.ts.net", deviceName: "Test iPhone") { opened.append($0) }
+        var stateWhileAwaitingApproval: CompanionConnectionState?
+        try await manager.signIn(serverAddress: "Vesper.Tailnet.ts.net", deviceName: "Test iPhone") {
+            opened.append($0)
+            stateWhileAwaitingApproval = manager.state
+        }
 
         XCTAssertEqual(opened, [URL(string: "https://vesper.tailnet.ts.net/auth/cli/c1")!])
+        // The app shows the sign-in screen only while unpaired; leaving that
+        // state before the token arrives tears the screen (and the sign-in) down.
+        XCTAssertEqual(stateWhileAwaitingApproval, .unpaired)
         let startBody = StubProtocol.lock.withLock { StubProtocol.seen.first }
         XCTAssertEqual(startBody?.url?.absoluteString, "https://vesper.tailnet.ts.net/api/v1/cli-auth/start")
 
@@ -157,7 +176,12 @@ final class CompanionServerSignInTests: XCTestCase {
         XCTAssertEqual(decoded.name, "vesper.tailnet.ts.net")
 
         let store = MemoryStore()
-        let manager = makeManager(store: store)
+        let observed = ObservedManager()
+        let manager = makeManager(store: store) { _ in
+            observed.record(await MainActor.run { observed.manager?.state })
+            return true
+        }
+        observed.manager = manager
         let trusts = TrustLog()
         manager.pairSessionFactory = { trust in
             trusts.append(trust)
@@ -171,6 +195,7 @@ final class CompanionServerSignInTests: XCTestCase {
         }
         try await manager.pair(uri: payload.encodeURI(), deviceName: "Test iPhone")
         XCTAssertEqual(trusts.all, [.system])
+        XCTAssertEqual(observed.states, [.unpaired], "pairing stays on the pairing screen until it has a token")
         XCTAssertEqual(store.host?.trust, .system)
         XCTAssertEqual(manager.state, .connected(.server, URL(string: "https://vesper.tailnet.ts.net")!))
         manager.unpair()

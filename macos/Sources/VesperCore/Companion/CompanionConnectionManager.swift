@@ -89,6 +89,9 @@ public final class CompanionConnectionManager {
     /// (an in-app browser sheet), the person approves with their passkey, and
     /// this polls until the server hands over a companion device token.
     /// Cancelling the calling task abandons the sign-in.
+    ///
+    /// The state stays `.unpaired` until the token arrives: the app shows its
+    /// sign-in screen only while unpaired, and that screen owns the sign-in.
     public func signIn(
         serverAddress: String,
         deviceName: String,
@@ -96,13 +99,9 @@ public final class CompanionConnectionManager {
     ) async throws {
         lastError = nil
         let serverURL = try CompanionServerAddress.normalize(serverAddress)
-        state = .connecting
-        vesperStore.markConnecting()
         do {
             try await performSignIn(serverURL: serverURL, deviceName: deviceName, openApproval: openApproval)
         } catch {
-            state = .unpaired
-            vesperStore.markUnpaired()
             if let err = error as? CompanionPairingError {
                 lastError = err.userMessage
             } else if !(error is CancellationError) {
@@ -210,6 +209,8 @@ public final class CompanionConnectionManager {
         return data
     }
 
+    /// Pairs from a QR code or pairing link. Like `signIn`, the state stays
+    /// `.unpaired` (on the pairing screen) until the server hands over a token.
     public func pair(uri: String, deviceName: String) async throws {
         lastError = nil
         let payload = try CompanionPairingPayload.decode(uri: uri)
@@ -217,8 +218,6 @@ public final class CompanionConnectionManager {
         let trust: CompanionServerTrust = serverURL == nil
             ? .pinned(fingerprintSHA256: payload.certSHA256)
             : .system
-        state = .connecting
-        vesperStore.markConnecting()
 
         let endpoint: CompanionCandidateEndpoint?
         if let serverURL {
@@ -236,9 +235,7 @@ public final class CompanionConnectionManager {
         }
         guard let endpoint else {
             let msg = ccCompPairUnreachableMessage(hostName: payload.name)
-            state = .unpaired
             lastError = msg
-            vesperStore.markUnpaired()
             throw CompanionPairingError.pairingFailed(msg)
         }
 
@@ -260,9 +257,7 @@ public final class CompanionConnectionManager {
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = APIClient.errorMessage(status: http.statusCode, body: data)
-            state = .unpaired
             lastError = msg
-            vesperStore.markUnpaired()
             throw CompanionPairingError.pairingFailed(msg)
         }
 

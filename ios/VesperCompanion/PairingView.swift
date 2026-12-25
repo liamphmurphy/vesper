@@ -5,8 +5,9 @@ import UIKit
 import VesperCore
 
 /// Connects this iPhone to a Vesper server on its own: type the server's
-/// address and approve the device in the browser, or scan a pairing QR code
-/// that a signed-in Vesper shows.
+/// address and approve the device in the browser. Pairing by QR code is kept
+/// under "Other ways to connect" for the Mac app's built-in server, which shows
+/// one in its settings.
 struct PairingView: View {
     let connection: CompanionConnectionManager
 
@@ -14,6 +15,8 @@ struct PairingView: View {
     @State private var showScanner = false
     @State private var manualURI = ""
     @State private var pairing = false
+    @State private var pairingWithCode = false
+    @State private var showOtherWays = false
     @State private var awaitingApproval = false
     @State private var errorMessage: String?
     @State private var signInTask: Task<Void, Never>?
@@ -53,7 +56,7 @@ struct PairingView: View {
                             .disabled(pairing)
                         Button(action: startSignIn) {
                             Group {
-                                if pairing && !awaitingApproval {
+                                if pairing && !awaitingApproval && !pairingWithCode {
                                     ProgressView()
                                 } else {
                                     Text("Sign In")
@@ -86,39 +89,47 @@ struct PairingView: View {
                             .padding(.horizontal)
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Or pair with a QR code shown by a signed-in Vesper.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button {
-                            showScanner = true
-                        } label: {
-                            Label("Scan Pairing QR Code", systemImage: "qrcode.viewfinder")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(pairing)
-
-                        DisclosureGroup("Paste a pairing link") {
-                            VStack(alignment: .leading, spacing: 10) {
-                                TextField("vesper-pair://v1?data=…", text: $manualURI, axis: .vertical)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .font(.system(.caption, design: .monospaced))
-                                    .padding(10)
-                                    .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-                                Button {
-                                    Task { await performPair(uri: manualURI) }
-                                } label: {
-                                    Text("Connect").frame(maxWidth: .infinity)
+                    DisclosureGroup("Other ways to connect", isExpanded: $showOtherWays) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Using the Vesper Mac app on the same Wi-Fi? On the Mac, open Settings → iPhone Companion → Pair iPhone, then scan the code it shows.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                showScanner = true
+                            } label: {
+                                Group {
+                                    if pairingWithCode {
+                                        ProgressView()
+                                    } else {
+                                        Label("Scan Pairing QR Code", systemImage: "qrcode.viewfinder")
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .disabled(pairing || manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .frame(maxWidth: .infinity)
                             }
-                            .padding(.top, 8)
+                            .buttonStyle(.bordered)
+                            .disabled(pairing)
+
+                            Text("Or paste the pairing link from that window:")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            TextField("vesper-pair://v1?data=…", text: $manualURI, axis: .vertical)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.system(.caption, design: .monospaced))
+                                .padding(10)
+                                .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                            Button {
+                                Task { await performPair(uri: manualURI) }
+                            } label: {
+                                Text("Connect").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(pairing || manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        .font(.subheadline)
+                        .padding(.top, 8)
                     }
+                    .font(.subheadline)
                     .padding(.top, 8)
                 }
                 .padding()
@@ -128,6 +139,7 @@ struct PairingView: View {
                 guard let uri, !pairing else { return }
                 AppRouter.shared.pendingPairingURI = nil
                 manualURI = uri
+                showOtherWays = true
                 Task { await performPair(uri: uri) }
             }
             .sheet(isPresented: $showScanner) {
@@ -181,8 +193,12 @@ struct PairingView: View {
 
     private func performPair(uri: String) async {
         pairing = true
+        pairingWithCode = true
         errorMessage = nil
-        defer { pairing = false }
+        defer {
+            pairing = false
+            pairingWithCode = false
+        }
         let deviceName = UIDevice.current.name
         do {
             try await connection.pair(uri: uri, deviceName: deviceName)
