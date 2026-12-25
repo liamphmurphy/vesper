@@ -807,6 +807,10 @@ pub struct TurnTimingEntry {
     pub resume: bool,
     pub executor: String,
     pub queue_wait_ms: Option<i64>,
+    /// From a node being picked to the turn reaching it: compiling the turn
+    /// and sending it. Absent on turns timed before it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch_ms: Option<i64>,
     pub workspace_ms: Option<i64>,
     pub prepare_ms: Option<i64>,
     pub spawn_ms: Option<i64>,
@@ -836,6 +840,7 @@ pub struct TurnTimingSummary {
     pub first_text_from_send_p50_ms: Option<i64>,
     pub first_text_from_send_p95_ms: Option<i64>,
     pub queue_wait_p50_ms: Option<i64>,
+    pub dispatch_p50_ms: Option<i64>,
     pub workspace_p50_ms: Option<i64>,
     pub prepare_p50_ms: Option<i64>,
     pub spawn_p50_ms: Option<i64>,
@@ -882,10 +887,11 @@ fn json_bool(payload: &serde_json::Value, key: &str) -> bool {
 impl From<TurnTimingRawRow> for TurnTimingEntry {
     fn from(r: TurnTimingRawRow) -> Self {
         let queue_wait_ms = json_i64(&r.payload, "queue_wait_ms");
+        let dispatch_ms = json_i64(&r.payload, "dispatch_ms");
         let setup_ms = json_i64(&r.payload, "setup_ms");
         let first_text_ms = json_i64(&r.payload, "first_text_ms");
         let send_to_first_text_ms = match (queue_wait_ms, setup_ms, first_text_ms) {
-            (Some(q), Some(s), Some(ft)) => Some(q + s + ft),
+            (Some(q), Some(s), Some(ft)) => Some(q + dispatch_ms.unwrap_or(0) + s + ft),
             _ => None,
         };
         let session_mode = {
@@ -924,6 +930,7 @@ impl From<TurnTimingRawRow> for TurnTimingEntry {
             resume: json_bool(&r.payload, "resume"),
             executor,
             queue_wait_ms,
+            dispatch_ms,
             workspace_ms: json_i64(&r.payload, "workspace_ms"),
             prepare_ms: json_i64(&r.payload, "prepare_ms"),
             spawn_ms: json_i64(&r.payload, "spawn_ms"),
@@ -1057,6 +1064,7 @@ pub fn summarize_turn_timings(entries: &[TurnTimingEntry]) -> TurnTimingSummary 
         first_text_from_send_p50_ms: percentile_ms(send_to_first.clone(), 0.5),
         first_text_from_send_p95_ms: percentile_ms(send_to_first, 0.95),
         queue_wait_p50_ms: percentile_ms(collect(|e| e.queue_wait_ms), 0.5),
+        dispatch_p50_ms: percentile_ms(collect(|e| e.dispatch_ms), 0.5),
         workspace_p50_ms: percentile_ms(collect(|e| e.workspace_ms), 0.5),
         prepare_p50_ms: percentile_ms(collect(|e| e.prepare_ms), 0.5),
         spawn_p50_ms: percentile_ms(collect(|e| e.spawn_ms), 0.5),

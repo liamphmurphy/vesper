@@ -1778,7 +1778,16 @@ async fn handle_node_text_frame(
                     // unacked batch never loses events (a duplicate batch
                     // is acked unstored). A failed write is acked as not
                     // accepted so the node resends it.
-                    match persist_turn_run_events(&state.pool, &run_id, &turn_id, &items).await {
+                    let dispatch_ms = state.node_leases.dispatch_ms(&turn_id);
+                    match persist_turn_run_events(
+                        &state.pool,
+                        &run_id,
+                        &turn_id,
+                        dispatch_ms,
+                        &items,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             state.node_leases.publish_turn_events(
                                 &state.hub,
@@ -2120,6 +2129,7 @@ async fn persist_turn_run_events(
     pool: &PgPool,
     run_id: &str,
     turn_id: &str,
+    dispatch_ms: Option<i64>,
     items: &[vesper_node_proto::TurnEventItem],
 ) -> sqlx::Result<()> {
     // The context meter follows the turn as it works, as the legacy
@@ -2158,7 +2168,7 @@ async fn persist_turn_run_events(
     {
         let queue_wait_ms = (claimed - turn.started_at).num_milliseconds().max(0);
         for (_, payload) in &mut events {
-            add_queue_wait(payload, queue_wait_ms);
+            add_control_plane_timing(payload, queue_wait_ms, dispatch_ms);
         }
     }
     let (types, payloads): (Vec<String>, Vec<String>) = events
@@ -2175,9 +2185,10 @@ fn is_turn_timing(payload: &Value) -> bool {
 
 /// Completes a node's `turn_timing` event with what only the control plane
 /// knows: how long the turn waited between being created and a node claiming
-/// it. `total_ms` is then the whole send-to-end time, as the retired
-/// in-process runner reported it. Any other event is left alone.
-fn add_queue_wait(payload: &mut Value, queue_wait_ms: i64) {
+/// it, and how long the dispatcher then took to compile and send it (when it
+/// was recorded). `total_ms` is then the whole send-to-end time, as the
+/// retired in-process runner reported it. Any other event is left alone.
+fn add_control_plane_timing(payload: &mut Value, queue_wait_ms: i64, dispatch_ms: Option<i64>) {
     if !is_turn_timing(payload) {
         return;
     }
@@ -2185,8 +2196,12 @@ fn add_queue_wait(payload: &mut Value, queue_wait_ms: i64) {
         return;
     };
     fields.insert("queue_wait_ms".into(), json!(queue_wait_ms));
+    if let Some(dispatch_ms) = dispatch_ms {
+        fields.insert("dispatch_ms".into(), json!(dispatch_ms));
+    }
     if let Some(node_total_ms) = fields.get("node_total_ms").and_then(Value::as_i64) {
-        fields.insert("total_ms".into(), json!(queue_wait_ms + node_total_ms));
+        let total = queue_wait_ms + dispatch_ms.unwrap_or(0) + node_total_ms;
+        fields.insert("total_ms".into(), json!(total));
     }
 }
 
@@ -3448,28 +3463,38 @@ mod queue_wait_tests {
     #[test]
     fn turn_timing_gains_queue_wait_and_a_total() {
         let mut payload = json!({"state": "turn_timing", "node_total_ms": 3000, "setup_ms": 900});
-        add_queue_wait(&mut payload, 8300);
+        add_control_plane_timing(&mut payload, 8300, None);
         assert_eq!(payload["queue_wait_ms"], 8300);
         assert_eq!(payload["total_ms"], 11_300);
         assert_eq!(payload["setup_ms"], 900, "the node's stages are kept");
     }
 
+    /// The dispatcher's claim-to-send time is part of the send-to-end time.
+    #[test]
+    fn turn_timing_gains_dispatch_time_in_its_total() {
+        let mut payload = json!({"state": "turn_timing", "node_total_ms": 3000});
+        add_control_plane_timing(&mut payload, 8300, Some(450));
+        assert_eq!(payload["dispatch_ms"], 450);
+        assert_eq!(payload["total_ms"], 11_750);
+    }
+
     #[test]
     fn a_timing_without_a_node_total_still_gets_queue_wait() {
         let mut payload = json!({"state": "turn_timing"});
-        add_queue_wait(&mut payload, 50);
+        add_control_plane_timing(&mut payload, 50, None);
         assert_eq!(payload["queue_wait_ms"], 50);
         assert!(payload.get("total_ms").is_none());
+        assert!(payload.get("dispatch_ms").is_none());
     }
 
     #[test]
     fn other_events_are_left_alone() {
         let mut payload = json!({"state": "workspace_ready", "node_total_ms": 1});
         let before = payload.clone();
-        add_queue_wait(&mut payload, 50);
+        add_control_plane_timing(&mut payload, 50, Some(5));
         assert_eq!(payload, before);
         let mut not_an_object = json!("turn_timing");
-        add_queue_wait(&mut not_an_object, 50);
+        add_control_plane_timing(&mut not_an_object, 50, Some(5));
         assert_eq!(not_an_object, json!("turn_timing"));
     }
 }
@@ -4794,6 +4819,7 @@ mod tests {
             &env.db.pool,
             &run_id.to_string(),
             &turn_id.to_string(),
+            None,
             &[
                 TurnEventItem::new(
                     1,

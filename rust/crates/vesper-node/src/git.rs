@@ -1536,16 +1536,10 @@ fn copy_file_preserving_mtime(src: &Path, dst: &Path) -> Result<(), std::io::Err
     Ok(())
 }
 
-async fn checkout_initial_ref(
-    target_dir: &Path,
-    repo: &RepoCheckoutSpec,
-    remote_is_empty: bool,
-    hydrate_from_checkpoint: bool,
-    cred_env: &BTreeMap<String, String>,
-    cancel: &CancellationToken,
-) -> Result<(), NodeError> {
-    let desired_ref = repo
-        .checkout_ref
+/// The ref a fresh checkout switches to: the requested ref, else the repo's
+/// configured default branch.
+fn desired_checkout_ref(repo: &RepoCheckoutSpec) -> Option<&str> {
+    repo.checkout_ref
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1554,7 +1548,47 @@ async fn checkout_initial_ref(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-        });
+        })
+}
+
+/// The branch `refs/remotes/origin/HEAD` points at, if it is set.
+async fn origin_head_branch(
+    target_dir: &Path,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, NodeError> {
+    let sym = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+        Some(cancel),
+    )
+    .await?;
+    if !sym.success {
+        return Ok(None);
+    }
+    Ok(sym
+        .stdout_trimmed()
+        .strip_prefix("origin/")
+        .filter(|b| !b.is_empty() && *b != "HEAD")
+        .map(str::to_owned))
+}
+
+async fn checkout_initial_ref(
+    target_dir: &Path,
+    repo: &RepoCheckoutSpec,
+    remote_is_empty: bool,
+    hydrate_from_checkpoint: bool,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<(), NodeError> {
+    let desired_ref = desired_checkout_ref(repo);
 
     if remote_is_empty {
         if let Some(desired) = desired_ref {
@@ -1647,38 +1681,19 @@ async fn checkout_initial_ref(
     }
 
     // No explicit ref provided: detect remote default branch (`origin/HEAD`, `main`,
-    // `master`, or first fetched remote branch).
-    let _ = run_git(
-        target_dir,
-        cred_env,
-        &[],
-        &["remote", "set-head", "origin", "--auto"],
-        Some(cancel),
-    )
-    .await;
-
-    let mut chosen_branch: Option<String> = None;
-    let sym = run_git(
-        target_dir,
-        cred_env,
-        &[],
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-        Some(cancel),
-    )
-    .await?;
-    if sym.success {
-        let short = sym.stdout_trimmed();
-        if let Some(b) = short.strip_prefix("origin/")
-            && !b.is_empty()
-            && b != "HEAD"
-        {
-            chosen_branch = Some(b.to_string());
-        }
+    // `master`, or first fetched remote branch). The initial fetch usually set
+    // `origin/HEAD` already; asking the remote again is another round trip.
+    let mut chosen_branch = origin_head_branch(target_dir, cred_env, cancel).await?;
+    if chosen_branch.is_none() {
+        let _ = run_git(
+            target_dir,
+            cred_env,
+            &[],
+            &["remote", "set-head", "origin", "--auto"],
+            Some(cancel),
+        )
+        .await;
+        chosen_branch = origin_head_branch(target_dir, cred_env, cancel).await?;
     }
 
     if chosen_branch.is_none() {
@@ -1885,11 +1900,106 @@ async fn hydrate_repo_checkpoint(
     Ok(())
 }
 
+/// What `git ls-remote --symref origin HEAD [refs/heads/<wanted>]` reported.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RemoteHeads {
+    /// The branch the remote's `HEAD` points at.
+    default_branch: Option<String>,
+    /// Whether the wanted branch exists on the remote.
+    has_wanted: bool,
+}
+
+fn parse_remote_heads(ls_remote: &str, wanted: Option<&str>) -> RemoteHeads {
+    let wanted_ref = wanted.map(|b| format!("refs/heads/{b}"));
+    let mut heads = RemoteHeads::default();
+    for line in ls_remote.lines() {
+        let Some((left, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = name.trim();
+        if let Some(target) = left.strip_prefix("ref: ") {
+            if name == "HEAD" {
+                heads.default_branch = target
+                    .trim()
+                    .strip_prefix("refs/heads/")
+                    .filter(|b| !b.is_empty() && !b.starts_with('-'))
+                    .map(str::to_owned);
+            }
+        } else if wanted_ref.as_deref() == Some(name) {
+            heads.has_wanted = true;
+        }
+    }
+    heads
+}
+
+/// Fetches what a first turn checks out: the remote's default branch and the
+/// wanted branch, 50 commits deep, and points `origin/HEAD` at the default.
+///
+/// Fetching every branch made a first turn on a repository with a few
+/// hundred branches spend ~35 s here, against ~7 s for one. The checkout
+/// keeps the default fetch refspec, so a later `git fetch origin` still
+/// brings the rest. A remote whose `HEAD` can't be read (an empty one, or a
+/// server that doesn't advertise it) gets [`fetch_all_origin`] as before.
+async fn fetch_initial_origin(
+    target_dir: &Path,
+    wanted_branch: Option<&str>,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<Result<bool, GitCmdOutput>, NodeError> {
+    let wanted = wanted_branch
+        .map(str::trim)
+        .map(|b| b.strip_prefix("refs/heads/").unwrap_or(b))
+        .filter(|b| !b.is_empty() && !b.starts_with('-'));
+    let wanted_ref = wanted.map(|b| format!("refs/heads/{b}"));
+    let mut ls_args = vec!["ls-remote", "--symref", "origin", "HEAD"];
+    ls_args.extend(wanted_ref.as_deref());
+    let ls = run_git(target_dir, cred_env, &[], &ls_args, Some(cancel)).await?;
+    if !ls.success {
+        return Ok(Err(ls));
+    }
+    let heads = parse_remote_heads(&ls.stdout_trimmed(), wanted);
+    let Some(default) = heads.default_branch else {
+        return fetch_all_origin(target_dir, cred_env, cancel).await;
+    };
+    let tracking = |b: &str| format!("+refs/heads/{b}:refs/remotes/origin/{b}");
+    let mut refspecs = vec![tracking(&default)];
+    if heads.has_wanted
+        && let Some(w) = wanted.filter(|w| *w != default)
+    {
+        refspecs.push(tracking(w));
+    }
+    let mut fetch_args = vec!["fetch", "--depth=50", "origin"];
+    fetch_args.extend(refspecs.iter().map(String::as_str));
+    let fetch_out = run_git(target_dir, cred_env, &[], &fetch_args, Some(cancel)).await?;
+    if !fetch_out.success {
+        return Ok(Err(fetch_out));
+    }
+    // A refspec fetch doesn't create `origin/HEAD`, and agents branch from
+    // and merge it.
+    let head_target = format!("refs/remotes/origin/{default}");
+    let set_head = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["symbolic-ref", "refs/remotes/origin/HEAD", &head_target],
+        Some(cancel),
+    )
+    .await?;
+    if !set_head.success {
+        tracing::warn!(
+            dir = %target_dir.display(),
+            detail = %set_head.error_detail("git symbolic-ref origin/HEAD failed"),
+            "initial checkout left origin/HEAD unset"
+        );
+    }
+    Ok(Ok(false))
+}
+
 /// Runs `git fetch --depth=50 origin` and probes `ls-remote --heads --tags` on
 /// failure to distinguish a genuinely empty remote (which makes shallow fetch
 /// exit 1 with no output) from a real fetch error, without falling back to an
 /// unbounded full fetch on non-empty remotes.
-async fn fetch_initial_origin(
+async fn fetch_all_origin(
     target_dir: &Path,
     cred_env: &BTreeMap<String, String>,
     cancel: &CancellationToken,
@@ -1961,7 +2071,9 @@ async fn initialize_repo_checkout(
 
     let mut effective_url = clone_url.to_string();
     let mut used_ssh_fallback = false;
-    let mut fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+    let wanted_branch = desired_checkout_ref(repo);
+    let mut fetch_result =
+        fetch_initial_origin(target_dir, wanted_branch, cred_env, cancel).await?;
     let has_explicit_ssh = cred_env
         .get("GIT_SSH_COMMAND")
         .is_some_and(|v| !v.trim().is_empty());
@@ -1986,7 +2098,8 @@ async fn initialize_repo_checkout(
         if set_fallback.success {
             effective_url = https_fallback;
             used_ssh_fallback = true;
-            fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+            fetch_result =
+                fetch_initial_origin(target_dir, wanted_branch, cred_env, cancel).await?;
         }
     }
     let remote_is_empty = match fetch_result {
@@ -3676,6 +3789,103 @@ mod hardening_tests {
         )
         .await
         .expect("subsequent turn on initialized empty remote should succeed");
+    }
+
+    #[test]
+    fn remote_heads_read_the_default_branch_and_the_wanted_one() {
+        let out = "ref: refs/heads/main\tHEAD\n\
+                   1111111111111111111111111111111111111111\tHEAD\n\
+                   2222222222222222222222222222222222222222\trefs/heads/feature/x";
+        assert_eq!(
+            parse_remote_heads(out, Some("feature/x")),
+            RemoteHeads {
+                default_branch: Some("main".into()),
+                has_wanted: true
+            }
+        );
+        assert!(!parse_remote_heads(out, Some("feature")).has_wanted);
+        assert_eq!(parse_remote_heads("", Some("main")), RemoteHeads::default());
+        // A detached remote HEAD names no branch.
+        assert_eq!(
+            parse_remote_heads("ref: 1111\tHEAD", None).default_branch,
+            None
+        );
+    }
+
+    /// A first turn fetches the branch it checks out and the default branch,
+    /// not every branch on the remote; a later `git fetch origin` still can.
+    #[tokio::test]
+    async fn a_first_checkout_fetches_only_the_branches_it_needs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bare, seed) = remote_and_clone(tmp.path());
+        for branch in ["feature", "stale-1", "stale-2"] {
+            git(&seed, &["checkout", "-q", "-b", branch, "main"]);
+            std::fs::write(seed.join(format!("{branch}.txt")), branch).unwrap();
+            git(&seed, &["add", "-A"]);
+            git(&seed, &["commit", "-qm", branch]);
+            git(&seed, &["push", "-q", "origin", branch]);
+        }
+        let url = bare.to_str().unwrap().to_owned();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let repos = vec![
+            RepoCheckoutSpec {
+                name: "on-feature".into(),
+                clone_url: url.clone(),
+                target_dir: "on-feature".into(),
+                checkout_ref: Some("feature".into()),
+                ..Default::default()
+            },
+            RepoCheckoutSpec {
+                name: "on-default".into(),
+                clone_url: url,
+                target_dir: "on-default".into(),
+                ..Default::default()
+            },
+        ];
+        prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &BTreeMap::new(),
+            "Tester",
+            "tester@example.com",
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("first checkout");
+
+        let remote_refs = |dir: &Path| {
+            git(
+                dir,
+                &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],
+            )
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        };
+        let feature = ws.join("on-feature");
+        assert_eq!(
+            remote_refs(&feature),
+            ["origin", "origin/feature", "origin/main"]
+        );
+        assert_eq!(
+            git(
+                &feature,
+                &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]
+            ),
+            "origin/main"
+        );
+        assert_eq!(git(&feature, &["branch", "--show-current"]), "feature");
+
+        let default = ws.join("on-default");
+        assert_eq!(remote_refs(&default), ["origin", "origin/main"]);
+        assert_eq!(git(&default, &["branch", "--show-current"]), "main");
+
+        // The default refspec is kept, so an agent's own fetch gets the rest.
+        git(&default, &["fetch", "-q", "origin"]);
+        assert!(remote_refs(&default).contains(&"origin/stale-2".to_owned()));
     }
 
     #[tokio::test]

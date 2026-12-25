@@ -936,14 +936,12 @@ async fn list_turn_timings_scopes_filters_and_summarizes() {
     add_run_event(pool, old_run.id, "lifecycle", &opening)
         .await
         .unwrap();
-    add_run_event(
-        pool,
-        cur_run.id,
-        "lifecycle",
-        &timing_event(2, "claude-code", "prepared", 20, 200, Some(400)),
-    )
-    .await
-    .unwrap();
+    // Timed after the control plane started recording its dispatch time.
+    let mut dispatched = timing_event(2, "claude-code", "prepared", 20, 200, Some(400));
+    dispatched["dispatch_ms"] = json!(300);
+    add_run_event(pool, cur_run.id, "lifecycle", &dispatched)
+        .await
+        .unwrap();
     add_run_event(
         pool,
         my_research.id,
@@ -998,10 +996,15 @@ async fn list_turn_timings_scopes_filters_and_summarizes() {
     assert_eq!(summary.warm_count, 1);
     assert_eq!(summary.cold_count, 2);
     assert_eq!(summary.no_text, 1);
-    // old_run send_to_first = 100 + 2000 + 1000 = 3100
-    // cur_run send_to_first = 20 + 400 + 400 = 820
-    assert_eq!(summary.first_text_from_send_p50_ms, Some(1960));
-    assert_eq!(summary.first_text_from_send_p95_ms, Some(2986));
+    // old_run send_to_first = 100 + 2000 + 1000 = 3100 (no dispatch time)
+    // cur_run send_to_first = 20 + 300 dispatch + 400 + 400 = 1120
+    assert_eq!(summary.first_text_from_send_p50_ms, Some(2110));
+    assert_eq!(summary.first_text_from_send_p95_ms, Some(3001));
+    assert_eq!(summary.dispatch_p50_ms, Some(300));
+    let cur = all.iter().find(|t| t.run_id == cur_run.id).unwrap();
+    assert_eq!(cur.dispatch_ms, Some(300));
+    let old = all.iter().find(|t| t.run_id == old_run.id).unwrap();
+    assert_eq!(old.dispatch_ms, None);
 
     // Case-insensitive persona filter finds both current and older Iris runs.
     let iris = list_turn_timings(

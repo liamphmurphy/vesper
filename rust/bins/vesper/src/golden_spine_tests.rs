@@ -2278,6 +2278,15 @@ exit 0
             "SELECT payload FROM run_events WHERE run_id=$1 AND type='lifecycle' AND payload->>'state'='turn_timing' ORDER BY seq DESC LIMIT 1"
         ).bind(run).fetch_one(&spine.pool).await.unwrap();
         assert_eq!(timing["warm_session"], seq != 3, "turn {seq}: {timing}");
+        // The dispatcher's claim-to-send time reaches the stored timing and
+        // its send-to-end total.
+        let ms = |field: &str| timing[field].as_i64().unwrap_or(-1);
+        assert!(ms("dispatch_ms") >= 0, "turn {seq}: {timing}");
+        assert_eq!(
+            ms("total_ms"),
+            ms("queue_wait_ms") + ms("dispatch_ms") + ms("node_total_ms"),
+            "turn {seq}: {timing}"
+        );
         for field in ["process_spawn_ms", "open_session_ms", "prepare_model_ms"] {
             assert_eq!(timing[field].is_number(), seq == 3, "turn {seq}: {timing}");
         }
