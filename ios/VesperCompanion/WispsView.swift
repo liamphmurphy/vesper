@@ -17,7 +17,7 @@ struct WispsView: View {
             if store.settingsEnabled == false {
                 Section {
                     Label("Wisps are off", systemImage: "moon.zzz")
-                    Text("To draft or release a Wisp, turn on Wisps in Settings → Personal → Wisps on your Mac.")
+                    Text("To draft or release a Wisp, turn on Wisps in Vesper on desktop (Settings → Personal → Wisps).")
                         .foregroundStyle(.secondary)
                 }
             }

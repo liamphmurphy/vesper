@@ -1,7 +1,7 @@
 import SwiftUI
 import VesperCore
 
-/// Everything that doesn't earn a tab: Spaces, Learn, Library, Capture and the Mac connection.
+/// Everything that doesn't earn a tab: Spaces, Learn, Library, Capture and the server connection.
 struct MoreView: View {
     let connection: CompanionConnectionManager
 
@@ -44,7 +44,7 @@ struct MoreView: View {
                 Section {
                     NavigationLink(value: MoreRoute.connection) {
                         HStack {
-                            Label("Mac Connection", systemImage: "desktopcomputer")
+                            Label("Server Connection", systemImage: "server.rack")
                             Spacer()
                             HStack(spacing: 5) {
                                 Circle()
@@ -113,6 +113,7 @@ struct MoreView: View {
         switch tone {
         case .connectedLAN: return .green
         case .connectedTailscale: return .blue
+        case .connectedServer: return .teal
         case .connecting: return .orange
         case .offline: return .secondary
         }

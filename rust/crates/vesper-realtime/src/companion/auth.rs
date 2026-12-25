@@ -54,6 +54,11 @@ pub struct CompanionDevice {
 
 /// The JSON encoded inside the QR pairing URI. Empty host lists serialize as `[]`,
 /// never `null`.
+///
+/// A payload names one of two routes: the desktop app's TLS listener (`port`,
+/// `cert_sha256` and the LAN/Tailscale hosts, pinned by the phone), or a
+/// standalone server's public HTTPS `server_url`, which the phone verifies with
+/// the system trust store instead of a pin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingPayload {
     #[serde(rename = "v")]
@@ -65,6 +70,8 @@ pub struct PairingPayload {
     pub lan_hosts: Vec<String>,
     pub tailscale_hosts: Vec<String>,
     pub bonjour_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_url: String,
 }
 
 /// Builds a compact `vesper-pair://v1?data=<base64url(json)>` URI for a QR code.
@@ -229,6 +236,7 @@ mod tests {
             lan_hosts: vec!["192.168.1.42".into()],
             tailscale_hosts: vec!["macbook.tailnet.ts.net".into(), "100.64.0.10".into()],
             bonjour_service: BONJOUR_SERVICE_TYPE.into(),
+            server_url: String::new(),
         };
         let uri = encode_pairing_uri(&want).unwrap();
         let data = uri
@@ -242,6 +250,37 @@ mod tests {
         );
         let got: PairingPayload = serde_json::from_slice(&raw).unwrap();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn encode_pairing_uri_carries_server_url_only_when_set() {
+        let want = PairingPayload {
+            version: 1,
+            name: "vesper.tailnet.ts.net".into(),
+            code: "vcp_testcode".into(),
+            server_url: "https://vesper.tailnet.ts.net".into(),
+            ..PairingPayload::default()
+        };
+        let uri = encode_pairing_uri(&want).unwrap();
+        let raw = URL_SAFE_NO_PAD
+            .decode(uri.trim_start_matches("vesper-pair://v1?data="))
+            .unwrap();
+        let json = std::str::from_utf8(&raw).unwrap();
+        assert!(
+            json.ends_with(r#""server_url":"https://vesper.tailnet.ts.net"}"#),
+            "{json}"
+        );
+        assert_eq!(
+            serde_json::from_slice::<PairingPayload>(&raw).unwrap(),
+            want
+        );
+
+        // Older phones read a listener payload; it must not grow the key.
+        let listener = encode_pairing_uri(&PairingPayload::default()).unwrap();
+        let raw = URL_SAFE_NO_PAD
+            .decode(listener.trim_start_matches("vesper-pair://v1?data="))
+            .unwrap();
+        assert!(!std::str::from_utf8(&raw).unwrap().contains("server_url"));
     }
 
     #[test]

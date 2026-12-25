@@ -2018,6 +2018,11 @@ structs:
       - name: "bonjourService"
         type: "String"
         init_default: "\"_vesper._tcp\""
+      # A standalone server's HTTPS origin (system trust); nil for the desktop
+      # app's pinned listener. Optional so pairings saved before it decode.
+      - name: "serverURL"
+        type: "String?"
+        init_default: "nil"
   - name: "CompanionPairingCodeResponse"
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
@@ -2059,6 +2064,10 @@ structs:
         type: "String"
         json_key: "bonjour_service"
         init_default: "\"_vesper._tcp\""
+      - name: "serverURL"
+        type: "String?"
+        json_key: "server_url"
+        init_default: "nil"
   - name: "CompanionSharedContent"
     conformances: ["Sendable", "Equatable"]
     has_public_init: true

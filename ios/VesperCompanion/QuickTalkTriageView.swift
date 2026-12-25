@@ -223,8 +223,8 @@ struct QuickTalkTriageView: View {
         }
 
         guard let client = connection.apiClient else {
-            errorMessage = "Mac isn't reachable right now."
-            speakAndRelisten("Your Mac isn't reachable right now.")
+            errorMessage = "Your server isn't reachable right now."
+            speakAndRelisten("Your server isn't reachable right now.")
             return
         }
 

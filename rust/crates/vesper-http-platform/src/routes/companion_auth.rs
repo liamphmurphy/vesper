@@ -72,6 +72,15 @@ const CLI_AUTH_VERIFY_PREFIX: &str = "/auth/cli/";
 const CLI_AUTH_POLL_TOKEN_HEADER: &str = "X-Vesper-Poll-Token";
 const CLI_AUTH_SESSION_TTL_SECS: i64 = 5 * 60;
 const CLI_AUTH_MAX_PENDING: usize = 64;
+/// Where the approved page sends a phone's in-app sign-in sheet; the iOS app
+/// listens for this scheme to close the sheet.
+const MOBILE_SIGN_IN_RETURN_URL: &str = "vesper://companion/signed-in";
+
+/// Phones sign in through the same browser approval as the CLI, but get a
+/// companion-scoped token like a QR pairing does.
+fn is_mobile_sign_in_platform(platform: &str) -> bool {
+    matches!(platform, "ios" | "ipados")
+}
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 const MAX_PROFILE_FIELD: usize = 80;
@@ -392,13 +401,26 @@ async fn handle_cli_auth_start(
         "tui" => "tui".to_owned(),
         "macos-owner" => "macos-owner".to_owned(),
         "desktop-owner" => "desktop-owner".to_owned(),
+        "ios" => "ios".to_owned(),
+        "ipados" => "ipados".to_owned(),
         _ => "tui".to_owned(),
     };
+    // A phone's token is refused while companion access is off, so say so
+    // now rather than after the person has approved it in the browser.
+    if is_mobile_sign_in_platform(&platform) && !state.companion_enabled {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "phone access is turned off on this server (COMPANION_ENABLED)",
+        ));
+    }
 
     let mut device_name = input.device_name.trim().to_owned();
     if device_name.is_empty() {
         device_name = if is_owner_device_platform(&platform) {
             "Vesper Mac".to_owned()
+        } else if is_mobile_sign_in_platform(&platform) {
+            "iPhone".to_owned()
         } else {
             "vesper-tui".to_owned()
         };
@@ -589,7 +611,17 @@ async fn handle_cli_auth_verify_page(
     let escaped_code: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
     let escaped_csrf = html_escape(&csrf);
     let owner_access = is_owner_device_platform(&platform);
-    let (title, prompt) = if owner_access {
+    let (title, prompt) = if is_mobile_sign_in_platform(&platform) {
+        (
+            "Approve Vesper iPhone sign-in",
+            format!(
+                "<p>Approve <strong>{}</strong> (<code>{}</code>) as a companion device? \
+                 It can use chats, Knowledge and Needs You, but not secrets or runner settings.</p>",
+                html_escape(&device_name),
+                html_escape(&platform),
+            ),
+        )
+    } else if owner_access {
         (
             "Approve Vesper desktop owner access",
             format!(
@@ -747,7 +779,7 @@ async fn handle_cli_auth_decision(
             return text_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    let host_name = discover_network().await.host_name;
+    let host_name = companion_host_name(companion_route(&state).as_ref()).await;
 
     {
         let mut inner = state.cli_auth.lock_inner();
@@ -759,6 +791,18 @@ async fn handle_cli_auth_decision(
             cur.device_token = Some(token);
             cur.host_name = Some(host_name);
         }
+    }
+
+    if is_mobile_sign_in_platform(&platform) {
+        // The app opened this page in an in-app browser sheet that closes when
+        // it navigates to the app's scheme; the link covers a plain browser.
+        let body = format!(
+            "<p>Signed in <strong>{}</strong>. Return to the Vesper app.</p>\
+             <p><a href=\"{MOBILE_SIGN_IN_RETURN_URL}\">Open Vesper</a></p>\
+             <script>location.href = \"{MOBILE_SIGN_IN_RETURN_URL}\";</script>",
+            html_escape(&device_name)
+        );
+        return html_response(StatusCode::OK, cli_auth_html("Approved", &body));
     }
 
     let approved_msg = if is_owner_device_platform(&platform) {
@@ -957,18 +1001,73 @@ async fn list_pushable_companion_devices(
     .map_err(|e| ApiError::internal("list pushable companion devices", e))
 }
 
+/// How a paired phone reaches this server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CompanionRoute {
+    /// `vesper app`'s self-signed TLS listener, which the phone pins by fingerprint.
+    Listener { port: u16, cert_fingerprint: String },
+    /// A standalone server's public HTTPS origin, verified with the system trust store.
+    ServerUrl { url: String, host: String },
+}
+
+fn companion_route(state: &AppState) -> Option<CompanionRoute> {
+    let listener = state
+        .companion_info
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .filter(|info| info.enabled && info.port != 0 && !info.cert_fingerprint.is_empty());
+    match listener {
+        Some(info) => Some(CompanionRoute::Listener {
+            port: info.port,
+            cert_fingerprint: info.cert_fingerprint,
+        }),
+        None => public_https_route(&state.public_url),
+    }
+}
+
+/// The phone joins absolute API paths onto the base URL, so only an HTTPS
+/// origin (no path prefix) can be handed to it.
+fn public_https_route(public_url: &str) -> Option<CompanionRoute> {
+    let parsed = url::Url::parse(public_url.trim()).ok()?;
+    if parsed.scheme() != "https" || !matches!(parsed.path(), "" | "/") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_owned();
+    Some(CompanionRoute::ServerUrl {
+        url: parsed.origin().ascii_serialization(),
+        host,
+    })
+}
+
+/// The name a phone shows for this server: the machine's name for the desktop
+/// app, or the public host for a standalone server (a pod's hostname means nothing).
+async fn companion_host_name(route: Option<&CompanionRoute>) -> String {
+    match route {
+        Some(CompanionRoute::ServerUrl { host, .. }) => host.clone(),
+        _ => discover_network().await.host_name,
+    }
+}
+
 async fn handle_companion_status(State(state): State<AppState>, extensions: Extensions) -> Handled {
     let user = acting_user(&extensions)?;
     let rows = list_active_companion_devices(&state.pool, user.id).await?;
     let net_info = discover_network().await;
+    let (port, cert_fingerprint) = match companion_route(&state) {
+        Some(CompanionRoute::Listener {
+            port,
+            cert_fingerprint,
+        }) => (i64::from(port), cert_fingerprint),
+        _ => (0, String::new()),
+    };
     Ok(json_response(
         StatusCode::OK,
         &CompanionStatusOut {
             enabled: state.companion_enabled,
-            port: 0,
+            port,
             host_name: net_info.host_name,
             bonjour_service: BONJOUR_SERVICE_TYPE,
-            cert_fingerprint: String::new(),
+            cert_fingerprint,
             lan_addresses: net_info.lan_addresses,
             tailscale_addresses: net_info.tailscale_addresses,
             tailscale_dns: net_info.tailscale_dns,
@@ -995,25 +1094,48 @@ async fn handle_companion_pairing_code(
             "companion access is disabled; enable it in Settings -> iPhone Companion first",
         ));
     }
+    // Refuse before minting: a QR the phone can't follow is worse than none.
+    let Some(route) = companion_route(&state) else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "phones can't reach this server yet; set PUBLIC_URL to its https:// address",
+        ));
+    };
     let (code, expires_at) = new_pairing_code(&state.pool)
         .await
         .map_err(|e| ApiError::internal("mint companion pairing code", e))?;
-    let net_info = discover_network().await;
-    let mut ts_hosts = Vec::with_capacity(net_info.tailscale_addresses.len() + 1);
-    if !net_info.tailscale_dns.is_empty() {
-        ts_hosts.push(net_info.tailscale_dns);
-    }
-    ts_hosts.extend(net_info.tailscale_addresses);
 
-    let payload = PairingPayload {
-        version: 1,
-        name: net_info.host_name,
-        port: 0,
-        cert_sha256: String::new(),
-        code: code.clone(),
-        lan_hosts: net_info.lan_addresses,
-        tailscale_hosts: ts_hosts,
-        bonjour_service: BONJOUR_SERVICE_TYPE.to_owned(),
+    let payload = match route {
+        CompanionRoute::Listener {
+            port,
+            cert_fingerprint,
+        } => {
+            let net_info = discover_network().await;
+            let mut ts_hosts = Vec::with_capacity(net_info.tailscale_addresses.len() + 1);
+            if !net_info.tailscale_dns.is_empty() {
+                ts_hosts.push(net_info.tailscale_dns);
+            }
+            ts_hosts.extend(net_info.tailscale_addresses);
+            PairingPayload {
+                version: 1,
+                name: net_info.host_name,
+                port: i64::from(port),
+                cert_sha256: cert_fingerprint,
+                code: code.clone(),
+                lan_hosts: net_info.lan_addresses,
+                tailscale_hosts: ts_hosts,
+                bonjour_service: BONJOUR_SERVICE_TYPE.to_owned(),
+                server_url: String::new(),
+            }
+        }
+        CompanionRoute::ServerUrl { url, host } => PairingPayload {
+            version: 1,
+            name: host,
+            code: code.clone(),
+            server_url: url,
+            ..PairingPayload::default()
+        },
     };
     let payload_uri = encode_pairing_uri(&payload)
         .map_err(|e| ApiError::internal("encode companion pairing uri", e))?;
@@ -1117,14 +1239,14 @@ async fn handle_companion_pair(
         ),
         other => ApiError::internal("redeem companion pairing code", other),
     })?;
-    let net_info = discover_network().await;
+    let host_name = companion_host_name(companion_route(&state).as_ref()).await;
     Ok(json_response(
         StatusCode::CREATED,
         &CompanionPairOut {
             device_id: dev.id,
             device_name: dev.name,
             device_token: token,
-            host_name: net_info.host_name,
+            host_name,
         },
     ))
 }

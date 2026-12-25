@@ -595,7 +595,7 @@ struct ChatDetailView: View {
                     .foregroundStyle(.white)
                     .background(Color.accentColor.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
                 HStack(spacing: 6) {
-                    Label("Sends when your Mac is reachable", systemImage: "clock")
+                    Label("Sends when your server is reachable", systemImage: "clock")
                     Button("Cancel") {
                         connection.offlineQueue.remove(id: id)
                     }
@@ -847,7 +847,7 @@ struct ChatDetailView: View {
         }
         switch outcome {
         case .sent: break
-        case .queuedOffline: showToast("Queued — sends when your Mac is reachable")
+        case .queuedOffline: showToast("Queued — sends when your server is reachable")
         case .queuedFollowup: showToast("Queued follow-up")
         case .steered: showToast("Steered current turn")
         case .asideStarted: showToast("Started a side thread")

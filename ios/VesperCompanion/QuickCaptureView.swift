@@ -48,7 +48,7 @@ struct QuickCaptureView: View {
 
                     if connection.offlineQueue.pendingCount > 0 {
                         Label(
-                            "\(connection.offlineQueue.pendingCount) queued offline — will sync automatically when Mac connects",
+                            "\(connection.offlineQueue.pendingCount) queued offline — will sync automatically when your server is reachable",
                             systemImage: "clock.arrow.circlepath"
                         )
                         .font(.caption)
@@ -172,7 +172,7 @@ struct QuickCaptureView: View {
             if connection.offlineQueue.enqueueQuickCapture(text: text) != nil {
                 text = ""
                 noteError = nil
-                noteConfirmation = "Queued offline — will sync when your Mac connects."
+                noteConfirmation = "Queued offline — will sync when your server is reachable."
                 savedHapticTick += 1
             }
             return
@@ -193,7 +193,7 @@ struct QuickCaptureView: View {
             } catch let apiError as APIError where apiError == .unreachable || apiError == .timeout {
                 if connection.offlineQueue.enqueueQuickCapture(text: text) != nil {
                     text = ""
-                    noteConfirmation = "Mac unreachable — queued offline to sync automatically."
+                    noteConfirmation = "Server unreachable — queued offline to sync automatically."
                     savedHapticTick += 1
                 }
             } catch {
@@ -252,18 +252,27 @@ struct CompanionSettingsView: View {
         Group {
             List {
                 if let host = connection.pairedHost {
-                    Section("Paired Mac") {
+                    Section("Server") {
                         LabeledContent("Host", value: host.hostName)
                         LabeledContent("Device Name", value: host.deviceName)
-                        LabeledContent("Port", value: "\(host.port)")
+                        if let serverURL = host.serverBaseURL {
+                            LabeledContent("Address", value: serverURL.absoluteString)
+                        } else {
+                            LabeledContent("Port", value: "\(host.port)")
+                        }
                         if case .connected(let transport, let url) = connection.state {
                             LabeledContent("Active Route", value: transport.displayName)
                             LabeledContent("Endpoint", value: url.absoluteString)
                         }
-                        LabeledContent("TLS Cert Pin") {
-                            Text(String(host.certSHA256.prefix(20)) + "…")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                        switch host.trust {
+                        case .system:
+                            LabeledContent("Certificate", value: "Verified by iOS")
+                        case .pinned(let fingerprint):
+                            LabeledContent("TLS Cert Pin") {
+                                Text(String(fingerprint.prefix(20)) + "…")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
 
@@ -306,18 +315,18 @@ struct CompanionSettingsView: View {
                     Button("Reconnect Now") {
                         Task { await connection.reconnect() }
                     }
-                    Button("Unpair This iPhone", role: .destructive) {
+                    Button("Sign Out This iPhone", role: .destructive) {
                         confirmUnpair = true
                     }
                 }
             }
-            .navigationTitle("Mac Connection")
-            .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
-                Button("Unpair", role: .destructive) {
+            .navigationTitle("Server Connection")
+            .confirmationDialog("Sign out this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                Button("Sign Out", role: .destructive) {
                     connection.unpair()
                 }
             } message: {
-                Text("This clears the stored device token from your iPhone. You can also revoke the device in Vesper Settings on your Mac.")
+                Text("This clears the stored device token from your iPhone. To revoke it on the server too, remove the device in Vesper's iPhone Companion settings.")
             }
         }
     }

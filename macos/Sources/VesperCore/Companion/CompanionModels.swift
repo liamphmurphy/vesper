@@ -1,13 +1,14 @@
 import Foundation
 import VesperClient
 
-/// Errors raised while decoding a pairing QR URI or pairing with a Mac.
+/// Errors raised while decoding a pairing QR URI, or pairing or signing in to a server.
 public enum CompanionPairingError: Error, Equatable, Sendable {
     case invalidURI
     case unsupportedVersion(Int)
     case missingData
     case invalidFingerprint
     case noEndpoints
+    case invalidServerURL
     case pairingFailed(String)
 
     public var userMessage: String {
@@ -21,17 +22,19 @@ public enum CompanionPairingError: Error, Equatable, Sendable {
         case .missingData: .MissingData
         case .invalidFingerprint: .InvalidFingerprint
         case .noEndpoints: .NoEndpoints
+        case .invalidServerURL: .InvalidServerUrl
         case .pairingFailed(let msg): .PairingFailed(message: msg)
         }
     }
 
-    fileprivate init(_ rust: CcCompPairingError) {
+    init(_ rust: CcCompPairingError) {
         switch rust {
         case .InvalidUri: self = .invalidURI
         case .UnsupportedVersion(let version): self = .unsupportedVersion(Int(version))
         case .MissingData: self = .missingData
         case .InvalidFingerprint: self = .invalidFingerprint
         case .NoEndpoints: self = .noEndpoints
+        case .InvalidServerUrl: self = .invalidServerURL
         case .PairingFailed(let message): self = .pairingFailed(message)
         }
     }
@@ -50,7 +53,8 @@ extension CompanionPairingPayload {
                 code: decoded.code,
                 lanHosts: decoded.lanHosts,
                 tailscaleHosts: decoded.tailscaleHosts,
-                bonjourService: decoded.bonjourService
+                bonjourService: decoded.bonjourService,
+                serverURL: decoded.serverUrl.isEmpty ? nil : decoded.serverUrl
             )
         } catch let err as CcCompPairingError {
             throw CompanionPairingError(err)
@@ -66,7 +70,8 @@ extension CompanionPairingPayload {
                 code: code,
                 lanHosts: lanHosts,
                 tailscaleHosts: tailscaleHosts,
-                bonjourService: bonjourService
+                bonjourService: bonjourService,
+                serverUrl: serverURL ?? ""
             ))
         } catch let err as CcCompPairingError {
             throw CompanionPairingError(err)
@@ -74,7 +79,20 @@ extension CompanionPairingPayload {
     }
 }
 
-/// Persisted metadata for a paired Mac (the bearer token itself lives in Keychain).
+/// Normalizes a typed server address to the HTTPS origin the app connects to.
+public enum CompanionServerAddress {
+    public static func normalize(_ raw: String) throws -> URL {
+        do {
+            let normalized = try ccCompNormalizeServerUrl(raw: raw)
+            guard let url = URL(string: normalized) else { throw CompanionPairingError.invalidServerURL }
+            return url
+        } catch let err as CcCompPairingError {
+            throw CompanionPairingError(err)
+        }
+    }
+}
+
+/// Persisted metadata for a paired server (the bearer token itself lives in Keychain).
 
 public typealias CompanionTransportKind = CcCompTransportKind
 
@@ -83,6 +101,7 @@ extension CcCompTransportKind: RawRepresentable, Codable {
         switch self {
         case .lan: "lan"
         case .tailscale: "tailscale"
+        case .server: "server"
         }
     }
 
@@ -90,6 +109,7 @@ extension CcCompTransportKind: RawRepresentable, Codable {
         switch rawValue {
         case "lan": self = .lan
         case "tailscale": self = .tailscale
+        case "server": self = .server
         default: return nil
         }
     }

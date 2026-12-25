@@ -2,8 +2,10 @@ import Foundation
 import Observation
 import VesperClient
 
-/// Coordinates pairing, TLS pinning, automatic LAN ↔ Tailscale failover, and live SSE updates
-/// for the iPhone companion app, backed by the unified Rust `CrClientRuntime` (`VesperStore`).
+/// Coordinates sign-in and pairing, server trust (system trust for a standalone server's
+/// HTTPS address, a pin for the desktop app's self-signed listener), LAN ↔ Tailscale
+/// failover, and live SSE updates for the iPhone companion app, backed by the unified
+/// Rust `CrClientRuntime` (`VesperStore`).
 @MainActor
 @Observable
 public final class CompanionConnectionManager {
@@ -12,7 +14,7 @@ public final class CompanionConnectionManager {
     public private(set) var apiClient: APIClient?
     public private(set) var eventStream: EventStream?
     public private(set) var lastError: String?
-    /// Monotonically incremented on every SSE event from the Mac (and on foreground resume).
+    /// Monotonically incremented on every SSE event from the server (and on foreground resume).
     public private(set) var eventVersion: Int = 0
     public private(set) var lastEvent: ServerEvent?
     /// Unified Rust-backed client store owning Server Profiles, SQLite cache, and offline queue.
@@ -31,7 +33,7 @@ public final class CompanionConnectionManager {
     @ObservationIgnored private var failoverTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundProbeTask: Task<Void, Never>?
     @ObservationIgnored private var activeSessions: [URLSession] = []
-    @ObservationIgnored var pairSessionFactory: (@Sendable (String) -> URLSession)?
+    @ObservationIgnored var pairSessionFactory: (@Sendable (CompanionServerTrust) -> URLSession)?
 
     public init(
         store: CompanionCredentialStore = KeychainCompanionStore(),
@@ -74,24 +76,165 @@ public final class CompanionConnectionManager {
         }
         pairedHost = host
         syncProfile(for: host)
-        bonjour.start(serviceType: host.bonjourService)
+        startDiscovery(for: host)
         await reconnect()
+    }
+
+    /// The URL scheme the server's approval page returns to, which closes the
+    /// in-app browser sheet showing it.
+    public static var signInCallbackScheme: String { ccCompSignInCallbackScheme() }
+
+    /// Signs this iPhone in to a Vesper server by its address, with no other
+    /// device involved: the server's approval page opens through `openApproval`
+    /// (an in-app browser sheet), the person approves with their passkey, and
+    /// this polls until the server hands over a companion device token.
+    /// Cancelling the calling task abandons the sign-in.
+    public func signIn(
+        serverAddress: String,
+        deviceName: String,
+        openApproval: @MainActor (URL) -> Void
+    ) async throws {
+        lastError = nil
+        let serverURL = try CompanionServerAddress.normalize(serverAddress)
+        state = .connecting
+        vesperStore.markConnecting()
+        do {
+            try await performSignIn(serverURL: serverURL, deviceName: deviceName, openApproval: openApproval)
+        } catch {
+            state = .unpaired
+            vesperStore.markUnpaired()
+            if let err = error as? CompanionPairingError {
+                lastError = err.userMessage
+            } else if !(error is CancellationError) {
+                lastError = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    private func performSignIn(
+        serverURL: URL,
+        deviceName: String,
+        openApproval: @MainActor (URL) -> Void
+    ) async throws {
+        let serverHost = ccCompServerUrlHost(serverUrl: serverURL.absoluteString)
+        let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(trust: .system, timeout: 8)
+        guard let endpoint = await CompanionEndpointResolver.resolve(serverURL: serverURL, probe: probe) else {
+            try Task.checkCancellation()
+            throw CompanionPairingError.pairingFailed(ccCompPairUnreachableMessage(hostName: serverHost))
+        }
+
+        let session = pairSessionFactory?(.system) ?? CompanionTLSPinning.makeSession(trust: .system)
+        defer { session.finishTasksAndInvalidate() }
+
+        let startSpec = ccCompBuildSignInStartRequest(deviceName: deviceName)
+        guard let startURL = URL(string: startSpec.path, relativeTo: serverURL)?.absoluteURL else {
+            throw CompanionPairingError.invalidServerURL
+        }
+        var startReq = URLRequest(url: startURL, timeoutInterval: TimeInterval(startSpec.timeoutSecs))
+        startReq.httpMethod = startSpec.method
+        startReq.setValue(startSpec.contentType, forHTTPHeaderField: "Content-Type")
+        startReq.setValue(startSpec.accept, forHTTPHeaderField: "Accept")
+        startReq.httpBody = Data(startSpec.bodyJson.utf8)
+        let startData = try await Self.successBody(session.data(for: startReq))
+
+        let started: CcCompSignInStart
+        do {
+            started = try ccCompParseSignInStart(
+                serverUrl: serverURL.absoluteString,
+                bodyJson: String(decoding: startData, as: UTF8.self)
+            )
+        } catch let err as CcCompPairingError {
+            throw CompanionPairingError(err)
+        }
+        guard let verifyURL = URL(string: started.verifyUrl),
+              let pollURL = URL(string: started.pollPath, relativeTo: serverURL)?.absoluteURL
+        else { throw CompanionPairingError.missingData }
+
+        openApproval(verifyURL)
+
+        let deadline = ContinuousClock.now + .seconds(started.timeoutSecs)
+        while true {
+            try await Task.sleep(for: .seconds(started.pollIntervalSecs))
+            guard ContinuousClock.now < deadline else {
+                throw CompanionPairingError.pairingFailed(ccCompSignInEndMessage(denied: false))
+            }
+            var pollReq = URLRequest(url: pollURL, timeoutInterval: 15)
+            pollReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            pollReq.setValue(started.pollToken, forHTTPHeaderField: started.pollTokenHeader)
+            let pollData = try await Self.successBody(session.data(for: pollReq))
+            let poll: CcCompSignInPoll
+            do {
+                poll = try ccCompParseSignInPoll(bodyJson: String(decoding: pollData, as: UTF8.self))
+            } catch let err as CcCompPairingError {
+                throw CompanionPairingError(err)
+            }
+            switch poll {
+            case .pending:
+                continue
+            case .denied:
+                throw CompanionPairingError.pairingFailed(ccCompSignInEndMessage(denied: true))
+            case .expired:
+                throw CompanionPairingError.pairingFailed(ccCompSignInEndMessage(denied: false))
+            case .approved(let deviceId, let approvedName, let token, let hostName):
+                let host = CompanionPairedHost(
+                    deviceId: deviceId,
+                    deviceName: approvedName.isEmpty ? deviceName : approvedName,
+                    hostName: ccCompResolvePairedHostName(responseHostName: hostName, payloadName: serverHost),
+                    port: 0,
+                    certSHA256: "",
+                    lanHosts: [],
+                    tailscaleHosts: [],
+                    bonjourService: "",
+                    serverURL: serverURL.absoluteString
+                )
+                try store.saveToken(token)
+                try store.saveHost(host)
+                pairedHost = host
+                syncProfile(for: host)
+                activateConnection(host: host, token: token, endpoint: endpoint)
+                return
+            }
+        }
+    }
+
+    /// The body of a 2xx response, or the server's error message as a pairing failure.
+    private static func successBody(_ result: (Data, URLResponse)) throws -> Data {
+        let (data, response) = result
+        guard let http = response as? HTTPURLResponse else {
+            throw CompanionPairingError.pairingFailed("Unexpected response from the server.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CompanionPairingError.pairingFailed(APIClient.errorMessage(status: http.statusCode, body: data))
+        }
+        return data
     }
 
     public func pair(uri: String, deviceName: String) async throws {
         lastError = nil
         let payload = try CompanionPairingPayload.decode(uri: uri)
+        let serverURL = payload.serverURL.flatMap { URL(string: $0) }
+        let trust: CompanionServerTrust = serverURL == nil
+            ? .pinned(fingerprintSHA256: payload.certSHA256)
+            : .system
         state = .connecting
         vesperStore.markConnecting()
 
-        let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(fingerprintSHA256: payload.certSHA256)
-        guard let endpoint = await CompanionEndpointResolver.resolve(
-            lanHosts: payload.lanHosts,
-            tailscaleHosts: payload.tailscaleHosts,
-            port: payload.port,
-            bonjourLANHosts: bonjour.currentHosts,
-            probe: probe
-        ) else {
+        let endpoint: CompanionCandidateEndpoint?
+        if let serverURL {
+            let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(trust: trust, timeout: 8)
+            endpoint = await CompanionEndpointResolver.resolve(serverURL: serverURL, probe: probe)
+        } else {
+            let probe = probeOverride ?? CompanionEndpointResolver.makeHealthProbe(trust: trust)
+            endpoint = await CompanionEndpointResolver.resolve(
+                lanHosts: payload.lanHosts,
+                tailscaleHosts: payload.tailscaleHosts,
+                port: payload.port,
+                bonjourLANHosts: bonjour.currentHosts,
+                probe: probe
+            )
+        }
+        guard let endpoint else {
             let msg = ccCompPairUnreachableMessage(hostName: payload.name)
             state = .unpaired
             lastError = msg
@@ -103,8 +246,7 @@ public final class CompanionConnectionManager {
         guard let pairURL = URL(string: pairSpec.path, relativeTo: endpoint.url)?.absoluteURL else {
             throw CompanionPairingError.invalidURI
         }
-        let session = pairSessionFactory?(payload.certSHA256)
-            ?? CompanionTLSPinning.makePinnedSession(fingerprintSHA256: payload.certSHA256)
+        let session = pairSessionFactory?(trust) ?? CompanionTLSPinning.makeSession(trust: trust)
         defer { session.finishTasksAndInvalidate() }
         var req = URLRequest(url: pairURL, timeoutInterval: TimeInterval(pairSpec.timeoutSecs))
         req.httpMethod = pairSpec.method
@@ -114,7 +256,7 @@ public final class CompanionConnectionManager {
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
-            throw CompanionPairingError.pairingFailed("Unexpected response from Mac.")
+            throw CompanionPairingError.pairingFailed("Unexpected response from the server.")
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = APIClient.errorMessage(status: http.statusCode, body: data)
@@ -133,13 +275,14 @@ public final class CompanionConnectionManager {
             certSHA256: payload.certSHA256,
             lanHosts: payload.lanHosts,
             tailscaleHosts: payload.tailscaleHosts,
-            bonjourService: payload.bonjourService
+            bonjourService: payload.bonjourService,
+            serverURL: payload.serverURL
         )
         try store.saveToken(pairResp.deviceToken)
         try store.saveHost(host)
         pairedHost = host
         syncProfile(for: host)
-        bonjour.start(serviceType: host.bonjourService)
+        startDiscovery(for: host)
         activateConnection(host: host, token: pairResp.deviceToken, endpoint: endpoint)
     }
 
@@ -163,9 +306,7 @@ public final class CompanionConnectionManager {
 
         let probe = makeHealthProbe(for: host)
         guard let endpoint = await CompanionEndpointResolver.resolve(
-            lanHosts: host.lanHosts,
-            tailscaleHosts: host.tailscaleHosts,
-            port: host.port,
+            host: host,
             bonjourLANHosts: bonjour.currentHosts,
             probe: probe
         ) else {
@@ -242,7 +383,27 @@ public final class CompanionConnectionManager {
         state = .unpaired
     }
 
+    /// Bonjour only finds the desktop app on the LAN; a standalone server has one address.
+    private func startDiscovery(for host: CompanionPairedHost) {
+        guard host.serverBaseURL == nil else { return }
+        bonjour.start(serviceType: host.bonjourService)
+    }
+
     private func syncProfile(for host: CompanionPairedHost) {
+        if let serverURL = host.serverBaseURL {
+            let profile = crProfileRemoteAuthenticated(
+                id: "companion-\(host.deviceId)",
+                name: host.hostName,
+                url: serverURL.absoluteString,
+                deviceId: host.deviceId,
+                deviceName: host.deviceName,
+                tailscaleHosts: [],
+                contributeLocalRunner: false,
+                runnerAcOnly: false
+            )
+            _ = try? vesperStore.upsertProfile(profile, setActive: true)
+            return
+        }
         let profile = crProfilePairedCompanion(
             deviceId: host.deviceId,
             deviceName: host.deviceName,
@@ -257,7 +418,7 @@ public final class CompanionConnectionManager {
     }
 
     private func makeHealthProbe(for host: CompanionPairedHost) -> CompanionEndpointResolver.HealthProbe {
-        probeOverride ?? CompanionEndpointResolver.makeHealthProbe(fingerprintSHA256: host.certSHA256)
+        probeOverride ?? CompanionEndpointResolver.makeHealthProbe(for: host)
     }
 
     private func invalidateActiveSessions() {
@@ -295,8 +456,8 @@ public final class CompanionConnectionManager {
         failoverTask?.cancel()
         failoverTask = nil
         let timeouts = ccCompConnectionSessionTimeouts()
-        let apiSession = CompanionTLSPinning.makePinnedSession(
-            fingerprintSHA256: host.certSHA256,
+        let apiSession = CompanionTLSPinning.makeSession(
+            trust: host.trust,
             timeoutForRequest: TimeInterval(timeouts.apiRequestSecs),
             timeoutForResource: TimeInterval(timeouts.apiResourceSecs)
         )
@@ -305,8 +466,8 @@ public final class CompanionConnectionManager {
         if let sseConnectorOverride {
             connector = sseConnectorOverride
         } else {
-            let sseSession = CompanionTLSPinning.makePinnedSession(
-                fingerprintSHA256: host.certSHA256,
+            let sseSession = CompanionTLSPinning.makeSession(
+                trust: host.trust,
                 timeoutForRequest: TimeInterval(timeouts.sseRequestSecs),
                 timeoutForResource: TimeInterval(timeouts.sseResourceSecs)
             )
@@ -334,7 +495,11 @@ public final class CompanionConnectionManager {
         invalidateActiveSessions()
         activeSessions = sessions
         apiClient = client
-        let transport: ServerTransportKind = endpoint.transport == .lan ? .lan : .tailscale
+        let transport: ServerTransportKind = switch endpoint.transport {
+        case .lan: .lan
+        case .tailscale: .tailscale
+        case .server: .remote
+        }
         vesperStore.activateConnection(client: client, endpointURL: endpoint.url, transport: transport, namespace: host.deviceId)
         eventStream = stream
         stream.start(client: client)

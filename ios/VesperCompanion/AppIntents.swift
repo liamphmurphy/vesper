@@ -8,7 +8,7 @@ import VesperCore
 struct CaptureToVesperIntent: AppIntent {
     static let title: LocalizedStringResource = "Capture to Vesper"
     static let description: IntentDescription? = IntentDescription(
-        "Saves a quick note to your Knowledge Inbox on your Mac.",
+        "Saves a quick note to your Knowledge Inbox in Vesper.",
         categoryName: "Capture"
     )
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]

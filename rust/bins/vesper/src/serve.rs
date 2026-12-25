@@ -251,6 +251,9 @@ async fn run(cfg: &Config, pool: PgPool, shutdown: Shutdown) -> anyhow::Result<(
         state.nixpkgs_resolver.clone(),
     );
     state.anonymous_api = cfg.no_sign_in;
+    // The phone reaches a standalone server at PUBLIC_URL; there is no
+    // separate companion TLS listener here as there is in `vesper app`.
+    state.companion_enabled = cfg.companion_enabled;
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf));

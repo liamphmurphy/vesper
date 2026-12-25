@@ -3,13 +3,14 @@ import VesperClient
 
 /// Pure presentation logic for the iOS Companion top connection banner and More-tab status badge.
 /// Healthy `.connected` sessions hide the top banner to reclaim vertical screen space on iPhone;
-/// transport details remain visible in More › Mac Connection.
+/// transport details remain visible in More › Server Connection.
 public enum CompanionConnectionBannerLogic: Sendable {
     public typealias BannerState = CcCompBannerState
 
     public enum StatusTone: Sendable, Equatable {
         case connectedLAN
         case connectedTailscale
+        case connectedServer
         case connecting
         case offline
     }
@@ -35,6 +36,7 @@ public enum CompanionConnectionBannerLogic: Sendable {
         let tone: StatusTone = switch res.tone {
         case .connectedLan: .connectedLAN
         case .connectedTailscale: .connectedTailscale
+        case .connectedServer: .connectedServer
         case .connecting: .connecting
         case .offline: .offline
         }

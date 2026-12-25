@@ -37,7 +37,7 @@ final class WispWatchConnection: NSObject, WCSessionDelegate {
     private func send(_ request: WispWatchRequest) {
         guard !busy else { return }
         guard reachable, let data = try? JSONEncoder().encode(request) else {
-            error = "Open Vesper on your iPhone to connect to your Mac, then retry."
+            error = "Open Vesper on your iPhone to connect to your server, then retry."
             return
         }
         busy = true

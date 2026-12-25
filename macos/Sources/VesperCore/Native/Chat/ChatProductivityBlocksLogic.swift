@@ -358,19 +358,23 @@ public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/data/http.rs`).
     public static func parse(_ code: String) -> Result<ChatHTTPSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbHttp(source: code) }) { http in
-            ChatHTTPSpec(
-                title: http.title,
-                method: http.method,
-                url: http.url,
-                status: http.status.map(Int.init),
-                durationMs: http.durationMs.map(Int.init),
-                sizeBytes: http.sizeBytes.map(Int.init),
-                headers: http.headers,
-                jsonBody: http.jsonBody.map { ChatJSONTreeNode.from(arena: $0) },
-                textBody: http.textBody
-            )
-        }
+        RustRichBlock.parse({ try parseRbHttp(source: code) }, map: spec(from:))
+    }
+
+    // A named, typed mapping: as an inline closure the iOS Debug build gives up
+    // type-checking this call against `RustRichBlock.parse`'s overloads.
+    private static func spec(from http: RbHttpSpec) -> ChatHTTPSpec {
+        ChatHTTPSpec(
+            title: http.title,
+            method: http.method,
+            url: http.url,
+            status: http.status.map(Int.init),
+            durationMs: http.durationMs.map(Int.init),
+            sizeBytes: http.sizeBytes.map(Int.init),
+            headers: http.headers,
+            jsonBody: http.jsonBody.map { ChatJSONTreeNode.from(arena: $0) },
+            textBody: http.textBody
+        )
     }
 }
 

@@ -15,6 +15,7 @@ pub enum CcCompBannerState {
 pub enum CcCompStatusTone {
     ConnectedLan,
     ConnectedTailscale,
+    ConnectedServer,
     Connecting,
     Offline,
 }
@@ -41,7 +42,7 @@ pub enum CcCompRouteDestination {
 fn normalized_host(host_name: Option<&str>) -> String {
     let trimmed = host_name.unwrap_or("").trim();
     if trimmed.is_empty() {
-        "Mac".to_string()
+        "Vesper".to_string()
     } else {
         trimmed.to_string()
     }
@@ -87,6 +88,7 @@ pub fn cc_comp_connection_summary(
             let tone = match kind {
                 CcCompTransportKind::Lan => CcCompStatusTone::ConnectedLan,
                 CcCompTransportKind::Tailscale => CcCompStatusTone::ConnectedTailscale,
+                CcCompTransportKind::Server => CcCompStatusTone::ConnectedServer,
             };
             CcCompConnectionSummary {
                 label: format!("{host} \u{00B7} {}", cc_comp_transport_display_name(kind)),
@@ -164,7 +166,7 @@ mod tests {
                 Some("   ".to_string())
             ),
             CcCompBannerState::Connecting {
-                host_name: "Mac".to_string()
+                host_name: "Vesper".to_string()
             }
         );
         assert_eq!(
@@ -196,6 +198,14 @@ mod tests {
         );
         assert_eq!(ts.label, "Studio · Tailscale");
         assert_eq!(ts.tone, CcCompStatusTone::ConnectedTailscale);
+
+        let server = cc_comp_connection_summary(
+            CcCompConnectionPhase::Connected,
+            Some(CcCompTransportKind::Server),
+            Some("vesper.tailnet.ts.net".to_string()),
+        );
+        assert_eq!(server.label, "vesper.tailnet.ts.net · Server");
+        assert_eq!(server.tone, CcCompStatusTone::ConnectedServer);
 
         let offline = cc_comp_connection_summary(
             CcCompConnectionPhase::Unreachable,

@@ -327,21 +327,21 @@ private struct ChatCanvasSheet: View {
                 ContentUnavailableView(
                     "This diagram can\u{2019}t be drawn here",
                     systemImage: "scribble.variable",
-                    description: Text("Open it in Vesper on your Mac.")
+                    description: Text("Open it in Vesper on desktop.")
                 )
             }
         default:
             ContentUnavailableView(
                 ChatCardDisplay.canvasKindLabel(canvas.kind.rawValue),
                 systemImage: "macbook",
-                description: Text("Slides and designs open in their editors in Vesper on your Mac.")
+                description: Text("Slides and designs open in their editors in Vesper on desktop.")
             )
         }
     }
 
     private func load() async {
         guard let client else {
-            errorMessage = "Not connected to your Mac."
+            errorMessage = "Not connected to your Vesper server."
             return
         }
         do {
@@ -431,7 +431,7 @@ struct ChatMockupReviewCardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .onTapGesture { showFullscreen = true }
             } else if drawFailed {
-                Text("This mockup couldn\u{2019}t be drawn here. Open it in Vesper on your Mac.")
+                Text("This mockup couldn\u{2019}t be drawn here. Open it in Vesper on desktop.")
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if let loadError {
@@ -537,7 +537,7 @@ struct ChatMockupReviewCardView: View {
 
     private func load(_ card: ChatMockupCard) async {
         guard let client else {
-            loadError = "Not connected to your Mac."
+            loadError = "Not connected to your Vesper server."
             return
         }
         do {

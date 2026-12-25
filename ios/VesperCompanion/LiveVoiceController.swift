@@ -293,7 +293,7 @@ final class LiveVoiceController {
     /// Posts the utterance as a voice message (the server starts voicing the reply as it's
     /// stored). Returns what went wrong, or nil.
     private func post(_ text: String) async -> String? {
-        guard let client = connection.apiClient else { return "Not connected to your Mac." }
+        guard let client = connection.apiClient else { return "Not connected to your Vesper server." }
         do {
             let posted = try await client.send(API.postChatMessage(id: chatId, body: API.NewChatMessage(body: text, voice: true)))
             turnRunning = posted.chat.state == .running
@@ -468,12 +468,12 @@ final class LiveVoiceController {
         speaking = false
     }
 
-    /// One session for every reply's speech in this conversation, pinned to the paired Mac's
-    /// certificate like the connection's own.
+    /// One session for every reply's speech in this conversation, trusting the paired server
+    /// exactly as the connection's own session does.
     private func pinnedSpeechSession() -> URLSession? {
         if let speechSession { return speechSession }
         guard let host = connection.pairedHost else { return nil }
-        let session = CompanionTLSPinning.makePinnedSession(fingerprintSHA256: host.certSHA256, timeoutForRequest: 30, timeoutForResource: 600)
+        let session = CompanionTLSPinning.makeSession(trust: host.trust, timeoutForRequest: 30, timeoutForResource: 600)
         speechSession = session
         return session
     }

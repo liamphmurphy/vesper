@@ -8143,6 +8143,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+ "url",
  "vesper-client-foundation",
  "vesper-client-rich-blocks",
  "vesper-client-store",

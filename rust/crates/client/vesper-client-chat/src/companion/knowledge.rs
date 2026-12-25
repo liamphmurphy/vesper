@@ -526,7 +526,7 @@ pub fn cc_comp_knowledge_failure_message(
         }
         if lower.contains("paused") {
             return Some(
-                "Edits are paused on this page. Unpause it in Vesper on your Mac to save."
+                "Edits are paused on this page. Unpause it in Vesper on desktop to save."
                     .to_string(),
             );
         }

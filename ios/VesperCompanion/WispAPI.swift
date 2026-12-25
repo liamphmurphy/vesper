@@ -133,10 +133,10 @@ enum WispError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidPrompt: "Enter an errand of 1 to 4,000 characters."
-        case .invalidProposal: "This contract changed or is incomplete. Review the latest version on your Mac."
-        case .draftFailed: "The Mac couldn’t finish this draft. Check the persona’s model or edit the errand and retry."
+        case .invalidProposal: "This contract changed or is incomplete. Review the latest version in Vesper on desktop."
+        case .draftFailed: "The server couldn’t finish this draft. Check the persona’s model or edit the errand and retry."
         case .draftPending: "The draft is still pending. Retry to check its status."
-        case .disconnected: "Connect to your Mac to update Wisps."
+        case .disconnected: "Connect to your Vesper server to update Wisps."
         case .decisionChanged: "This decision changed or was resolved. Refresh and review the latest request."
         case .watchMessage: "This request couldn’t be read. Open Vesper on your iPhone and try again."
         }

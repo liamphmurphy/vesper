@@ -92,7 +92,7 @@ struct ShareView: View {
             Section {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Connecting to your Mac…")
+                    Text("Connecting to your Vesper server…")
                         .foregroundStyle(.secondary)
                 }
             }

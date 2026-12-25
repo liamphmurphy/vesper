@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 use vesper_core::blob;
 use vesper_db::testdb::{self, TestDb};
-use vesper_http::{AppState, router, session};
+use vesper_http::{AppState, CompanionRuntimeInfo, router, session};
 use vesper_realtime::hub::Hub;
 
 struct Fixture {
@@ -59,6 +59,19 @@ async fn fixture() -> Option<Fixture> {
         state,
         _blobs: dir,
     })
+}
+
+const LISTENER_FINGERPRINT: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Does what `vesper app` does once its companion TLS listener is up.
+fn start_listener(state: &mut AppState) {
+    state.companion_enabled = true;
+    *state.companion_info.write().unwrap() = Some(CompanionRuntimeInfo {
+        enabled: true,
+        port: 8443,
+        cert_fingerprint: LISTENER_FINGERPRINT.into(),
+    });
 }
 
 fn build_req(
@@ -369,8 +382,8 @@ async fn companion_pairing_devices_push_and_revocation() {
     .await;
     assert_eq!(disabled.status(), StatusCode::CONFLICT);
 
-    // Enable companion access
-    f.state.companion_enabled = true;
+    // Enable companion access through the desktop app's TLS listener
+    start_listener(&mut f.state);
     let app = f.app();
 
     // Create pairing code
@@ -386,6 +399,10 @@ async fn companion_pairing_devices_push_and_revocation() {
     let pc = body_json(pc_resp).await;
     let code = pc["code"].as_str().unwrap();
     assert!(code.starts_with("vcp_"));
+    // The QR names the running listener; without it the phone rejects the code.
+    assert_eq!(pc["payload"]["port"], 8443);
+    assert_eq!(pc["payload"]["cert_sha256"], LISTENER_FINGERPRINT);
+    assert!(pc["payload"].get("server_url").is_none());
     assert!(
         pc["payload_uri"]
             .as_str()
@@ -731,7 +748,7 @@ async fn companion_qr_pair_clamps_owner_platform_to_ios() {
     let Some(mut f) = fixture().await else {
         return;
     };
-    f.state.companion_enabled = true;
+    start_listener(&mut f.state);
     let app = f.app();
     let cookie = sign_in(&f).await;
 
@@ -894,4 +911,203 @@ async fn cli_auth_browser_approval_mints_macos_owner_token() {
         .expect("minted owner device row");
     assert_eq!(entry["name"], "Studio Mac");
     assert_eq!(entry["platform"], "macos-owner");
+}
+
+#[tokio::test]
+async fn standalone_server_pairing_code_names_its_public_https_url() {
+    let Some(mut f) = fixture().await else {
+        return;
+    };
+    f.state.companion_enabled = true;
+    let cookie = sign_in(&f).await;
+
+    // No listener and a plain-http PUBLIC_URL: nothing a phone could follow.
+    let unreachable = send_json(
+        &f.app(),
+        Method::POST,
+        "/api/v1/companion/pairing-code",
+        None,
+        &[("Cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(unreachable.status(), StatusCode::CONFLICT);
+    assert!(body_text(unreachable).await.contains("PUBLIC_URL"));
+
+    // A path prefix can't be handed to the phone either.
+    f.state.public_url = Arc::from("https://example.com/vesper");
+    let prefixed = send_json(
+        &f.app(),
+        Method::POST,
+        "/api/v1/companion/pairing-code",
+        None,
+        &[("Cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(prefixed.status(), StatusCode::CONFLICT);
+
+    f.state.public_url = Arc::from("https://vesper.tailnet.ts.net/");
+    let app = f.app();
+    let pc_resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/companion/pairing-code",
+        None,
+        &[("Cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(pc_resp.status(), StatusCode::CREATED);
+    let pc = body_json(pc_resp).await;
+    let payload = &pc["payload"];
+    assert_eq!(payload["server_url"], "https://vesper.tailnet.ts.net");
+    assert_eq!(payload["name"], "vesper.tailnet.ts.net");
+    assert_eq!(payload["port"], 0);
+    assert_eq!(payload["cert_sha256"], "");
+
+    let paired = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/companion/pair",
+        Some(&json!({
+            "code": pc["code"],
+            "device_name": "Liam's iPhone",
+            "platform": "ios"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(paired.status(), StatusCode::CREATED);
+    assert_eq!(
+        body_json(paired).await["host_name"],
+        "vesper.tailnet.ts.net"
+    );
+}
+
+#[tokio::test]
+async fn iphone_browser_sign_in_mints_a_companion_scoped_token() {
+    let Some(mut f) = fixture().await else {
+        return;
+    };
+    let cookie = sign_in(&f).await;
+    let start_body = json!({ "device_name": "Liam's iPhone", "platform": "ios" });
+
+    // Refused up front while phone access is off, before anyone approves it.
+    let refused = send_json(
+        &f.app(),
+        Method::POST,
+        "/api/v1/cli-auth/start",
+        Some(&start_body),
+        &[],
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+
+    f.state.companion_enabled = true;
+    f.state.public_url = Arc::from("https://vesper.tailnet.ts.net");
+    let app = f.app();
+    let started = body_json(
+        send_json(
+            &app,
+            Method::POST,
+            "/api/v1/cli-auth/start",
+            Some(&start_body),
+            &[("Host", "vesper.tailnet.ts.net")],
+        )
+        .await,
+    )
+    .await;
+    let session_id = started["session_id"].as_str().unwrap();
+    let poll_token = started["poll_token"].as_str().unwrap();
+    let code = started["code"].as_str().unwrap();
+
+    let page = body_text(
+        send_json(
+            &app,
+            Method::GET,
+            &format!("/auth/cli/{code}"),
+            None,
+            &[("Cookie", &cookie)],
+        )
+        .await,
+    )
+    .await;
+    assert!(page.contains("Approve Vesper iPhone sign-in"), "{page}");
+    assert!(page.contains("Liam&#39;s iPhone") || page.contains("Liam's iPhone"));
+    let csrf = extract_csrf(&page);
+
+    let approved = send(
+        &app,
+        build_req(
+            Method::POST,
+            &format!("/auth/cli/{code}/approve"),
+            Some(format!("csrf={csrf}").into_bytes()),
+            Some("application/x-www-form-urlencoded"),
+            &[("Cookie", &cookie)],
+        ),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    // The app's sign-in sheet closes when the page navigates to its scheme.
+    assert!(
+        body_text(approved)
+            .await
+            .contains("vesper://companion/signed-in")
+    );
+
+    let polled = body_json(
+        send_json(
+            &app,
+            Method::GET,
+            &format!("/api/v1/cli-auth/poll/{session_id}"),
+            None,
+            &[("X-Vesper-Poll-Token", poll_token)],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(polled["status"], "approved");
+    assert_eq!(polled["host_name"], "vesper.tailnet.ts.net");
+    let device_id = polled["device_id"].as_str().unwrap();
+    let bearer = format!("Bearer {}", polled["device_token"].as_str().unwrap());
+
+    let me = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/me",
+        None,
+        &[("Authorization", &bearer)],
+    )
+    .await;
+    assert_eq!(me.status(), StatusCode::OK);
+
+    // Companion scope, exactly like a QR pairing: no owner-only or secret routes.
+    for blocked in ["/api/v1/companion/devices", "/api/v1/secrets"] {
+        let resp = send_json(
+            &app,
+            Method::GET,
+            blocked,
+            None,
+            &[("Authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{blocked}");
+    }
+
+    let devices = body_json(
+        send_json(
+            &app,
+            Method::GET,
+            "/api/v1/companion/devices",
+            None,
+            &[("Cookie", &cookie)],
+        )
+        .await,
+    )
+    .await;
+    let entry = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"].as_str() == Some(device_id))
+        .expect("signed-in phone row");
+    assert_eq!(entry["platform"], "ios");
 }

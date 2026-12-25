@@ -39,6 +39,11 @@ pub struct Config {
     /// (`VESPER_NO_SIGNIN`), for a disposable local instance. Loading refuses
     /// it unless `public_url` is a loopback address.
     pub no_sign_in: bool,
+    /// Lets phones sign in and use paired device tokens (`COMPANION_ENABLED`,
+    /// default on). A standalone server is already reachable and every device
+    /// token is approved from a signed-in browser, so there is no listener to
+    /// opt into; turning it off refuses phones and leaves CLI/desktop devices.
+    pub companion_enabled: bool,
     /// How agents and browsers reach the app.
     pub public_url: String,
     /// Where the person's browser opens the app, for sign-in links.
@@ -215,6 +220,7 @@ impl Config {
             local_user_email: env.str("LOCAL_USER_EMAIL", "me@localhost"),
             secrets_key: env.str("SECRETS_KEY", ""),
             no_sign_in: false,
+            companion_enabled: true,
             public_url,
             web_url,
             design_worker_url: env.str(
@@ -235,6 +241,7 @@ impl Config {
                 go_quote(&c.public_url)
             )));
         }
+        c.companion_enabled = env.bool("COMPANION_ENABLED", true)?;
         c.runner.load(&env, host_cpus)?;
         c.pr_sync_interval_secs = env.int("PR_SYNC_INTERVAL_S", 60)?;
         c.memory_consolidate_interval_secs =
@@ -686,6 +693,12 @@ mod tests {
         assert_eq!(c.public_url, "http://localhost:8080");
         assert_eq!(c.web_url, "http://localhost:8080");
         assert!(!c.seed && !c.no_sign_in);
+        assert!(c.companion_enabled);
+        assert!(
+            !load(&[("COMPANION_ENABLED", "false")])
+                .expect("off")
+                .companion_enabled
+        );
         let r = &c.runner;
         assert_eq!(r.backend, "microvm");
         assert_eq!(r.vm_driver, "auto");

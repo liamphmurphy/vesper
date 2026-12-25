@@ -12,6 +12,7 @@ pub enum CcCompPairingError {
     MissingData,
     InvalidFingerprint,
     NoEndpoints,
+    InvalidServerUrl,
     PairingFailed { message: String },
 }
 
@@ -33,24 +34,38 @@ pub struct CcCompPairingPayload {
     pub lan_hosts: Vec<String>,
     pub tailscale_hosts: Vec<String>,
     pub bonjour_service: String,
+    /// A standalone server's HTTPS origin. When set, the phone talks to it
+    /// directly and verifies it with the system trust store; `port`,
+    /// `cert_sha256` and the host lists are unused.
+    pub server_url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcCompTransportKind {
     Lan,
     Tailscale,
+    /// A standalone server's HTTPS address (`vesper serve`).
+    Server,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WirePairingPayload {
     v: i64,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
     port: i64,
+    #[serde(default)]
     cert_sha256: String,
     code: String,
+    #[serde(default)]
     lan_hosts: Vec<String>,
+    #[serde(default)]
     tailscale_hosts: Vec<String>,
+    #[serde(default)]
     bonjour_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    server_url: String,
 }
 
 #[uniffi::export]
@@ -65,7 +80,11 @@ pub fn cc_comp_pairing_error_message(error: CcCompPairingError) -> String {
             "Pairing QR code has an invalid TLS certificate fingerprint.".to_string()
         }
         CcCompPairingError::NoEndpoints => {
-            "No LAN or Tailscale addresses were found in the pairing code.".to_string()
+            "No server address was found in the pairing code.".to_string()
+        }
+        CcCompPairingError::InvalidServerUrl => {
+            "Enter your Vesper server's https:// address, like https://vesper.example.ts.net."
+                .to_string()
         }
         CcCompPairingError::PairingFailed { message } => message,
     }
@@ -76,7 +95,47 @@ pub fn cc_comp_transport_display_name(kind: CcCompTransportKind) -> String {
     match kind {
         CcCompTransportKind::Lan => "Local Wi-Fi".to_string(),
         CcCompTransportKind::Tailscale => "Tailscale".to_string(),
+        CcCompTransportKind::Server => "Server".to_string(),
     }
+}
+
+/// Normalizes the server address a person types (or a QR carries) to the
+/// HTTPS origin the phone connects to: `vesper.example.ts.net` becomes
+/// `https://vesper.example.ts.net`. Only HTTPS is accepted, because the
+/// address is all the phone has to authenticate the server by. A path,
+/// query or credentials are refused: API paths are joined onto the origin.
+#[uniffi::export]
+pub fn cc_comp_normalize_server_url(raw: String) -> Result<String, CcCompPairingError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CcCompPairingError::InvalidServerUrl);
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&with_scheme).map_err(|_| CcCompPairingError::InvalidServerUrl)?;
+    let clean = parsed.scheme() == "https"
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && matches!(parsed.path(), "" | "/")
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    if !clean {
+        return Err(CcCompPairingError::InvalidServerUrl);
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+/// The host part of a normalized server URL, for display.
+#[uniffi::export]
+pub fn cc_comp_server_url_host(server_url: String) -> String {
+    url::Url::parse(&server_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or(server_url)
 }
 
 /// Decodes and validates a `vesper-pair://v1?data=<base64url-json>` URI.
@@ -127,6 +186,30 @@ pub fn cc_comp_decode_pairing_uri(uri: String) -> Result<CcCompPairingPayload, C
     if wire.v != 1 {
         return Err(CcCompPairingError::UnsupportedVersion { version: wire.v });
     }
+    if !wire.server_url.trim().is_empty() {
+        let server_url = cc_comp_normalize_server_url(wire.server_url)?;
+        if wire.code.is_empty() {
+            return Err(CcCompPairingError::MissingData);
+        }
+        let name = if wire.name.is_empty() {
+            cc_comp_server_url_host(server_url.clone())
+        } else {
+            wire.name
+        };
+        // The system trust store authenticates a server URL; a pin alongside
+        // it is ignored rather than half-honoured.
+        return Ok(CcCompPairingPayload {
+            v: wire.v,
+            name,
+            port: 0,
+            cert_sha256: String::new(),
+            code: wire.code,
+            lan_hosts: Vec::new(),
+            tailscale_hosts: Vec::new(),
+            bonjour_service: String::new(),
+            server_url,
+        });
+    }
     let normalized_fp = wire.cert_sha256.trim().to_ascii_lowercase();
     if normalized_fp.len() != 64 || !normalized_fp.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(CcCompPairingError::InvalidFingerprint);
@@ -141,7 +224,7 @@ pub fn cc_comp_decode_pairing_uri(uri: String) -> Result<CcCompPairingPayload, C
     Ok(CcCompPairingPayload {
         v: wire.v,
         name: if wire.name.is_empty() {
-            "Mac".to_string()
+            "Vesper".to_string()
         } else {
             wire.name
         },
@@ -155,6 +238,7 @@ pub fn cc_comp_decode_pairing_uri(uri: String) -> Result<CcCompPairingPayload, C
         } else {
             wire.bonjour_service
         },
+        server_url: String::new(),
     })
 }
 
@@ -172,6 +256,7 @@ pub fn cc_comp_encode_pairing_uri(
         lan_hosts: payload.lan_hosts,
         tailscale_hosts: payload.tailscale_hosts,
         bonjour_service: payload.bonjour_service,
+        server_url: payload.server_url,
     };
     let raw = serde_json::to_vec(&wire).map_err(|_| CcCompPairingError::MissingData)?;
     let encoded = base64url_encode(&raw);
@@ -235,6 +320,7 @@ mod tests {
                 "100.64.0.10".to_string(),
             ],
             bonjour_service: "_vesper._tcp".to_string(),
+            server_url: String::new(),
         }
     }
 
@@ -290,9 +376,96 @@ mod tests {
         p.cert_sha256 = "A1".repeat(32);
         let uri = cc_comp_encode_pairing_uri(p).unwrap();
         let decoded = cc_comp_decode_pairing_uri(uri).unwrap();
-        assert_eq!(decoded.name, "Mac");
+        assert_eq!(decoded.name, "Vesper");
         assert_eq!(decoded.bonjour_service, "_vesper._tcp");
         assert_eq!(decoded.cert_sha256, "a1".repeat(32));
+    }
+
+    #[test]
+    fn server_url_payload_skips_pin_and_host_checks() {
+        // What `vesper serve` encodes: no listener port, pin or hosts.
+        let raw = serde_json::json!({
+            "v": 1,
+            "name": "",
+            "port": 0,
+            "cert_sha256": "",
+            "code": "vcp_abc123",
+            "lan_hosts": [],
+            "tailscale_hosts": [],
+            "bonjour_service": "",
+            "server_url": "https://Vesper.Tailnet.ts.net/",
+        });
+        let uri = format!(
+            "vesper-pair://v1?data={}",
+            base64url_encode(raw.to_string().as_bytes())
+        );
+        let decoded = cc_comp_decode_pairing_uri(uri).unwrap();
+        assert_eq!(decoded.server_url, "https://vesper.tailnet.ts.net");
+        assert_eq!(decoded.name, "vesper.tailnet.ts.net");
+        assert_eq!(decoded.cert_sha256, "");
+        assert_eq!(decoded.port, 0);
+        assert!(decoded.lan_hosts.is_empty() && decoded.tailscale_hosts.is_empty());
+
+        // A pin next to a server URL is dropped, never used to half-trust it.
+        let mut pinned = decoded.clone();
+        pinned.cert_sha256 = "a1".repeat(32);
+        let again =
+            cc_comp_decode_pairing_uri(cc_comp_encode_pairing_uri(pinned).unwrap()).unwrap();
+        assert_eq!(again, decoded);
+
+        let mut plain_http = decoded.clone();
+        plain_http.server_url = "http://vesper.tailnet.ts.net".to_string();
+        assert_eq!(
+            cc_comp_decode_pairing_uri(cc_comp_encode_pairing_uri(plain_http).unwrap()),
+            Err(CcCompPairingError::InvalidServerUrl)
+        );
+    }
+
+    #[test]
+    fn normalize_server_url_accepts_only_https_origins() {
+        for (raw, want) in [
+            ("vesper.tailnet.ts.net", "https://vesper.tailnet.ts.net"),
+            (
+                "  https://vesper.tailnet.ts.net/  ",
+                "https://vesper.tailnet.ts.net",
+            ),
+            (
+                "HTTPS://Vesper.Example.com:8443",
+                "https://vesper.example.com:8443",
+            ),
+            (
+                "https://vesper.example.com:443/",
+                "https://vesper.example.com",
+            ),
+            ("100.64.0.10", "https://100.64.0.10"),
+        ] {
+            assert_eq!(
+                cc_comp_normalize_server_url(raw.to_string()).as_deref(),
+                Ok(want),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "",
+            "   ",
+            "http://vesper.example.com",
+            "ftp://vesper.example.com",
+            "https://user:pw@vesper.example.com",
+            "https://vesper.example.com/vesper",
+            "https://vesper.example.com/?a=1",
+            "https://vesper.example.com/#x",
+            "https://",
+        ] {
+            assert_eq!(
+                cc_comp_normalize_server_url(raw.to_string()),
+                Err(CcCompPairingError::InvalidServerUrl),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            cc_comp_server_url_host("https://vesper.example.com:8443".to_string()),
+            "vesper.example.com"
+        );
     }
 
     #[test]
@@ -304,6 +477,10 @@ mod tests {
         assert_eq!(
             cc_comp_transport_display_name(CcCompTransportKind::Tailscale),
             "Tailscale"
+        );
+        assert_eq!(
+            cc_comp_transport_display_name(CcCompTransportKind::Server),
+            "Server"
         );
         assert!(
             cc_comp_pairing_error_message(CcCompPairingError::UnsupportedVersion { version: 3 })
