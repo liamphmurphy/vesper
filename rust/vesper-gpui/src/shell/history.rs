@@ -319,7 +319,9 @@ impl Workspace {
                     (div(), tab.stopped_text().unwrap_or_default())
                 } else {
                     (
-                        self.live_cards(index, cx),
+                        div()
+                            .child(self.draft_chips(index))
+                            .child(self.live_cards(index, cx)),
                         live.partial.as_deref().unwrap_or_default(),
                     )
                 };

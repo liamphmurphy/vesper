@@ -704,9 +704,32 @@ fn tool_start_reset_keeps_the_draft_mounted(cx: &mut TestAppContext) {
         "the draft must stay mounted while a tool runs"
     );
     assert_eq!(partial(&mut ui).as_deref(), Some("Let me check.\n\n"));
+    // The empty new segment means a tool is running, not that text is streaming.
+    ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            let a = &mut ws.pages[0].activity;
+            assert!(
+                !a.streaming,
+                "the orbit must not show writing while a tool runs"
+            );
+            a.sample_log(true);
+            assert!(a.tool_running());
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    let body = ui.debug_bounds("body-0").unwrap();
+    let done = ui
+        .debug_bounds("draft-chip-done")
+        .expect("finished steps fold into one chip");
+    let running = ui
+        .debug_bounds("draft-chip-running")
+        .expect("the running tool shows inside the draft");
+    assert!(done.top() >= body.bottom() && running.top() >= body.bottom());
     send(&mut ui, 3, "Found it.", false);
     assert_eq!(
         partial(&mut ui).as_deref(),
         Some("Let me check.\n\nFound it.")
     );
+    ui.read(|cx| assert!(view.read(cx).pages[0].activity.streaming));
 }
