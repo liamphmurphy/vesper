@@ -64,13 +64,14 @@ async fn fixture() -> Option<Fixture> {
 const LISTENER_FINGERPRINT: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// What `vesper app` records once its companion TLS listener is up.
-fn listener_info() -> CompanionRuntimeInfo {
-    CompanionRuntimeInfo {
+/// Does what `vesper app` does once its companion TLS listener is up.
+fn start_listener(state: &mut AppState) {
+    state.companion_enabled = true;
+    *state.companion_info.write().unwrap() = Some(CompanionRuntimeInfo {
         enabled: true,
         port: 8443,
         cert_fingerprint: LISTENER_FINGERPRINT.into(),
-    }
+    });
 }
 
 fn build_req(
@@ -382,7 +383,7 @@ async fn companion_pairing_devices_push_and_revocation() {
     assert_eq!(disabled.status(), StatusCode::CONFLICT);
 
     // Enable companion access through the desktop app's TLS listener
-    f.state = f.state.clone().with_companion_info(listener_info());
+    start_listener(&mut f.state);
     let app = f.app();
 
     // Create pairing code
@@ -747,7 +748,7 @@ async fn companion_qr_pair_clamps_owner_platform_to_ios() {
     let Some(mut f) = fixture().await else {
         return;
     };
-    f.state = f.state.clone().with_companion_info(listener_info());
+    start_listener(&mut f.state);
     let app = f.app();
     let cookie = sign_in(&f).await;
 
