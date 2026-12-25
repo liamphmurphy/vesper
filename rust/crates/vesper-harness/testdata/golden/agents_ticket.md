@@ -11,7 +11,7 @@ Only when delegation is justified, delegate a slice to a fresh copy of yourself 
 
 Be careful.
 
-Explore in batches: use code_symbols/code_definition/code_callers for Go/Swift/TS/JS symbols, code_search for concepts, and code_grep (not raw grep) for literals/configs/SQL. Combine independent reads in one turn and stop exploring once you know where the change goes.
+Explore in batches: use your harness's native search tools or `rg` for symbols, literals, configs and SQL. Combine independent reads in one turn and stop exploring once you know where the change goes.
 
 ## Subagents
 

@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    self, CODE_MODE_TOOLS, EAGER_CODE_VESPER_TOOLS, EAGER_COORDINATOR_VESPER_TOOLS,
-    EAGER_VESPER_TOOLS, Mode, OPTION_ASIDE, OPTION_WEB_SEARCH,
+    self, CODE_MODE_TOOLS, EAGER_COORDINATOR_VESPER_TOOLS, EAGER_VESPER_TOOLS, Mode, OPTION_ASIDE,
+    OPTION_WEB_SEARCH,
 };
 use vesper_runner::agents::service as agent_service;
 use vesper_runner::agents::tokens::Caller;
@@ -77,7 +77,6 @@ pub const ASIDE_TOOLS: &[&str] = &[
     "list_pages", "list_bases", "query_base", "page_outline", "list_page_versions",
     "list_page_reviews", "knowledge_graph", "list_imports", "suggest_links", "whoami",
     "search_knowledge", "read_page", "read_artifact", "get_backlinks", "list_spaces",
-    "code_symbols", "code_definition", "code_callers", "code_grep", "code_search",
     "search_memory", "read_memory", "search_chats", "read_chat", "list_turn_timings", "search_repositories",
     "get_video_transcript", "list_saved_links", "search_library", "read_library_item",
     "list_inbox", "canvas_read", "canvas_list", "design_flows", "list_workflows",
@@ -125,8 +124,7 @@ pub const WORKFLOW_WEB_TOOLS: &[&str] = &["submit_workflow_output"];
 #[rustfmt::skip]
 pub const PLANNING_TOOLS: &[&str] = &[
     "whoami", "read_artifact", "search_knowledge", "read_page", "get_backlinks",
-    "list_bases", "query_base", "run_subagent", "run_subagents", "code_symbols",
-    "code_definition", "code_callers", "code_grep", "code_search",
+    "list_bases", "query_base", "run_subagent", "run_subagents",
 ];
 
 /// Whole MCP surface of a delegated subagent run.
@@ -135,7 +133,6 @@ pub const SUBAGENT_TOOLS: &[&str] = &[
     "search_memory", "read_memory", "read_artifact", "search_knowledge", "find_pattern",
     "propose_pattern", "list_proposed_patterns", "read_page", "write_note",
     "get_backlinks", "list_bases", "query_base", "run_subagent", "run_subagents",
-    "code_symbols", "code_definition", "code_callers", "code_grep", "code_search",
 ];
 
 /// Tools hidden from managed lead/ticket runs.
@@ -375,11 +372,10 @@ pub fn profile_eager_code(profile: &str) -> bool {
 }
 
 /// Whether `name` should carry `_meta: { "anthropic/alwaysLoad": true }` in MCP `tools/list`.
-pub fn is_eager_tool(name: &str, eager_code: bool) -> bool {
+pub fn is_eager_tool(name: &str, _eager_code: bool) -> bool {
     EAGER_VESPER_TOOLS.contains(&name)
         || CODE_MODE_TOOLS.contains(&name)
         || EAGER_COORDINATOR_VESPER_TOOLS.contains(&name)
-        || (eager_code && EAGER_CODE_VESPER_TOOLS.contains(&name))
 }
 
 /// Returns the server instructions string for `profile`.

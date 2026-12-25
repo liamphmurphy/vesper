@@ -695,7 +695,6 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
         "request_push",
         "run_subagent",
         "run_script",
-        "code_grep",
     ] {
         assert!(!names.iter().any(|n| n == gone), "{gone} listed in Chat");
     }

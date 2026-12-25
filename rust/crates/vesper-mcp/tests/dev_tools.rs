@@ -177,11 +177,6 @@ fn dev_tools_registry_has_all_17_tools_with_expected_read_only_flags() {
         ("request_packages", false),
         ("list_installed_packages", true),
         ("propose_space_packages", false),
-        ("code_symbols", true),
-        ("code_definition", true),
-        ("code_callers", true),
-        ("code_grep", true),
-        ("code_search", true),
     ];
     for (name, read_only) in expected {
         let def = reg
@@ -190,6 +185,18 @@ fn dev_tools_registry_has_all_17_tools_with_expected_read_only_flags() {
         assert_eq!(def.read_only, read_only, "read_only mismatch for {name}");
         assert!(!def.description.is_empty(), "empty description for {name}");
         assert_eq!(def.input_schema["type"], "object", "schema for {name}");
+    }
+    for removed in [
+        "code_symbols",
+        "code_definition",
+        "code_callers",
+        "code_grep",
+        "code_search",
+    ] {
+        assert!(
+            reg.get(removed).is_none(),
+            "removed tool {removed} should not be registered"
+        );
     }
     let exec = reg.get("propose_execution_backend").unwrap();
     assert_eq!(
@@ -615,111 +622,18 @@ async fn codegraph_symbols_and_grep_round_trip() {
         return;
     };
     let (_chat, caller) = env.create_coding_chat(true, None).await;
-    let run_id = caller.run_id.unwrap();
-
-    // Background worker answering codegraph_queries rows for this run.
-    let pool = env.deps.pool.clone();
-    let responder = tokio::spawn(async move {
-        let mut answered = 0usize;
-        for _ in 0..300 {
-            let row: Option<(Uuid, String, Value)> = sqlx::query_as(
-                "SELECT id, op, params FROM codegraph_queries \
-                 WHERE run_id = $1 AND status = 'queued' \
-                 ORDER BY created_at, id LIMIT 1",
-            )
-            .bind(run_id)
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-            if let Some((id, op, params)) = row {
-                let result = match op.as_str() {
-                    "symbols" => {
-                        assert_eq!(params["query"], "Runner");
-                        assert_eq!(params["path_prefix"], "rust/crates");
-                        assert_eq!(params["exported_only"], true);
-                        json!({
-                            "commit": "abc123",
-                            "dirty_files": 0,
-                            "cache_hit": true,
-                            "total": 1,
-                            "symbols": [{ "name": "Runner", "kind": "struct", "path": "rust/crates/vesper-runner/src/lib.rs" }]
-                        })
-                    }
-                    "grep" => {
-                        assert_eq!(params["pattern"], "ToolRegistry");
-                        assert_eq!(params["literal"], true);
-                        assert_eq!(params["path_prefix"], "rust/crates/vesper-mcp");
-                        json!({
-                            "total": 1,
-                            "groups": [{ "path": "rust/crates/vesper-mcp/src/lib.rs", "hits": [{ "line": 87, "snippet": "pub struct ToolRegistry {" }] }]
-                        })
-                    }
-                    other => panic!("unexpected op {other}"),
-                };
-                sqlx::query(
-                    "UPDATE codegraph_queries \
-                     SET status = 'completed', result = $2::jsonb, completed_at = now() \
-                     WHERE id = $1",
-                )
-                .bind(id)
-                .bind(&result)
-                .execute(&pool)
-                .await
-                .unwrap();
-                answered += 1;
-                if answered == 2 {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("timed out answering codegraph_queries (answered {answered}/2)");
-    });
-
-    let symbols_out = env
-        .call(
-            &caller,
-            "code_symbols",
-            json!({
-                "query": "Runner",
-                "path": "rust/crates",
-                "exported_only": true,
-                "limit": 10
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(symbols_out["total"], 1);
-    assert_eq!(symbols_out["symbols"][0]["name"], "Runner");
-
-    let grep_out = env
-        .call(
-            &caller,
-            "code_grep",
-            json!({
-                "pattern": "ToolRegistry",
-                "literal": true,
-                "path": "rust/crates/vesper-mcp"
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(grep_out["total"], 1);
-    assert_eq!(grep_out["groups"][0]["hits"][0]["line"], 87);
-
-    responder.await.unwrap();
-
-    // Missing required symbol/pattern returns validation error before querying Postgres.
-    assert!(
-        env.call(&caller, "code_definition", json!({ "symbol": "  " }))
-            .await
-            .is_err()
-    );
-    assert!(
-        env.call(&caller, "code_grep", json!({ "pattern": "" }))
-            .await
-            .is_err()
-    );
+    for removed in [
+        "code_symbols",
+        "code_definition",
+        "code_callers",
+        "code_grep",
+        "code_search",
+    ] {
+        assert!(
+            env.call(&caller, removed, json!({})).await.is_err(),
+            "removed tool {removed} should fail when called"
+        );
+    }
 }
 
 #[tokio::test]

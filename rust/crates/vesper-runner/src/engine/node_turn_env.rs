@@ -190,10 +190,6 @@ impl Runner {
         if c.run.purpose == PURPOSE_CHAT {
             stops.push(self.start_video_sync(&ctx, &c, sensitive).await);
         }
-        stops.push(
-            self.start_code_graph_worker(&ctx, &c, &HashMap::new(), "")
-                .await,
-        );
         (NodeTurnSidecars { c: Some(c), stops }, networks)
     }
 

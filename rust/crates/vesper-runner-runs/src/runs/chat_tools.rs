@@ -11,8 +11,7 @@ use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_
 #[rustfmt::skip]
 pub const CHAT_TOOLS: &[&str] = &[
     "whoami", "search_knowledge", "read_page", "read_artifact", "get_backlinks", "list_spaces",
-    "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers",
-    "code_grep", "code_search", "librarian_pass", "daily_note", "import_vault", "list_pages",
+    "run_subagent", "run_subagents", "librarian_pass", "daily_note", "import_vault", "list_pages",
     "list_bases", "query_base", "create_base", "update_base_properties", "page_outline",
     "patch_page", "set_properties", "move_page", "move_folder", "delete_page", "delete_folder",
     "list_page_versions", "restore_page_version", "file_capture", "attach_file",
@@ -79,8 +78,7 @@ pub const CHAT_TOOLS: &[&str] = &[
 /// [`CHAT_ONLY_TOOLS`] to hand work to a Space.
 #[rustfmt::skip]
 pub const SPACE_ONLY_CHAT_TOOLS: &[&str] = &[
-    "run_subagent", "run_subagents", "code_symbols", "code_definition", "code_callers",
-    "code_grep", "code_search", "list_turn_timings", "search_repositories", "use_repository",
+    "run_subagent", "run_subagents", "list_turn_timings", "search_repositories", "use_repository",
     "request_push", "create_mockup", "start_playground", "playground_status",
     "stop_playground", "set_playground_openapi", "design_list", "design_outline", "design_read",
     "design_render", "design_patch", "design_import", "design_comments", "design_comment",

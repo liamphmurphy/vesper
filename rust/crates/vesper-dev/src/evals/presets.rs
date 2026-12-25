@@ -83,7 +83,7 @@ pub fn code_mode_benchmark_preset() -> SuitePreset {
                 id: "cm_03_adrs_codegraph_symbols".into(),
                 name: "Knowledge ADRs + CodeGraph symbol cross-check".into(),
                 system_prompt: CODE_MODE_BENCHMARK_SYSTEM_PROMPT.into(),
-                prompt: "Cross-check architectural decisions in Knowledge ADRs (search_knowledge, read_page) against the active repository's package dependencies and symbol call sites (code_symbols, code_callers, codegraph_package_deps). Summarize alignments and any drift under the exact headings `## ADR Constraints`, `## Code Verification`, and `## Drift`, citing ADRs with [[…]].".into(),
+                prompt: "Cross-check architectural decisions in Knowledge ADRs (search_knowledge, read_page) against the active repository's package dependencies and blast radius (codegraph_package_deps, codegraph_blast_radius). Summarize alignments and any drift under the exact headings `## ADR Constraints`, `## Code Verification`, and `## Drift`, citing ADRs with [[…]].".into(),
                 expected_output: "## ADR Constraints\n- Chat MCP tools must remain read-only in asides per [[Architecture/ADR - Project chat sessions]].\n\n## Code Verification\n- Verified symbol declarations, callers, and package dependency graph.\n\n## Drift\n- No circular package dependencies detected.".into(),
                 assertions: vec![
                     contains("## ADR Constraints", 1.0),
