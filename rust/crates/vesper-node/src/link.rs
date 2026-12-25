@@ -31,12 +31,12 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED,
-    NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
-    NodeJobResult, NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
-    RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose,
-    TunnelDataHeader, TunnelOpen, TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest,
-    TurnJobResult, WorkloadAction, WorkloadSpec, WorkloadState, isolation_class,
-    normalize_isolation,
+    NODE_FEATURE_REFRESHED_LOGINS, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
+    NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState, NodeResourceStats,
+    NodeSandboxKind, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
+    RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
+    TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec,
+    WorkloadState, isolation_class, normalize_isolation,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -788,6 +788,10 @@ struct SessionState {
     pending_settlements: VecDeque<ClientFrame>,
     /// Whether the current server advertised [`NODE_FEATURE_TURN_COMPLETE_ACK`].
     server_acks_completions: bool,
+    /// The current server's workspace, when it advertised
+    /// [`NODE_FEATURE_REFRESHED_LOGINS`]: rotated logins go to it every
+    /// heartbeat instead of waiting for a settled turn.
+    login_workspace: Option<String>,
     unacked_completions: BTreeMap<String, UnackedCompletion>,
     admin_state: NodeAdminState,
     drained_tx: watch::Sender<bool>,
@@ -805,6 +809,7 @@ impl SessionState {
             turn_buffers: BTreeMap::new(),
             pending_settlements: VecDeque::new(),
             server_acks_completions: false,
+            login_workspace: None,
             unacked_completions: BTreeMap::new(),
             admin_state: NodeAdminState::Active,
             drained_tx,
@@ -1336,7 +1341,7 @@ impl NodeLinkClient {
             ServerFrame::Welcome {
                 protocol_version: _,
                 node_id: _,
-                workspace_id: _,
+                workspace_id,
                 admin_state,
                 heartbeat_interval_secs,
                 lease_ttl_secs: _,
@@ -1345,6 +1350,10 @@ impl NodeLinkClient {
             } => {
                 state.server_acks_completions =
                     features.iter().any(|f| f == NODE_FEATURE_TURN_COMPLETE_ACK);
+                state.login_workspace = features
+                    .iter()
+                    .any(|f| f == NODE_FEATURE_REFRESHED_LOGINS)
+                    .then_some(workspace_id);
                 state.set_admin_state(admin_state);
                 if heartbeat_interval_secs == 0 {
                     DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS
@@ -1402,6 +1411,7 @@ impl NodeLinkClient {
 
         // Flush any TurnCheckpoint / TurnComplete / TurnJobResult settlements buffered while disconnected.
         flush_pending_settlements(&mut ws_write, state).await?;
+        self.send_refreshed_logins(state, &mut ws_write).await?;
 
         let hb_period = self
             .config
@@ -1423,6 +1433,7 @@ impl NodeLinkClient {
                     _ = heartbeat.tick() => {
                         let hb = self.build_heartbeat(state);
                         send_client_frame(&mut ws_write, &hb).await?;
+                        self.send_refreshed_logins(state, &mut ws_write).await?;
                         for frame in state.take_batch_resends() {
                             send_client_frame(&mut ws_write, &frame).await?;
                         }
@@ -1519,6 +1530,34 @@ impl NodeLinkClient {
         }
 
         loop_res
+    }
+
+    /// Sends the plan logins the executor's VMs rotated since the last send,
+    /// when the server saves them. A send that fails hands them back, so the
+    /// next connection (or settled turn) still carries them.
+    async fn send_refreshed_logins<S>(
+        &self,
+        state: &SessionState,
+        ws_write: &mut S,
+    ) -> Result<(), NodeError>
+    where
+        S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    {
+        let Some(workspace_id) = state.login_workspace.as_deref() else {
+            return Ok(());
+        };
+        let logins = self.executor.take_refreshed_logins(workspace_id);
+        if logins.is_empty() {
+            return Ok(());
+        }
+        let frame = ClientFrame::RefreshedLogins { logins };
+        if let Err(err) = send_client_frame(ws_write, &frame).await {
+            if let ClientFrame::RefreshedLogins { logins } = frame {
+                self.executor.return_refreshed_logins(logins);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn build_heartbeat(&self, state: &SessionState) -> ClientFrame {
@@ -2660,6 +2699,85 @@ mod lease_state_tests {
             "{reply:?}"
         );
         cancel.cancel();
+    }
+
+    /// Rotated logins go to a server that saves them as soon as the link
+    /// sends anything, not with the next settled turn; an older server gets
+    /// none (they ride `TurnComplete` as before); a failed send hands them
+    /// back for the next connection.
+    #[tokio::test]
+    async fn rotated_logins_reach_a_server_that_saves_them_without_a_turn() {
+        #[derive(Default)]
+        struct Outbox {
+            pending: std::sync::Mutex<Vec<vesper_node_proto::RefreshedLogin>>,
+        }
+        impl TurnExecutor for Outbox {
+            fn execute_turn<'a>(&'a self, _: TurnExecutionContext) -> BoxTurnFuture<'a> {
+                panic!("no turn expected")
+            }
+            fn take_refreshed_logins(&self, ws: &str) -> Vec<vesper_node_proto::RefreshedLogin> {
+                assert_eq!(ws, "ws-1");
+                std::mem::take(&mut *self.pending.lock().unwrap())
+            }
+            fn return_refreshed_logins(&self, logins: Vec<vesper_node_proto::RefreshedLogin>) {
+                self.pending.lock().unwrap().extend(logins);
+            }
+        }
+        let login = vesper_node_proto::RefreshedLogin {
+            harness: "claude-code".into(),
+            scope: "ws-1".into(),
+            login: "rotated-login".into(),
+        };
+        let outbox = Arc::new(Outbox::default());
+        outbox.pending.lock().unwrap().push(login.clone());
+        let node = NodeLinkClient::new(
+            NodeLinkConfig::new("http://127.0.0.1", "vrn_login_fixture", "node"),
+            Arc::clone(&outbox) as Arc<dyn TurnExecutor>,
+        )
+        .unwrap();
+        let mut state = session();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let mut ws = Box::pin(futures_util::sink::unfold(out_tx, |tx, msg| async move {
+            let _ = tx.send(msg);
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(tx)
+        }));
+
+        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        assert!(out_rx.try_recv().is_err(), "an older server gets no frame");
+        assert_eq!(
+            outbox.pending.lock().unwrap().len(),
+            1,
+            "kept for TurnComplete"
+        );
+
+        state.login_workspace = Some("ws-1".into());
+        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        let Ok(Message::Text(raw)) = out_rx.try_recv() else {
+            panic!("no RefreshedLogins frame");
+        };
+        assert_eq!(
+            serde_json::from_str::<ClientFrame>(&raw).unwrap(),
+            ClientFrame::RefreshedLogins {
+                logins: vec![login.clone()]
+            }
+        );
+        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        assert!(out_rx.try_recv().is_err(), "each login is sent once");
+
+        outbox.pending.lock().unwrap().push(login.clone());
+        let mut broken = Box::pin(futures_util::sink::unfold((), |(), _msg: Message| async {
+            Err::<(), _>(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
+        }));
+        assert!(
+            node.send_refreshed_logins(&state, &mut broken)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            *outbox.pending.lock().unwrap(),
+            vec![login],
+            "a failed send hands the login back"
+        );
     }
 
     #[tokio::test]

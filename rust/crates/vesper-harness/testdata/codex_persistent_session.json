@@ -4,8 +4,8 @@
     "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}",
     "{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"hooks/list\",\"params\":{\"cwd\":\"/workspace\"}}",
     "{\"id\":3,\"jsonrpc\":\"2.0\",\"method\":\"thread/start\",\"params\":{\"approvalPolicy\":\"never\",\"config\":{\"bypass_hook_trust\":true},\"cwd\":\"/workspace\",\"model\":\"gpt-6-codex\"}}",
-    "{\"id\":10,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"one\",\"type\":\"text\"}],\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
-    "{\"id\":11,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"two\",\"type\":\"text\"},{\"path\":\"/workspace/shot.png\",\"type\":\"localImage\"}],\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
+    "{\"id\":10,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"one\",\"type\":\"text\"}],\"model\":\"gpt-6-codex\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
+    "{\"id\":11,\"jsonrpc\":\"2.0\",\"method\":\"turn/start\",\"params\":{\"cwd\":\"/workspace\",\"effort\":\"low\",\"input\":[{\"text\":\"two\",\"type\":\"text\"},{\"path\":\"/workspace/shot.png\",\"type\":\"localImage\"}],\"model\":\"gpt-6-codex\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/cache\"]},\"threadId\":\"t-warm\"}}",
     "{\"id\":101,\"jsonrpc\":\"2.0\",\"method\":\"turn/steer\",\"params\":{\"expectedTurnId\":\"turn-2\",\"input\":[{\"text\":\"focus on tests\",\"type\":\"text\"}],\"threadId\":\"t-warm\"}}",
     "{\"id\":102,\"jsonrpc\":\"2.0\",\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"t-warm\",\"turnId\":\"turn-2\"}}"
   ],

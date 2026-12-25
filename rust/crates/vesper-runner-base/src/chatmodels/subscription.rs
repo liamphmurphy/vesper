@@ -113,44 +113,72 @@ pub fn parse_claude_auth(v: &str) -> Option<ClaudeAuth> {
 /// as `current`: later (but not wildly future) expiry, rotated tokens, the
 /// same token shapes, identity, plan, rate-limit tier and scopes.
 pub fn claude_auth_refreshed(current: &str, next: &str) -> bool {
-    let (Some(cur), Some(n)) = (parse_claude_auth(current), parse_claude_auth(next)) else {
-        return false;
+    claude_refresh_refusal(current, next).is_none()
+}
+
+/// Why `next` is not a refresh of `current` ([`claude_auth_refreshed`]), or
+/// `None` when it is. The reason names a field, never a value, so it can be
+/// logged.
+pub fn claude_refresh_refusal(current: &str, next: &str) -> Option<RefreshRefusal> {
+    use RefreshRefusal::*;
+    let Some(cur) = parse_claude_auth(current) else {
+        return Some(Mismatch("stored login is not a Claude OAuth login"));
+    };
+    let Some(n) = parse_claude_auth(next) else {
+        return Some(Mismatch("not a Claude OAuth login"));
     };
     let (cur, n) = (&cur.claude_ai_oauth, &n.claude_ai_oauth);
     let horizon = (Utc::now() + chrono::Duration::days(30)).timestamp_millis();
-    if n.expires_at <= cur.expires_at || n.expires_at >= horizon {
-        return false;
+    if n.expires_at <= cur.expires_at {
+        return Some(Stale);
+    }
+    if n.expires_at >= horizon {
+        return Some(Mismatch("expiresAt is more than 30 days out"));
     }
     if n.access_token == cur.access_token && n.refresh_token == cur.refresh_token {
-        return false;
+        return Some(Stale);
     }
     if claude_oauth_token(&cur.access_token) && !claude_oauth_token(&n.access_token) {
-        return false;
+        return Some(Mismatch("accessToken changed shape"));
     }
     if cur.refresh_token.starts_with("sk-ant-ort") && !n.refresh_token.starts_with("sk-ant-ort") {
-        return false;
+        return Some(Mismatch("refreshToken changed shape"));
     }
     if !cur.account_uuid.is_empty() && n.account_uuid != cur.account_uuid {
-        return false;
+        return Some(Mismatch("accountUuid changed"));
     }
     if !cur.organization_uuid.is_empty() && n.organization_uuid != cur.organization_uuid {
-        return false;
+        return Some(Mismatch("organizationUuid changed"));
     }
     if !cur.email_address.is_empty() && !eq_fold(n.email_address.trim(), cur.email_address.trim()) {
-        return false;
+        return Some(Mismatch("emailAddress changed"));
     }
     if let Some(cur_sub) = jwt_subject(&cur.access_token)
         && jwt_subject(&n.access_token).as_deref() != Some(cur_sub.as_str())
     {
-        return false;
+        return Some(Mismatch("access token subject changed"));
     }
     if !cur.subscription_type.is_empty() && n.subscription_type != cur.subscription_type {
-        return false;
+        return Some(Mismatch("subscriptionType changed"));
     }
     if !cur.rate_limit_tier.is_empty() && n.rate_limit_tier != cur.rate_limit_tier {
-        return false;
+        return Some(Mismatch("rateLimitTier changed"));
     }
-    cur.scopes.iter().all(|s| n.scopes.contains(s))
+    if !cur.scopes.iter().all(|s| n.scopes.contains(s)) {
+        return Some(Mismatch("scopes dropped"));
+    }
+    None
+}
+
+/// Why a rotated plan login was not saved over the stored one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshRefusal {
+    /// Not newer than the stored login: the same rotation delivered twice, or
+    /// an older one. Expected now and then.
+    Stale,
+    /// Newer, but not the same account, plan or token shape, so it can't be
+    /// trusted. Names the field that differs.
+    Mismatch(&'static str),
 }
 
 /// Case-insensitive (simple case folding) equality for the strings compared here.

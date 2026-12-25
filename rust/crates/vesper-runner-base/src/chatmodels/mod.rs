@@ -34,7 +34,7 @@ pub use catalog::{
 };
 pub use discovery::discover;
 pub use local::{discover_local, discovery_argv, list_over_stdio, parse_agy_models};
-pub use logins::{login_refreshed, save_refreshed_login};
+pub use logins::{login_refreshed, login_refusal, save_refreshed_login};
 pub use planlistings::{DEFAULT_LISTING_TTL, QueuedListings};
 pub use subagent::{
     SubagentModelResult, SubagentTierModels, SubagentTierRules, TierRulesError,
@@ -42,10 +42,11 @@ pub use subagent::{
 };
 pub use subscription::{
     AntigravityAuth, ClaudeAiOauth, ClaudeAuth, CodexAuth, CodexTokens,
-    MAX_ANTIGRAVITY_BUNDLE_BYTES, MAX_ANTIGRAVITY_LOGIN_FILE_BYTES, antigravity_auth_expires_at,
-    antigravity_auth_refreshed, claude_auth_refreshed, claude_oauth_token, claude_plan_login,
-    clean_antigravity_rel_path, codex_auth_expires_at, codex_auth_refreshed,
-    encode_antigravity_auth_bundle, parse_antigravity_auth, parse_claude_auth, parse_codex_auth,
+    MAX_ANTIGRAVITY_BUNDLE_BYTES, MAX_ANTIGRAVITY_LOGIN_FILE_BYTES, RefreshRefusal,
+    antigravity_auth_expires_at, antigravity_auth_refreshed, claude_auth_refreshed,
+    claude_oauth_token, claude_plan_login, clean_antigravity_rel_path, codex_auth_expires_at,
+    codex_auth_refreshed, encode_antigravity_auth_bundle, parse_antigravity_auth,
+    parse_claude_auth, parse_codex_auth,
 };
 
 /// Secret name for Claude OAuth/API credentials.

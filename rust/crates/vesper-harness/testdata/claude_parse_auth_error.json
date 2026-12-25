@@ -26,15 +26,7 @@
         "type": "error"
       }
     ],
-    [
-      {
-        "payload": {
-          "role": "assistant",
-          "text": "Invalid API key · Fix external API key"
-        },
-        "type": "message"
-      }
-    ],
+    [],
     [
       {
         "payload": {
@@ -52,15 +44,15 @@
       },
       {
         "payload": {
-          "message": "Invalid API key · Fix external API key"
+          "message": "Claude Code is signed out (Invalid API key · Fix external API key). Sign in again in Settings → Credentials & API Secrets for microVM runs, or run `claude` and sign in on the runner's machine for host runs."
         },
         "type": "error"
       }
     ]
   ],
   "result": {
-    "error": "Invalid API key · Fix external API key",
-    "final_text": "Invalid API key · Fix external API key",
+    "error": "Claude Code is signed out (Invalid API key · Fix external API key). Sign in again in Settings → Credentials & API Secrets for microVM runs, or run `claude` and sign in on the runner's machine for host runs.",
+    "final_text": "",
     "images": [],
     "is_error": true,
     "opening": "",
