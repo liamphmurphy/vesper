@@ -1576,6 +1576,136 @@ LIMIT 64"#,
     .await
 }
 
+/// Ended Node Link runs that [`ended_node_runs_for_workspace_cleanup`] skips
+/// because no checkpoint vouches for their work (one failed, or none
+/// recorded since the last turn), on one of `connected_node_ids`: the node
+/// frees each only after checking it holds nothing unsaved
+/// (`NodeJobKind::WorkspaceRelease`).
+///
+/// Otherwise the same runs: ended (a failed or cancelled non-chat run only
+/// once it ended before `failed_before`), nothing queued or running, nothing
+/// still being pushed, and not yet `workspace_cleaned` on that node. A run
+/// the node kept (`workspace_kept`) comes back after its next turn, or once
+/// that event is older than `kept_recheck_before`: by then its commits may
+/// have been pushed. Oldest first.
+pub async fn ended_node_runs_for_workspace_release<'e>(
+    db: impl PgExecutor<'e>,
+    connected_node_ids: &[String],
+    failed_before: Option<DateTime<Utc>>,
+    kept_recheck_before: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<Vec<EndedNodeRunCleanup>> {
+    if connected_node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"SELECT run_id, workspace_id, node_id FROM (
+SELECT DISTINCT r.id AS run_id, r.workspace_id, n.node_id,
+       coalesce(r.ended_at, r.updated_at) AS ended
+FROM runs r
+CROSS JOIN LATERAL (
+    SELECT r.assigned_node_id AS node_id
+    WHERE r.assigned_node_id IS NOT NULL
+    UNION
+    SELECT t.leased_node_id AS node_id
+    FROM run_turns t
+    WHERE t.run_id = r.id AND t.leased_node_id IS NOT NULL
+) n
+CROSS JOIN LATERAL (
+    SELECT max(coalesce(t.process_started_at, t.started_at)) AS at
+    FROM run_turns t
+    WHERE t.run_id = r.id
+      AND (t.exit_code IS NOT NULL OR t.leased_node_id IS NOT NULL)
+) last_turn
+WHERE n.node_id = ANY($1::text[])
+  AND (
+      r.state = 'completed'
+      OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled'))
+      OR ($2::timestamptz IS NOT NULL
+          AND r.state IN ('failed', 'cancelled')
+          AND coalesce(r.ended_at, r.updated_at, r.created_at) <= $2::timestamptz)
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM run_turns t
+      WHERE t.run_id = r.id AND t.status IN ('pending', 'running')
+  )
+  -- A push still in flight may need the checkout (and is the one place
+  -- its commits will be saved).
+  AND NOT EXISTS (
+      SELECT 1 FROM push_requests pr
+      WHERE pr.state IN ('staging', 'pending', 'pushing')
+        AND (
+            pr.run_id = r.id
+            OR EXISTS (
+                SELECT 1 FROM chat_sessions cs
+                WHERE cs.id = pr.chat_id AND cs.current_run_id = r.id
+            )
+        )
+  )
+  -- Exactly the runs with a repository whose checkpoint can't vouch for
+  -- them; the rest go to `WorkspaceCleanup`.
+  AND (
+      r.checkpoint_branch IS NOT NULL
+      OR coalesce(r.resolved_spec #>> '{repository,url}', '') <> ''
+      OR EXISTS (
+          SELECT 1 FROM chat_sessions cs
+          JOIN chat_repositories cr ON cr.chat_id = cs.id
+          WHERE cs.current_run_id = r.id
+             OR EXISTS (
+                 SELECT 1 FROM chat_messages cm
+                 WHERE cm.session_id = cs.id AND cm.run_id = r.id
+             )
+      )
+  )
+  AND (
+      r.checkpoint_error IS NOT NULL
+      OR r.checkpoint_at IS NULL
+      OR r.checkpoint_at < coalesce(last_turn.at, '-infinity')
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM run_events e
+      WHERE e.run_id = r.id
+        AND e.type = 'lifecycle'
+        AND e.payload->>'node_id' = n.node_id
+        AND (
+            e.payload->>'state' = 'workspace_cleaned'
+            OR (e.payload->>'state' = 'workspace_kept'
+                AND e.at > $3::timestamptz
+                AND e.at > coalesce(last_turn.at, '-infinity'))
+        )
+  )
+) candidates
+ORDER BY ended
+LIMIT $4"#,
+    )
+    .bind(connected_node_ids)
+    .bind(failed_before)
+    .bind(kept_recheck_before)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Head commits of the pull requests Vesper pushed for `run_id` or its chat.
+/// They are on the remote even when a checkout's remote-tracking refs say
+/// otherwise: pushes go out from a staging repository.
+pub async fn chat_pushed_commits<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT p.head_sha FROM push_requests p
+WHERE p.state = 'pushed' AND coalesce(p.head_sha, '') <> ''
+  AND (p.run_id = $1
+    OR p.chat_id IN (SELECT m.session_id FROM chat_messages m WHERE m.run_id = $1)
+    OR p.chat_id IN (SELECT cs.id FROM chat_sessions cs WHERE cs.current_run_id = $1))
+LIMIT 200"#,
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Run IDs in `workspace_id` that must be preserved during an orphan-directory
 /// `StoragePrune` pass: every run still known to Postgres unless it is in a
 /// terminal state with no active turns, staging push requests, or checkpoint

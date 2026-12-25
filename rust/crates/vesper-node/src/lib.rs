@@ -67,6 +67,6 @@ pub use turn_common::{
     settled_session_id, steered_event, transcript_key, upload_transcript,
 };
 pub use workspace_cleanup::{
-    ProcessStoragePruneHandler, ProcessWorkspaceCleanupHandler, RunWorkspaceLocks,
-    RunWorkspaceRemoval, RunWorkspaceUse,
+    ProcessStoragePruneHandler, ProcessWorkspaceCleanupHandler, ProcessWorkspaceReleaseHandler,
+    RunWorkspaceLocks, RunWorkspaceRemoval, RunWorkspaceUse, unsaved_work,
 };

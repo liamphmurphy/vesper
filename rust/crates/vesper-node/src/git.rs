@@ -744,6 +744,81 @@ async fn harden_repo(repo_dir: &Path, root: &Path) -> Result<RepoGitPaths, NodeE
     Ok(paths)
 }
 
+/// Whether the agent-written checkout at `dir` (under `root`) holds work no
+/// remote has: uncommitted or untracked files, a stash, commits with no
+/// `origin` to push them to, or commits on HEAD or a branch that neither a
+/// remote-tracking ref nor one of `trusted` (commits known to be pushed)
+/// reaches. A checkout with no commits and a clean status holds nothing.
+pub(crate) async fn checkout_has_unsaved_work(
+    dir: &Path,
+    root: &Path,
+    trusted: &[String],
+) -> Result<bool, NodeError> {
+    harden_repo(dir, root).await?;
+    let status = git_in(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    if !status.success {
+        return Err(NodeError::Protocol(
+            status.error_detail("git status failed"),
+        ));
+    }
+    if !status.stdout_trimmed().is_empty() {
+        return Ok(true);
+    }
+    if !git_in(dir, &["rev-parse", "-q", "--verify", "HEAD"])
+        .await?
+        .success
+    {
+        return Ok(false);
+    }
+    if !git_in(dir, &["remote", "get-url", "origin"]).await?.success {
+        return Ok(true);
+    }
+    let mut known = Vec::new();
+    for sha in trusted.iter().filter(|s| is_full_commit_sha(s)) {
+        // An unknown sha would fail the whole rev-list.
+        let probe = format!("{sha}^{{commit}}");
+        if git_in(dir, &["cat-file", "-e", &probe]).await?.success {
+            known.push(sha.as_str());
+        }
+    }
+    let mut rev_list = vec!["rev-list", "-1", "HEAD", "--branches", "--not", "--remotes"];
+    rev_list.extend(known);
+    let commits = git_in(dir, &rev_list).await?;
+    if !commits.success {
+        return Err(NodeError::Protocol(
+            commits.error_detail("git rev-list failed"),
+        ));
+    }
+    if !commits.stdout_trimmed().is_empty() {
+        return Ok(true);
+    }
+    let stash = git_in(dir, &["stash", "list"]).await?;
+    if !stash.success {
+        return Err(NodeError::Protocol(
+            stash.error_detail("git stash list failed"),
+        ));
+    }
+    Ok(!stash.stdout_trimmed().is_empty())
+}
+
+/// Runs a credential-less git command in `dir`.
+async fn git_in(dir: &Path, args: &[&str]) -> Result<GitCmdOutput, NodeError> {
+    run_git(dir, &BTreeMap::new(), &[], args, None).await
+}
+
+fn is_full_commit_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 // ---------------------------------------------------------------------------
 // Remote URLs: validation and pinning.
 // ---------------------------------------------------------------------------

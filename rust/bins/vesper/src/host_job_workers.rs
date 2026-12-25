@@ -48,6 +48,13 @@ pub struct HostJobWorkerDeps {
 /// Spawns the control-plane background loop for held-run resumption, nixpkgs
 /// pin broadcasts, and queued host-job dispatching over the Node Link.
 pub fn spawn_host_job_workers(deps: HostJobWorkerDeps) -> tokio::task::JoinHandle<()> {
+    // Ends with `deps.cancel`, like this loop.
+    drop(spawn_node_storage_worker(
+        deps.pool.clone(),
+        Arc::clone(&deps.node_leases),
+        Arc::clone(&deps.node_jobs),
+        deps.cancel.clone(),
+    ));
     tokio::spawn(async move {
         let mut fast = tokio::time::interval(Duration::from_secs(5));
         fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -309,6 +316,244 @@ pub async fn tick_workspace_cleanup_via_node(
             }
         }
     }
+}
+
+/// How long a workspace a node kept for unsaved work waits before it is
+/// checked again: by then its commits may have been pushed.
+pub const KEPT_WORKSPACE_RECHECK: Duration = Duration::from_secs(12 * 3600);
+
+/// How old an unknown run directory must be before the scheduled orphan
+/// prune removes it, as the host sweeps' `ORPHAN_DIR_GRACE`.
+pub const SCHEDULED_PRUNE_MIN_AGE: Duration = vesper_runner::engine::storage::ORPHAN_DIR_GRACE;
+
+/// Release checks per pass: each may boot a microVM, so a pass stays short.
+const RELEASES_PER_PASS: i64 = 8;
+
+/// Nodes the storage loop serves: connected, not pinned to one chat, and
+/// advertising `job:workspace_release`. `vesper app`'s own nodes don't: its
+/// runner's host sweeps look after their storage.
+fn release_capable_nodes(node_leases: &NodeLeaseCoordinator) -> Vec<(String, Uuid)> {
+    let cap = NodeJobKind::WorkspaceRelease.capability();
+    node_leases
+        .all_connected_nodes()
+        .into_iter()
+        .filter(|n| {
+            n.pinned_chat_id.is_none() && n.capabilities.iter().any(|c| c == cap || c == "job:*")
+        })
+        .map(|n| (n.node_id, n.workspace_id))
+        .collect()
+}
+
+/// Frees ended runs' workspaces that [`tick_workspace_cleanup_via_node`]
+/// leaves because no checkpoint vouches for them, on nodes that check for
+/// unsaved work first (`job:workspace_release`). A removed or missing
+/// workspace is recorded as `workspace_cleaned`; one holding unsaved work as
+/// `workspace_kept` with the places, rechecked after
+/// [`KEPT_WORKSPACE_RECHECK`] or the run's next turn.
+pub async fn tick_workspace_release_via_node(
+    pool: &PgPool,
+    node_leases: &NodeLeaseCoordinator,
+    node_jobs: &NodeJobDispatcher,
+    failed_retention: Duration,
+) {
+    let node_ids: Vec<String> = release_capable_nodes(node_leases)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    if node_ids.is_empty() {
+        return;
+    }
+    let ago = |d: Duration| Utc::now() - chrono::Duration::from_std(d).unwrap_or_default();
+    let failed_before = (!failed_retention.is_zero()).then(|| ago(failed_retention));
+    let rows = match qr::ended_node_runs_for_workspace_release(
+        pool,
+        &node_ids,
+        failed_before,
+        ago(KEPT_WORKSPACE_RECHECK),
+        RELEASES_PER_PASS,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%err, "host_job_workers: list ended node runs for workspace release");
+            return;
+        }
+    };
+    for row in rows {
+        let run_id = row.run_id.to_string();
+        if node_leases.node_holds_run(&row.node_id, &run_id) {
+            continue;
+        }
+        let trusted_commits = match qr::chat_pushed_commits(pool, row.run_id).await {
+            Ok(shas) => shas,
+            Err(err) => {
+                tracing::warn!(run = %row.run_id, %err, "host_job_workers: load pushed commits");
+                continue;
+            }
+        };
+        let payload = vesper_node_proto::WorkspaceReleaseRequest {
+            run_id: run_id.clone(),
+            trusted_commits,
+        };
+        let req = NodeJobRequest {
+            job_id: format!("wsrelease-{}-{}", row.run_id, Uuid::now_v7()),
+            workspace_id: row.workspace_id.to_string(),
+            kind: NodeJobKind::WorkspaceRelease,
+            payload: serde_json::to_value(&payload).unwrap_or_default(),
+            secrets: BTreeMap::new(),
+        };
+        // Booting a stopped microVM for the check takes a while.
+        let res = node_jobs
+            .dispatch_to_node(&row.node_id, req, None, Duration::from_secs(300))
+            .await;
+        let outcome = match res {
+            Ok(res) if res.ok => {
+                serde_json::from_value::<vesper_node_proto::WorkspaceReleaseOutcome>(res.output)
+            }
+            Ok(res) => {
+                tracing::debug!(
+                    run = %row.run_id,
+                    node_id = %row.node_id,
+                    error = ?res.error,
+                    "workspace release refused or failed; will retry"
+                );
+                continue;
+            }
+            Err(err) => {
+                tracing::debug!(
+                    run = %row.run_id,
+                    node_id = %row.node_id,
+                    %err,
+                    "dispatch workspace release failed; will retry"
+                );
+                continue;
+            }
+        };
+        let event = match outcome {
+            Ok(o) if o.removed || o.missing => json!({
+                "state": "workspace_cleaned",
+                "node_id": row.node_id,
+                "via": "release",
+            }),
+            Ok(o) if !o.kept.is_empty() => json!({
+                "state": "workspace_kept",
+                "node_id": row.node_id,
+                "files": o.kept,
+            }),
+            // Neither removed nor kept: nothing to record, try again later.
+            Ok(_) => continue,
+            Err(err) => {
+                tracing::warn!(run = %row.run_id, %err, "workspace release: bad outcome");
+                continue;
+            }
+        };
+        if let Err(err) = qs::add_run_event(pool, row.run_id, "lifecycle", &event).await {
+            tracing::warn!(run = %row.run_id, %err, "host_job_workers: record workspace release");
+        }
+    }
+}
+
+/// Removes run directories no run accounts for (rows gone, or ended and
+/// cleaned on every node that held them) from each node the storage loop
+/// serves, skipping ones younger than [`SCHEDULED_PRUNE_MIN_AGE`]. Nothing
+/// else reaps those on a node that answers to a remote control plane.
+pub async fn tick_orphan_prune_via_node(
+    pool: &PgPool,
+    node_leases: &NodeLeaseCoordinator,
+    node_jobs: &NodeJobDispatcher,
+) {
+    let prune_cap = NodeJobKind::StoragePrune.capability();
+    let nodes = release_capable_nodes(node_leases);
+    for (node_id, workspace_id) in nodes {
+        let can_prune = node_leases.connected_node(&node_id).is_some_and(|n| {
+            n.capabilities
+                .iter()
+                .any(|c| c == prune_cap || c == "job:*")
+        });
+        if !can_prune {
+            continue;
+        }
+        // Read right before dispatch, so a run created since is either in
+        // it or too new to prune.
+        let active_run_ids = match qr::non_orphan_run_ids_for_workspace(pool, workspace_id).await {
+            Ok(ids) => ids,
+            Err(err) => {
+                tracing::warn!(%err, %node_id, "host_job_workers: load runs for orphan prune");
+                continue;
+            }
+        };
+        let req = NodeJobRequest {
+            job_id: format!("orphanprune-{node_id}-{}", Uuid::now_v7()),
+            workspace_id: workspace_id.to_string(),
+            kind: NodeJobKind::StoragePrune,
+            payload: json!({
+                "target": "orphans",
+                "active_run_ids": active_run_ids,
+                vesper_node_proto::STORAGE_PRUNE_MIN_AGE_SECS: SCHEDULED_PRUNE_MIN_AGE.as_secs(),
+            }),
+            secrets: BTreeMap::new(),
+        };
+        match node_jobs
+            .dispatch_to_node(&node_id, req, None, Duration::from_secs(300))
+            .await
+        {
+            Ok(res) if res.ok => {
+                let removed = res
+                    .output
+                    .get("removed")
+                    .and_then(serde_json::Value::as_u64);
+                if removed.is_some_and(|n| n > 0) {
+                    tracing::info!(
+                        %node_id,
+                        removed,
+                        freed_bytes = res.output.get("freed_bytes").and_then(serde_json::Value::as_u64),
+                        "pruned orphaned run directories"
+                    );
+                }
+            }
+            Ok(res) => {
+                tracing::debug!(%node_id, error = ?res.error, "orphan prune failed; will retry");
+            }
+            Err(err) => {
+                tracing::debug!(%node_id, %err, "dispatch orphan prune failed; will retry");
+            }
+        }
+    }
+}
+
+/// Runs [`tick_workspace_release_via_node`] every minute and
+/// [`tick_orphan_prune_via_node`] every ten, apart from the other host job
+/// loops: a release check may boot a microVM and take minutes.
+fn spawn_node_storage_worker(
+    pool: PgPool,
+    node_leases: Arc<NodeLeaseCoordinator>,
+    node_jobs: Arc<NodeJobDispatcher>,
+    cancel: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut release = tokio::time::interval(Duration::from_secs(60));
+        release.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut prune = tokio::time::interval(Duration::from_secs(10 * 60));
+        prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                _ = release.tick() => {
+                    tick_workspace_release_via_node(
+                        &pool,
+                        &node_leases,
+                        &node_jobs,
+                        vesper_runner::engine::storage::DEFAULT_FAILED_WORKSPACE_TTL,
+                    )
+                    .await;
+                }
+                _ = prune.tick() => {
+                    tick_orphan_prune_via_node(&pool, &node_leases, &node_jobs).await;
+                }
+            }
+        }
+    })
 }
 
 /// Dispatches approved `vm_dependency_requests` onto capable connected nodes.

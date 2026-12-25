@@ -1153,3 +1153,141 @@ async fn ended_node_runs_for_workspace_cleanup_guards_checkpoints_failover_and_s
         "turn 2 started executing after turn 1's checkpoint_at and must not be cleaned"
     );
 }
+
+#[tokio::test]
+async fn ended_node_runs_for_workspace_release_takes_what_cleanup_cannot_vouch_for() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    let nodes = vec!["node-a".to_string()];
+    let recheck = Utc::now() - Duration::hours(12);
+    let with_repo = |run: Uuid| {
+        sqlx::query(
+            "UPDATE runs SET assigned_node_id = 'node-a', resolved_spec = '{\"repository\":{\"url\":\"https://github.com/acme/x.git\"}}'::jsonb WHERE id = $1",
+        )
+        .bind(run)
+        .execute(db)
+    };
+
+    // A checkpointed run is `WorkspaceCleanup`'s, not the release pass's.
+    let checkpointed = e.run("completed", "chat").await;
+    with_repo(checkpointed).await.unwrap();
+    set_run_checkpoint(db, Some("vesper-cp/ok"), checkpointed)
+        .await
+        .unwrap();
+    // A failed checkpoint push, and a run that never checkpointed.
+    let failed_push = e.run("completed", "chat").await;
+    with_repo(failed_push).await.unwrap();
+    set_run_checkpoint_error(db, Some("remote rejected push"), failed_push)
+        .await
+        .unwrap();
+    let never = e.run("cancelled", "chat").await;
+    with_repo(never).await.unwrap();
+    // Still running: never released.
+    let live = e.run("waiting", "chat").await;
+    with_repo(live).await.unwrap();
+    // On a node that isn't connected.
+    let elsewhere = e.run("completed", "chat").await;
+    with_repo(elsewhere).await.unwrap();
+    sqlx::query("UPDATE runs SET assigned_node_id = 'node-gone' WHERE id = $1")
+        .bind(elsewhere)
+        .execute(db)
+        .await
+        .unwrap();
+
+    let ids = |rows: Vec<EndedNodeRunCleanup>| {
+        let mut ids: Vec<Uuid> = rows.into_iter().map(|r| r.run_id).collect();
+        ids.sort();
+        ids
+    };
+    let mut want = vec![failed_push, never];
+    want.sort();
+    let got = ended_node_runs_for_workspace_release(db, &nodes, None, recheck, 50)
+        .await
+        .unwrap();
+    assert!(
+        got.iter()
+            .all(|r| r.node_id == "node-a" && r.workspace_id == e.ws)
+    );
+    assert_eq!(ids(got), want);
+    assert!(
+        ended_node_runs_for_workspace_cleanup(db, &nodes, None)
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.run_id == checkpointed),
+        "the two passes never take the same run"
+    );
+
+    // A push in flight holds the run back.
+    let chat = e.chat(None).await;
+    sqlx::query(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, agent_id, repo_url, branch, title, state, head_sha)
+         VALUES ($1, $2, $3, $4, $5, 'https://github.com/acme/x.git', 'feat/x', 'X', 'pending', $6)",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(chat)
+    .bind(never)
+    .bind(e.agent)
+    .bind("a".repeat(40))
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        ids(
+            ended_node_runs_for_workspace_release(db, &nodes, None, recheck, 50)
+                .await
+                .unwrap()
+        ),
+        vec![failed_push]
+    );
+    // Once pushed, its head counts as saved for the run.
+    sqlx::query("UPDATE push_requests SET state = 'pushed' WHERE run_id = $1")
+        .bind(never)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        chat_pushed_commits(db, never).await.unwrap(),
+        vec!["a".repeat(40)]
+    );
+    assert!(
+        chat_pushed_commits(db, failed_push)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Kept recently: skipped until the recheck; cleaned: gone for good.
+    crate::store::runs::add_run_event(
+        db,
+        failed_push,
+        "lifecycle",
+        &json!({"state": "workspace_kept", "node_id": "node-a", "files": ["."]}),
+    )
+    .await
+    .unwrap();
+    crate::store::runs::add_run_event(
+        db,
+        never,
+        "lifecycle",
+        &json!({"state": "workspace_cleaned", "node_id": "node-a"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ended_node_runs_for_workspace_release(db, &nodes, None, recheck, 50)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let after_recheck = Utc::now() + Duration::minutes(1);
+    assert_eq!(
+        ids(
+            ended_node_runs_for_workspace_release(db, &nodes, None, after_recheck, 50)
+                .await
+                .unwrap()
+        ),
+        vec![failed_push]
+    );
+}

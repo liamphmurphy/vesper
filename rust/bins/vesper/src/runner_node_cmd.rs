@@ -666,6 +666,12 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                 )),
             );
             registry.register(
+                vesper_node_proto::NodeJobKind::WorkspaceRelease,
+                Arc::new(vesper_node::ProcessWorkspaceReleaseHandler::new(
+                    Arc::clone(&proc_exec),
+                )),
+            );
+            registry.register(
                 vesper_node_proto::NodeJobKind::StoragePrune,
                 Arc::new(vesper_node::ProcessStoragePruneHandler::new(Arc::clone(
                     &proc_exec,
@@ -1061,6 +1067,15 @@ pub async fn spawn_local_loopback_node(
     job_registry.register(
         vesper_node_proto::NodeJobKind::WorkspaceCleanup,
         Arc::new(vesper_node::ProcessWorkspaceCleanupHandler::new(
+            Arc::clone(&proc_exec),
+        )),
+    );
+    // Nothing else in `vesper serve` frees this node's workspaces: the
+    // control plane releases ended runs no checkpoint vouches for once the
+    // node finds nothing unsaved in them.
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::WorkspaceRelease,
+        Arc::new(vesper_node::ProcessWorkspaceReleaseHandler::new(
             Arc::clone(&proc_exec),
         )),
     );
