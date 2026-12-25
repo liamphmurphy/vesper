@@ -5,13 +5,18 @@ use gpui_base::Popover;
 use vesper_client_chat::chat::composer_modes::cc_chat_picker_effort_label;
 use vesper_transport::Method;
 
+/// The API's model for "route the model per turn" (`ChatSession.auto_model`).
+const MODEL_AUTO: &str = "auto";
+/// The API's effort for "clear the chosen effort": the server then picks one
+/// per message.
+const EFFORT_AUTOMATIC: &str = "default";
+
 struct Model<'a> {
     id: &'a str,
     label: &'a str,
     harness: &'a str,
     group: &'a str,
     efforts: Vec<&'a str>,
-    default: Option<&'a str>,
 }
 
 fn is_antigravity_orchestrator(harness: &str, id: &str, label: &str) -> bool {
@@ -61,7 +66,6 @@ fn catalog(data: &Value) -> Vec<Model<'_>> {
                     .flatten()
                     .filter_map(Value::as_str)
                     .collect(),
-                default: m["default_effort"].as_str(),
             });
         }
     }
@@ -226,8 +230,22 @@ impl Workspace {
             });
         (
             harness,
-            d.options.model.as_deref().or(d.current_model.as_deref()),
+            d.options
+                .model
+                .as_deref()
+                .filter(|m| *m != MODEL_AUTO)
+                .or(d.current_model.as_deref()),
         )
+    }
+
+    /// Whether the next message routes the model per turn: Auto was picked
+    /// here, or the chat already routes and no model was picked since.
+    fn routes_model(&self, i: usize) -> bool {
+        let d = &self.pages[i];
+        match d.options.model.as_deref() {
+            Some(m) => m == MODEL_AUTO,
+            None => d.extra["auto_model"] == true,
+        }
     }
 
     pub(in crate::shell) fn active_harness(&self) -> Option<&str> {
@@ -281,19 +299,33 @@ impl Workspace {
         let d = &self.pages[i];
         let opts = &d.options;
         let rows = catalog(&self.models);
+        let auto = self.routes_model(i);
         let (prefer, id) = self.model_choice(i);
-        let selected = resolve(&rows, prefer, id);
-        let current = selected.map(|index| &rows[index]);
+        let routed = resolve(&rows, prefer, id).map(|index| &rows[index]);
+        // Auto is one choice; the model it last routed to is only a hint.
+        let selected = resolve(&rows, prefer, id).filter(|_| !auto);
+        let current = routed.filter(|_| !auto);
+        // Auto picks the effort with the model, so a pinned level can't apply.
         let effort = opts
             .effort
             .as_deref()
             .or(d.extra["effort"].as_str())
-            .filter(|e| *e != "default" && current.is_none_or(|m| m.efforts.contains(e)));
-        let label = current.map(|m| m.label).or(id).unwrap_or("Auto");
+            .filter(|e| {
+                !auto && *e != EFFORT_AUTOMATIC && current.is_none_or(|m| m.efforts.contains(e))
+            });
+        let label = if auto {
+            "Auto"
+        } else {
+            current.map(|m| m.label).or(id).unwrap_or("Auto")
+        };
         let caption = effort.map_or_else(
             || label.to_owned(),
             |e| format!("{label} · {}", effort_label(e)),
         );
+        let tooltip = match routed.filter(|_| auto) {
+            Some(m) => format!("Auto · now {}", m.label),
+            None => caption.clone(),
+        };
         let open = self.model_picker == Some(i);
         let ink = if open { style::BLUE } else { MUTED };
         let trigger = Button::new("choose-model")
@@ -302,9 +334,9 @@ impl Workspace {
             .small()
             .ghost()
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
-            .tooltip(caption.clone())
+            .tooltip(tooltip)
             .when(open, |v| v.bg(rgb(hig::SELECTED)))
-            .when_some(current.map(|m| m.harness).or(prefer), |v, h| {
+            .when_some(routed.map(|m| m.harness).or(prefer), |v, h| {
                 v.child(self.harness_character("model", h, 21., false))
             })
             .child(
@@ -339,16 +371,19 @@ impl Workspace {
         if !open {
             return popup(div());
         }
+        // Auto routes within the harness shown, so it keeps that harness.
+        let auto_harness = routed.map(|m| m.harness).or(prefer).map(str::to_owned);
         let automatic = div().child(
-            choice("auto-model", "Auto", id.is_none(), 0, None)
+            choice("auto-model", "Auto", auto, 0, None)
                 .icon(Glyph::Sparkles)
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .tooltip("Picks the model and effort for each message")
+                .on_click(cx.listener(move |s, _, w, cx| {
                     let o = &mut s.pages[i].options;
-                    o.harness = None;
-                    o.model = None;
-                    o.effort = None;
+                    o.harness = auto_harness.clone();
+                    o.model = Some(MODEL_AUTO.into());
+                    o.effort = Some(EFFORT_AUTOMATIC.into());
                     s.pages[i].refresh_preparation();
-                    cx.notify()
+                    s.close_model(i, w, cx)
                 })),
         );
         let mut models = div().child(automatic);
@@ -388,8 +423,21 @@ impl Workspace {
             );
         }
         let mut efforts = div();
-        let mut reset_effort = None;
-        if let Some(m) = current.filter(|m| !m.efforts.is_empty()) {
+        let automatic_effort = |selected: bool| {
+            choice("auto-effort", "Automatic", selected, 0, None)
+                .icon(Glyph::Sparkles)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !s.routes_model(i) {
+                        s.pages[i].options.effort = Some(EFFORT_AUTOMATIC.into());
+                        s.pages[i].refresh_preparation();
+                    }
+                    s.close_model(i, w, cx);
+                }))
+        };
+        if auto {
+            efforts = efforts.child(automatic_effort(true));
+        } else if let Some(m) = current.filter(|m| !m.efforts.is_empty()) {
+            efforts = efforts.child(automatic_effort(effort.is_none()));
             for (index, e) in m
                 .efforts
                 .iter()
@@ -403,7 +451,7 @@ impl Workspace {
                     choice(
                         ("effort-row", index),
                         title,
-                        effort.or(m.default) == Some(e),
+                        effort == Some(e),
                         match e {
                             "low" => 1,
                             "medium" => 2,
@@ -420,22 +468,6 @@ impl Workspace {
                     })),
                 );
             }
-            let title = m.default.map_or_else(
-                || "Default".to_string(),
-                |v| format!("Default · {}", effort_label(v)),
-            );
-            let reset = Button::new("reset-effort")
-                .small()
-                .ghost()
-                .icon(style::icon(Glyph::RotateCcw, MUTED, 13.))
-                .tooltip(title.clone())
-                .accessibility_label(format!("Reset effort to {title}"))
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    s.pages[i].options.effort = Some("default".into());
-                    s.pages[i].refresh_preparation();
-                    s.close_model(i, w, cx);
-                }));
-            reset_effort = Some(reset);
         } else {
             efforts = efforts.child(div().p_2().text_xs().text_color(rgb(MUTED)).child(
                 if id.is_none() {
@@ -464,9 +496,15 @@ impl Workspace {
         } else {
             self.models_refresh_error.map(|e| (e, hig::ORANGE))
         };
-        let hint = effort
-            .or_else(|| current.and_then(|m| m.default))
-            .and_then(effort_hint);
+        let hint = if auto {
+            Some("Auto picks the model and effort for each message.")
+        } else if effort.is_none() && current.is_some_and(|m| !m.efforts.is_empty()) {
+            Some(
+                "Picks the effort for each message: quick for simple questions, more for hard ones.",
+            )
+        } else {
+            effort.and_then(effort_hint)
+        };
         let surface = div()
             .flex()
             .items_start()
@@ -494,27 +532,22 @@ impl Workspace {
                 }),
             )
             .child(
-                column(
-                    "Effort",
-                    if small { 152. } else { 199. },
-                    efforts,
-                    reset_effort,
-                )
-                .when_some(hint, |d, h| {
-                    d.child(
-                        div()
-                            .mx_3()
-                            .mt_2()
-                            .pt_3()
-                            .border_t_1()
-                            .border_color(rgb(style::LINE))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(h),
-                    )
-                })
-                .border_l_1()
-                .border_color(rgb(hig::LINE)),
+                column("Effort", if small { 152. } else { 199. }, efforts, None)
+                    .when_some(hint, |d, h| {
+                        d.child(
+                            div()
+                                .mx_3()
+                                .mt_2()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(rgb(style::LINE))
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(h),
+                        )
+                    })
+                    .border_l_1()
+                    .border_color(rgb(hig::LINE)),
             );
         popup(surface)
     }
@@ -524,7 +557,13 @@ impl Workspace {
     pub(super) fn apply_model_command(&mut self, i: usize, name: &str, arg: &str) -> bool {
         let rows = catalog(&self.models);
         let (harness, id) = self.model_choice(i);
-        if name == "model" {
+        if name == "model" && arg == MODEL_AUTO {
+            let harness = harness.map(str::to_owned);
+            let opts = &mut self.pages[i].options;
+            opts.harness = harness;
+            opts.model = Some(MODEL_AUTO.into());
+            opts.effort = Some(EFFORT_AUTOMATIC.into());
+        } else if name == "model" {
             let Some(at) = resolve(&rows, harness, Some(arg)) else {
                 return false;
             };
@@ -534,9 +573,12 @@ impl Workspace {
             opts.model = Some(model.id.into());
             opts.effort = None;
         } else {
-            let value = if arg == "auto" { "default" } else { arg };
-            if value != "default"
-                && !resolve(&rows, harness, id).is_some_and(|at| rows[at].efforts.contains(&value))
+            let value = if arg == "auto" { EFFORT_AUTOMATIC } else { arg };
+            // Auto picks the effort with the model it routes to.
+            if value != EFFORT_AUTOMATIC
+                && (self.routes_model(i)
+                    || !resolve(&rows, harness, id)
+                        .is_some_and(|at| rows[at].efforts.contains(&value)))
             {
                 return false;
             }
@@ -652,6 +694,115 @@ mod tests {
             assert_eq!(d.editor.read(cx).value(), "Unsent draft");
             assert!(ws.model_picker.is_none());
         })
+    }
+
+    #[cfg(feature = "snapshots")]
+    fn click(ui: &mut VisualTestContext, name: &'static str) {
+        let point = ui.debug_bounds(name).expect(name).center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+    }
+
+    /// Auto used to clear the selection, which sent nothing: a new chat got
+    /// the persona's default and an existing one kept its model. Picking it
+    /// now asks the server to route, and locks the effort to Automatic.
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn picker_auto_routes_the_model_and_locks_effort_to_automatic(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let mut selection = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                let doc = &mut ws.pages[0];
+                doc.existing = None;
+                let session = doc.session.get_or_insert_with(Session::fixture);
+                selection = Some(session.watch_preparation());
+                ws.pages[0]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("Tell me about Dua Lipa", w, cx));
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut selection = selection.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        click(&mut ui, "picker-trigger");
+        click(&mut ui, "option-Auto");
+        let prepared = selection.borrow_and_update().clone().unwrap();
+        assert_eq!(prepared["model"], MODEL_AUTO);
+        assert!(prepared.get("effort").is_none(), "{prepared}");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            let d = &ws.pages[0];
+            assert_eq!(d.options.model.as_deref(), Some(MODEL_AUTO));
+            assert_eq!(d.options.effort.as_deref(), Some(EFFORT_AUTOMATIC));
+            assert_eq!(d.editor.read(cx).value(), "Tell me about Dua Lipa");
+            assert!(ws.model_picker.is_none());
+        });
+        click(&mut ui, "picker-trigger");
+        assert!(ui.debug_bounds("option-Automatic").is_some());
+        assert!(
+            ui.debug_bounds("option-Medium").is_none(),
+            "Auto locks the effort"
+        );
+        view.update(cx, |ws, _| {
+            assert!(!ws.apply_model_command(0, "effort", "high"));
+            assert!(ws.apply_model_command(0, "effort", "auto"));
+        });
+    }
+
+    /// An existing Auto chat shows Auto; picking a model leaves Auto, and
+    /// Automatic effort is a choice of its own instead of a reset button
+    /// labeled with the model's default.
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn picker_shows_a_routed_chat_as_auto_and_offers_automatic_effort(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].extra = serde_json::json!({
+                    "auto_model": true, "harness": "claude-code", "model": "opus", "effort": "high"
+                });
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).routes_model(0)));
+        click(&mut ui, "picker-trigger");
+        assert!(ui.debug_bounds("option-Medium").is_none());
+        click(&mut ui, "option-Opus 5.5");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(!ws.routes_model(0));
+            assert_eq!(ws.pages[0].options.model.as_deref(), Some("opus"));
+        });
+        assert!(ui.debug_bounds("option-Medium").is_some());
+        click(&mut ui, "option-Automatic");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert_eq!(
+                ws.pages[0].options.effort.as_deref(),
+                Some(EFFORT_AUTOMATIC)
+            );
+            assert!(ws.model_picker.is_none());
+        });
+        view.update(cx, |ws, _| {
+            assert!(ws.apply_model_command(0, "model", MODEL_AUTO));
+            assert!(ws.routes_model(0));
+        });
     }
 
     #[cfg(feature = "snapshots")]
