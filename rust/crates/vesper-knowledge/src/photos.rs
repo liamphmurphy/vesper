@@ -15,7 +15,7 @@ use uuid::Uuid;
 use vesper_core::blob;
 use vesper_db::models::LinkPreview;
 
-use crate::linkpreview::{Fetcher, Preview};
+use crate::linkpreview::{Fetcher, Preview, undecodable_image_type};
 
 /// How long a fetch that found nothing waits before another try.
 const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
@@ -74,8 +74,12 @@ impl Service {
         .bind(url)
         .fetch_optional(&self.pool)
         .await?;
+        // An image Vesper can't decode (an AVIF stored before the fetcher
+        // stopped accepting them) shows nothing, so it is retried like a
+        // preview without one.
         if let Some(r) = row
-            && (!r.blob_key.is_empty() || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
+            && ((!r.blob_key.is_empty() && !undecodable_image_type(&r.image_type))
+                || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
         {
             return self.with_metadata(r).await;
         }

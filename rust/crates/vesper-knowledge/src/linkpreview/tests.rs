@@ -363,27 +363,57 @@ async fn site_retries_with_browser_ua_on_403_and_sends_image_referer() {
             }
             Resp::ok(
                 "text/html",
-                br#"<html><head><title>Widget</title><meta property="og:image" content="/cdn/widget.avif"></head></html>"#,
+                br#"<html><head><title>Widget</title><meta property="og:image" content="/cdn/widget.png"></head></html>"#,
             )
         }
-        "/cdn/widget.avif" => {
+        "/cdn/widget.png" => {
             *imgc.lock().unwrap() = (r.h("referer").to_string(), r.h("accept").to_string());
             if r.h("referer").is_empty() {
                 return Resp::status(403);
             }
-            Resp::ok("image/avif", &avif())
+            Resp::ok("image/png", &png())
         }
         _ => Resp::status(404),
     })
     .await;
     let p = f.fetch(&format!("{base}/product")).await;
     assert_eq!(p.title, "Widget", "{p:?}");
-    assert_eq!(p.image_type, "image/avif");
+    assert_eq!(p.image_type, "image/png");
     assert!(p.image.is_some_and(|i| !i.is_empty()));
     let (referer, accept) = img.lock().unwrap().clone();
     assert_eq!(page_uas.lock().unwrap().len(), 2);
     assert!(accept.contains("image/webp"));
     assert_eq!(referer, format!("{base}/product"));
+}
+
+/// Hearst's CDN serves AVIF whenever the Accept header lists it, whatever
+/// its q-value, and neither the server nor GPUI can decode AVIF: the
+/// Florence Pugh portrait on biography.com came back as an empty frame.
+#[tokio::test]
+async fn page_images_are_requested_and_kept_only_in_decodable_formats() {
+    let (f, base, _t) = fetcher(|r| match r.path.as_str() {
+        "/negotiated.jpg" if r.h("accept").contains("image/avif") => {
+            Resp::ok("image/avif", &avif())
+        }
+        "/negotiated.jpg" => Resp::ok("image/png", &png()),
+        "/only.avif" => Resp::ok("image/avif", &avif()),
+        "/fallback.png" => Resp::ok("image/png", &png()),
+        "/negotiating" => Resp::ok(
+            "text/html",
+            br#"<title>Florence Pugh</title><meta property="og:image" content="/negotiated.jpg">"#,
+        ),
+        _ => Resp::ok(
+            "text/html",
+            br#"<title>Florence Pugh</title><meta property="og:image" content="/only.avif"><meta name="twitter:image" content="/fallback.png">"#,
+        ),
+    })
+    .await;
+    let p = f.fetch(&format!("{base}/negotiating")).await;
+    assert_eq!(p.image_type, "image/png", "{p:?}");
+    // A server that sends AVIF anyway loses its turn to the page's next image.
+    let p = f.fetch(&format!("{base}/avif-only")).await;
+    assert_eq!(p.image_type, "image/png", "{p:?}");
+    assert!(p.image_url.ends_with("/fallback.png"), "{p:?}");
 }
 
 #[tokio::test]

@@ -2691,8 +2691,10 @@ async fn reply_previews(
         .map(|(rec, row)| {
             subjects
                 .iter()
-                .find(|(url, _)| *url == rec.url)
-                .is_none_or(|(_, query)| vesper_knowledge::composition::depicts(query, row))
+                .find(|image| image.url == rec.url)
+                .is_none_or(|image| {
+                    vesper_knowledge::composition::depicts(&image.query, &image.kind, row)
+                })
         })
         .collect();
     let urls: Vec<String> = recs.iter().map(|r| r.url.clone()).collect();

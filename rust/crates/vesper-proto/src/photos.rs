@@ -6,6 +6,12 @@
 use serde::{Deserialize, Serialize};
 
 pub const MIN_IMAGE_DIMENSION: u32 = 320;
+/// The short side a poster, cover or artwork may have. English Wikipedia
+/// keeps non-free posters and covers near 100,000 pixels (Easy A 220×325,
+/// Poor Things 255×378, La La Land 260×385) and has no larger rendition to
+/// fetch, so the photo floor rejected every film a reply pictured from it.
+/// Cover kinds are drawn as thumbnails (a Shelf, a List row, a Mention).
+pub const MIN_COVER_DIMENSION: u32 = 200;
 pub const MAX_ASPECT_RATIO: f32 = 3.0;
 
 /// Developer, package-registry, and local utility hosts whose OpenGraph cards
@@ -114,17 +120,24 @@ pub fn has_artwork_marker(text: &str) -> bool {
         })
 }
 
-/// Whether a picture is fit to show at all: decoded dimensions with a short
-/// side of at least [`MIN_IMAGE_DIMENSION`], an aspect ratio within
+/// Whether a picture of `kind` (a composed Image's, or its template's) is
+/// fit to show at all: decoded dimensions with a short side of at least
+/// [`MIN_IMAGE_DIMENSION`] ([`MIN_COVER_DIMENSION`] for a
+/// [cover kind](is_cover_kind)), an aspect ratio within
 /// [`MAX_ASPECT_RATIO`] either way, a parseable `http(s)` page that isn't a
 /// [noisy source](is_noisy_source), and no logo, favicon, placeholder or
 /// watermark word in its title, page path or `evidence` (such as the image's
 /// own URL). It says nothing about what the picture shows.
-pub fn usable_image(item: &TopicImageCandidate, evidence: &str) -> bool {
+pub fn usable_image(item: &TopicImageCandidate, evidence: &str, kind: &str) -> bool {
     let Some((w, h)) = item.width.zip(item.height) else {
         return false;
     };
-    if w.min(h) < MIN_IMAGE_DIMENSION
+    let min = if is_cover_kind(kind) {
+        MIN_COVER_DIMENSION
+    } else {
+        MIN_IMAGE_DIMENSION
+    };
+    if w.min(h) < min
         || !item
             .aspect_ratio()
             .is_some_and(|r| (1. / MAX_ASPECT_RATIO..=MAX_ASPECT_RATIO).contains(&r))
@@ -142,6 +155,14 @@ pub fn usable_image(item: &TopicImageCandidate, evidence: &str) -> bool {
     };
     let path = rest.split_once('/').map_or("", |(_, path)| path);
     !has_artwork_marker(&item.title) && !has_artwork_marker(path) && !has_artwork_marker(evidence)
+}
+
+/// Kinds pictured by a poster, cover or artwork rather than a photo.
+pub fn is_cover_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "film" | "show" | "book" | "album" | "song" | "podcast" | "artwork"
+    )
 }
 
 /// The first fenced block in `markdown` that is itself a visual (`ui`,
@@ -206,7 +227,7 @@ mod tests {
 
     #[test]
     fn usable_images_are_large_enough_not_extreme_and_not_logos() {
-        assert!(usable_image(&sample("A silver gown"), ""));
+        assert!(usable_image(&sample("A silver gown"), "", ""));
         for (w, h) in [
             (Some(319), Some(900)),
             (Some(2000), Some(600)),
@@ -217,14 +238,19 @@ mod tests {
                 height: h,
                 ..sample("A silver gown")
             };
-            assert!(!usable_image(&item, ""), "{w:?}x{h:?}");
+            assert!(!usable_image(&item, "", ""), "{w:?}x{h:?}");
         }
-        assert!(!usable_image(&sample("Brand logo"), ""));
-        assert!(!usable_image(&sample("A gown"), "/images/News-LOGO.png"));
-        assert!(usable_image(&sample("A gown"), "/images/logotype.jpg"));
+        assert!(!usable_image(&sample("Brand logo"), "", ""));
         assert!(!usable_image(
             &sample("A gown"),
-            "https://cdn.example/assets/placeholder.png"
+            "/images/News-LOGO.png",
+            ""
+        ));
+        assert!(usable_image(&sample("A gown"), "/images/logotype.jpg", ""));
+        assert!(!usable_image(
+            &sample("A gown"),
+            "https://cdn.example/assets/placeholder.png",
+            ""
         ));
         let at = |url: &str| TopicImageCandidate {
             source_url: url.into(),
@@ -232,12 +258,34 @@ mod tests {
         };
         assert!(!usable_image(
             &at("https://publisher.example/watermark/1"),
+            "",
             ""
         ));
-        assert!(!usable_image(&at("https://github.com/x/y"), ""));
-        assert!(!usable_image(&at("not a url"), ""), "a page must parse");
+        assert!(!usable_image(&at("https://github.com/x/y"), "", ""));
+        assert!(!usable_image(&at("not a url"), "", ""), "a page must parse");
         // A word that merely contains a rejected one is not that word.
-        assert!(usable_image(&sample("Logotype history"), ""));
+        assert!(usable_image(&sample("Logotype history"), "", ""));
+    }
+
+    #[test]
+    fn posters_and_covers_may_be_smaller_than_photos() {
+        let poster = TopicImageCandidate {
+            width: Some(220),
+            height: Some(325),
+            ..sample("Easy A")
+        };
+        assert!(!usable_image(&poster, "", ""));
+        assert!(!usable_image(&poster, "", "person"));
+        for kind in ["film", "show", "book", "album", "artwork"] {
+            assert!(usable_image(&poster, "", kind), "{kind}");
+        }
+        let thumb = TopicImageCandidate {
+            width: Some(150),
+            height: Some(220),
+            ..sample("Easy A")
+        };
+        assert!(!usable_image(&thumb, "", "film"), "still too small");
+        assert!(!usable_image(&sample("Studio logo"), "", "film"));
     }
 
     #[test]
