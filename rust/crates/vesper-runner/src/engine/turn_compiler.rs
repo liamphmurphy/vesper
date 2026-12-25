@@ -135,6 +135,41 @@ fn scrub_forbidden_keys(bundle: &mut PreparedCredentialBundle) {
     bundle.files.retain(|k, _| !is_forbidden_secret_key(k));
 }
 
+/// Restores the line breaks of a private key stored on one line with spaces
+/// in their place. `ssh` refuses such a key ("invalid format"); a Mac falls
+/// back to its agent, but a node without one can't fetch over SSH at all.
+/// Base64 has no whitespace, so splitting the body on it loses nothing. A key
+/// with any non-base64 body token (PEM `Proc-Type:` headers) is left alone.
+fn repair_ssh_key_line_breaks(raw: String) -> String {
+    const MARK: &str = "-----";
+    let one_line = raw.trim();
+    if one_line.contains('\n') {
+        return raw;
+    }
+    let Some((label, after_header)) = one_line
+        .strip_prefix("-----BEGIN ")
+        .and_then(|rest| rest.split_once(MARK))
+    else {
+        return raw;
+    };
+    if !label.ends_with("PRIVATE KEY") {
+        return raw;
+    }
+    let footer = format!("-----END {label}-----");
+    let Some(body) = after_header.strip_suffix(footer.as_str()) else {
+        return raw;
+    };
+    let is_base64 = |t: &str| {
+        t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    };
+    let lines: Vec<&str> = body.split_whitespace().collect();
+    if lines.is_empty() || !lines.iter().all(|t| is_base64(t)) {
+        return raw;
+    }
+    format!("-----BEGIN {label}-----\n{}\n{footer}\n", lines.join("\n"))
+}
+
 /// Just-in-Time Plane 1 credential broker.
 ///
 /// Decrypts ONLY the harness credential needed by `backend` plus workspace git
@@ -206,7 +241,7 @@ impl JitSecretBroker {
                 None => self.reveal_optional(workspace_id, "git:ssh").await?,
             };
             if let Some(key) = ssh_key {
-                bundle.ssh_private_key = Some(key);
+                bundle.ssh_private_key = Some(repair_ssh_key_line_breaks(key));
                 bundle.known_hosts = Some(GITHUB_KNOWN_HOSTS.to_owned());
             }
         }

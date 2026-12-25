@@ -57,6 +57,46 @@ fn mcp_url_formats_trailing_slashes_cleanly() {
     );
 }
 
+/// Fixture key parts, split so the secret scanner doesn't flag the markers.
+const KEY_BEGIN: &str = concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----");
+const KEY_END: &str = concat!("-----END OPENSSH ", "PRIVATE KEY-----");
+
+#[tokio::test]
+async fn an_ssh_key_stored_on_one_line_reaches_the_node_with_its_line_breaks() {
+    let collapsed = concat!(
+        "-----BEGIN OPENSSH ",
+        "PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAAfake+/line1 ",
+        "fakeline2AAAA== -----END OPENSSH ",
+        "PRIVATE KEY-----"
+    );
+    let broker = JitSecretBroker::new(Some(MapSecretReader::arc([("git:ssh", collapsed)])));
+
+    let bundle = broker
+        .broker_for_turn(Uuid::now_v7(), "codex", &[sample_repo()], None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        bundle.ssh_private_key.as_deref(),
+        Some(
+            format!(
+                "{KEY_BEGIN}\nb3BlbnNzaC1rZXktdjEAAAAAfake+/line1\nfakeline2AAAA==\n{KEY_END}\n"
+            )
+            .as_str()
+        )
+    );
+}
+
+#[test]
+fn ssh_keys_that_are_not_collapsed_onto_one_line_are_left_alone() {
+    let well_formed = format!("{KEY_BEGIN}\nAAAA\nBBBB==\n{KEY_END}\n");
+    let pem_with_headers = format!("{KEY_BEGIN} Proc-Type: 4,ENCRYPTED AAAA {KEY_END}");
+    let public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfake judy@vesper.test".to_owned();
+    for key in [well_formed, pem_with_headers, public_key] {
+        assert_eq!(repair_ssh_key_line_breaks(key.clone()), key);
+    }
+}
+
 #[tokio::test]
 async fn jit_secret_broker_scopes_by_backend_and_never_leaks_secrets_key() {
     let ws = Uuid::now_v7();
