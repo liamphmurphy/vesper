@@ -13,8 +13,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::{ClaudeCode, ClaudeParser, go_unmarshal, raw, user_message};
-use crate::agentdef::OPTION_NO_TOOLS;
-use crate::core::{HarnessError, Invocation, Parser, Turn, TurnResult, Workspace};
+use crate::agentdef::{OPTION_NO_TOOLS, Resolved};
+use crate::core::{HarnessError, Invocation, Parser, Turn, TurnResult, Workspace, anthropic_model};
 use crate::gocompat::null_default;
 use crate::session::{
     BoxedReader, BoxedWriter, LineReader, LineWriter, POLICY_UNAVAILABLE, PersistentSession,
@@ -423,6 +423,9 @@ impl PersistentSessionHarness for ClaudeCode {
                     ctrl,
                     no_tools: no_tools(t),
                     alive: true,
+                    model: anthropic_model(&t.spec.model),
+                    effort: t.spec.option("effort").to_string(),
+                    selections: 0,
                 }) as Box<dyn PersistentSession>),
                 Err(e) => {
                     let _ = w.close().await;
@@ -442,9 +445,78 @@ struct ClaudePersistentSession {
     ctrl: Arc<ClaudeControl>,
     no_tools: bool,
     alive: bool,
+    /// What the next turn runs on: the launch flags, then whatever
+    /// `prepare_model` last applied.
+    model: String,
+    effort: String,
+    selections: u64,
 }
 
 impl ClaudePersistentSession {
+    /// Sends one control request between turns and waits for its answer.
+    async fn control(
+        &mut self,
+        cancel: &CancellationToken,
+        request: Value,
+    ) -> Result<(), HarnessError> {
+        self.selections += 1;
+        let id = format!("select-{}", self.selections);
+        let subtype = request["subtype"].as_str().unwrap_or_default().to_owned();
+        self.w
+            .write_json(&json!({"type": "control_request", "request_id": id, "request": request}))
+            .await
+            .map_err(|e| HarnessError::Protocol(format!("claude write {subtype}: {e}")))?;
+        loop {
+            let Some(line) = self.lines.next(cancel).await? else {
+                return Err(HarnessError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+            };
+            let Some(env) = Envelope::parse(&line) else {
+                continue;
+            };
+            if env.kind == "control_response" && env.response.request_id == id {
+                if env.response.subtype == "error" {
+                    return Err(HarnessError::Protocol(format!(
+                        "claude {subtype}: {}",
+                        env.response.error
+                    )));
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    async fn select(
+        &mut self,
+        cancel: &CancellationToken,
+        spec: &Resolved,
+    ) -> Result<(), HarnessError> {
+        let model = anthropic_model(&spec.model);
+        let effort = spec.option("effort");
+        // Empty means the CLI's default, which a running session can't go back to.
+        if (model.is_empty() && !self.model.is_empty())
+            || (effort.is_empty() && !self.effort.is_empty())
+        {
+            return Err(HarnessError::Protocol(
+                "claude can't clear a running session's model or effort".into(),
+            ));
+        }
+        if model != self.model {
+            self.control(cancel, json!({"subtype": "set_model", "model": model}))
+                .await?;
+            self.model = model;
+        }
+        if effort != self.effort {
+            // The flag-settings layer, as `--effort` sets it at launch.
+            self.control(
+                cancel,
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+            )
+            .await?;
+            self.effort = effort.to_owned();
+        }
+        Ok(())
+    }
+
     async fn turn(
         &mut self,
         cancel: &CancellationToken,
@@ -488,6 +560,25 @@ impl ClaudePersistentSession {
 }
 
 impl PersistentSession for ClaudePersistentSession {
+    fn prepare_model<'a>(
+        &'a mut self,
+        cancel: CancellationToken,
+        spec: &'a Resolved,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async move {
+            if !self.alive {
+                return Err(HarnessError::ClosedPipe);
+            }
+            let res = self.select(&cancel, spec).await;
+            if res.is_err() {
+                // An unanswered request would be read as the next turn's output.
+                self.alive = false;
+                let _ = self.w.close().await;
+            }
+            res
+        })
+    }
+
     fn run_turn<'a>(
         &'a mut self,
         cancel: CancellationToken,

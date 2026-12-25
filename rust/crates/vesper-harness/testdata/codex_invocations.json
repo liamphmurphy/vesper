@@ -148,6 +148,7 @@
           "type": "text"
         }
       ],
+      "model": "gpt-5-codex",
       "threadId": "thr"
     }
   },
@@ -296,6 +297,7 @@
           "type": "text"
         }
       ],
+      "model": "gpt-5-codex",
       "threadId": "thr"
     }
   },
@@ -427,6 +429,7 @@
           "type": "localImage"
         }
       ],
+      "model": "gpt-5-codex",
       "threadId": "thr"
     }
   },
@@ -512,6 +515,7 @@
           "type": "text"
         }
       ],
+      "model": "gpt-5-codex",
       "threadId": "thr"
     }
   },

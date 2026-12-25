@@ -209,6 +209,10 @@ pub enum ImageInputSupport {
 pub struct HarnessCapabilities {
     pub sessions: bool,
     pub persistent_sessions: bool,
+    /// A warm persistent session takes a different model or effort on its
+    /// next turn ([`crate::session::PersistentSession::prepare_model`]), so
+    /// changing either doesn't cost a new process.
+    pub live_selection: bool,
     /// Can a newly launched CLI restore history from a session ID?
     pub restores_session: bool,
     pub steer_mode: SteerMode,

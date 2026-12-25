@@ -56,9 +56,15 @@ fn simulator(
                 "session/new" | "session/load" => {
                     Some(json!({"id":id,"result":{"sessionId":"sid"}}))
                 }
-                _ if req["type"] == "control_request" => Some(
-                    json!({"type":"control_response","response":{"request_id":"init-1","subtype":"success"}}),
-                ),
+                // Claude Code takes every effort live except `max`, which
+                // stands in for a value the CLI refuses mid-session.
+                _ if req["type"] == "control_request" => {
+                    Some(if req["request"]["settings"]["effortLevel"] == "max" {
+                        json!({"type":"control_response","response":{"request_id":req["request_id"],"subtype":"error","error":"refused"}})
+                    } else {
+                        json!({"type":"control_response","response":{"request_id":req["request_id"],"subtype":"success"}})
+                    })
+                }
                 _ => None,
             };
             if let Some(reply) = handshake {
@@ -153,6 +159,11 @@ async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<Str
     };
     turn.spec.harness = s.backend.clone();
     turn.spec.model = s.model.clone().unwrap();
+    if let Some(effort) = &s.effort {
+        turn.spec
+            .harness_options
+            .insert("effort".into(), effort.clone());
+    }
     let cancel = CancellationToken::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_sender, mut steer) = mpsc::unbounded_channel();
@@ -237,7 +248,7 @@ async fn registry_reuse_expiry_mismatch_and_recovery() {
             "{name}"
         );
         s.seq += 1;
-        s.model = Some("new-model".into());
+        s.rules_files = vec![Default::default()];
         assert_eq!(
             exercise(&pool, &s).await.unwrap().as_deref(),
             Some("reply 1"),
@@ -277,6 +288,66 @@ async fn registry_reuse_expiry_mismatch_and_recovery() {
         assert!(exercise(&pool, &s).await.unwrap().is_none());
         assert!(pool.0.lock().unwrap().is_empty());
     }
+}
+
+/// Auto picks a model and effort per message. Changing either keeps the
+/// warm process (the reply count goes on) instead of costing a cold start;
+/// a value the session can't take falls back to a fresh process.
+#[tokio::test(start_paused = true)]
+async fn registry_session_takes_a_new_model_and_effort_without_restarting() {
+    for name in HARNESSES {
+        assert!(
+            registry::for_name(name)
+                .unwrap()
+                .capabilities()
+                .live_selection,
+            "{name}"
+        );
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        s.effort = Some("low".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+        s.seq += 1;
+        s.resume_session_id = Some("sid".into());
+        s.effort = Some("high".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 2"),
+            "{name}: a new effort reuses the session"
+        );
+        s.seq += 1;
+        s.model = Some("bigger".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 3"),
+            "{name}: a new model reuses the session"
+        );
+        s.seq += 1;
+        s.effort = None;
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}: the CLI default needs a fresh process"
+        );
+    }
+    let pool = SessionPool::default();
+    let mut s = spec(HARNESS_CLAUDE_CODE);
+    s.effort = Some("low".into());
+    assert_eq!(
+        exercise(&pool, &s).await.unwrap().as_deref(),
+        Some("reply 1")
+    );
+    s.seq += 1;
+    s.resume_session_id = Some("sid".into());
+    s.effort = Some("max".into());
+    assert_eq!(
+        exercise(&pool, &s).await.unwrap().as_deref(),
+        Some("reply 1"),
+        "a refused switch opens a fresh process with the turn's flags"
+    );
 }
 
 /// Lets the pool's expiry tasks observe a paused-clock advance.
@@ -478,12 +549,12 @@ fn fingerprint_includes_authority_and_workspace_but_excludes_the_message() {
     let mut s = spec(HARNESS_LOCAL);
     let mut env = BTreeMap::new();
     let ws = Workspace::default();
-    let key = fingerprint(&s, &ws, &env).unwrap();
+    let key = fingerprint(&s, &ws, &env, false).unwrap();
     s.turn_id = "another-turn".into();
     s.seq += 1;
     s.prompt = "another question".into();
     s.resume_session_id = Some("session".into());
-    assert_eq!(key, fingerprint(&s, &ws, &env).unwrap());
+    assert_eq!(key, fingerprint(&s, &ws, &env, false).unwrap());
     for changed in [
         PreparedTurnSpec {
             chat_id: Some("other".into()),
@@ -526,8 +597,36 @@ fn fingerprint_includes_authority_and_workspace_but_excludes_the_message() {
             ..s.clone()
         },
     ] {
-        assert_ne!(key, fingerprint(&changed, &ws, &env).unwrap());
+        assert_ne!(key, fingerprint(&changed, &ws, &env, false).unwrap());
     }
     env.insert("AUTH".into(), "changed".into());
-    assert_ne!(key, fingerprint(&s, &ws, &env).unwrap());
+    assert_ne!(key, fingerprint(&s, &ws, &env, false).unwrap());
+}
+
+#[test]
+fn live_selection_keys_on_whether_model_and_effort_are_set() {
+    let ws = Workspace::default();
+    let env = BTreeMap::new();
+    let mut s = spec(HARNESS_CLAUDE_CODE);
+    s.effort = Some("low".into());
+    let key = fingerprint(&s, &ws, &env, true).unwrap();
+    let switched = PreparedTurnSpec {
+        model: Some("other".into()),
+        effort: Some("xhigh".into()),
+        ..s.clone()
+    };
+    assert_eq!(key, fingerprint(&switched, &ws, &env, true).unwrap());
+    assert_ne!(key, fingerprint(&switched, &ws, &env, false).unwrap());
+    for cleared in [
+        PreparedTurnSpec {
+            effort: None,
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            model: None,
+            ..s.clone()
+        },
+    ] {
+        assert_ne!(key, fingerprint(&cleared, &ws, &env, true).unwrap());
+    }
 }

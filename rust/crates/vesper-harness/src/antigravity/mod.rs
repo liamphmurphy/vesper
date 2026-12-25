@@ -456,6 +456,8 @@ impl Harness for Antigravity {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            // `model` and `thought_level` are session options set per turn.
+            live_selection: true,
             restores_session: true,
             steer_mode: SteerMode::ExternalClaim,
             images: ImageInputSupport::Both,
