@@ -498,3 +498,50 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
         assert!(!depicts("Porsche 911 GT3", "", &preview), "{why}");
     }
 }
+
+/// Neon's Emma Stone shelf linked La La Land to Wikipedia's accolades list,
+/// whose lead image is the director: the one frame that loaded showed Damien
+/// Chazelle. A Wikimedia file must name the subject; other hosts' opaque
+/// filenames still prove nothing.
+#[test]
+fn a_wikimedia_file_must_name_the_subject() {
+    let mut accolades = fetched(
+        "https://en.wikipedia.org/wiki/List_of_accolades_received_by_La_La_Land",
+        "List of accolades received by La La Land - Wikipedia",
+        "https://upload.wikimedia.org/wikipedia/commons/5/54/Damien_Chazelle_%28cropped%29.jpg?utm_source=en.wikipedia.org",
+        720,
+        960,
+    );
+    assert!(!depicts("La La Land", "film", &accolades));
+    accolades.image_source =
+        "https://upload.wikimedia.org/wikipedia/en/a/ab/La_La_Land_%28film%29.png".into();
+    assert!(depicts("La La Land", "film", &accolades));
+
+    let portrait = fetched(
+        "https://en.wikipedia.org/wiki/Emma_Stone",
+        "Emma Stone - Wikipedia",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/Emma_Stone_at_the_2025_Venice_Film_Festival-6313_%28cropped%29.jpg/960px-Emma_Stone_at_the_2025_Venice_Film_Festival-6313_%28cropped%29.jpg",
+        960,
+        1277,
+    );
+    assert!(depicts("Emma Stone", "person", &portrait));
+    // A direct Wikimedia file is judged by its own name too.
+    let direct = fetched(
+        "https://upload.wikimedia.org/wikipedia/commons/5/54/Damien_Chazelle_%28cropped%29.jpg",
+        "",
+        "",
+        720,
+        960,
+    );
+    assert!(!depicts("Emma Stone", "person", &direct));
+    assert!(depicts("Damien Chazelle", "person", &direct));
+    // Elsewhere an opaque name is no evidence against the page.
+    let elsewhere = fetched(
+        "https://www.biography.com/actors/florence-pugh",
+        "Florence Pugh",
+        "https://hips.hearstapps.com/hmg-prod/images/gettyimages-1205209881.jpg",
+        1200,
+        600,
+    );
+    assert!(depicts("Florence Pugh", "person", &elsewhere));
+}

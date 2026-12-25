@@ -505,6 +505,9 @@ pub fn depicts(query: &str, kind: &str, preview: &LinkPreview) -> bool {
     if url::Url::parse(image).is_ok_and(|url| publisher_art(&url, page, &preview.site, query)) {
         return false;
     }
+    if !wikimedia_file_names(image, query) {
+        return false;
+    }
     if preview.title.trim().is_empty() {
         return true;
     }
@@ -518,6 +521,32 @@ pub fn depicts(query: &str, kind: &str, preview: &LinkPreview) -> bool {
     evidence.extend(significant(&preview.description));
     let found = wanted.iter().filter(|w| evidence.contains(w)).count();
     found * 2 >= wanted.len()
+}
+
+/// Wikimedia files are titled by what they show, so a file there must name
+/// the subject. A page that only mentions it can lead with someone else:
+/// Wikipedia's "List of accolades received by La La Land" passes the page
+/// check but shows `Damien_Chazelle_(cropped).jpg`. Other hosts' filenames
+/// are often opaque (`4f1c2b.jpg`) and prove nothing either way.
+fn wikimedia_file_names(image: &str, query: &str) -> bool {
+    let Ok(url) = url::Url::parse(image) else {
+        return true;
+    };
+    if !url
+        .host_str()
+        .is_some_and(|h| h == "wikimedia.org" || h.ends_with(".wikimedia.org"))
+    {
+        return true;
+    }
+    let wanted = significant(query);
+    if wanted.is_empty() {
+        return true;
+    }
+    let path = url_path(image);
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let named = significant(name);
+    wanted.iter().any(|w| named.contains(w))
 }
 
 /// Provider output cannot supply resource snapshots. Only strip reserved
