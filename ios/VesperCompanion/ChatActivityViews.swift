@@ -4,7 +4,7 @@ import VesperCore
 // MARK: - Activity Scene Icon Mapping
 
 /// Small glyphs for places too tight for the animated scene (the live card's target ticker,
-/// compact rows); anywhere with room shows `ActivitySceneView` instead.
+/// compact rows); anywhere with room shows the shared `ArtworkStage` instead.
 extension ActivitySceneKind {
     var sfSymbol: String {
         switch self {
@@ -75,26 +75,25 @@ extension ActivitySceneKind {
 
     var tintColor: Color {
         switch self {
-        case .thinking, .nextStep: .purple
-        case .writingReply: .blue
-        case .readingCode, .searchingCode, .writingCode: .indigo
-        case .tests: .green
-        case .build, .install, .terminal: .orange
-        case .commit, .push, .pullRequest, .github, .repoHistory: .teal
-        case .web, .webPage: .cyan
-        case .wiki, .memory, .memorySave: .mint
-        case .image, .imageView, .video, .design, .designView: .pink
-        default: .accentColor
+        case .thinking, .nextStep: Dusk.violet
+        case .writingReply, .readingCode, .searchingCode, .writingCode: Dusk.accent
+        case .tests: Dusk.done
+        case .build, .install, .terminal: Dusk.human
+        case .commit, .push, .pullRequest, .github, .repoHistory: Dusk.done
+        case .web, .webPage: Dusk.accent
+        case .wiki, .memory, .memorySave: Dusk.violet
+        case .image, .imageView, .video, .design, .designView: Dusk.pink
+        default: Dusk.accent
         }
     }
 }
 
 // MARK: - Live Working / Thinking Card (Matches Desktop ChatLiveActivityCardView)
 
-/// The running turn, laid out like the desktop's 3B text-first live cockpit: the speaker's
-/// animated character with a phase pill and live timer, then streamed prose pinned at the top,
-/// then the animated diorama card below (compacting to a 38pt ribbon while calmly drafting or
-/// settling so prose above never shifts vertically), then the thinking disclosure.
+/// The running turn, laid out like the desktop's text-first live draft: the speaker's animated
+/// character with a status line and live timer, then streamed prose pinned at the top, then the
+/// shared tool artwork card below (compacting to a 38pt row of draft chips while calmly drafting
+/// or settling so prose above never shifts vertically), then the thinking disclosure.
 struct ChatLiveActivityCardView<StreamedContent: View>: View {
     let speakerName: String
     let events: [API.RunEvent]
@@ -187,9 +186,6 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(stageTint)
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(stageTint.opacity(0.12), in: Capsule())
 
                 if let liveTimerMs {
                     Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
@@ -314,23 +310,30 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
             return "Drafting reply…"
         }()
 
+        let hasArt = ArtworkStage.hasArt(sceneKind)
         return HStack(spacing: 0) {
-            ActivitySceneView(
-                kind: sceneKind,
-                stopping: isStopping || isSettling,
-                width: 56,
-                height: 36,
-                stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: false)
-            )
-            Rectangle()
-                .fill(Color.secondary.opacity(0.18))
-                .frame(width: 1)
+            if hasArt {
+                ArtworkStage(kind: sceneKind, stopping: isStopping || isSettling)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .frame(width: 64, height: 38)
+                    .background(Dusk.sunken)
+                Rectangle()
+                    .fill(Dusk.line)
+                    .frame(width: 1)
+            }
 
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            HStack(spacing: 6) {
+                if activity.toolCallCount > 0 {
+                    DraftDoneChip(count: Int(activity.toolCallCount))
+                }
+                DraftRunningChip(
+                    symbol: isSettling ? "checkmark.circle" : "pencil.line",
+                    verb: isSettling ? "Finishing" : "Writing",
+                    subject: isSettling ? "turn" : "reply",
+                    live: !isSettling && !isStopping
+                )
+                .accessibilityLabel(label)
 
                 Spacer(minLength: 4)
 
@@ -340,29 +343,27 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                             ribbonStepsExpanded = true
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Text("\(activity.steps.count) \(activity.steps.count == 1 ? "step" : "steps")")
-                            Image(systemName: "chevron.down")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Dusk.soft)
+                            .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Show \(activity.steps.count) \(activity.steps.count == 1 ? "step" : "steps")")
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
         }
         .frame(height: 38)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(.secondarySystemBackground))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Dusk.surface)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(isSettling ? Color.secondary.opacity(0.25) : stageTint.opacity(0.24), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Dusk.line, lineWidth: 1)
         )
     }
 
@@ -376,16 +377,19 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         canCollapseToRibbon: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ActivitySceneStageSplitLayout {
-                ActivitySceneView(
-                    kind: sceneKind,
-                    stopping: isStopping || isSettling,
-                    width: 136,
-                    height: 76,
-                    stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: true)
-                )
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
+            if ArtworkStage.hasArt(sceneKind) {
+                ActivitySceneStageSplitLayout {
+                    ArtworkStage(kind: sceneKind, stopping: isStopping || isSettling)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Dusk.sunken)
+                    Rectangle()
+                        .fill(Dusk.line)
+                    telemetry(activity: activity, canCollapseToRibbon: canCollapseToRibbon)
+                }
+            } else {
+                // Generic work has a text status but no illustration, as on the desktop.
                 telemetry(activity: activity, canCollapseToRibbon: canCollapseToRibbon)
             }
 
@@ -411,7 +415,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                             .foregroundStyle(.secondary)
                     }
                     ProgressView(value: Double(plan.completed), total: Double(max(1, plan.total)))
-                        .tint(plan.failed > 0 ? .orange : .accentColor)
+                        .tint(plan.failed > 0 ? .orange : Dusk.accent)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -440,17 +444,14 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                 .padding(.vertical, 9)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background {
-            // The shadow sits on the static backdrop, not the container: shadowing the
-            // container would re-render the animated stage offscreen every frame.
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(.secondarySystemBackground))
-                .shadow(color: (isStopping || isSettling) ? .clear : stageTint.opacity(0.08), radius: 10, y: 2)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Dusk.surface)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke((isStopping || isSettling) ? Color.secondary.opacity(0.25) : stageTint.opacity(0.28), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Dusk.line, lineWidth: 1)
         )
     }
 
@@ -503,7 +504,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 5))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 5))
                 .id(target)
                 .transition(
                     reduceMotion
@@ -555,14 +556,14 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
     /// The desktop's stage tint: amber when the turn needs the person or has gone quiet, green
     /// for tests and builds, else the persona's colour.
     private func stageTint(activity: ChatTurnActivity) -> Color {
-        if isStopping { return .secondary }
-        if isSettling { return .green }
-        if awaitingApproval || activity.quiet { return .orange }
+        if isStopping { return Dusk.soft }
+        if isSettling { return Dusk.done }
+        if awaitingApproval || activity.quiet { return Dusk.human }
         switch activity.status.sceneKind {
-        case .tests, .build: return .green
+        case .tests, .build: return Dusk.done
         default: break
         }
-        return persona.map { Color(personaHex: $0.color) } ?? .accentColor
+        return persona.map { Color(personaHex: $0.color) } ?? Dusk.accent
     }
 
     private func phaseBadge(activity: ChatTurnActivity) -> String {
@@ -612,7 +613,7 @@ extension ChatLiveActivityCardView where StreamedContent == EmptyView {
 }
 
 /// A calm sonar dot for live phases and the active step; Reduce Motion leaves it still.
-private struct LivePulseDot: View {
+struct LivePulseDot: View {
     let color: Color
     var size: CGFloat = 6
     var active: Bool = true
@@ -718,7 +719,7 @@ struct ChatTurnStepsCardView: View {
                             .padding(.vertical, 8)
                         }
                     }
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10)
                             .stroke(outcome == .failed ? Color.red.opacity(0.35) : Color.secondary.opacity(0.18), lineWidth: 1)
@@ -801,7 +802,7 @@ struct ChatTurnStepRowView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Group {
                     if step.state == .active && live {
-                        LivePulseDot(color: .accentColor, size: 6)
+                        LivePulseDot(color: Dusk.accent, size: 6)
                             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                     } else {
                         Image(systemName: stepIcon(step.state))
@@ -869,7 +870,7 @@ struct ChatTurnStepRowView: View {
     private func stepColor(_ state: ChatStepState) -> Color {
         switch state {
         case .done: .green
-        case .active: .accentColor
+        case .active: Dusk.accent
         case .failed: .red
         case .planned: .secondary
         }
@@ -907,7 +908,7 @@ struct ChatLiveScriptView: View {
                 HStack(spacing: 6) {
                     Group {
                         if !call.done {
-                            LivePulseDot(color: .accentColor, size: 5, active: live)
+                            LivePulseDot(color: Dusk.accent, size: 5, active: live)
                         } else {
                             Image(systemName: call.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
                                 .font(.caption2)
@@ -1075,7 +1076,7 @@ struct ChatCodeChangesCardView: View {
                 .padding(.vertical, 6)
             }
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
@@ -1096,6 +1097,7 @@ struct ChatCodeChangesCardView: View {
                             .padding()
                     }
                 }
+                .duskScreen()
                 .navigationTitle((item.change.path as NSString).lastPathComponent)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -1151,7 +1153,7 @@ struct ChatPushRequestCardView: View {
                 let running = request.state.rawValue == "staging" || report.status == .running || report.runningCount > 0
                 HStack(spacing: 6) {
                     Image(systemName: failed ? "exclamationmark.shield.fill" : (running ? "shield.lefthalf.filled" : "checkmark.shield.fill"))
-                        .foregroundStyle(failed ? .red : (running ? .accentColor : .green))
+                        .foregroundStyle(failed ? .red : (running ? Dusk.accent : .green))
                     Text(failed ? "\(report.failedCount) PR gate\(report.failedCount == 1 ? "" : "s") failed" : (running ? "Verifying PR quality gates…" : "\(report.passedCount)/\(max(report.totalCount, report.checks.count)) PR gates passed"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(failed ? .red : .primary)
@@ -1238,7 +1240,7 @@ struct ChatPushRequestCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(isPending ? Color.teal.opacity(0.4) : Color.secondary.opacity(0.18), lineWidth: 1)
@@ -1332,7 +1334,7 @@ struct ChatToolApprovalCardView: View {
                         .font(.caption.monospaced())
                         .padding(8)
                 }
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             }
 
             if let errorMessage {
@@ -1384,5 +1386,55 @@ struct ChatToolApprovalCardView: View {
         } catch {
             errorMessage = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
+    }
+}
+
+// MARK: - Draft chips (the desktop's `draft.rs`)
+
+/// Finished steps of the live turn: a green check on the positive fill.
+struct DraftDoneChip: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Dusk.done)
+            Text("\(count) \(count == 1 ? "step" : "steps")")
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(Dusk.text)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Dusk.positive, in: Capsule())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The step running now: an accent icon, a soft verb and its subject, truncated in the middle.
+struct DraftRunningChip: View {
+    let symbol: String
+    let verb: String
+    let subject: String
+    var live: Bool = true
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Dusk.accent)
+                .symbolEffect(.pulse, isActive: live)
+            Text(verb)
+                .foregroundStyle(Dusk.soft)
+            Text(subject)
+                .foregroundStyle(Dusk.text)
+                .truncationMode(.middle)
+        }
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .overlay(Capsule().strokeBorder(Dusk.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }

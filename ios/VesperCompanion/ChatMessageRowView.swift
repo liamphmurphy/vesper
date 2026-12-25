@@ -119,16 +119,26 @@ struct MessageRowView: View {
                 if message.bookmarked == true {
                     Label("Pinned", systemImage: "bookmark.fill")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Dusk.human)
                 }
                 if let attachments = message.attachments, !attachments.isEmpty {
                     attachmentsView(attachments)
                 }
                 if !parsed.typedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ChatRichMarkdownView(markdown: parsed.typedBody, foreground: .white)
-                        .padding(.horizontal, 12)
+                    // The desktop's sent bubble: the selected fill, a tucked bottom-trailing corner.
+                    ChatRichMarkdownView(markdown: parsed.typedBody, foreground: Dusk.text)
+                        .padding(.horizontal, 13)
                         .padding(.vertical, 9)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                        .background(
+                            Dusk.selected,
+                            in: UnevenRoundedRectangle(
+                                topLeadingRadius: 16,
+                                bottomLeadingRadius: 16,
+                                bottomTrailingRadius: 4,
+                                topTrailingRadius: 16,
+                                style: .continuous
+                            )
+                        )
                 }
             }
         }
@@ -137,20 +147,25 @@ struct MessageRowView: View {
     private var assistantMessage: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                if let persona = message.persona?.name, !persona.isEmpty {
-                    Text(persona)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                if let persona = message.persona {
+                    Circle()
+                        .fill(Color(personaHex: persona.color))
+                        .frame(width: 8, height: 8)
+                    if !persona.name.isEmpty {
+                        Text(persona.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Dusk.text)
+                    }
                 }
                 if let cost = taReplyCost(cost: message.costUsd) {
                     Text(cost)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Dusk.soft)
                 }
                 if message.bookmarked == true {
                     Image(systemName: "bookmark.fill")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Dusk.human)
                 }
                 Spacer()
                 HStack(spacing: 12) {
@@ -159,7 +174,7 @@ struct MessageRowView: View {
                     } label: {
                         Image(systemName: isReadingAloud ? "stop.circle.fill" : "speaker.wave.2")
                             .font(.caption)
-                            .foregroundStyle(isReadingAloud ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isReadingAloud ? Dusk.accent : Dusk.soft)
                     }
                     .buttonStyle(.plain)
 
@@ -177,7 +192,7 @@ struct MessageRowView: View {
                     } label: {
                         Image(systemName: message.bookmarked == true ? "bookmark.fill" : "bookmark")
                             .font(.caption)
-                            .foregroundStyle(message.bookmarked == true ? Color.orange : Color.secondary)
+                            .foregroundStyle(message.bookmarked == true ? Dusk.human : Dusk.soft)
                     }
                     .buttonStyle(.plain)
 
@@ -226,9 +241,9 @@ struct MessageRowView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(12)
+        // Replies sit on the page with no bubble, as on the desktop.
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
         // Pictures in the reply load through its server-checked link previews.
         .environment(\.chatReplyMessageId, message.id)
         .environment(\.chatAPIClient, client)
