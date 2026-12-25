@@ -662,7 +662,7 @@ pub(super) async fn post_message(
     path: &str,
     data: &Value,
     events: &Sender<Update>,
-) -> Result<Option<vesper_app_core::ChatMessageItem>> {
+) -> Result<Posted> {
     let result = timeout(
         Duration::from_secs(20),
         app.http()
@@ -681,10 +681,34 @@ pub(super) async fn post_message(
     }
     // Acceptance is authoritative even on an older server with no receipt.
     let bytes = result.map_err(classify)?;
-    Ok(serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|v| vesper_app_core::api::parse_chat_message(&v["message"]))
-        .filter(|m| m.role == "user" && m.body_md == data["body"]))
+    Ok(Posted::parse(&bytes, data))
+}
+
+/// What the server said when it accepted a message.
+#[derive(Default)]
+pub(super) struct Posted {
+    /// The stored message, when it is the one this client sent.
+    pub receipt: Option<vesper_app_core::ChatMessageItem>,
+    /// Who answers it: the chat's `speaker` once the server has routed the
+    /// message, so an `@mention` names the persona that is replying.
+    pub speaker: Option<Value>,
+}
+
+impl Posted {
+    fn parse(bytes: &[u8], data: &Value) -> Self {
+        let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+            return Self::default();
+        };
+        Self {
+            receipt: vesper_app_core::api::parse_chat_message(&v["message"])
+                .filter(|m| m.role == "user" && m.body_md == data["body"]),
+            speaker: v["chat"]["speaker"]
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.trim().is_empty())
+                .then(|| v["chat"]["speaker"].clone()),
+        }
+    }
 }
 
 pub(super) async fn chat_upload(
@@ -1034,6 +1058,26 @@ mod tests {
             "https://example.org?code=123",
         ] {
             assert!(origin(value).is_err());
+        }
+    }
+    #[test]
+    fn an_accepted_message_reports_the_persona_it_was_routed_to() {
+        let sent = json!({"body":"@Judy can you take a look?"});
+        let reply = json!({
+            "chat": {"id":"c","persona":{"id":"iris","name":"Iris"},"speaker":{"id":"judy","name":"Judy"}},
+            "message": {"id":"m","role":"user","body_md":"@Judy can you take a look?"},
+        });
+        let posted = Posted::parse(reply.to_string().as_bytes(), &sent);
+        assert_eq!(posted.speaker, Some(json!({"id":"judy","name":"Judy"})));
+        assert_eq!(posted.receipt.map(|m| m.id).as_deref(), Some("m"));
+        // An older server, a nameless speaker or an unreadable body leave the
+        // speaker to the next chat refresh.
+        for body in [
+            json!({"chat":{"id":"c"}}).to_string(),
+            json!({"chat":{"speaker":{"id":"x","name":" "}}}).to_string(),
+            "not json".to_owned(),
+        ] {
+            assert_eq!(Posted::parse(body.as_bytes(), &sent).speaker, None);
         }
     }
 }
