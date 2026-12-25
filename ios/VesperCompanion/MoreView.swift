@@ -1,11 +1,13 @@
 import SwiftUI
 import VesperCore
 
-/// Everything that doesn't earn a tab: Spaces, Learn, Library, Capture and the server connection.
+/// Everything that doesn't earn a tab, opened from Home's avatar button: Wisps, Learn, Capture
+/// and the server connection. The router owns the sheet's stack so links (Wisps) can deep-open it.
 struct MoreView: View {
     let connection: CompanionConnectionManager
+    @Binding var path: [MoreRoute]
 
-    @State private var path: [MoreRoute] = []
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let summary = CompanionConnectionBannerLogic.summary(
@@ -19,14 +21,8 @@ struct MoreView: View {
                     NavigationLink(value: MoreRoute.wisps) {
                         Label("Wisps", systemImage: "flame")
                     }
-                    NavigationLink(value: MoreRoute.spaces) {
-                        Label("Spaces", systemImage: "square.stack.3d.up")
-                    }
                     NavigationLink(value: MoreRoute.learn) {
                         Label("Learn", systemImage: "rectangle.stack.badge.play")
-                    }
-                    NavigationLink(value: MoreRoute.library) {
-                        Label("Library", systemImage: "photo.on.rectangle.angled")
                     }
                 }
                 Section {
@@ -66,8 +62,8 @@ struct MoreView: View {
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 2)
-                                    .background(Color.orange.opacity(0.18), in: Capsule())
-                                    .foregroundStyle(.orange)
+                                    .background(Dusk.caution, in: Capsule())
+                                    .foregroundStyle(Dusk.human)
                             } else {
                                 Text("Synced")
                                     .font(.caption)
@@ -81,41 +77,50 @@ struct MoreView: View {
                 }
             }
             .navigationTitle("More")
-            .navigationDestination(for: MoreRoute.self) { route in
-                switch route {
-                case .wisps:
-                    WispsView(connection: connection)
-                case .spaces:
-                    SpacesView(connection: connection)
-                case .space(let spaceId):
-                    SpaceDetailView(connection: connection, spaceId: spaceId, initialSpace: nil)
-                case .learn:
-                    LearnView(connection: connection)
-                case .library:
-                    LibraryView(connection: connection)
-                case .connection:
-                    CompanionSettingsView(connection: connection)
-                case .offlineQueue:
-                    OfflineQueueView(connection: connection)
-                case .diagnostics:
-                    DiagnosticsView()
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
-            .onChange(of: AppRouter.shared.pendingMorePath, initial: true) { _, nextPath in
-                guard let nextPath else { return }
-                path = nextPath
-                AppRouter.shared.pendingMorePath = nil
-            }
+            .duskScreen()
+            .moreRouteDestinations(connection: connection)
         }
     }
 
     private func statusColor(_ tone: CompanionConnectionBannerLogic.StatusTone) -> Color {
         switch tone {
-        case .connectedLAN: return .green
-        case .connectedTailscale: return .blue
-        case .connectedServer: return .teal
-        case .connecting: return .orange
-        case .offline: return .secondary
+        case .connectedLAN: return Dusk.done
+        case .connectedTailscale: return Dusk.accent
+        case .connectedServer: return Dusk.violet
+        case .connecting: return Dusk.human
+        case .offline: return Dusk.soft
+        }
+    }
+}
+
+extension View {
+    /// The screens a `MoreRoute` opens, shared by the More sheet and the Spaces tab.
+    func moreRouteDestinations(connection: CompanionConnectionManager) -> some View {
+        navigationDestination(for: MoreRoute.self) { route in
+            switch route {
+            case .wisps:
+                WispsView(connection: connection)
+            case .spaces:
+                SpacesView(connection: connection)
+            case .space(let spaceId):
+                SpaceDetailView(connection: connection, spaceId: spaceId, initialSpace: nil)
+            case .learn:
+                LearnView(connection: connection)
+            case .library:
+                LibraryView(connection: connection)
+            case .connection:
+                CompanionSettingsView(connection: connection)
+            case .offlineQueue:
+                OfflineQueueView(connection: connection)
+            case .diagnostics:
+                DiagnosticsView()
+            }
         }
     }
 }

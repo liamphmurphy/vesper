@@ -5,34 +5,64 @@ struct RootTabView: View {
     let connection: CompanionConnectionManager
     @Bindable var router: AppRouter
 
-    @State private var needsYouBadge = 0
+    /// Home's Needs You list and the tab badge read one store, kept fresh while the list is closed.
+    @State private var needsYou: NeedsYouStore
+
+    init(connection: CompanionConnectionManager, router: AppRouter) {
+        self.connection = connection
+        self.router = router
+        self._needsYou = State(initialValue: NeedsYouStore(connection: connection))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             ConnectionStatusBanner(connection: connection)
 
             TabView(selection: $router.tab) {
+                Tab("Home", systemImage: "house", value: AppTab.home) {
+                    HomeView(connection: connection, router: router, needsYou: needsYou)
+                }
+                .badge(needsYou.total)
+
                 Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: AppTab.chats) {
                     ChatListView(connection: connection)
                 }
 
-                Tab("Needs You", systemImage: "tray", value: AppTab.needsYou) {
-                    NeedsYouView(connection: connection, badgeCount: $needsYouBadge)
+                Tab("Spaces", systemImage: "square.stack.3d.up", value: AppTab.spaces) {
+                    NavigationStack(path: $router.spacesPath) {
+                        SpacesView(connection: connection)
+                            .moreRouteDestinations(connection: connection)
+                    }
                 }
-                .badge(needsYouBadge)
 
                 Tab("Knowledge", systemImage: "books.vertical", value: AppTab.knowledge) {
                     KnowledgeHomeView(connection: connection)
                 }
 
-                Tab("Activity", systemImage: "waveform.path.ecg", value: AppTab.activity) {
-                    ActivityView(connection: connection)
-                }
-
-                Tab("More", systemImage: "ellipsis.circle", value: AppTab.more) {
-                    MoreView(connection: connection)
+                Tab("Library", systemImage: "photo.on.rectangle.angled", value: AppTab.library) {
+                    NavigationStack {
+                        LibraryView(connection: connection)
+                    }
                 }
             }
+            // iPad shows the desktop's sidebar; iPhone keeps the bottom tab bar.
+            .tabViewStyle(.sidebarAdaptable)
+        }
+        .tint(Dusk.accent)
+        // Text and its .secondary/.tertiary levels derive from the Dusk ink, not the system label.
+        .foregroundStyle(Dusk.text)
+        .background(Dusk.bg.ignoresSafeArea())
+        .task(id: connection.state) { await needsYou.load() }
+        .onChange(of: connection.eventVersion) { _, _ in needsYou.scheduleRefresh() }
+        .sheet(isPresented: Binding(
+            get: { router.moreSheetPath != nil },
+            set: { if !$0 { router.moreSheetPath = nil } }
+        )) {
+            MoreView(connection: connection, path: Binding(
+                get: { router.moreSheetPath ?? [] },
+                set: { router.moreSheetPath = $0 }
+            ))
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $router.wispDraftRequest) { request in
             WispDraftView(connection: connection, request: request)
@@ -75,11 +105,11 @@ private struct ConnectionStatusBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
-            .background(Color.orange.opacity(0.15))
+            .background(Dusk.caution)
         case .unreachable(let msg):
             HStack(spacing: 8) {
                 Image(systemName: "moon.zzz.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Dusk.human)
                 Text(msg)
                     .font(.caption)
                     .lineLimit(2)
@@ -93,7 +123,7 @@ private struct ConnectionStatusBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color.red.opacity(0.14))
+            .background(Dusk.negative)
         }
     }
 }

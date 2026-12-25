@@ -20,7 +20,6 @@ struct ActivityView: View {
     @State private var errorMessage: String?
     @State private var busy: Set<String> = []
     @State private var refreshTick = 0
-    @State private var path = NavigationPath()
     @State private var cancelTarget: API.Run?
 
     private static let runsReq = API.listRuns(state: .live)
@@ -30,7 +29,7 @@ struct ActivityView: View {
     private static let dockReq = API.getPersonaDock()
 
     var body: some View {
-        NavigationStack(path: $path) {
+        Group {
             List {
                 Button("Wisps", systemImage: "flame") { AppRouter.shared.openWisps() }
                 if let errorMessage {
@@ -127,13 +126,8 @@ struct ActivityView: View {
                 }
             }
             .navigationTitle("Activity")
-            .navigationDestination(for: ActivityRoute.self) { route in
-                switch route {
-                case .run(let id):
-                    ActivityRunDetailView(connection: connection, runId: id)
-                }
-            }
             .refreshable { await load() }
+            .duskScreen()
             .task(id: "\(connection.state)|\(refreshTick)") {
                 // Server events come in bursts while agents work; reload once things settle.
                 if refreshTick > 0 { try? await Task.sleep(for: .seconds(1)) }
@@ -141,11 +135,6 @@ struct ActivityView: View {
                 await load(silent: refreshTick > 0)
             }
             .onChange(of: connection.eventVersion) { _, _ in refreshTick += 1 }
-            .onChange(of: AppRouter.shared.pendingRunId, initial: true) { _, runId in
-                guard let runId else { return }
-                path = NavigationPath([ActivityRoute.run(runId)])
-                AppRouter.shared.pendingRunId = nil
-            }
             .confirmationDialog(
                 "Cancel this run?",
                 isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } }),
@@ -230,7 +219,7 @@ struct ActivityView: View {
 /// A harness's symbol in a tinted circle. Animated characters replace this later.
 struct HarnessBadge: View {
     let harness: String
-    var tint: Color = .accentColor
+    var tint: Color = Dusk.accent
 
     var body: some View {
         Image(systemName: ccCompActivityHarnessSymbol(harness: harness))
@@ -248,7 +237,7 @@ private struct ActivityRunRow: View {
     var body: some View {
         let attention = CompanionActivityLogic.needsAttention(run)
         HStack(spacing: 12) {
-            HarnessBadge(harness: run.harness, tint: attention ? .orange : .accentColor)
+            HarnessBadge(harness: run.harness, tint: attention ? .orange : Dusk.accent)
             VStack(alignment: .leading, spacing: 3) {
                 Text(CompanionActivityLogic.title(of: run))
                     .font(.body.weight(.medium))
@@ -311,9 +300,9 @@ private struct ActivityWorkflowRow: View {
         HStack(spacing: 12) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(waiting ? .orange : .accentColor)
+                .foregroundStyle(waiting ? .orange : Dusk.accent)
                 .frame(width: 30, height: 30)
-                .background((waiting ? Color.orange : Color.accentColor).opacity(0.14), in: Circle())
+                .background((waiting ? Color.orange : Dusk.accent).opacity(0.14), in: Circle())
             VStack(alignment: .leading, spacing: 3) {
                 Text(run.name.isEmpty ? "Workflow run" : run.name)
                     .font(.body.weight(.medium))
@@ -365,7 +354,7 @@ private struct HarnessUsageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                HarnessBadge(harness: activity.harness, tint: activity.limitedUntil != nil ? .red : .accentColor)
+                HarnessBadge(harness: activity.harness, tint: activity.limitedUntil != nil ? .red : Dusk.accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(activity.label).font(.body.weight(.medium))
                     if activity.running > 0 {
@@ -409,7 +398,7 @@ private struct HarnessUsageRow: View {
         switch tone {
         case .limited: .red
         case .warn: .orange
-        default: .accentColor
+        default: Dusk.accent
         }
     }
 }

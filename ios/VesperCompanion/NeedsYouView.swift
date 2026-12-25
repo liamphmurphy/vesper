@@ -13,24 +13,17 @@ enum NeedsYouRoute: Hashable {
     case decision(String)
 }
 
-/// Everything waiting on the person that the phone can act on, grouped by kind. The tab badge is
-/// the total across all groups.
+/// Everything waiting on the person that the phone can act on, grouped by kind. Home pushes it and
+/// owns the store (and so the tab badge and the `NeedsYouRoute` destinations), keeping counts
+/// live while this screen is closed.
 struct NeedsYouView: View {
-    let connection: CompanionConnectionManager
-    @Binding var badgeCount: Int
+    let store: NeedsYouStore
 
-    @State private var store: NeedsYouStore
     @State private var showClearDialog = false
     @State private var clearHapticTick = 0
 
-    init(connection: CompanionConnectionManager, badgeCount: Binding<Int>) {
-        self.connection = connection
-        self._badgeCount = badgeCount
-        self._store = State(initialValue: NeedsYouStore(connection: connection))
-    }
-
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 if let message = store.errorMessage {
                     Text(message)
@@ -49,7 +42,7 @@ struct NeedsYouView: View {
                 } else {
                     ForEach(sections, id: \.kind) { section in
                         Section {
-                            rows(for: section.kind)
+                            NeedsYouRows(store: store, kind: section.kind)
                         } header: {
                             Label("\(section.kind.label) (\(section.count))", systemImage: section.kind.systemImage)
                         }
@@ -63,6 +56,7 @@ struct NeedsYouView: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Needs You")
             .toolbar {
                 let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
@@ -106,22 +100,25 @@ struct NeedsYouView: View {
                     Text("Marks all open Inbox Needs You items done without denying approvals or deleting work.")
                 }
             }
-            .navigationDestination(for: NeedsYouRoute.self) { route in
-                NeedsYouDetailView(store: store, route: route)
-            }
             .refreshable { await store.load() }
-            .task(id: connection.state) { await store.load() }
-            .onChange(of: connection.eventVersion) { _, _ in store.scheduleRefresh() }
-            .onChange(of: store.total, initial: true) { _, total in badgeCount = total }
+            .duskScreen()
             .sensoryFeedback(.warning, trigger: clearHapticTick)
         }
     }
 
-    @ViewBuilder
-    private func rows(for kind: CompanionNeedsYouLogic.Kind) -> some View {
+}
+
+/// One group's rows, each linking to its `NeedsYouRoute` detail. Home shows the first few
+/// (`limit`); the Needs You screen shows them all.
+struct NeedsYouRows: View {
+    let store: NeedsYouStore
+    let kind: CompanionNeedsYouLogic.Kind
+    var limit: Int = .max
+
+    var body: some View {
         switch kind {
         case .inbox:
-            ForEach(store.items.inbox, id: \.id) { item in
+            ForEach(store.items.inbox.prefix(limit), id: \.id) { item in
                 NavigationLink(value: NeedsYouRoute.inbox(item.id)) {
                     InboxItemRow(
                         item: item,
@@ -130,7 +127,7 @@ struct NeedsYouView: View {
                 }
             }
         case .pushes:
-            ForEach(store.items.pushRequests) { req in
+            ForEach(store.items.pushRequests.prefix(limit)) { req in
                 NavigationLink(value: NeedsYouRoute.push(req.id)) {
                     NeedsYouRow(
                         pill: "Push",
@@ -142,7 +139,7 @@ struct NeedsYouView: View {
                 }
             }
         case .prReviews:
-            ForEach(store.items.prReviews) { review in
+            ForEach(store.items.prReviews.prefix(limit)) { review in
                 NavigationLink(value: NeedsYouRoute.prReview(review.id)) {
                     NeedsYouRow(
                         pill: enPrWbReviewEventLabel(event: review.draftEvent),
@@ -153,7 +150,7 @@ struct NeedsYouView: View {
                 }
             }
         case .mailDrafts:
-            ForEach(store.items.mailDrafts) { draft in
+            ForEach(store.items.mailDrafts.prefix(limit)) { draft in
                 NavigationLink(value: NeedsYouRoute.mailDraft(draft.id)) {
                     NeedsYouRow(
                         pill: draft.inReplyTo.isEmpty ? "Draft" : "Reply",
@@ -164,7 +161,7 @@ struct NeedsYouView: View {
                 }
             }
         case .calendar:
-            ForEach(store.items.calendarProposals) { proposal in
+            ForEach(store.items.calendarProposals.prefix(limit)) { proposal in
                 let summary = CalendarLogic.proposalSummary(proposal)
                 NavigationLink(value: NeedsYouRoute.calendar(proposal.id)) {
                     NeedsYouRow(
@@ -176,7 +173,7 @@ struct NeedsYouView: View {
                 }
             }
         case .knowledge:
-            ForEach(store.items.knowledgeReviews) { review in
+            ForEach(store.items.knowledgeReviews.prefix(limit)) { review in
                 NavigationLink(value: NeedsYouRoute.knowledge(review.id)) {
                     NeedsYouRow(
                         pill: review.state == "suggested" ? "Suggestion" : "Page review",
@@ -187,7 +184,7 @@ struct NeedsYouView: View {
                 }
             }
         case .decisions:
-            ForEach(store.items.decisions) { decision in
+            ForEach(store.items.decisions.prefix(limit)) { decision in
                 NavigationLink(value: NeedsYouRoute.decision(decision.id)) {
                     NeedsYouRow(
                         pill: "Review due",
@@ -233,7 +230,7 @@ struct NeedsYouRow: View {
 
 struct NeedsYouPill: View {
     let text: String
-    var tint: Color = .accentColor
+    var tint: Color = Dusk.accent
 
     var body: some View {
         Text(text)
