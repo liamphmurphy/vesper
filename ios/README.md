@@ -4,7 +4,7 @@ Native SwiftUI companion app for a Vesper server, sharing `VesperCore` directly 
 
 ## What it does
 - **Sign in with a server address:** Enter the server's `https://` address (for example `vesper.tailnet.ts.net`). The app opens the server's approval page in an in-app Safari sheet, you approve this iPhone with your passkey, and the server issues a revocable, companion-scoped bearer token stored in the iOS Keychain. The server's certificate is checked by iOS like any website's, so renewals need nothing from you.
-- **QR pairing (optional):** A signed-in Vesper can show a pairing QR code (**Settings → iPhone Companion**). From a standalone server the QR carries its address; from the desktop app it carries the app's self-signed listener, whose certificate (SHA-256) the iPhone pins.
+- **QR pairing (optional, Mac app on the same Wi-Fi):** The Mac app running its built-in server shows a pairing QR code (**Settings → iPhone Companion → Pair iPhone**). It carries the app's self-signed listener, whose certificate (SHA-256) the iPhone pins. The Mac app doesn't show one while it is connected to a remote server; sign in by address instead. A standalone server's pairing-code API can also mint a QR that carries its address.
 - **Desktop app only: Local Wi-Fi ↔ Tailscale failover:** When paired by QR with the desktop app, it finds it via Bonjour (`_vesper._tcp`) / saved LAN IPs on home Wi-Fi and falls back to Tailscale MagicDNS / Tailscale IP when away.
 - **Tabs:**
   - **Chats:** Live SSE updates, full desktop chat visualizations (charts, stats, diffs, timelines, graphs, data tables, Mermaid/SVG/interactive HTML and more), live persona working and step cards, inline Push Request and Tool Approval cards, Camera and Photo Library attachments, plus edit, aside and fork from a message's context menu.
@@ -30,7 +30,7 @@ Native SwiftUI companion app for a Vesper server, sharing `VesperCore` directly 
 2. For **VesperCompanion**, **VesperShare**, and **VesperWidgets** targets → **Signing & Capabilities**: choose your team. If you change the bundle identifiers, keep the extensions as `<app id>.share` and `<app id>.widgets`. Both `VesperCompanion` and `VesperShare` have **Keychain Sharing** with the group `com.liamphmurphy.vesper.companion`; keep it identical in both, since that's how the share extension reads the pairing.
 3. Connect your iPhone (or select an iOS Simulator) and press **Run** (`⌘R`) with the **VesperCompanion** scheme; both extensions are built and embedded with it.
 4. In the app, enter your server's address and tap **Sign In**, then approve the iPhone on the page that opens (sign in with your passkey if asked). The server must be reachable from the phone over `https://` with a publicly trusted certificate, which a Tailscale Ingress (`*.ts.net`) provides; turn Tailscale on on the phone first.
-5. Alternatively, scan a pairing QR code from **Settings → iPhone Companion** in a signed-in Vesper.
+5. Pairing with the Mac app's built-in server instead? Open **Other ways to connect** on the phone and scan the code from **Settings → iPhone Companion → Pair iPhone** on the Mac.
 
 On a standalone `vesper serve`, phone access is on by default; set `COMPANION_ENABLED=false` to refuse phones. For its pairing QR codes, set `PUBLIC_URL` to the server's `https://` address. Signing in by address doesn't need it.
 
