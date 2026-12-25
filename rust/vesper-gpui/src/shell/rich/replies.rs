@@ -97,6 +97,29 @@ impl Reply {
         Self::new(owner.downgrade(), page, d, row)
     }
 
+    /// The Markdown the live reply already parsed, when this saved row is the
+    /// message that reply became.
+    pub(super) fn settled_text(
+        row: usize,
+        text: &str,
+        w: &Window,
+        cx: &App,
+    ) -> Option<Entity<gpui_base::text::TextViewState>> {
+        let owner = w
+            .root::<gpui_component::Root>()??
+            .read(cx)
+            .view()
+            .clone()
+            .downcast::<Workspace>()
+            .ok()?;
+        let workspace = owner.read(cx);
+        let d = workspace.pages.get(workspace.visible_chat())?;
+        if d.page.messages.get(row)?.body != text {
+            return None;
+        }
+        d.card_states.settled_text(&d.items.get(row)?.id)
+    }
+
     /// The photos the server chose for this stored reply, when it has run.
     pub(super) fn served(&self, cx: &App) -> Option<served::Served> {
         let owner = self.owner.upgrade()?;

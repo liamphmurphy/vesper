@@ -20,7 +20,13 @@ pub(super) struct CardStates {
     // Owned by the live segment, surviving virtualization and tab changes.
     reveal: std::cell::RefCell<vesper_client_chat::chat::reveal::Reveal>,
     records: std::cell::RefCell<progressive::RecordFades>,
+    // The live reply's parsed Markdown, then the saved messages it became. A
+    // new view would paint a long reply blank until its background parse lands.
+    text: std::cell::RefCell<Option<Entity<gpui_base::text::TextViewState>>>,
+    settled: std::collections::VecDeque<(String, Entity<gpui_base::text::TextViewState>)>,
 }
+// Settled replies far above the latest have long left the screen.
+const SETTLED_TEXTS: usize = 8;
 impl CardStates {
     pub(super) fn adopt(&mut self, live: &Self, id: &str) {
         for ((_, offset, digest), state) in live.controls.borrow_mut().drain() {
@@ -28,12 +34,27 @@ impl CardStates {
                 .get_mut()
                 .insert((id.to_owned(), offset, digest), state);
         }
+        if let Some(text) = live.text.borrow_mut().take() {
+            self.settled.retain(|(m, _)| m != id);
+            if self.settled.len() == SETTLED_TEXTS {
+                self.settled.pop_front();
+            }
+            self.settled.push_back((id.to_owned(), text));
+        }
+    }
+
+    fn settled_text(&self, id: &str) -> Option<Entity<gpui_base::text::TextViewState>> {
+        self.settled
+            .iter()
+            .find(|(m, _)| m == id)
+            .map(|(_, text)| text.clone())
     }
 
     pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
         self.controls
             .get_mut()
             .retain(|(msg, _, _), _| ids.contains(msg.as_str()));
+        self.settled.retain(|(msg, _)| ids.contains(msg.as_str()));
     }
 }
 mod actions;
@@ -705,6 +726,9 @@ impl RenderOnce for Body {
         let live = streaming
             .then(|| Reply::for_stream(id, window, cx))
             .flatten();
+        let settled = (!streaming)
+            .then(|| Reply::settled_text(id, &text, window, cx))
+            .flatten();
         let (profile, topic_strip) = match &served {
             Some(served) => {
                 let profile = served::profile(served, id, window, cx);
@@ -917,7 +941,7 @@ impl RenderOnce for Body {
                 .child(row)
                 .children(credit)
         });
-        let split_chunks = (!streaming && checklist.is_none())
+        let split_chunks = (!streaming && checklist.is_none() && settled.is_none())
             .then(|| split_sync_markdown_chunks(&text, MAX_SYNC_MARKDOWN_BYTES))
             .filter(|chunks| chunks.len() > 1);
         let toggle_tasks = checklist.clone();
@@ -953,6 +977,9 @@ impl RenderOnce for Body {
                         ..motion
                     };
                     let state = stream_text("response", id, &text, body_motion, window, cx);
+                    if let Some(cards) = &cards {
+                        cards.read(cx).text.replace(Some(state.clone()));
+                    }
                     if let Some(hold) = &hold
                         && pending.is_none()
                     {
@@ -972,6 +999,14 @@ impl RenderOnce for Body {
                     if writing && pending.is_none() {
                         cursor = Some(state.clone());
                     }
+                    TextView::new(&state)
+                } else if let Some(state) = settled {
+                    // Until a changed tail parses, the reply keeps showing
+                    // what streamed instead of painting blank.
+                    state.update(cx, |s, cx| {
+                        s.set_motion(Default::default());
+                        s.set_text(&text, cx);
+                    });
                     TextView::new(&state)
                 } else {
                     TextView::markdown(("message", id), text)
