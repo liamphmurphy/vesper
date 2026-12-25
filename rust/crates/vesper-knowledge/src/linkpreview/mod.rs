@@ -50,7 +50,18 @@ const USER_AGENT: &str = "VesperBot/1.0 (link preview)";
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub(crate) const PAGE_ACCEPT: &str =
     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-const IMAGE_ACCEPT: &str = "image/webp,image/jpeg,image/png,image/gif,image/avif;q=0.8,*/*;q=0.5";
+/// Only formats Vesper can decode: the server reads image sizes and GPUI
+/// draws previews with the `image` crate, built without AVIF. CDNs that
+/// negotiate (Hearst's serves AVIF whenever it is listed, q-value or not)
+/// then send one of these instead.
+const IMAGE_ACCEPT: &str = "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5";
+
+/// Whether a sniffed image type is one Vesper can't decode, so a preview
+/// holding it shows nothing. A cached one is fetched again
+/// (`photos::Service::preview`).
+pub fn undecodable_image_type(ty: &str) -> bool {
+    ty == "image/avif"
+}
 
 /// Query-string escaping: everything but letters, digits and `-_.~`.
 const QUERY_ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -825,7 +836,8 @@ impl Fetcher {
     }
 
     /// Downloads a raster image, or nothing. The type comes from the bytes,
-    /// never the server's header, and SVG isn't accepted.
+    /// never the server's header. SVG isn't accepted, nor is a format Vesper
+    /// can't decode, so a page's next image candidate gets its turn.
     pub(crate) async fn image(
         &self,
         jar: &mut CookieJar,
@@ -849,7 +861,9 @@ impl Fetcher {
             )
             .await
             .ok()?;
-        detect_image_type(&body).map(|ct| (body, ct))
+        detect_image_type(&body)
+            .filter(|ct| !undecodable_image_type(ct))
+            .map(|ct| (body, ct))
     }
 
     /// Reads a 200 response of at most `limit` bytes; a larger one is an error.
