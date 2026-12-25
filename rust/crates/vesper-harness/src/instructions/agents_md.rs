@@ -348,7 +348,9 @@ pub fn chat_agents_md_in_space(
 ) -> String {
     let mut b = format!("{SECTION_START}\n# Vesper chat\n\n");
     b += "This is a conversation with a person. Answer directly; ending your reply ends this turn.\n";
-    b += "Look things up in Knowledge before answering, and cite sources with [[…]].\n";
+    // A lookup before the first word costs a tool round trip: worth it when
+    // the answer rests on the person's own material, not for general questions.
+    b += "Check Knowledge when answers rest on their notes or work; cite with [[…]].\n";
     if scope_allowed(spec, "repo:write") {
         // A persona that can code: the instructions below say where.
         b += "Work on code only as the Instructions allow.";
