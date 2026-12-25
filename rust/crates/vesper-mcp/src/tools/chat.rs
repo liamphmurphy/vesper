@@ -1557,13 +1557,15 @@ async fn create_learning_module(ctx: ToolContext, args: Value) -> Result<Value, 
                 level: input.level,
                 minutes_budget: input.minutes_budget,
                 persona_id: s.persona_id,
+                origin_chat_id: Some(s.chat_id),
+                origin_run_id: ctx.caller.run_id,
                 ..CourseInput::default()
             },
         )
         .await?;
     let href = format!("/learn/{}", course.id);
     let tell = format!(
-        "Started. Vesper is drafting an outline now; they review and approve it in [Learn]({href}) before the lessons are written. Don't describe the module as ready yet."
+        "Started. Vesper shows the module as a card in this chat, with its progress and a button to open it in [Learn]({href}); you needn't repeat the link. It's drafting an outline now, which they review and approve before the lessons are written. Don't describe the module as ready yet."
     );
     Ok(json!({
         "module_id": course.id,

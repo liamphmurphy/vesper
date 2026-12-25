@@ -18,6 +18,7 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 use vesper_runner::store::goal_wakes::change_wisp_settings;
+use vesper_runner::store::learning;
 
 #[path = "chat_tools/k8s.rs"]
 mod k8s;
@@ -254,8 +255,15 @@ async fn create_learning_module_starts_scoping_with_the_chat_persona_as_tutor() 
             .contains("Don't describe the module as ready"),
         "{out}"
     );
-    let (minutes, tutor): (i32, Option<Uuid>) = sqlx::query_as(
-        "SELECT c.minutes_budget, s.persona_id FROM learning_courses c \
+    assert!(
+        out["tell_the_person"]
+            .as_str()
+            .unwrap()
+            .contains("card in this chat"),
+        "{out}"
+    );
+    let (minutes, tutor, origin): (i32, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT c.minutes_budget, s.persona_id, c.origin_chat_id FROM learning_courses c \
          JOIN chat_sessions s ON s.id = c.chat_id WHERE c.id = $1",
     )
     .bind(id)
@@ -264,6 +272,53 @@ async fn create_learning_module_starts_scoping_with_the_chat_persona_as_tutor() 
     .unwrap();
     assert_eq!(minutes, 60, "an unset budget defaults to an hour");
     assert_eq!(tutor, Some(h.persona));
+    let calling_chat: Uuid =
+        sqlx::query_scalar("SELECT id FROM chat_sessions WHERE current_run_id = $1")
+            .bind(h.run_id)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        origin,
+        Some(calling_chat),
+        "the module's card belongs to the chat that started it, not its tutor chat"
+    );
+
+    // The card shows whether or not the reply links the module: while the
+    // turn runs it has no reply to sit under, then it sits under that turn's
+    // reply rather than whatever was said last.
+    let listed =
+        learning::list_learning_courses_for_origin_chat(&h.pool, calling_chat, h.ws, h.user)
+            .await
+            .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].course.id, id);
+    assert_eq!(listed[0].course.origin_run_id, Some(h.run_id));
+    assert_eq!(listed[0].message_id, None, "the turn hasn't replied yet");
+    let reply: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id) \
+         SELECT $1, COALESCE(MAX(seq), 0) + 1, 'assistant', 'I started a test module for you.', $2 \
+         FROM chat_messages WHERE session_id = $1 RETURNING id",
+    )
+    .bind(calling_chat)
+    .bind(h.run_id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md) \
+         SELECT $1, MAX(seq) + 1, 'assistant', 'A later reply from another turn.' \
+         FROM chat_messages WHERE session_id = $1",
+    )
+    .bind(calling_chat)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let listed =
+        learning::list_learning_courses_for_origin_chat(&h.pool, calling_chat, h.ws, h.user)
+            .await
+            .unwrap();
+    assert_eq!(listed[0].message_id, Some(reply));
 }
 
 #[tokio::test]

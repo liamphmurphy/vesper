@@ -1402,7 +1402,7 @@ pub async fn learning_course_for_run<'e>(
     run_id: Uuid,
 ) -> sqlx::Result<Option<LearningCourse>> {
     sqlx::query_as(
-        "SELECT c.id, c.workspace_id, c.user_id, c.chat_id, c.research_job_id, c.topic, c.goal, c.level, c.minutes_budget, c.state, c.error, c.round, c.max_sources, c.max_minutes, c.max_cost_micros, c.outline, c.current_lesson, c.created_at, c.ready_at, c.part FROM learning_courses c JOIN learning_runs l ON l.course_id = c.id WHERE l.run_id = $1",
+        "SELECT c.id, c.workspace_id, c.user_id, c.chat_id, c.research_job_id, c.topic, c.goal, c.level, c.minutes_budget, c.state, c.error, c.round, c.max_sources, c.max_minutes, c.max_cost_micros, c.outline, c.current_lesson, c.created_at, c.ready_at, c.part, c.origin_chat_id, c.origin_run_id FROM learning_courses c JOIN learning_runs l ON l.course_id = c.id WHERE l.run_id = $1",
     )
     .bind(run_id)
     .fetch_optional(db)

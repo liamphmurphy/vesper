@@ -70,6 +70,8 @@ fn course_with(state: &str, part: i32, budget: i32, o: &CourseOutline) -> Learni
         created_at: chrono::Utc::now(),
         ready_at: None,
         part,
+        origin_chat_id: None,
+        origin_run_id: None,
     }
 }
 

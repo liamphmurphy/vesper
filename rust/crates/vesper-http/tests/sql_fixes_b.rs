@@ -142,6 +142,99 @@ async fn learning_courses_list_uses_real_columns() {
 }
 
 #[tokio::test]
+async fn chat_learning_modules_list_the_chats_own_modules_for_its_owner() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let origin = make_chat(&app, &cookie, &f).await;
+    let tutor = make_chat(&app, &cookie, &f).await;
+    let path = format!("/api/v1/chats/{origin}/learning-modules");
+
+    let (st, v) = call(&app, Method::GET, &path, &cookie, None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["modules"], json!([]), "{v}");
+
+    let insert = "INSERT INTO learning_courses \
+         (workspace_id, user_id, chat_id, topic, level, minutes_budget, origin_chat_id) \
+         SELECT c.workspace_id, c.created_by, $2, $3, 'some', 45, $4 \
+         FROM chat_sessions c WHERE c.id = $1 RETURNING id";
+    let module: Uuid = sqlx::query_scalar(insert)
+        .bind(origin)
+        .bind(tutor)
+        .bind("Postgres MVCC")
+        .bind(Some(origin))
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    // One started from Learn itself has no origin chat and isn't listed.
+    let other_tutor = make_chat(&app, &cookie, &f).await;
+    let _: Uuid = sqlx::query_scalar(insert)
+        .bind(origin)
+        .bind(other_tutor)
+        .bind("Rust")
+        .bind(None::<Uuid>)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (st, v) = call(&app, Method::GET, &path, &cookie, None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let modules = v["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 1, "{v}");
+    let m = &modules[0];
+    assert_eq!(m["id"], module.to_string());
+    assert_eq!(m["topic"], "Postgres MVCC");
+    assert_eq!(m["level"], "some");
+    assert_eq!(m["minutes_budget"], 45);
+    assert_eq!(m["state"], "scoping");
+    assert_eq!(m["error"], "");
+    assert_eq!(m["chat_id"], origin.to_string());
+    assert_eq!(m["href"], format!("/learn/{module}"));
+    assert!(m.get("message_id").is_none(), "no turn started it: {v}");
+
+    // The tutor chat lists nothing: modules are listed by where they started.
+    let (st, v) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{tutor}/learning-modules"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["modules"], json!([]), "{v}");
+
+    // Someone else's chat is not found, even with a module in it.
+    let theirs: Uuid = sqlx::query_scalar(
+        "WITH u AS (INSERT INTO users (workspace_id, name, email, initials, password_hash) \
+           SELECT workspace_id, 'Bo', 'bo@example.com', 'BO', 'x' FROM chat_sessions WHERE id = $1 \
+           RETURNING id, workspace_id) \
+         INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model) \
+         SELECT u.workspace_id, 'Theirs', u.id, c.agent_id, c.harness, c.model \
+         FROM u, chat_sessions c WHERE c.id = $1 RETURNING id",
+    )
+    .bind(origin)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE learning_courses SET origin_chat_id = $1 WHERE id = $2")
+        .bind(theirs)
+        .bind(module)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (st, v) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/chats/{theirs}/learning-modules"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test]
 async fn library_save_and_space_task_chat_ownership() {
     let Some(f) = fixture().await else { return };
     let app = router(f.state.clone());

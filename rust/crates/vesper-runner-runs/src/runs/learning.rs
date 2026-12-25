@@ -524,6 +524,11 @@ pub struct CourseInput {
     pub harness: String,
     pub model: String,
     pub effort: String,
+    /// The person's chat the module was started from, which shows its card.
+    /// Not the tutor chat, which `start_course` creates.
+    pub origin_chat_id: Option<Uuid>,
+    /// The turn in that chat that started it, whose reply the card sits under.
+    pub origin_run_id: Option<Uuid>,
 }
 
 impl CourseInput {
@@ -676,6 +681,8 @@ impl Service {
                 goal: input.goal.clone(),
                 level: input.level.clone(),
                 minutes_budget: input.minutes_budget as i32,
+                origin_chat_id: input.origin_chat_id,
+                origin_run_id: input.origin_run_id,
             },
         )
         .await)?;

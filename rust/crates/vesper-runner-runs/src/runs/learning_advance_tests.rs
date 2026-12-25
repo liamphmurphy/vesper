@@ -697,6 +697,50 @@ async fn a_course_is_built_from_outline_to_ready() {
 }
 
 #[tokio::test]
+async fn a_module_started_from_a_chat_is_listed_for_that_chat() {
+    let Some(e) = env().await else { return };
+    let (ws, user) = (e.ws, e.user);
+    let origin: ChatSession = e
+        .svc
+        .start_chat(ws, user, ChatInput::default())
+        .await
+        .unwrap();
+    let c = e
+        .svc
+        .start_course(
+            ws,
+            user,
+            CourseInput {
+                origin_chat_id: Some(origin.id),
+                ..input(60)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(c.origin_chat_id, Some(origin.id));
+    assert_ne!(c.chat_id, origin.id, "the tutor chat is its own chat");
+    // One started elsewhere isn't listed.
+    e.svc.start_course(ws, user, input(60)).await.unwrap();
+
+    let listed = ql::list_learning_courses_for_origin_chat(&e.svc.pool, origin.id, ws, user)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.iter().map(|r| r.course.id).collect::<Vec<_>>(),
+        vec![c.id]
+    );
+    assert_eq!(
+        listed[0].message_id, None,
+        "no turn started it, so there's no reply to sit under"
+    );
+    let strangers =
+        ql::list_learning_courses_for_origin_chat(&e.svc.pool, origin.id, ws, Uuid::now_v7())
+            .await
+            .unwrap();
+    assert!(strangers.is_empty());
+}
+
+#[tokio::test]
 async fn stopping_a_build_cancels_its_runs() {
     let Some(e) = env().await else { return };
     let (ws, user) = (e.ws, e.user);

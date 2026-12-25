@@ -97,6 +97,10 @@ pub struct CreateLearningCourseParams {
     pub goal: String,
     pub level: String,
     pub minutes_budget: i32,
+    /// The chat the module was started from, which shows its card.
+    pub origin_chat_id: Option<Uuid>,
+    /// The turn in that chat that started it, whose reply the card sits under.
+    pub origin_run_id: Option<Uuid>,
 }
 
 /// CreateLearningCourse.
@@ -104,8 +108,8 @@ pub async fn create_learning_course<'e>(
     db: impl PgExecutor<'e>,
     p: &CreateLearningCourseParams,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"INSERT INTO learning_courses (workspace_id, user_id, chat_id, topic, goal, level, minutes_budget)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part"#)
+    sqlx::query_as(r#"INSERT INTO learning_courses (workspace_id, user_id, chat_id, topic, goal, level, minutes_budget, origin_chat_id, origin_run_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id"#)
         .bind(p.workspace_id)
         .bind(p.user_id)
         .bind(p.chat_id)
@@ -113,6 +117,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, workspace_id, user_id, chat_id
         .bind(&p.goal)
         .bind(&p.level)
         .bind(p.minutes_budget)
+        .bind(p.origin_chat_id)
+        .bind(p.origin_run_id)
         .fetch_optional(db)
         .await
 }
@@ -252,7 +258,7 @@ pub async fn get_learning_course<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part FROM learning_courses WHERE id = $1 AND workspace_id = $2 AND user_id = $3"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id FROM learning_courses WHERE id = $1 AND workspace_id = $2 AND user_id = $3"#)
         .bind(id)
         .bind(workspace_id)
         .bind(user_id)
@@ -302,9 +308,44 @@ pub async fn learning_course_for_chat<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part FROM learning_courses WHERE chat_id = $1"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id FROM learning_courses WHERE chat_id = $1"#)
         .bind(chat_id)
         .fetch_optional(db)
+        .await
+}
+
+/// A row of `ListLearningCoursesForOriginChat`: a module with the reply of
+/// the turn that started it, which its card sits under.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct OriginChatLearningCourse {
+    #[sqlx(flatten)]
+    pub course: LearningCourse,
+    /// The starting turn's last assistant message; none while that turn is
+    /// still running, or if it ended without a reply.
+    pub message_id: Option<Uuid>,
+}
+
+/// ListLearningCoursesForOriginChat: the modules started from a chat the
+/// person owns, oldest first, for that chat's cards.
+pub async fn list_learning_courses_for_origin_chat<'e>(
+    db: impl PgExecutor<'e>,
+    origin_chat_id: Uuid,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<OriginChatLearningCourse>> {
+    sqlx::query_as(r#"SELECT c.id, c.workspace_id, c.user_id, c.chat_id, c.research_job_id, c.topic, c.goal, c.level, c.minutes_budget, c.state, c.error, c.round, c.max_sources, c.max_minutes, c.max_cost_micros, c.outline, c.current_lesson, c.created_at, c.ready_at, c.part, c.origin_chat_id, c.origin_run_id, m.id AS message_id
+FROM learning_courses c
+LEFT JOIN LATERAL (
+  SELECT id FROM chat_messages
+  WHERE run_id = c.origin_run_id AND session_id = c.origin_chat_id AND role = 'assistant'
+  ORDER BY seq DESC LIMIT 1
+) m ON true
+WHERE c.origin_chat_id = $1 AND c.workspace_id = $2 AND c.user_id = $3
+ORDER BY c.created_at, c.id LIMIT 50"#)
+        .bind(origin_chat_id)
+        .bind(workspace_id)
+        .bind(user_id)
+        .fetch_all(db)
         .await
 }
 
@@ -402,7 +443,7 @@ pub async fn lock_learning_course<'e>(
     db: impl PgExecutor<'e>,
     id: Uuid,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part FROM learning_courses WHERE id = $1 FOR UPDATE"#)
+    sqlx::query_as(r#"SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id FROM learning_courses WHERE id = $1 FOR UPDATE"#)
         .bind(id)
         .fetch_optional(db)
         .await
@@ -467,7 +508,7 @@ pub async fn set_learning_course_outline<'e>(
     id: Uuid,
     outline: &serde_json::Value,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"UPDATE learning_courses SET outline = $2 WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part"#)
+    sqlx::query_as(r#"UPDATE learning_courses SET outline = $2 WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id"#)
         .bind(id)
         .bind(outline)
         .fetch_optional(db)
@@ -480,7 +521,7 @@ pub async fn set_learning_course_part<'e>(
     id: Uuid,
     part: i32,
 ) -> sqlx::Result<Option<LearningCourse>> {
-    sqlx::query_as(r#"UPDATE learning_courses SET part = $2 WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part"#)
+    sqlx::query_as(r#"UPDATE learning_courses SET part = $2 WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id"#)
         .bind(id)
         .bind(part)
         .fetch_optional(db)
@@ -497,7 +538,7 @@ pub async fn set_learning_course_state<'e>(
 ) -> sqlx::Result<Option<LearningCourse>> {
     sqlx::query_as(r#"UPDATE learning_courses SET state = $2, error = $3, round = $4,
   ready_at = CASE WHEN $2 = 'ready' THEN now() ELSE ready_at END
-WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part"#)
+WHERE id = $1 RETURNING id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id"#)
         .bind(id)
         .bind(state)
         .bind(error)

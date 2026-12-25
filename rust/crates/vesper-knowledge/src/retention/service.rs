@@ -1629,7 +1629,7 @@ impl Service {
         course_id: Uuid,
     ) -> Result<SeedCourseResult, AppError> {
         let course = sqlx::query_as::<_, LearningCourse>(
-            "SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part FROM learning_courses WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+            "SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id FROM learning_courses WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
         )
         .bind(course_id)
         .bind(ws)
