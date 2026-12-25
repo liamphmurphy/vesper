@@ -1804,6 +1804,83 @@ async fn golden_spine_binds_only_this_turns_generated_images() {
     spine.stop().await;
 }
 
+/// A generate_image request queued during a Node Link turn reaches the
+/// control plane's image worker after the reply settles: settlement must not
+/// fail it as "the image step never ran". With no Gemini key configured the
+/// worker fails it for that reason instead, and queues the follow-up turn.
+#[tokio::test]
+async fn golden_spine_settled_turn_hands_queued_images_to_the_image_worker() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Queued image").await;
+    spine.post(chat, "sh: sleep 2 && echo trying").await;
+    let run = spine.run_id(chat).await;
+    // The request comes from the turn's generate_image call, so the job
+    // must exist while the turn is still running.
+    let turn_id: Uuid = tokio::time::timeout(TURN_TIMEOUT, async {
+        loop {
+            let running: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM run_turns WHERE run_id = $1 AND seq = 1 AND status = 'running'",
+            )
+            .bind(run)
+            .fetch_optional(&spine.pool)
+            .await
+            .unwrap();
+            if let Some(id) = running {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the turn starts");
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_image_jobs (workspace_id, run_id, turn_id, chat_id, prompt, model, harness)
+         VALUES ($1, $2, $3, $4, 'a lighthouse at dusk', 'gem-img', 'gemini') RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(run)
+    .bind(turn_id)
+    .bind(chat)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    let turn = spine.settled_turn(run, 1).await;
+    assert_eq!(turn.exit_code, Some(0), "{turn:?}");
+
+    let (state, error) = tokio::time::timeout(TURN_TIMEOUT, async {
+        loop {
+            let row: (String, Option<String>) =
+                sqlx::query_as("SELECT state, error FROM chat_image_jobs WHERE id = $1")
+                    .bind(job)
+                    .fetch_one(&spine.pool)
+                    .await
+                    .unwrap();
+            if row.0 != "queued" && row.0 != "running" {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the image worker finishes the job");
+    assert_eq!(state, "failed");
+    assert_ne!(
+        error.as_deref(),
+        Some("the image step never ran"),
+        "settlement must leave the job to the image worker"
+    );
+    let followup = spine.settled_turn(run, 2).await;
+    let trigger: String = sqlx::query_scalar("SELECT trigger FROM run_turns WHERE id = $1")
+        .bind(followup.id)
+        .fetch_one(&spine.pool)
+        .await
+        .unwrap();
+    assert_eq!(trigger, "image_followup");
+    spine.stop().await;
+}
+
 #[tokio::test]
 async fn golden_spine_goal_mode_worker_verifier_countdown_loop() {
     use vesper_runner::runs::goals::{GoalCriterion, GoalRunCreateInput};
