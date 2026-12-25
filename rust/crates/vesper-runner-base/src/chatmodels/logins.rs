@@ -9,22 +9,41 @@ use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS
 
 use super::key_secret;
 use super::subscription::{
-    antigravity_auth_refreshed, claude_auth_refreshed, codex_auth_refreshed,
+    RefreshRefusal, antigravity_auth_refreshed, claude_refresh_refusal, codex_auth_refreshed,
 };
 
 /// Whether `next` is a valid, strictly newer refresh of `harness`'s plan
 /// login `current`. False for a harness without plan logins.
 pub fn login_refreshed(harness: &str, current: &str, next: &str) -> bool {
-    match harness {
-        HARNESS_CLAUDE_CODE => claude_auth_refreshed(current, next),
+    login_refusal(harness, current, next).is_none()
+}
+
+/// Why `next` is not a valid refresh of `harness`'s plan login `current`, or
+/// `None` when it is. Claude's names the field that differs; the others only
+/// say whether it was a stale copy.
+pub fn login_refusal(harness: &str, current: &str, next: &str) -> Option<RefreshRefusal> {
+    let refreshed = match harness {
+        HARNESS_CLAUDE_CODE => return claude_refresh_refusal(current, next),
         HARNESS_CODEX => codex_auth_refreshed(current, next),
         HARNESS_ANTIGRAVITY => antigravity_auth_refreshed(current, next),
-        _ => false,
+        _ => return Some(RefreshRefusal::Mismatch("harness has no plan login")),
+    };
+    if refreshed {
+        None
+    } else if current == next {
+        Some(RefreshRefusal::Stale)
+    } else {
+        Some(RefreshRefusal::Mismatch(
+            "not a newer login for the same account",
+        ))
     }
 }
 
 /// Replaces `harness`'s plan login in workspace `ws` with `next` when it is a
-/// valid refresh of the stored one, and leaves it alone otherwise.
+/// valid refresh of the stored one, and leaves it alone otherwise. A refused
+/// newer login is logged with its reason: the refresh token it carries may
+/// already have spent the stored one, so the harness is about to be signed
+/// out, and without the log nothing says why.
 pub async fn save_refreshed_login(
     secrets: &vesper_db::secrets::Service,
     ws: Uuid,
@@ -35,11 +54,26 @@ pub async fn save_refreshed_login(
     if name.is_empty() {
         return Ok(());
     }
+    let mut refused = None;
     secrets
         .replace(ws, name, |current| {
-            login_refreshed(harness, current, next).then(|| next.to_owned())
+            refused = login_refusal(harness, current, next);
+            refused.is_none().then(|| next.to_owned())
         })
-        .await
+        .await?;
+    match refused {
+        Some(RefreshRefusal::Mismatch(reason)) => tracing::warn!(
+            workspace = %ws,
+            harness,
+            reason,
+            "refused to save a rotated plan login; the stored one may no longer refresh"
+        ),
+        Some(RefreshRefusal::Stale) => {
+            tracing::debug!(workspace = %ws, harness, "rotated plan login is not newer; kept the stored one");
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -54,6 +88,41 @@ mod tests {
             "expiresAt": expires_at,
         }})
         .to_string()
+    }
+
+    #[test]
+    fn login_refusal_names_why_a_rotation_is_not_saved() {
+        let old = claude_login("a", 60_000);
+        let new = claude_login("b", 3_600_000);
+        assert_eq!(login_refusal(HARNESS_CLAUDE_CODE, &old, &new), None);
+        assert_eq!(
+            login_refusal(HARNESS_CLAUDE_CODE, &new, &old),
+            Some(RefreshRefusal::Stale)
+        );
+        assert_eq!(
+            login_refusal(HARNESS_CLAUDE_CODE, &new, &new),
+            Some(RefreshRefusal::Stale)
+        );
+        let mut other_plan: serde_json::Value = serde_json::from_str(&new).unwrap();
+        other_plan["claudeAiOauth"]["subscriptionType"] = "pro".into();
+        let mut stored: serde_json::Value = serde_json::from_str(&old).unwrap();
+        stored["claudeAiOauth"]["subscriptionType"] = "max".into();
+        assert_eq!(
+            login_refusal(
+                HARNESS_CLAUDE_CODE,
+                &stored.to_string(),
+                &other_plan.to_string()
+            ),
+            Some(RefreshRefusal::Mismatch("subscriptionType changed"))
+        );
+        assert_eq!(
+            login_refusal(HARNESS_CODEX, &old, &old),
+            Some(RefreshRefusal::Stale)
+        );
+        assert!(matches!(
+            login_refusal(HARNESS_CODEX, &old, &new),
+            Some(RefreshRefusal::Mismatch(_))
+        ));
     }
 
     #[test]
