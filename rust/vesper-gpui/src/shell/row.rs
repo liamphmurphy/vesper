@@ -206,7 +206,12 @@ pub(super) struct MessageChrome {
     pub details: Option<Button>,
     pub fade: bool,
     pub personal: bool,
+    /// How far below the row top the live text sat, while its header settles.
+    pub settling: Option<Pixels>,
 }
+
+/// How long a settled reply's header takes to shrink from the live header.
+pub(super) const SETTLE: std::time::Duration = std::time::Duration::from_millis(220);
 
 pub(super) fn message(
     id: usize,
@@ -220,10 +225,15 @@ pub(super) fn message(
         details,
         fade,
         personal,
+        settling,
     }: MessageChrome,
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
     let has_header = live.as_ref().is_some_and(|v| v.has_header);
+    let probe = live
+        .as_ref()
+        .filter(|v| v.has_header)
+        .and_then(|v| v.cards.clone());
     let diameter = if personal && appearance.avatar == 0 {
         24.
     } else {
@@ -315,7 +325,16 @@ pub(super) fn message(
     });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
-        .child(rich::message_body(id, body, live));
+        .relative()
+        .child(rich::message_body(id, body, live))
+        .children(probe.map(|cards| {
+            canvas(
+                move |bounds, _, cx| cards.read(cx).measure_header(None, Some(bounds.origin.y)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        }));
     let reading_scale = appearance.content_scale();
     let row = div()
         .flex()
@@ -356,7 +375,23 @@ pub(super) fn message(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(!has_header, |v| v.child(name.text_size(px(14.))))
+                    .when(!has_header, |v| {
+                        let name = name.text_size(px(14.));
+                        // The reply that just settled starts as far down as
+                        // its live text did, then its header area shrinks.
+                        v.child(match settling {
+                            Some(inset) => div()
+                                .min_h(inset)
+                                .child(name)
+                                .with_animation(
+                                    ("settle-header", id),
+                                    Animation::new(SETTLE).with_easing(ease_out_quint()),
+                                    move |v, t| v.min_h(inset * (1. - t)),
+                                )
+                                .into_any_element(),
+                            None => name.into_any_element(),
+                        })
+                    })
                     .child(text)
                     .child(log),
             )
