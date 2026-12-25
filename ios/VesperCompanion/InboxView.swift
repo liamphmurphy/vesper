@@ -40,7 +40,7 @@ struct InboxItemRow: View {
         switch InboxLogic.kind(item.kind).tone {
         case .human: .orange
         case .blocked: .red
-        case .info: .accentColor
+        case .info: Dusk.accent
         }
     }
 }

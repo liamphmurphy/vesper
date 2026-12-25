@@ -134,6 +134,7 @@ struct PairingView: View {
                 }
                 .padding()
             }
+            .duskScreen()
             .navigationTitle("Vesper")
             .onChange(of: AppRouter.shared.pendingPairingURI, initial: true) { _, uri in
                 guard let uri, !pairing else { return }
@@ -279,6 +280,7 @@ private struct QRScannerSheet: View {
                     .strokeBorder(.white.opacity(0.85), lineWidth: 3)
                     .frame(width: 240, height: 240)
             }
+            .duskScreen()
             .navigationTitle("Scan Pairing QR")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -60,6 +60,7 @@ struct OfflineQueueView: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle("Offline Sync Queue")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -95,7 +96,7 @@ struct OfflineQueueView: View {
             HStack(spacing: 12) {
                 Image(systemName: isOnline ? "icloud.and.arrow.up.fill" : "icloud.slash.fill")
                     .font(.title3)
-                    .foregroundStyle(isOnline ? Color.accentColor : .secondary)
+                    .foregroundStyle(isOnline ? Dusk.accent : .secondary)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(isOnline ? "Connected to Server" : "Server Unreachable")

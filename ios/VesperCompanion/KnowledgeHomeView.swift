@@ -38,6 +38,7 @@ struct KnowledgeHomeView: View {
                     searchSection
                 }
             }
+            .duskScreen()
             .navigationTitle("Knowledge")
             .searchable(text: $searchText, prompt: "Search pages")
             .navigationDestination(for: KnowledgeRoute.self) { route in
@@ -249,6 +250,7 @@ struct KnowledgeFolderView: View {
                 ContentUnavailableView("Folder Not Found", systemImage: "folder.badge.questionmark")
             }
         }
+        .duskScreen()
         .navigationTitle(folder.isEmpty ? "Folders" : knShellNameOf(path: folder))
         .refreshable { await store.load() }
     }

@@ -48,6 +48,7 @@ struct KnowledgePageView: View {
             Task { await follow(target) }
             return .handled
         })
+        .duskScreen()
         .navigationTitle(page?.title ?? "Page")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -122,7 +123,7 @@ struct KnowledgePageView: View {
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .background(Dusk.accent.opacity(0.14), in: Capsule())
                         }
                     }
                 }
@@ -143,7 +144,7 @@ struct KnowledgePageView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
             }
             if !page.reviews.isEmpty {
                 Label("\(page.reviews.count) change\(page.reviews.count == 1 ? "" : "s") waiting for your review in Needs You", systemImage: "text.badge.checkmark")

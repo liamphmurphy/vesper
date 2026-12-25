@@ -86,6 +86,7 @@ struct WispDraftView: View {
                 if busy { ProgressView(proposal == nil ? "Drafting…" : "Checking release…") }
                 if let error { Text(error).foregroundStyle(.secondary) }
             }
+            .duskScreen()
             .navigationTitle(proposal == nil ? "New Wisp" : "Review Contract")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

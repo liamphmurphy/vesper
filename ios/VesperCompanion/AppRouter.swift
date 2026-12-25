@@ -2,12 +2,21 @@ import Observation
 import SwiftUI
 import VesperCore
 
-/// The companion's top-level tabs.
+/// The companion's top-level tabs, the desktop sidebar's order: Home (with Needs You and Activity
+/// under it), Chats, Spaces, Knowledge and Library. Everything else lives in the More sheet
+/// behind Home's avatar button.
 enum AppTab: Hashable {
-    case chats, needsYou, knowledge, activity, more
+    case home, chats, spaces, knowledge, library
 }
 
-/// Destinations pushed onto the More tab's NavigationStack.
+/// Screens pushed onto Home's NavigationStack (Needs You and Activity details are pushed by their
+/// own `NeedsYouRoute` / `ActivityRoute` values on the same stack).
+enum HomeRoute: Hashable {
+    case needsYou
+    case activity
+}
+
+/// Destinations pushed onto the More sheet's (and the Spaces tab's) NavigationStack.
 enum MoreRoute: Hashable {
     case spaces
     case space(String)
@@ -52,12 +61,15 @@ enum CompanionServices {
 final class AppRouter {
     static let shared = AppRouter()
 
-    var tab: AppTab = .chats
+    var tab: AppTab = .home
+    /// Home's stack: `HomeRoute`, `NeedsYouRoute` and `ActivityRoute` values.
+    var homePath = NavigationPath()
+    var spacesPath: [MoreRoute] = []
+    /// The More sheet's stack while it is open; nil when it is closed.
+    var moreSheetPath: [MoreRoute]?
 
     var pendingChat: CompanionChatFilterLogic.NavigationTarget?
     var pendingKnowledgePageId: String?
-    var pendingRunId: String?
-    var pendingMorePath: [MoreRoute]?
     var wispDraftRequest: WispDraftRequest?
     var captureRequest: CaptureRequest?
     var newChatRequest: NewChatRequest?
@@ -104,23 +116,42 @@ final class AppRouter {
     }
 
     func openRun(id: String) {
-        tab = .activity
-        pendingRunId = id
+        openHome([.activity], then: ActivityRoute.run(id))
+    }
+
+    func openNeedsYou() {
+        openHome([.needsYou])
+    }
+
+    func openActivity() {
+        openHome([.activity])
+    }
+
+    func openMore() {
+        moreSheetPath = []
     }
 
     func openWisps() {
-        tab = .more
-        pendingMorePath = [.wisps]
+        moreSheetPath = [.wisps]
     }
 
     func openSpaces() {
-        tab = .more
-        pendingMorePath = [.spaces]
+        tab = .spaces
+        spacesPath = []
     }
 
     func openSpace(id: String) {
-        tab = .more
-        pendingMorePath = [.spaces, .space(id)]
+        tab = .spaces
+        spacesPath = [.space(id)]
+    }
+
+    private func openHome(_ routes: [HomeRoute], then detail: ActivityRoute? = nil) {
+        tab = .home
+        moreSheetPath = nil
+        var path = NavigationPath()
+        routes.forEach { path.append($0) }
+        if let detail { path.append(detail) }
+        homePath = path
     }
 
     private func navigate(path: String) -> Bool {
@@ -130,11 +161,11 @@ final class AppRouter {
         }
         switch dest {
         case .inbox:
-            tab = .needsYou
+            openNeedsYou()
         case .voiceTriage:
             voiceTriageRequest = VoiceTriageRequest()
         case .mission:
-            tab = .activity
+            openActivity()
         case .chat(let id):
             openChat(id: id)
         case .knowledge(let id):
@@ -147,7 +178,7 @@ final class AppRouter {
             openSpace(id: id)
         case .activityWork:
             // Tickets and epics have no phone screen; Activity is the closest view of that work.
-            tab = .activity
+            openActivity()
         }
         return true
     }

@@ -124,7 +124,7 @@ private struct ComposedSurface: ViewModifier {
     let tone: RbUiTone?
 
     func body(content: Content) -> some View {
-        let line = tone?.color ?? Color(.separator)
+        let line = tone?.color ?? Dusk.line
         switch surface {
         case .plain:
             content
@@ -134,7 +134,7 @@ private struct ComposedSurface: ViewModifier {
             content.overlay(RoundedRectangle(cornerRadius: 10).stroke(line, lineWidth: 1))
         case .raised:
             content
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(line.opacity(tone == nil ? 0.5 : 1), lineWidth: 1))
         }
     }
@@ -686,7 +686,7 @@ private struct ComposedTemplateView: View {
                     }
                     .frame(width: 160, alignment: .leading)
                     .padding(10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }

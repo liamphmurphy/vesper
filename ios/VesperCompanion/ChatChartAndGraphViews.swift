@@ -19,7 +19,7 @@ enum ChatVizPalette {
         case "positive", "success", "good", "green": .green
         case "negative", "danger", "error", "red": .red
         case "warning", "warn", "orange", "amber": .orange
-        case "accent", "info", "blue": .accentColor
+        case "accent", "info", "blue": Dusk.accent
         default: .secondary
         }
     }
@@ -65,7 +65,7 @@ struct ChatChartCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -184,7 +184,7 @@ struct ChatChartCardView: View {
         Chart(spec.histogramBins, id: \.label) { bin in
             BarMark(x: .value(spec.x.label ?? "Bin", bin.label),
                     y: .value(spec.y.label ?? "Count", Double(bin.count)))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Dusk.accent)
         }
         .frame(height: 200)
     }
@@ -214,7 +214,7 @@ struct ChatChartCardView: View {
                             let val = rIdx < data.matrix.count && cIdx < data.matrix[rIdx].count ? data.matrix[rIdx][cIdx] : nil
                             let frac = val.map { max(0.08, min(1.0, ($0 - data.minValue) / span)) } ?? 0
                             RoundedRectangle(cornerRadius: 4)
-                                .fill(val == nil ? Color.secondary.opacity(0.08) : Color.accentColor.opacity(frac))
+                                .fill(val == nil ? Color.secondary.opacity(0.08) : Dusk.accent.opacity(frac))
                                 .frame(width: 44, height: 26)
                                 .overlay {
                                     if let val {
@@ -352,7 +352,7 @@ struct ChatChartCardView: View {
                     }
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(Color.accentColor.opacity(0.55))
+                            .fill(Dusk.accent.opacity(0.55))
                             .frame(width: max(6, geo.size.width * CGFloat(link.value / maxVal)), height: 6)
                     }
                     .frame(height: 6)
@@ -426,7 +426,7 @@ struct ChatMapCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     /// Hands a pin to Apple Maps for turn-by-turn directions from the current location. Pins in a
@@ -508,12 +508,12 @@ struct ChatStatsCardView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -568,7 +568,7 @@ struct ChatGraphCardView: View {
                 }
             }
             .frame(height: 240)
-            .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -578,14 +578,14 @@ struct ChatGraphCardView: View {
                         }
                         .font(.caption2)
                         .buttonStyle(.bordered)
-                        .tint(selectedNodeId == node.id ? .accentColor : .secondary)
+                        .tint(selectedNodeId == node.id ? Dusk.accent : .secondary)
                         .controlSize(.mini)
                     }
                 }
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func computeCircularLayout(nodes: [ChatGraphNode]) -> [String: CGPoint] {
@@ -648,7 +648,7 @@ struct ChatPlotCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func samplePoints() -> [PlotSample] {
@@ -728,7 +728,7 @@ struct ChatTimelineCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -796,6 +796,6 @@ struct ChatCompareImagesCardView: View {
             Slider(value: $split, in: 0.05...0.95)
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }

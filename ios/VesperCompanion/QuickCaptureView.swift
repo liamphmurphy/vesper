@@ -143,6 +143,7 @@ struct QuickCaptureView: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Capture")
             .onAppear {
                 if text.isEmpty, let initialText { text = initialText }
@@ -320,6 +321,7 @@ struct CompanionSettingsView: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Server Connection")
             .confirmationDialog("Sign out this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button("Sign Out", role: .destructive) {

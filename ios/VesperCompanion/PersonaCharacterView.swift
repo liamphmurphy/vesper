@@ -39,7 +39,7 @@ struct PersonaCharacterView: View {
         .background {
             if framed {
                 Circle()
-                    .fill(Color(.systemBackground))
+                    .fill(Dusk.bg)
                     .overlay(Circle().fill(Color(personaHex: color).opacity(colorScheme == .dark ? 0.15 : 0.20)))
             }
         }
@@ -143,7 +143,7 @@ struct PersonaCharacterAvatarView: View {
     }
 
     private var initial: some View {
-        let tint = persona.map { Color(personaHex: $0.color) } ?? .accentColor
+        let tint = persona.map { Color(personaHex: $0.color) } ?? Dusk.accent
         return Text(name.first.map { String($0).uppercased() } ?? "?")
             .font(.system(size: size * 0.46, weight: .semibold))
             .foregroundStyle(tint)

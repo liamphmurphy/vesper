@@ -121,4 +121,10 @@ extension ShSetContrastWarning: Identifiable {
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
 public enum PaletteTokens {
     public static let presets: [PalettePreset] = shSetPalettePresets()
+
+    /// Every token (`bg`, `accent`, `state-done`, …) of a palette as `#RRGGBB[AA]` strings, the
+    /// table the desktop paints from.
+    public static func resolved(_ preference: AppearancePreference, dark: Bool) -> [String: String] {
+        shSetPaletteResolvedRawTokens(preference: preference.ffiValue, mode: dark ? "dark" : "light", systemAccent: nil)
+    }
 }

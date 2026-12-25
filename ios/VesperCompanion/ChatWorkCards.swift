@@ -92,7 +92,7 @@ struct ChatWorkflowRunCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .task(id: card.workflowId) { await follow() }
     }
 
@@ -195,7 +195,7 @@ struct ChatResearchPlanCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func start() {
@@ -258,7 +258,7 @@ struct ChatCanvasRefCardView: View {
                     .foregroundStyle(.tertiary)
             }
             .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showCanvas) {
@@ -288,6 +288,7 @@ private struct ChatCanvasSheet: View {
                     ProgressView()
                 }
             }
+            .duskScreen()
             .navigationTitle(canvas.map { $0.title.isEmpty ? "Canvas" : $0.title } ?? "Canvas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -386,7 +387,7 @@ struct ChatMockupReviewCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -448,7 +449,7 @@ struct ChatMockupReviewCardView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .task(id: card.versionID) { await load(card) }
         .fullScreenCover(isPresented: $showFullscreen) {
             if let drawing {
@@ -458,6 +459,7 @@ struct ChatMockupReviewCardView: View {
                             .frame(width: drawing.document.intrinsicSize.width)
                             .padding()
                     }
+                    .duskScreen()
                     .navigationTitle(title)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {

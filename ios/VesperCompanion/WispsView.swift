@@ -60,6 +60,7 @@ struct WispsView: View {
                 ProgressView("Loading Wisps…")
             }
         }
+        .duskScreen()
         .navigationTitle("Wisps")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -135,6 +136,7 @@ private struct WispStatusView: View {
                 AppRouter.shared.openChat(id: wisp.chatID.uuidString.lowercased(), title: wisp.title)
             }
         }
+        .duskScreen()
         .navigationTitle(wisp.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetails() }

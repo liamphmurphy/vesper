@@ -203,8 +203,6 @@ struct ChatComposerView: View {
         )
 
         VStack(spacing: 0) {
-            Divider()
-
             if let mentions {
                 mentionBar(mentions.candidates, trigger: mentions.trigger)
             }
@@ -221,9 +219,10 @@ struct ChatComposerView: View {
 
             inputRow(supportsSteer: supportsSteer, supportsVision: supportsVision)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
         }
-        .background(.bar)
+        .background(Dusk.bg)
         .sensoryFeedback(.impact(weight: .light), trigger: sendHapticTick)
         .sensoryFeedback(.selection, trigger: midTurnMode)
         .task { connection.queryStore.load(Self.modelsRequest) }
@@ -283,10 +282,10 @@ struct ChatComposerView: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            .background(Dusk.accent.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Dusk.accent)
                 }
             }
             .padding(.horizontal, 12)
@@ -296,44 +295,65 @@ struct ChatComposerView: View {
 
     private func midTurnBar(model: String, supportsSteer: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(CompanionChatActionsLogic.speakerName(session)).fontWeight(.semibold)
-                Text(model).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(CompanionChatActionsLogic.speakerName(session))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Dusk.text)
+                Text(model).foregroundStyle(Dusk.soft)
                 Spacer()
                 Button(action: onStop) {
                     Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Dusk.blocked)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
+                        .background(Dusk.negative, in: Capsule())
                 }
+                .buttonStyle(.plain)
                 .disabled(stopping)
             }
             .font(.caption)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(ChatSendMode.runningModes) { mode in
-                        Button {
-                            midTurnMode = mode
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: mode.systemImage)
-                                if mode == midTurnMode { Text(mode.label) }
-                            }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .padding(.horizontal, 4)
-                            .background(Color.accentColor.opacity(mode == midTurnMode ? 0.15 : 0), in: Capsule())
-                        }
-                        .accessibilityLabel(mode.label)
-                        .accessibilityHint(mode.hint)
-                        .accessibilityAddTraits(mode == midTurnMode ? .isSelected : [])
-                    }
-                }
-            }
             if midTurnMode == .steer && !supportsSteer {
-                Text("Live steering unavailable. Choose Queue or Interrupt.").font(.caption)
+                Text("Live steering unavailable. Choose Queue or Interrupt.")
+                    .font(.caption)
+                    .foregroundStyle(Dusk.human)
             } else if !attachments.isEmpty && midTurnMode != .interrupt {
-                Text("Choose Interrupt to send attachments now.").font(.caption)
+                Text("Choose Interrupt to send attachments now.")
+                    .font(.caption)
+                    .foregroundStyle(Dusk.muted)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
+    }
+
+    /// Queue, Steer or Interrupt for a message sent mid-turn, as one segmented capsule.
+    private var midTurnModes: some View {
+        HStack(spacing: 2) {
+            ForEach(ChatSendMode.runningModes) { mode in
+                let selected = mode == midTurnMode
+                Button {
+                    midTurnMode = mode
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.systemImage)
+                        if selected { Text(mode.label) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(selected ? Dusk.text : Dusk.soft)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 32)
+                    .background(selected ? Dusk.selected : .clear, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.label)
+                .accessibilityHint(mode.hint)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Dusk.sunken, in: Capsule())
     }
 
     private func pickerBar(modelState: ChatModelEffortState, offlineTierSummary: String?) -> some View {
@@ -463,7 +483,7 @@ struct ChatComposerView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .foregroundStyle(.secondary)
-        .background(Color(.secondarySystemBackground), in: Capsule())
+        .background(Dusk.surface, in: Capsule())
     }
 
     private func showPreview(_ item: ChatComposerAttachmentItem) {
@@ -502,7 +522,7 @@ struct ChatComposerView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .frame(width: 128, height: 80)
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                                .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 8))
                                 .accessibilityLabel(item.fileName)
                             }
                         }
@@ -539,76 +559,95 @@ struct ChatComposerView: View {
             return "Message…"
         }()
 
-        return HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                if CameraCaptureSheet.isCameraAvailable {
-                    Button {
-                        showCamera = true
-                    } label: {
-                        Label("Take Photo", systemImage: "camera")
-                    }
-                    .disabled(!supportsVision)
-                }
-                Button {
-                    showPhotoPicker = true
-                } label: {
-                    Label("Choose Photos", systemImage: "photo.on.rectangle")
-                }
-                .disabled(!supportsVision)
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Label("Attach File", systemImage: "doc")
-                }
-                if !supportsVision {
-                    Divider()
-                    Text(ccChatCapabilityAttachmentHelp(supportsVision: false))
-                }
-            } label: {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.secondary)
-            }
-            .disabled(sending || connection.apiClient == nil)
-            .accessibilityLabel(ccChatCapabilityAttachmentHelp(supportsVision: supportsVision))
-
+        let steerBlocked = isRunning && midTurnMode == .steer && !supportsSteer
+        let ready = canSend && !steerBlocked
+        return VStack(alignment: .leading, spacing: 6) {
             TextField(
                 placeholderText,
                 text: $draft,
                 selection: $selection,
                 axis: .vertical
             )
-            .lineLimit(1...5)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+            .lineLimit(1...6)
+            .foregroundStyle(Dusk.text)
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
 
-            Button {
-                dictation.toggle(currentDraft: draft) { updated in
-                    draft = updated
+            HStack(spacing: 6) {
+                Menu {
+                    if CameraCaptureSheet.isCameraAvailable {
+                        Button {
+                            showCamera = true
+                        } label: {
+                            Label("Take Photo", systemImage: "camera")
+                        }
+                        .disabled(!supportsVision)
+                    }
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("Choose Photos", systemImage: "photo.on.rectangle")
+                    }
+                    .disabled(!supportsVision)
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("Attach File", systemImage: "doc")
+                    }
+                    if !supportsVision {
+                        Divider()
+                        Text(ccChatCapabilityAttachmentHelp(supportsVision: false))
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Dusk.muted)
+                        .frame(width: 34, height: 34)
+                        .background(Dusk.raised, in: Circle())
                 }
-            } label: {
-                Image(systemName: dictation.isListening ? "stop.circle.fill" : "mic.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(dictation.isListening ? Color.red : Color.secondary)
-            }
-            .disabled(sending)
-            .accessibilityLabel(dictation.isListening ? "Stop dictation" : "Dictate")
+                .disabled(sending || connection.apiClient == nil)
+                .accessibilityLabel(ccChatCapabilityAttachmentHelp(supportsVision: supportsVision))
 
-            Button {
-                Task { await submit(supportsSteer: supportsSteer) }
-            } label: {
-                if sending {
-                    ProgressView()
-                        .frame(width: 30, height: 30)
-                } else {
-                    Image(systemName: isRunning && midTurnMode == .steer ? "arrow.turn.up.right.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                if isRunning {
+                    midTurnModes
                 }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    dictation.toggle(currentDraft: draft) { updated in
+                        draft = updated
+                    }
+                } label: {
+                    Image(systemName: dictation.isListening ? "stop.fill" : "mic")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(dictation.isListening ? Dusk.blocked : Dusk.muted)
+                        .frame(width: 34, height: 34)
+                }
+                .disabled(sending)
+                .accessibilityLabel(dictation.isListening ? "Stop dictation" : "Dictate")
+
+                Button {
+                    Task { await submit(supportsSteer: supportsSteer) }
+                } label: {
+                    Group {
+                        if sending {
+                            ProgressView()
+                        } else {
+                            Image(systemName: isRunning && midTurnMode == .steer ? "arrow.turn.up.right" : "arrow.up")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(ready ? Dusk.bg : Dusk.soft)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(ready ? Dusk.accent : Dusk.raised, in: Circle())
+                }
+                .disabled(!ready)
+                .accessibilityLabel(isRunning ? midTurnMode.actionLabel : "Send")
             }
-            .disabled(!canSend || (isRunning && midTurnMode == .steer && !supportsSteer))
-            .accessibilityLabel(isRunning ? midTurnMode.actionLabel : "Send")
         }
+        .padding(8)
+        .duskCard(radius: 18)
     }
 
     // MARK: Cursor

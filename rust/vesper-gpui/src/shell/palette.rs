@@ -44,48 +44,14 @@ fn mix(a: u32, b: u32, weight: f64) -> u32 {
     parse(&sh_set_palette_mix(hex(a), hex(b), weight)).unwrap_or(a)
 }
 
-// Keep the approved Dusk values local to desktop. Custom Dusk inherits the
-// same defaults but an explicit override always wins.
+// Dusk's approved values live in the shared table so every client paints the
+// same palette; ROLES only names them and supplies the pre-window fallbacks.
 pub(super) fn tokens(pref: &ShSetAppearancePreference, dark: bool) -> Tokens {
-    let mut t = sh_set_palette_resolved_raw_tokens(
+    sh_set_palette_resolved_raw_tokens(
         pref.clone(),
         if dark { "dark" } else { "light" }.into(),
         None,
-    );
-    let custom = pref.palette == "custom";
-    if pref.palette == "dusk" || (custom && pref.custom.base == "dusk") {
-        let overrides = if dark {
-            &pref.custom.dark
-        } else {
-            &pref.custom.light
-        };
-        for &(key, name, light) in ROLES {
-            if !custom || !overrides.contains_key(name) {
-                t.insert(name.into(), hex(if dark { key } else { light }));
-            }
-        }
-        for (i, name) in [
-            "accent",
-            "state-done",
-            "state-human",
-            "brand-violet",
-            "state-blocked",
-            "viz-6",
-            "viz-7",
-            "viz-8",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let slot = format!("viz-{}", i + 1);
-            if (!custom || !overrides.contains_key(&slot))
-                && let Some(color) = t.get(*name).cloned()
-            {
-                t.insert(slot, color);
-            }
-        }
-    }
-    t
+    )
 }
 
 struct Palette {
@@ -151,6 +117,11 @@ pub(super) fn revision() -> u64 {
 }
 pub(super) fn raw(key: u32) -> u32 {
     CURRENT.with_borrow(|p| p.colors.get(&key).copied().unwrap_or(key))
+}
+/// The shared palette token a role resolves from.
+#[cfg(test)]
+pub(super) fn role_token(key: u32) -> Option<&'static str> {
+    ROLES.iter().find(|r| r.0 == key).map(|r| r.1)
 }
 pub(super) fn rgb(key: u32) -> Rgba {
     gpui::rgb(raw(key))
@@ -409,6 +380,28 @@ mod tests {
         );
     }
 
+    // The desktop once overrode Dusk locally while iOS read the shared table,
+    // so the two apps drifted apart. The shared table must stay the source.
+    #[test]
+    fn shared_dusk_table_is_the_desktop_palette() {
+        for dark in [true, false] {
+            let t = tokens(&default_pref(), dark);
+            for &(key, name, light) in ROLES {
+                let want = hex(if dark { key } else { light });
+                assert_eq!(t[name].to_lowercase(), want, "{name} dark={dark}");
+            }
+            for (slot, role) in [
+                ("viz-1", "accent"),
+                ("viz-2", "state-done"),
+                ("viz-3", "state-human"),
+                ("viz-4", "brand-violet"),
+                ("viz-5", "state-blocked"),
+            ] {
+                assert_eq!(t[slot], t[role], "{slot} dark={dark}");
+            }
+        }
+    }
+
     #[test]
     fn colored_labels_keep_contrast_on_saturated_and_neutral_fills() {
         for fill in [
@@ -451,7 +444,7 @@ mod tests {
     fn dusk_custom_tokens_override_only_their_own_mode() {
         let mut pref = default_pref();
         let day = tokens(&pref, false);
-        assert_eq!(tokens(&pref, true)["bg"], hex(BG));
+        assert_eq!(tokens(&pref, true)["bg"].to_lowercase(), hex(BG));
         pref.palette = "custom".into();
         pref.custom.base = "dusk".into();
         pref.custom.dark.insert("bg".into(), "#101522".into());

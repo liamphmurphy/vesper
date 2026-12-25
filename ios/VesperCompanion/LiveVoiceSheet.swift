@@ -163,7 +163,7 @@ struct LiveVoiceSheet: View {
                     .font(.title2)
                     .frame(width: 64, height: 64)
                     .foregroundStyle(controller.micMuted ? Color.white : Color.primary)
-                    .background(controller.micMuted ? Color.accentColor : Color(.secondarySystemFill), in: Circle())
+                    .background(controller.micMuted ? Dusk.accent : Color(.secondarySystemFill), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(!controller.ready)
@@ -209,11 +209,11 @@ private struct LiveVoiceOrb: View {
         let swell = reduceMotion ? 0 : (thinking ? (breathe ? 0.08 : 0) : CGFloat(level) * 0.25)
         ZStack {
             Circle()
-                .fill(Color.accentColor.opacity(active ? 0.18 : 0.08))
+                .fill(Dusk.accent.opacity(active ? 0.18 : 0.08))
                 .frame(width: 128, height: 128)
                 .scaleEffect(1.1 + swell)
             Circle()
-                .fill(Color.accentColor.gradient)
+                .fill(Dusk.accent.gradient)
                 .frame(width: 104, height: 104)
             Text(initial)
                 .font(.system(size: 44, weight: .semibold, design: .rounded))
@@ -300,7 +300,7 @@ private struct LiveVoiceLevelMeter: View {
         HStack(spacing: 2) {
             ForEach(Self.weights.indices, id: \.self) { i in
                 Capsule()
-                    .fill(Color.accentColor)
+                    .fill(Dusk.accent)
                     .frame(width: 3, height: 4 + 12 * CGFloat(level) * Self.weights[i])
             }
         }

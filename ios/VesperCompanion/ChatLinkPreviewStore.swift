@@ -290,7 +290,7 @@ struct ChatFramedPicture: View {
             }
         case .tile:
             ZStack {
-                Color(.secondarySystemBackground)
+                Dusk.surface
                 Image(uiImage: image).resizable().scaledToFit().padding(10)
             }
         }

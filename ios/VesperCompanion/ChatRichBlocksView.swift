@@ -50,7 +50,7 @@ struct ChatRichMarkdownView: View {
                     }
                 }
                 .padding(10)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             )
 
         case .heading(let level, let inlines):
@@ -148,7 +148,7 @@ struct ChatRichMarkdownView: View {
                     }
                     .padding(8)
                 }
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             )
 
         case .math(let tex):
@@ -161,7 +161,7 @@ struct ChatRichMarkdownView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             )
 
         case .html(let html):
@@ -360,7 +360,7 @@ struct ChatDiffCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func linePrefix(_ kind: ChatDiffLineKind) -> String {
@@ -467,7 +467,7 @@ struct ChatCompareCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -498,7 +498,7 @@ struct ChatTreeCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .onAppear {
             if expanded.isEmpty {
                 expanded = Set(spec.roots.map(\.id))
@@ -617,7 +617,7 @@ struct ChatDataTableCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -640,7 +640,7 @@ struct ChatCodeGroupCardView: View {
                         Button(tab.label) { selectedTabId = tab.id }
                             .font(.caption.weight(isSelected ? .semibold : .regular))
                             .buttonStyle(.bordered)
-                            .tint(isSelected ? .accentColor : .secondary)
+                            .tint(isSelected ? Dusk.accent : .secondary)
                             .controlSize(.mini)
                     }
                 }
@@ -677,16 +677,16 @@ struct ChatCodeGroupCardView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(hi ? Color.accentColor.opacity(0.16) : Color.clear)
+                            .background(hi ? Dusk.accent.opacity(0.16) : Color.clear)
                         }
                     }
                 }
                 .padding(.vertical, 4)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -725,7 +725,7 @@ struct ChatKVCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -751,7 +751,7 @@ struct ChatJSONTreeCardView: View {
             JSONNodeView(node: spec.root, depth: 0)
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -822,8 +822,8 @@ struct ChatHTTPCardView: View {
                     .font(.caption2.monospaced().weight(.bold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.18), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .background(Dusk.accent.opacity(0.18), in: Capsule())
+                    .foregroundStyle(Dusk.accent)
                 if let status = spec.status {
                     let ok = (200..<300).contains(status)
                     Text("\(status)")
@@ -861,7 +861,7 @@ struct ChatHTTPCardView: View {
             if let json = spec.jsonBody {
                 JSONNodeView(node: json, depth: 0)
                     .padding(8)
-                    .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             } else if let text = spec.textBody, !text.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(text)
@@ -869,11 +869,11 @@ struct ChatHTTPCardView: View {
                         .textSelection(.enabled)
                 }
                 .padding(8)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -896,7 +896,7 @@ struct ChatTabsCardView: View {
                         Button(tab.label) { selectedId = tab.id }
                             .font(.caption.weight(selected ? .semibold : .regular))
                             .buttonStyle(.bordered)
-                            .tint(selected ? .accentColor : .secondary)
+                            .tint(selected ? Dusk.accent : .secondary)
                             .controlSize(.mini)
                     }
                 }
@@ -906,7 +906,7 @@ struct ChatTabsCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -926,7 +926,7 @@ struct ChatDetailsCardView: View {
         }
         .font(.subheadline.weight(.medium))
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -1003,7 +1003,7 @@ struct ChatChecklistCardView: View {
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: checked ? "checkmark.square.fill" : "square")
-                            .foregroundStyle(checked ? Color.accentColor : .secondary)
+                            .foregroundStyle(checked ? Dusk.accent : .secondary)
                         Text(item.text)
                             .font(.callout)
                             .strikethrough(checked)
@@ -1017,7 +1017,7 @@ struct ChatChecklistCardView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func persist(index: Int, checked: Bool) async {
@@ -1064,7 +1064,7 @@ struct ChatChoicesCardView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        isChosen ? Color.green.opacity(0.12) : Color(.tertiarySystemBackground),
+                        isChosen ? Color.green.opacity(0.12) : Dusk.raised,
                         in: RoundedRectangle(cornerRadius: 10)
                     )
                 }
@@ -1073,7 +1073,7 @@ struct ChatChoicesCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -1097,7 +1097,7 @@ struct ChatRecommendCardsView: View {
                             } else {
                                 Image(systemName: card.youtubeVideoId != nil ? "play.rectangle.fill" : "safari.fill")
                                     .font(.title3)
-                                    .foregroundStyle(card.youtubeVideoId != nil ? .red : .accentColor)
+                                    .foregroundStyle(card.youtubeVideoId != nil ? .red : Dusk.accent)
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(preview.map { $0.site.isEmpty ? ChatMediaURL.hostLabel(card.url) : $0.site } ?? ChatMediaURL.hostLabel(card.url))
@@ -1122,7 +1122,7 @@ struct ChatRecommendCardsView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(10)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
             }
@@ -1165,7 +1165,7 @@ struct ChatGalleryCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -1194,8 +1194,8 @@ struct ChatProductCardView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+                                .background(Dusk.accent.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Dusk.accent)
                         }
                     }
                     HStack(spacing: 10) {
@@ -1217,11 +1217,11 @@ struct ChatProductCardView: View {
                     }
                 }
                 .padding(10)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -1298,7 +1298,7 @@ struct ChatInvalidBlockCardView: View {
                 Text(source)
                     .font(.caption2.monospaced())
                     .padding(6)
-                    .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+                    .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 6))
             }
         }
         .padding(10)

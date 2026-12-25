@@ -30,6 +30,7 @@ struct SpacesView: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Spaces")
             .refreshable { await load() }
             .task(id: connection.state) { await load() }
@@ -81,8 +82,8 @@ private struct SpaceRow: View {
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                            .background(Dusk.accent.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Dusk.accent)
                     }
                     if let persona = space.persona?.name, !persona.isEmpty {
                         Text(persona)
@@ -165,8 +166,8 @@ struct SpaceDetailView: View {
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                            .background(Dusk.accent.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Dusk.accent)
                     }
                     if let persona = space.persona?.name, !persona.isEmpty {
                                 Text(persona)
@@ -205,7 +206,7 @@ struct SpaceDetailView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "sparkles")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(Dusk.accent)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Open Coordinator Chat")
                                         .font(.body.weight(.semibold))
@@ -392,6 +393,7 @@ struct SpaceDetailView: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle(space?.name ?? "Space")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -515,6 +517,6 @@ func spaceAccentColor(_ color: API.ChatSpaceColor) -> Color {
     case .pink: return .pink
     case .teal: return .teal
     case .orange: return .orange
-    default: return .accentColor
+    default: return Dusk.accent
     }
 }

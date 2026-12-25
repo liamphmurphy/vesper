@@ -1,6 +1,7 @@
 //! Activity scenes and persona characters: the SVG path grammar, the persona character
 //! sanitizer and the activity scene catalog the shells paint natively.
 
+pub mod artwork;
 pub mod catalog;
 pub mod character;
 pub mod character_animator;
@@ -10,6 +11,7 @@ pub mod harness_character;
 pub mod mockup_svg;
 pub mod motion;
 pub mod node_graph;
+pub mod sky;
 pub mod slides;
 pub mod svg_path;
 

@@ -107,6 +107,7 @@ struct QuickTalkTriageView: View {
                 .padding(.bottom, 8)
             }
             .padding(20)
+            .duskScreen()
             .navigationTitle("Quick Talk Triage")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -137,7 +138,7 @@ struct QuickTalkTriageView: View {
 
     private var orbTint: Color {
         switch phase {
-        case .listening: return .accentColor
+        case .listening: return Dusk.accent
         case .processing: return .orange
         case .speaking: return .green
         case .starting: return .secondary

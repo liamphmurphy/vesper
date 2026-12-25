@@ -60,7 +60,7 @@ struct ChatEmbeddedBlockView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: title, frame: frame, background: svgBackground(source)) }
         }
@@ -123,7 +123,7 @@ struct ChatEmbeddedBlockView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: title, frame: frame, background: svgBackground(parsed.svg)) }
         }
@@ -173,7 +173,7 @@ struct ChatEmbeddedBlockView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: "Mermaid Diagram", frame: frame, background: surfaceColor) }
         }
@@ -205,7 +205,7 @@ struct ChatEmbeddedBlockView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .fullScreenCover(isPresented: $showFullscreen) {
             fullscreenSheet(title: "Interactive App", html: source, allowCDN: true)
         }
@@ -243,7 +243,7 @@ struct ChatEmbeddedBlockView: View {
             }
         }
         .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     /// Display math typeset natively in the text colour, cached; nil for TeX that doesn't parse.
@@ -289,7 +289,7 @@ struct ChatEmbeddedBlockView: View {
                 .padding(8)
         }
         .frame(maxHeight: 240)
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func fullscreenSheet(title: String, frame: ChatSVGFrame, background: Color) -> some View {
@@ -297,6 +297,7 @@ struct ChatEmbeddedBlockView: View {
             NativeSVGView(document: frame.document, background: background)
                 .padding(8)
                 .ignoresSafeArea(edges: .bottom)
+                .duskScreen()
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -311,6 +312,7 @@ struct ChatEmbeddedBlockView: View {
         NavigationStack {
             SandboxedHTMLView(html: html, allowCDN: allowCDN, browser: browser)
                 .ignoresSafeArea(edges: .bottom)
+                .duskScreen()
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

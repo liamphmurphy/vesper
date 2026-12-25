@@ -99,7 +99,7 @@ struct OpenNeedsYouIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppRouter.shared.tab = .needsYou
+        AppRouter.shared.openNeedsYou()
         return .result()
     }
 }

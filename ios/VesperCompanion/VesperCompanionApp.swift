@@ -8,15 +8,22 @@ struct VesperCompanionApp: App {
     @State private var router = AppRouter.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        Dusk.applyChrome()
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
-                if connection.state == .unpaired {
+                if let preview = DesignPreview.launchView {
+                    preview
+                } else if connection.state == .unpaired {
                     PairingView(connection: connection)
                 } else {
                     RootTabView(connection: connection, router: router)
                 }
             }
+            .tint(Dusk.accent)
             .onOpenURL { url in
                 router.open(url: url)
             }
