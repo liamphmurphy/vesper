@@ -2006,6 +2006,19 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         self.sessions.clear();
     }
 
+    fn take_refreshed_logins(&self, workspace_id: &str) -> Vec<vesper_node_proto::RefreshedLogin> {
+        self.logins
+            .as_ref()
+            .map(|logins| logins.take(workspace_id))
+            .unwrap_or_default()
+    }
+
+    fn return_refreshed_logins(&self, returned: Vec<vesper_node_proto::RefreshedLogin>) {
+        if let Some(logins) = &self.logins {
+            logins.give_back(returned);
+        }
+    }
+
     fn execute_turn<'a>(
         &'a self,
         ctx: vesper_node::TurnExecutionContext,

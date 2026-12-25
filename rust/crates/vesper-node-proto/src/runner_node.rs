@@ -171,6 +171,10 @@ pub const DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
 /// when the server advertised it, so new nodes keep working with old servers.
 pub const NODE_FEATURE_TURN_COMPLETE_ACK: &str = "turn_complete_ack";
 pub const NODE_FEATURE_PREPARE_CHAT: &str = "prepare_chat";
+/// Feature advertised in [`ServerFrame::Welcome::features`] when the control
+/// plane saves [`ClientFrame::RefreshedLogins`]. Without it a node sends
+/// rotated logins only with a settled turn's `TurnComplete`, as before.
+pub const NODE_FEATURE_REFRESHED_LOGINS: &str = "refreshed_logins";
 
 /// Extra `running_leases` entries a node may report beyond its `slot_limit`
 /// (turns still waiting for their completion ack); the control plane ignores
@@ -1133,6 +1137,14 @@ pub enum ClientFrame {
     TurnJobResult(TurnJobResult),
     NodeJobEvent(NodeJobEvent),
     NodeJobResult(NodeJobResult),
+    /// Plan logins the node's VMs rotated since it last sent them, for the
+    /// control plane to save. Sent only to a server that advertised
+    /// [`NODE_FEATURE_REFRESHED_LOGINS`]: a refresh token is single-use, so a
+    /// rotation that waits for the next settled turn is lost if the node
+    /// restarts first, and the stored login no longer refreshes.
+    RefreshedLogins {
+        logins: Vec<RefreshedLogin>,
+    },
     PolicyDecision {
         turn_id: String,
         request_id: String,
@@ -1977,6 +1989,22 @@ mod lease_protocol_tests {
                 .unwrap()
                 .contains("refreshed_logins")
         );
+    }
+
+    /// The frame round-trips, and its login never reaches a `Debug` log.
+    #[test]
+    fn refreshed_logins_frame_round_trips_without_logging_the_login() {
+        let frame = ClientFrame::RefreshedLogins {
+            logins: vec![RefreshedLogin {
+                harness: "claude-code".into(),
+                scope: "ws".into(),
+                login: "sk-ant-ort01-secret".into(),
+            }],
+        };
+        let wire = serde_json::to_string(&frame).unwrap();
+        assert!(wire.contains(r#""type":"refreshed_logins""#), "{wire}");
+        assert_eq!(serde_json::from_str::<ClientFrame>(&wire).unwrap(), frame);
+        assert!(!format!("{frame:?}").contains("sk-ant-ort01-secret"));
     }
 
     #[test]

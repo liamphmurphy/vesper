@@ -148,6 +148,19 @@ pub trait TurnExecutor: Send + Sync + 'static {
     /// Link's existing lease recovery and event replay protocol.
     fn clear_idle_sessions(&self) {}
 
+    /// Plan logins this node's VMs rotated in workspace `workspace_id` that
+    /// the control plane hasn't been sent yet. Each is handed out once. The
+    /// link sends them every heartbeat when the server saves them
+    /// ([`vesper_node_proto::NODE_FEATURE_REFRESHED_LOGINS`]); otherwise they
+    /// ride the next settled turn.
+    fn take_refreshed_logins(&self, _workspace_id: &str) -> Vec<vesper_node_proto::RefreshedLogin> {
+        Vec::new()
+    }
+
+    /// Hands back logins [`Self::take_refreshed_logins`] gave out that never
+    /// reached the server. One rotated since is newer and is kept instead.
+    fn return_refreshed_logins(&self, _logins: Vec<vesper_node_proto::RefreshedLogin>) {}
+
     fn prepare_chat<'a>(&'a self, _ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         Box::pin(async { Ok(TurnSettlement::default()) })
     }

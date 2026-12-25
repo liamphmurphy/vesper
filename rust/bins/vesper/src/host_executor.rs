@@ -47,6 +47,14 @@ impl<C: ControlJobs> TurnExecutor for HostControlExecutor<C> {
         self.inner.clear_idle_sessions();
     }
 
+    fn take_refreshed_logins(&self, workspace_id: &str) -> Vec<vesper_node_proto::RefreshedLogin> {
+        self.inner.take_refreshed_logins(workspace_id)
+    }
+
+    fn return_refreshed_logins(&self, logins: Vec<vesper_node_proto::RefreshedLogin>) {
+        self.inner.return_refreshed_logins(logins);
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         self.inner.execute_turn(ctx)
     }
