@@ -15,6 +15,9 @@
 # assembled by hand rather than with xcodebuild. With rustup it adds the three targets itself;
 # on Linux without rustup it borrows one from nixpkgs.
 #
+# --macos-only builds just the macOS slice, unless iOS slices are already staged: then it
+# rebuilds all three so a Mac build never leaves the iOS app without its libraries.
+#
 # Usage: scripts/build-rust-apple.sh [--macos-only] [--force | --print-stamp]
 set -euo pipefail
 
@@ -36,6 +39,15 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+# --macos-only skips the iOS slices for Mac-only builds (make mac-app, make -C macos), but a
+# rebuild replaces the whole staged directory. So when iOS slices are already staged (someone
+# builds the iOS app on this machine), rebuild them too: dropping them would break the next
+# Xcode iOS build, and keeping the old ones would leave them out of step with the new bindings.
+if [[ "${macos_only}" == 1 ]] \
+  && { [[ -f "${xcframework}/ios-arm64/libvesper_client.a" ]] || [[ -f "${xcframework}/ios-arm64-simulator/libvesper_client.a" ]]; }; then
+  macos_only=0
+fi
 
 if [[ "${macos_only}" == 1 ]]; then
   targets=(aarch64-apple-darwin)
