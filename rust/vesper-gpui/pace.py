@@ -12,7 +12,23 @@ import sys
 import time
 
 
+SETTLE_REPLY = "\n\n".join(
+    ["**The release is on track.** Here is how the last three builds compare."]
+    + ['~~~stats\n[{"label":"Builds","value":3},{"label":"Passing","value":"100%"},'
+       '{"label":"Cold launch","value":"1.4 s"}]\n~~~']
+    + [f"Build {n} kept the same startup path and shaved a little more off the cold "
+       "launch, mostly from loading fonts lazily and deferring the Knowledge index "
+       "until the first search. Nothing in the crash reports points at the new code."
+       for n in range(1, 25)]
+    + ['~~~chart\n{"type":"line","title":"Cold launch (s)","categories":["B1","B2","B3"],'
+       '"series":[{"name":"Cold","values":[1.9,1.6,1.4]}]}\n~~~',
+       "That leaves the installer as the one thing still worth a manual pass.",
+       "```followups\n- Check the installer | Run it on a clean Mac | Run the installer on a clean Mac\n```"])
+
+
 def reply(text):
+    if text.startswith("Chat reply: ") and "read settle-demo" in text:
+        return SETTLE_REPLY
     if text == "Proposed Atlas (error=<nil>)":
         return ("I proposed **Atlas** for this conversation. Review the request below "
                 "to add them to Desktop Lab.\n\n"
@@ -35,10 +51,12 @@ with subprocess.Popen([Path(__file__).parent / "claude", *sys.argv[1:]],
             blocks = record["message"]["content"]
             if len(blocks) == 1 and blocks[0]["type"] == "text":
                 text = reply(blocks[0]["text"])
-                for offset in range(0, len(text), 24):
-                    blocks[0]["text"] = text[offset:offset + 24]
+                # Long replies stream faster, as a real model's would.
+                step, pause = (160, .05) if len(text) > 2000 else (24, .24)
+                for offset in range(0, len(text), step):
+                    blocks[0]["text"] = text[offset:offset + step]
                     emit(record)
-                    time.sleep(.24)
+                    time.sleep(pause)
                 continue
         if record.get("type") == "result" and not record.get("is_error"):
             record["result"] = reply(record["result"])

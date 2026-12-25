@@ -493,3 +493,158 @@ fn returning_to_a_finished_reply_offers_its_start_and_preserves_the_draft(cx: &m
         assert!(d.resume_reply.is_none());
     });
 }
+
+// A reply that opens with a line, calls a tool and answers with a picture, a
+// footnote and suggested follow-ups, as harnesses stream it. The server
+// stores the opening as its own message and strips the follow-ups fence.
+// Settling must leave the answer where it was, with the same picture and
+// without a blank frame.
+#[gpui::test]
+fn settling_a_streamed_reply_keeps_its_text_and_pictures_in_place(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    // Personal chats put the avatar beside the name; Space chats give it a column.
+    for space in [None, Some("space")] {
+        let mut workspace = None;
+        let fetches = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = fetches.clone();
+        let preview = json!({"previews":[{"url":"https://example.org/story",
+            "image_url":"/api/v1/link-previews/cover/image"}]});
+        let handle = cx.open_window(size(px(1280.), px(1200.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.area = sidebar::Area::Chats;
+                let d = &mut ws.pages[0];
+                d.existing = Some("chat".into());
+                d.page.messages.clear();
+                d.items.clear();
+                d.meta.clear();
+                d.space_id = space.map(Into::into);
+                d.session = Some(Session {
+                    busy: true,
+                    ..Session::fixture()
+                });
+                let (client, _) =
+                    crate::live::review_fixture_with_image_size(cx, 640, 480, move |path| {
+                        if path.contains("link-previews") {
+                            seen.borrow_mut().push(path.to_owned());
+                        }
+                        preview.clone()
+                    });
+                ws.client = Some(client);
+                ws
+            });
+            workspace = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        let deliver = |ui: &mut VisualTestContext, update| {
+            ui.update(|w, cx| view.update(cx, |ws, cx| ws.receive(0, update, w, cx)));
+            ui.run_until_parked();
+        };
+        let question =
+            json!({"role":"user","id":"question","body_md":"Show me the story","run_id":"run"});
+        deliver(
+            &mut ui,
+            Update::Accepted(
+                "Show me the story".into(),
+                false,
+                vesper_app_core::api::parse_chat_message(&question),
+            ),
+        );
+        let opening = "Let me find the story.";
+        // Over 4 KiB with a footnote, so the saved reply can't be split into
+        // chunks that parse synchronously.
+        let answer = format!(
+            "Here it is.[^1]\n\n~~~gallery\n{{\"items\":[{{\"url\":\"https://example.org/story\"}}]}}\n~~~\n\n{}[^1]: From the archive.",
+            "The story ran on the front page and was picked up widely.\n\n".repeat(80)
+        );
+        let followups =
+            "\n\n```followups\n- Read more | The full piece | Show me the full piece\n```";
+        for (seq, delta, reset) in [
+            (1, opening, true),
+            (2, "", true),
+            (3, answer.as_str(), false),
+            (4, followups, false),
+        ] {
+            deliver(
+                &mut ui,
+                Update::Text(CsDeltaInput {
+                    chat_id: "chat".into(),
+                    run_id: "run".into(),
+                    turn_id: "turn".into(),
+                    seq,
+                    delta: delta.into(),
+                    reset,
+                    done: false,
+                }),
+            );
+        }
+        // Read from the start of the reply, as someone scrolled up would.
+        let scroll = ui.read(|cx| view.read(cx).pages[0].scroll.clone());
+        scroll.scroll_to_top_of_item(1);
+        ui.update(|w, _| w.refresh());
+        ui.run_until_parked();
+        let live = ui.debug_bounds("body-1").unwrap();
+        assert!(ui.debug_bounds("media-photo-0").is_some());
+        assert_eq!(fetches.borrow().len(), 1, "{:?}", fetches.borrow());
+
+        let saved = Transcript::parse(&json!({"messages":[
+            question,
+            {"role":"assistant","id":"opening","body_md":opening,"run_id":"run","turn_seq":1},
+            {"role":"assistant","id":"answer","body_md":answer,"run_id":"run","turn_seq":1},
+        ]}))
+        .unwrap();
+        // The first frame after settlement, before any background parse lands.
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                ws.receive(0, Update::Settled(saved, None), w, cx)
+            })
+        });
+        let first = ui
+            .debug_bounds("body-2")
+            .expect("the saved answer is on screen");
+        assert!(
+            (first.origin.y - live.origin.y).abs() <= px(1.),
+            "{space:?}: the answer jumped from y {:?} to {:?}",
+            live.origin.y,
+            first.origin.y
+        );
+        assert!(
+            first.size.height >= live.size.height * 0.9,
+            "{space:?}: the saved answer painted blank: {first:?} after {live:?}"
+        );
+        assert_eq!(
+            first.origin.x, live.origin.x,
+            "{space:?}: the answer moved sideways"
+        );
+        assert_eq!(
+            first.size.width, live.size.width,
+            "{space:?}: the answer re-wrapped"
+        );
+        assert!(
+            ui.debug_bounds("media-photo-0").is_some(),
+            "{space:?}: the picture left"
+        );
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("media-photo-0").is_some());
+        // Animations run on the wall clock. Once the header has shrunk, the
+        // answer sits under the saved name line.
+        std::thread::sleep(row::SETTLE * 2);
+        ui.update(|w, _| w.refresh());
+        ui.run_until_parked();
+        let rest = ui.debug_bounds("body-2").unwrap();
+        assert!(
+            rest.origin.y < live.origin.y - px(10.),
+            "{space:?}: the live header never gave way: {rest:?}"
+        );
+        // The saved row refreshes its links but reuses the raster on screen, so
+        // the picture doesn't fade in again.
+        assert_eq!(
+            ui.read(|cx| view.read(cx).media.previews.image_count()),
+            1,
+            "{space:?}: {:?}",
+            fetches.borrow()
+        );
+    }
+}

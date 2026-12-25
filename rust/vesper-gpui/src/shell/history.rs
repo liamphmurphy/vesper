@@ -345,15 +345,31 @@ impl Workspace {
                         details: None,
                         fade: false,
                         personal: self.personal_chat_view(index),
+                        settling: None,
                     },
                 );
+                let probe = live.live_cards.clone();
+                if !active && let Some(cards) = &probe {
+                    cards.read(cx).forget_header();
+                }
                 // Paint the sticky header after the body so it also owns hit testing.
                 return div()
                     .w_full()
                     .flex()
                     .flex_col_reverse()
+                    .relative()
                     .child(body)
                     .when(active, |v| v.child(self.orbit_header(index, cx)))
+                    .children(probe.filter(|_| active).map(|cards| {
+                        canvas(
+                            move |bounds, _, cx| {
+                                cards.read(cx).measure_header(Some(bounds.origin.y), None)
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
+                    }))
                     .into_any_element();
             }
             ix -= 1;

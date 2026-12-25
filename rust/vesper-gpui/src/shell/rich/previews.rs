@@ -63,6 +63,11 @@ fn live_path(chat: &str, turn: &str) -> String {
 }
 
 impl PreviewCache {
+    #[cfg(test)]
+    pub(in crate::shell) fn image_count(&self) -> usize {
+        self.0.borrow().images.len()
+    }
+
     /// Preserve what is already visible while the final request refreshes
     /// the saved links. Only the same run with a matching prefix is adopted.
     pub(in crate::shell) fn adopt(

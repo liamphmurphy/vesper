@@ -114,7 +114,7 @@ class Demo:
 
 
 @contextmanager
-def server():
+def server(**harness):
     with TemporaryDirectory(prefix="gpui-", dir="/tmp") as name:
         root = Path(name)
         env = dict(HOME=name, PATH=os.environ["PATH"], LANG="en_US.UTF-8", TMPDIR=name)
@@ -126,6 +126,7 @@ def server():
                        RUNNER_MCP_URL=url + "/mcp", RUNNER_DATA_DIR=name + "/runs",
                        BLOB_DIR=name + "/blobs", FAKE_HARNESS_MODE="chat-image",
                        FAKE_HARNESS_STREAM_DELTAS="0")
+            env.update(harness)
             for key, tool in [("CLAUDE", "claude"), ("CODEX", "codex"), ("ANTIGRAVITY", "agy")]:
                 (root / tool).symlink_to(BIN / "fake-harness")
                 env["RUNNER_" + key + "_BIN"] = str(root / tool)
@@ -182,6 +183,8 @@ if __name__ == "__main__":
     mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
     mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
     mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
+    mode.add_argument("--settle", action="store_true",
+                      help="record every frame as a tool-using reply streams and settles")
     mode.add_argument("--destinations",action="store_true",help="exercise connected personal, document and developer tools")
     mode.add_argument("--engineering", action="store_true", help="check engineering and settings against an isolated server")
     mode.add_argument("--pages", action="store_true", help="Home send, Mission sources and Library uploads")
@@ -192,7 +195,10 @@ if __name__ == "__main__":
         mode.add_argument("--saved-preview", action="store_true", help="verify a saved app in Chat and after relaunch")
     args = parser.parse_args()
     extra = ["--" + key.replace("_", "-") for key, enabled in vars(args).items() if enabled]
-    with server() as demo:
+    # The settle check answers after an opening line and one tool call.
+    harness = dict(FAKE_HARNESS_MODE="chat-read",
+                   FAKE_HARNESS_OPENING="Let me pull the release numbers.") if args.settle else {}
+    with server(**harness) as demo:
         if args.linked_data:
             extra.extend(seed_previews(demo))
         if args.pages or args.knowledge:

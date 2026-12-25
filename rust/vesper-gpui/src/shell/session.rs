@@ -399,6 +399,7 @@ impl Workspace {
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),
+            Some("--settle") => self.settle_check(window, cx),
             Some("--workflows") => self.workflows(window, cx),
             Some("--resume") => self.resume_check(window, cx),
             _ => {}
@@ -763,14 +764,17 @@ impl Workspace {
                         .settle(session.partial.as_deref(), &messages.items);
                 }
                 if !session.busy || session.partial_run != messages.active_run {
-                    // Keep chart inspection, expansion and source mode across
-                    // settlement, scoped to the same run and Markdown prefix.
+                    // Keep the parsed reply, chart inspection, expansion and
+                    // source mode across settlement. The saved answer is the
+                    // run's newest assistant message: the server strips
+                    // follow-ups and fills in data, so its text may differ.
                     if let Some(cards) = session.live_cards.take()
-                        && let (Some(run), Some(text)) = (&session.partial_run, &session.partial)
+                        && session.partial.is_some()
+                        && let Some(run) = &session.partial_run
                         && let Some(item) = messages.items.iter().rev().find(|m| {
                             m.role == "assistant"
                                 && m.run_id.as_ref() == Some(run)
-                                && m.body_md.starts_with(text.trim_end())
+                                && !tab.items.iter().any(|old| old.id == m.id)
                         })
                     {
                         tab.card_states.adopt(cards.read(cx), &item.id);

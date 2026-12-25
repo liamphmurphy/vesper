@@ -343,6 +343,17 @@ impl Workspace {
                     log,
                     details,
                     personal,
+                    settling: d
+                        .items
+                        .get(n)
+                        .and_then(|item| d.card_states.settling(&item.id))
+                        .filter(|_| {
+                            !self.hub.appearance.still
+                                && !cx.reduce_motion()
+                                && d.activity
+                                    .settled
+                                    .is_some_and(|at| at.elapsed() < row::SETTLE * 2)
+                        }),
                     fade: is_assistant
                         && n + 1 == d.page.messages.len()
                         && !self.hub.appearance.still
