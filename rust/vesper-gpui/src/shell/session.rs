@@ -666,8 +666,16 @@ impl Workspace {
                     return;
                 };
                 if let Some(raw) = turn.raw_text_override {
+                    // A tool start sends an empty reset that closes the segment
+                    // written so far. Keep closed segments in the draft so the
+                    // bubble stays mounted instead of vanishing until the next chunk.
+                    // While the new segment is empty, end on a paragraph break so
+                    // its appended chunks start a new paragraph.
+                    let mut text = turn.closed_segments_override.unwrap_or_default();
+                    text.push(raw);
                     session.live_cards = Some(cx.new(|_| rich::CardStates::default()));
-                    session.partial = (!raw.is_empty()).then_some(raw);
+                    session.partial =
+                        (text.len() > 1 || !text[0].is_empty()).then(|| text.join("\n\n"));
                 } else if !chunk.is_empty() {
                     session.partial.get_or_insert_default().push_str(&chunk);
                 } else {
