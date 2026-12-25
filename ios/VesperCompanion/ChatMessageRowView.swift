@@ -229,6 +229,9 @@ struct MessageRowView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        // Pictures in the reply load through its server-checked link previews.
+        .environment(\.chatReplyMessageId, message.id)
+        .environment(\.chatAPIClient, client)
     }
 
     @ViewBuilder

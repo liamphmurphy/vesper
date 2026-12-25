@@ -7,6 +7,11 @@ import VesperCore
 struct ChatRichMarkdownView: View {
     let markdown: String
     var foreground: Color = .primary
+    var bodyFont: Font = .body
+
+    /// Inside an assistant reply, Markdown images draw from the reply's link previews; elsewhere
+    /// (a user bubble, a Knowledge page) they stay as their alt text.
+    @Environment(\.chatReplyMessageId) private var replyMessageId
 
     var body: some View {
         let blocks = MarkdownParser.parse(markdown, chat: true).blocks
@@ -74,11 +79,27 @@ struct ChatRichMarkdownView: View {
             )
 
         case .paragraph(let inlines):
+            let pictures = replyMessageId == nil ? [] : Self.images(in: inlines)
+            let text = inlineText(pictures.isEmpty ? inlines : Self.withoutImages(inlines))
+                .font(inBlockquote ? .callout : bodyFont)
+                .foregroundStyle(inBlockquote ? Color.secondary : foreground)
+                .textSelection(.enabled)
+            if pictures.isEmpty {
+                return AnyView(text)
+            }
+            let hasText = Self.withoutImages(inlines).contains { inline in
+                if case .text(let raw) = inline { return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                if case .lineBreak = inline { return false }
+                return true
+            }
             return AnyView(
-                inlineText(inlines)
-                    .font(inBlockquote ? .callout : .body)
-                    .foregroundStyle(inBlockquote ? Color.secondary : foreground)
-                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    if hasText { text }
+                    ForEach(Array(pictures.enumerated()), id: \.offset) { _, picture in
+                        ChatFramedPicture(urls: [picture.url], link: picture.url, title: picture.alt)
+                            .frame(maxWidth: 480)
+                    }
+                }
             )
 
         case .list(let list):
@@ -87,7 +108,7 @@ struct ChatRichMarkdownView: View {
                     ForEach(Array(list.items.enumerated()), id: \.offset) { idx, item in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(listMarker(for: item, ordered: list.ordered, index: list.start + idx))
-                                .font(inBlockquote ? .callout : .body)
+                                .font(inBlockquote ? .callout : bodyFont)
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, child in
@@ -152,6 +173,46 @@ struct ChatRichMarkdownView: View {
 
         case .thematicBreak:
             return AnyView(Divider())
+        }
+    }
+
+    /// The https images a paragraph names, in order (only these can have a checked preview).
+    private static func images(in inlines: [MarkdownInline]) -> [(url: String, alt: String)] {
+        var found: [(url: String, alt: String)] = []
+        func walk(_ inlines: [MarkdownInline]) {
+            for inline in inlines {
+                switch inline {
+                case .image(let url, let alt, _) where url.lowercased().hasPrefix("https://"):
+                    found.append((url, alt))
+                case .emphasis(let children), .strong(let children), .strikethrough(let children):
+                    walk(children)
+                case .link(_, _, let children):
+                    walk(children)
+                default:
+                    break
+                }
+            }
+        }
+        walk(inlines)
+        return found
+    }
+
+    private static func withoutImages(_ inlines: [MarkdownInline]) -> [MarkdownInline] {
+        inlines.compactMap { inline in
+            switch inline {
+            case .image(let url, _, _) where url.lowercased().hasPrefix("https://"):
+                return nil
+            case .emphasis(let children):
+                return .emphasis(withoutImages(children))
+            case .strong(let children):
+                return .strong(withoutImages(children))
+            case .strikethrough(let children):
+                return .strikethrough(withoutImages(children))
+            case .link(let url, let title, let children):
+                return .link(url: url, title: title, withoutImages(children))
+            default:
+                return inline
+            }
         }
     }
 
@@ -1019,24 +1080,42 @@ struct ChatChoicesCardView: View {
 struct ChatRecommendCardsView: View {
     let cards: [ChatRecommendCard]
 
+    @Environment(\.chatReplyMessageId) private var replyMessageId
+    private var previews: ChatLinkPreviewStore { .shared }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(cards, id: \.url) { card in
                 if let url = URL(string: card.url) {
+                    let preview = previews.preview(messageId: replyMessageId, url: card.url)
                     Link(destination: url) {
                         HStack(spacing: 10) {
-                            Image(systemName: card.youtubeVideoId != nil ? "play.rectangle.fill" : "safari.fill")
-                                .font(.title3)
-                                .foregroundStyle(card.youtubeVideoId != nil ? .red : .accentColor)
+                            if replyMessageId != nil,
+                               previews.resolve(messageId: replyMessageId, urls: [card.url]) != .unavailable {
+                                ChatFramedPicture(urls: [card.url], title: preview?.title ?? "", cornerRadius: 8, tappable: false)
+                                    .frame(width: 72)
+                            } else {
+                                Image(systemName: card.youtubeVideoId != nil ? "play.rectangle.fill" : "safari.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(card.youtubeVideoId != nil ? .red : .accentColor)
+                            }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(ChatMediaURL.hostLabel(card.url))
+                                Text(preview.map { $0.site.isEmpty ? ChatMediaURL.hostLabel(card.url) : $0.site } ?? ChatMediaURL.hostLabel(card.url))
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.secondary)
+                                if let title = preview?.title, !title.isEmpty {
+                                    Text(title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Color.primary)
+                                        .lineLimit(2)
+                                }
                                 Text(card.note.isEmpty ? card.url : card.note)
                                     .font(.callout.weight(.medium))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color.primary)
                                     .lineLimit(3)
                             }
+                            // Inside a Link, hierarchical styles resolve to the tint.
+                            .multilineTextAlignment(.leading)
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption)
@@ -1063,17 +1142,15 @@ struct ChatGalleryCardView: View {
                 HStack(spacing: 10) {
                     ForEach(Array(spec.items.enumerated()), id: \.offset) { _, item in
                         VStack(alignment: .leading, spacing: 4) {
-                            if let img = item.image, let url = URL(string: img) {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let image):
-                                        image.resizable().scaledToFill()
-                                    default:
-                                        Color.secondary.opacity(0.12)
-                                    }
-                                }
+                            if let img = item.image {
+                                // The server's checked copy, never the URL the reply named.
+                                ChatFramedPicture(
+                                    urls: [img] + [item.url].compactMap { $0 },
+                                    link: item.url ?? img,
+                                    title: item.caption ?? "",
+                                    cornerRadius: 8
+                                )
                                 .frame(width: 180, height: 120)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             if let cap = item.caption, !cap.isEmpty {
                                 Text(cap).font(.caption).lineLimit(2)
@@ -1095,6 +1172,7 @@ struct ChatGalleryCardView: View {
 struct ChatProductCardView: View {
     let spec: ChatProductSpec
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.chatReplyMessageId) private var replyMessageId
 
     private var vizPalette: VizPalette {
         colorScheme == .dark ? .dark : .light
@@ -1148,26 +1226,13 @@ struct ChatProductCardView: View {
 
     @ViewBuilder
     private func artworkView(for item: ChatProductItem) -> some View {
-        if let raw = item.image, let url = URL(string: raw) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 120)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                case .failure:
-                    svgFallbackView(item.svg)
-                case .empty:
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.secondary.opacity(0.12))
-                        .frame(height: 120)
-                @unknown default:
-                    EmptyView()
-                }
-            }
+        let urls = [item.image, item.url].compactMap { $0 }
+        // The server's checked copy of the product art; its illustration when there is none.
+        if item.image != nil,
+           ChatLinkPreviewStore.shared.resolve(messageId: replyMessageId, urls: urls) != .unavailable {
+            ChatFramedPicture(urls: urls, link: item.url, title: item.name, frame: .product, cornerRadius: 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 120)
         } else {
             svgFallbackView(item.svg)
         }
