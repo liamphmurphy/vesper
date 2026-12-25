@@ -132,6 +132,7 @@ struct ChatListView: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle(showArchived ? "Archived Chats" : "Chats")
             .searchable(text: $searchQuery, prompt: "Search chats & messages")
             .navigationDestination(for: CompanionChatFilterLogic.NavigationTarget.self) { target in
@@ -278,7 +279,7 @@ struct ChatListView: View {
                         showArchived = false
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Dusk.accent)
                 }
             }
         }
@@ -294,9 +295,9 @@ struct ChatListView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .foregroundStyle(active ? Dusk.accent : Color.secondary)
         .background(
-            active ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground),
+            active ? Dusk.accent.opacity(0.14) : Dusk.surface,
             in: Capsule()
         )
     }
@@ -503,7 +504,7 @@ struct ChatRow: View {
                     .font(.caption2.bold())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
+                    .background(Dusk.accent, in: Capsule())
                     .foregroundStyle(.white)
             }
         }

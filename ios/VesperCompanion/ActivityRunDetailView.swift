@@ -35,6 +35,7 @@ struct ActivityRunDetailView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
+        .duskScreen()
         .navigationTitle(detail.map { CompanionActivityLogic.title(of: $0.run) } ?? "Run")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
@@ -233,7 +234,7 @@ struct ActivityRunDetailView: View {
         case .failed, .blocked: return .red
         case .completed: return .green
         case .cancelled: return .secondary
-        default: return .accentColor
+        default: return Dusk.accent
         }
     }
 

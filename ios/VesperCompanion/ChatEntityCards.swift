@@ -57,7 +57,7 @@ private struct ChatLiveEntityCardView: View {
         let row = HStack(spacing: 8) {
             Image(systemName: icon(target.kind))
                 .font(.caption)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Dusk.accent)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title.isEmpty ? ref : title)
                     .font(.caption.weight(.semibold))
@@ -86,7 +86,7 @@ private struct ChatLiveEntityCardView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .background(Dusk.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
 
         if let destination {
             Button {

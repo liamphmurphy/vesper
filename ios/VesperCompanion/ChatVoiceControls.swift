@@ -208,7 +208,7 @@ struct IOSReadAloudMiniBarView: View {
         HStack(spacing: 10) {
             Image(systemName: reader.isPlaying && !reader.isPaused ? "waveform" : "speaker.wave.2")
                 .font(.subheadline)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Dusk.accent)
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
@@ -246,7 +246,7 @@ struct IOSReadAloudMiniBarView: View {
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .background(Dusk.accent.opacity(0.14), in: Capsule())
             }
 
             if let msgId = reader.activeMessageId {

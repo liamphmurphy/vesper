@@ -201,6 +201,7 @@ struct ChatDetailView: View {
                 onManageParticipants: { showParticipants = true }
             )
         }
+        .duskScreen()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -575,10 +576,10 @@ struct ChatDetailView: View {
                     }
                 }
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Dusk.accent)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.accentColor.opacity(0.1), in: Capsule())
+                .background(Dusk.accent.opacity(0.1), in: Capsule())
             }
             .buttonStyle(.plain)
             if !alignTrailing { Spacer() }
@@ -593,7 +594,7 @@ struct ChatDetailView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .foregroundStyle(.white)
-                    .background(Color.accentColor.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+                    .background(Dusk.accent.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
                 HStack(spacing: 6) {
                     Label("Sends when your server is reachable", systemImage: "clock")
                     Button("Cancel") {
@@ -629,7 +630,7 @@ struct ChatDetailView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.horizontal, 12)
@@ -645,7 +646,7 @@ struct ChatDetailView: View {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Dusk.accent)
                 Text("Suggested next")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -700,14 +701,14 @@ struct ChatDetailView: View {
 
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title3)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(Dusk.accent)
                         }
                         .padding(.horizontal, 13)
                         .padding(.vertical, 11)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Color(.separator).opacity(0.45), lineWidth: 0.75)
+                                .stroke(Dusk.line.opacity(0.45), lineWidth: 0.75)
                         )
                     }
                     .buttonStyle(.plain)
@@ -1025,10 +1026,10 @@ private struct ChatLiveTurnSection: View {
                     HStack(spacing: 8) {
                         Text(rbStreamingBadgeLabel(kind: pending.kind))
                             .font(.caption2.weight(.semibold).monospaced())
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Dusk.accent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                            .background(Dusk.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
                         Text(pending.title ?? rbStreamingPlaceholderLabel(kind: pending.kind))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(pending.title == nil ? .secondary : .primary)
@@ -1051,7 +1052,7 @@ private struct ChatLiveTurnSection: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
-                                        (chip.isParsed ? Color.green.opacity(0.14) : Color(.tertiarySystemBackground)),
+                                        (chip.isParsed ? Color.green.opacity(0.14) : Dusk.raised),
                                         in: RoundedRectangle(cornerRadius: 5)
                                     )
                                 }
@@ -1062,8 +1063,8 @@ private struct ChatLiveTurnSection: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor.opacity(0.28), lineWidth: 1))
+                .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Dusk.accent.opacity(0.28), lineWidth: 1))
             }
         }
     }

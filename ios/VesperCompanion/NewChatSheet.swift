@@ -63,6 +63,7 @@ struct NewChatSheet: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("New Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -26,6 +26,7 @@ struct DiagnosticsView: View {
                 Text(exportError ?? "iOS delivers crash and performance reports at most once a day; a crash shows up after the next launch.")
             }
         }
+        .duskScreen()
         .navigationTitle("Diagnostics")
         .task { await reload() }
         .refreshable { await reload() }

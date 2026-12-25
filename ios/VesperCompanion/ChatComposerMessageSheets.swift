@@ -39,6 +39,7 @@ struct ChatEditMessageSheet: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Edit Message")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -164,6 +165,7 @@ struct ChatForkSheet: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle(asideTitle == nil ? "Fork from Here" : "Fork into New Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

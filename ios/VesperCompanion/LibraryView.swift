@@ -65,6 +65,7 @@ struct LibraryView: View {
             }
             .padding()
         }
+        .duskScreen()
         .navigationTitle("Library")
         .searchable(text: $searchText, prompt: "Filter loaded items")
         .refreshable { await load() }
@@ -81,7 +82,7 @@ struct LibraryView: View {
                 ForEach(CompanionKnowledgeLogic.Library.Filter.allCases) { option in
                     Button(option.label) { filter = option }
                         .buttonStyle(.bordered)
-                        .tint(filter == option ? .accentColor : .secondary)
+                        .tint(filter == option ? Dusk.accent : .secondary)
                         .controlSize(.small)
                 }
             }
@@ -286,7 +287,7 @@ private struct LibraryItemRow: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))
     }
 
@@ -320,14 +321,14 @@ private struct LibraryItemRow: View {
             )
         } else {
             ZStack {
-                Color.accentColor.opacity(0.12)
+                Dusk.accent.opacity(0.12)
                 if item.kind == .link {
                     Image(systemName: item.videoId == nil ? "link" : "play.rectangle")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Dusk.accent)
                 } else {
                     Text(klLibraryTypeBadge(filename: item.filename))
                         .font(.caption2.weight(.bold).monospaced())
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Dusk.accent)
                 }
             }
         }
@@ -357,6 +358,7 @@ private struct LibraryImageSheet: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             }
+            .duskScreen()
             .navigationTitle(item.title.isEmpty ? item.filename : item.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

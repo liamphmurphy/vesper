@@ -45,7 +45,7 @@ struct ChatAsideThreadSheet: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(10)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
 
                         if thread == nil {
                             Text("Ask about this message. The main conversation won’t see this thread.")
@@ -62,7 +62,7 @@ struct ChatAsideThreadSheet: View {
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 8)
                                             .foregroundStyle(.white)
-                                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
+                                            .background(Dusk.accent, in: RoundedRectangle(cornerRadius: 14))
                                     }
                                 } else {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -128,6 +128,7 @@ struct ChatAsideThreadSheet: View {
                 .padding(.vertical, 8)
                 .background(.bar)
             }
+            .duskScreen()
             .navigationTitle("Thread")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -336,7 +337,7 @@ private struct ChatAsideCard: View {
                     .font(.callout)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
             }
 
             switch content.status {
@@ -392,7 +393,7 @@ private struct ChatAsideCard: View {
             }
         }
         .padding(10)
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.raised, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.purple.opacity(0.25)))
         .task(id: aside.id) {
             if let watchedKey { connection.queryStore.stopObserving(watchedKey) }

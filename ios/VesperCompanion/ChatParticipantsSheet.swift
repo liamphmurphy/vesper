@@ -34,7 +34,7 @@ struct ChatParticipantsSheet: View {
                                 tag("Host", tint: .secondary)
                             }
                             if isSpeaker {
-                                tag("Next", tint: .accentColor)
+                                tag("Next", tint: Dusk.accent)
                             }
                             Spacer()
                             if busyPersonaId == part.id {
@@ -88,6 +88,7 @@ struct ChatParticipantsSheet: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("Personas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -100,7 +101,7 @@ struct ChatParticipantsSheet: View {
     }
 
     private func personaColor(_ hex: String) -> Color {
-        guard let rgba = RGBA(hex: hex) else { return .accentColor }
+        guard let rgba = RGBA(hex: hex) else { return Dusk.accent }
         return Color(red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: rgba.alpha)
     }
 

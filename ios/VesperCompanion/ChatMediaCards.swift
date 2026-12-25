@@ -74,6 +74,7 @@ struct ChatMediaPreviewSheet: View {
                 }
             }
             .ignoresSafeArea(edges: .bottom)
+            .duskScreen()
             .navigationTitle(preview.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -249,7 +250,7 @@ struct ChatAudioControlsView: View {
                     .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Dusk.accent)
                 .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
 
                 Slider(
@@ -313,14 +314,14 @@ struct ChatAttachmentCardView: View {
                 ChatAudioControlsView(playback: playback, fallbackDurationMs: 0, load: download)
             }
             .padding(10)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+            .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
         case .video, .pdf, .other:
             Button {
                 open()
             } label: {
                 fileHeader(trailing: opening ? "progress" : (kind == .video ? "play.circle" : "eye"))
                     .padding(10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
             .disabled(opening)
@@ -333,7 +334,7 @@ struct ChatAttachmentCardView: View {
             HStack(spacing: 10) {
                 Image(systemName: ccCompChatCardsMediaSymbol(kind: kind))
                     .font(.title3)
-                    .foregroundStyle(kind == .pdf ? Color.red : Color.accentColor)
+                    .foregroundStyle(kind == .pdf ? Color.red : Dusk.accent)
                     .frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(attachment.filename.isEmpty ? "Attachment" : attachment.filename)
@@ -434,7 +435,7 @@ struct ChatGeneratedAudioCardView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: isMusic ? "music.note" : "waveform")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Dusk.accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(audio.title.isEmpty ? (isMusic ? "Generated music" : "Generated audio") : audio.title)
                         .font(.subheadline.weight(.semibold))
@@ -452,7 +453,7 @@ struct ChatGeneratedAudioCardView: View {
                 ForEach(Array(bars.enumerated()), id: \.offset) { idx, height in
                     let played = Double(idx) / Double(max(1, bars.count)) < playback.progress
                     RoundedRectangle(cornerRadius: 1.5)
-                        .fill(stateRaw == "done" ? (played ? Color.accentColor : Color.accentColor.opacity(0.35)) : Color.secondary.opacity(0.3))
+                        .fill(stateRaw == "done" ? (played ? Dusk.accent : Dusk.accent.opacity(0.35)) : Color.secondary.opacity(0.3))
                         .frame(maxWidth: .infinity)
                         .frame(height: max(3, CGFloat(height) * 26))
                 }
@@ -506,7 +507,7 @@ struct ChatGeneratedAudioCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func download() async throws -> URL {
@@ -552,7 +553,7 @@ struct ChatGeneratedVideoCardView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "film")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Dusk.accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(video.title.isEmpty ? "Generated video" : video.title)
                         .font(.subheadline.weight(.semibold))
@@ -622,7 +623,7 @@ struct ChatGeneratedVideoCardView: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var aspect: CGFloat {
@@ -706,7 +707,7 @@ struct ChatPDFCardView: View {
                 }
             }
             .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
         .disabled(opening)
@@ -759,7 +760,7 @@ struct ChatMediaBadge: View {
         case .done: .green
         case .blocked, .danger: .red
         case .human, .warning: .orange
-        case .accent: .accentColor
+        case .accent: Dusk.accent
         case .neutral: .secondary
         }
     }
@@ -807,7 +808,7 @@ struct ChatMediaStagesView: View {
     private func color(_ state: ChatMediaStageState) -> Color {
         switch state {
         case .done: .green
-        case .active: .accentColor
+        case .active: Dusk.accent
         case .failed: .red
         case .pending: .secondary
         }

@@ -59,6 +59,7 @@ struct LearnView: View {
             }
             .padding()
         }
+        .duskScreen()
         .navigationTitle("Learn")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { deckMenu }
@@ -229,7 +230,7 @@ private struct LearnCardView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(Dusk.surface, in: RoundedRectangle(cornerRadius: 16))
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .onTapGesture { if !revealed { onReveal() } }
         .onChange(of: item.card.id) { _, _ in showHint = false }

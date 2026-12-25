@@ -287,6 +287,7 @@ private struct InboxItemDetail: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle(InboxLogic.kind(item.kind).label)
     }
 
@@ -451,6 +452,7 @@ private struct PushRequestDetail: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .duskScreen()
         .navigationTitle("Push")
     }
 }
@@ -522,6 +524,7 @@ private struct MailDraftDetail: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle(draft.inReplyTo.isEmpty ? "Mail Draft" : "Mail Reply")
         .confirmationDialog(
             "Send this email now?",
@@ -597,6 +600,7 @@ private struct CalendarProposalDetail: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle("Calendar")
     }
 
@@ -653,6 +657,7 @@ private struct KnowledgeReviewDetail: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle(review.state == "suggested" ? "Suggestion" : "Page Review")
     }
 
@@ -766,6 +771,7 @@ private struct DecisionReviewDetail: View {
                 }
             }
         }
+        .duskScreen()
         .navigationTitle("Decision Review")
     }
 }

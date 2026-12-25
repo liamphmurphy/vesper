@@ -51,6 +51,7 @@ struct KnowledgeEditSheet: View {
                     .autocorrectionDisabled()
                     .padding(.horizontal, 8)
             }
+            .duskScreen()
             .navigationTitle(base.title)
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(changed)
@@ -163,6 +164,7 @@ struct KnowledgeFileCaptureSheet: View {
                     }
                 }
             }
+            .duskScreen()
             .navigationTitle("File \u{201C}\(page.title)\u{201D}")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

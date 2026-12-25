@@ -93,6 +93,7 @@ struct NeedsYouPRReviewDetail: View {
                 .listRowBackground(Color.clear)
             }
         }
+        .duskScreen()
         .navigationTitle("PR Review")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Submit this review to GitHub?", isPresented: $confirmSubmit, titleVisibility: .visible) {
