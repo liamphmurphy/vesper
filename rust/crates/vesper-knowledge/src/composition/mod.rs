@@ -378,11 +378,20 @@ pub fn has_images(text: &str) -> bool {
     found
 }
 
-/// Each composed `<Image url=… query=…>` in the reply's `ui` blocks, as
-/// (url, query), keyed by the URL the preview route fetches for it (see
-/// `linkpreview::previewable`). Bound album covers are not included.
-pub fn image_queries(text: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+/// A composed `<Image url=… query=…>`: the URL the preview route fetches
+/// for it (see `linkpreview::previewable`), the subject it names, and what
+/// kind of picture it is (its own `kind`, else its template's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposedImage {
+    pub url: String,
+    pub query: String,
+    pub kind: String,
+}
+
+/// Each composed `<Image url=… query=…>` in the reply's `ui` blocks, once
+/// per URL. Bound album covers are not included.
+pub fn image_queries(text: &str) -> Vec<ComposedImage> {
+    let mut out: Vec<ComposedImage> = Vec::new();
     if !text.contains("<Image") {
         return out;
     }
@@ -394,19 +403,39 @@ pub fn image_queries(text: &str) -> Vec<(String, String)> {
         let Ok(doc) = composition::parse(&lines[start + 1..end].join("\n"), !closed) else {
             return;
         };
-        doc.root.walk(&mut |n| {
-            let bound =
-                closed && matches!(doc.resources.get(&n.id), Some(Resource::Artwork { .. }));
-            let url = n.get("url");
-            if n.tag == "Image" && !bound && public_image_url(url) {
-                let url = url.trim();
-                if !out.iter().any(|(u, _)| u == url) {
-                    out.push((url.to_owned(), n.get("query").to_owned()));
-                }
-            }
-        });
+        collect_images(&doc, &doc.root, "", closed, &mut out);
     });
     out
+}
+
+/// A template's `kind` names its pictures' kind (a Shelf of films holds
+/// posters) unless an Image names its own.
+fn collect_images(
+    doc: &Document,
+    n: &composition::Node,
+    inherited: &str,
+    closed: bool,
+    out: &mut Vec<ComposedImage>,
+) {
+    let kind = match n.get("kind") {
+        "" => inherited,
+        own => own,
+    };
+    if n.tag == "Image" {
+        let bound = closed && matches!(doc.resources.get(&n.id), Some(Resource::Artwork { .. }));
+        let url = n.get("url").trim();
+        if !bound && public_image_url(url) && !out.iter().any(|i| i.url == url) {
+            out.push(ComposedImage {
+                url: url.to_owned(),
+                query: n.get("query").to_owned(),
+                kind: kind.to_owned(),
+            });
+        }
+        return;
+    }
+    for child in &n.children {
+        collect_images(doc, child, kind, closed, out);
+    }
 }
 
 /// Words that say how a subject is pictured, not what it is.
@@ -438,14 +467,14 @@ fn url_path(raw: &str) -> String {
     )
 }
 
-/// Whether a fetched preview may stand for a composed `<Image url query>`.
-/// The picture must pass the shared image safety rules (at least 320 pixels
-/// on the short side, aspect at most 3, not a developer site's card, no
+/// Whether a fetched preview may stand for a composed `<Image url query>` of
+/// `kind`. The picture must pass the shared image safety rules (at least 320
+/// pixels on the short side, 200 for a poster or cover, aspect at most 3, not a developer site's card, no
 /// logo, site artwork, placeholder or watermark). A page must also name the
 /// subject: at least half (rounded up) of the query's significant words
 /// appear in its title, address or description. A bare image has no page
 /// to check, so safety alone decides.
-pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
+pub fn depicts(query: &str, kind: &str, preview: &LinkPreview) -> bool {
     if preview.blob_key.is_empty() || preview.image_is_icon {
         return false;
     }
@@ -463,7 +492,7 @@ pub fn depicts(query: &str, preview: &LinkPreview) -> bool {
         height: preview.image_height.and_then(|h| u32::try_from(h).ok()),
     };
     // The image's own address counts as evidence for the logo words.
-    if !usable_image(&candidate, &preview.image_source) {
+    if !usable_image(&candidate, &preview.image_source, kind) {
         return false;
     }
     // A direct image may be a search redirect. Check the final filename

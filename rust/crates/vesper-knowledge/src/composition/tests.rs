@@ -292,14 +292,50 @@ async fn tracks_scope_to_requested_albums_and_partial_deadlines_preserve_resolve
 #[test]
 fn image_queries_pair_each_composed_url_with_its_subject() {
     let reply = "Intro\n```ui\n<Row><Image url=\"https://example.org/gt3\" query=\"Porsche 911 GT3\" /><Image url=\" https://example.org/gt3\" query=\"Other\" /><Image query=\"Midsommar\" /><Image url=\"http://example.org/plain.jpg\" query=\"Plain\" /></Row>\n```\n````md\n```ui\n<Image url=\"https://example.org/quoted.jpg\" query=\"Quoted\" />\n```\n````\n```ui\n<Image url=\"https://example.org/lake.jpg\" query=\"Crater Lake\" />\n";
+    let image = |url: &str, query: &str| ComposedImage {
+        url: url.into(),
+        query: query.into(),
+        kind: String::new(),
+    };
     assert_eq!(
         image_queries(reply),
         vec![
-            ("https://example.org/gt3".into(), "Porsche 911 GT3".into()),
-            ("https://example.org/lake.jpg".into(), "Crater Lake".into()),
+            image("https://example.org/gt3", "Porsche 911 GT3"),
+            image("https://example.org/lake.jpg", "Crater Lake"),
         ]
     );
     assert!(image_queries("No layout").is_empty());
+}
+
+/// Neon's Emma Stone shelf: every film poster came from English Wikipedia,
+/// whose non-free posters are about 220 pixels wide, so the photo floor left
+/// four of five frames empty. The Shelf's kind makes them posters.
+#[test]
+fn a_shelf_of_film_posters_from_wikipedia_is_shown() {
+    let reply = "```ui\n<Subject title=\"Emma Stone\" kind=\"person\"><Image url=\"https://example.org/emma\" query=\"Emma Stone\" /></Subject>\n<Shelf title=\"Signature films\" kind=\"film\">\n  <Item title=\"Easy A\"><Image url=\"https://example.org/easy-a\" query=\"Easy A\" /></Item>\n  <Item title=\"Cruella\"><Image url=\"https://example.org/cruella\" query=\"Cruella\" kind=\"person\" /></Item>\n</Shelf>\n```";
+    let kinds: Vec<_> = image_queries(reply)
+        .into_iter()
+        .map(|i| (i.query, i.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("Emma Stone".to_owned(), "person".to_owned()),
+            ("Easy A".to_owned(), "film".to_owned()),
+            ("Cruella".to_owned(), "person".to_owned()),
+        ]
+    );
+    let mut poster = fetched(
+        "https://en.wikipedia.org/wiki/Easy_A",
+        "Easy A - Wikipedia",
+        "https://upload.wikimedia.org/wikipedia/en/5/5c/Easy_A_poster.jpg",
+        220,
+        325,
+    );
+    poster.final_url = poster.url.clone();
+    assert!(depicts("Easy A", "film", &poster));
+    assert!(!depicts("Easy A", "", &poster), "a photo needs 320 pixels");
+    assert!(!depicts("Easy A", "person", &poster));
 }
 
 fn fetched(url: &str, title: &str, image: &str, width: i32, height: i32) -> LinkPreview {
@@ -333,9 +369,9 @@ fn page_icons_cannot_illustrate_a_subject_even_with_an_opaque_filename() {
         512,
         512,
     );
-    assert!(depicts("Cailee Spaeny", &preview));
+    assert!(depicts("Cailee Spaeny", "", &preview));
     preview.image_is_icon = true;
-    assert!(!depicts("Cailee Spaeny", &preview));
+    assert!(!depicts("Cailee Spaeny", "", &preview));
 }
 
 #[test]
@@ -353,7 +389,7 @@ fn a_profile_title_does_not_turn_publisher_art_into_a_portrait() {
         "default-og-image.webp",
     ] {
         page.image_source = format!("https://cdn.example/uploads/{file}");
-        assert!(!depicts("Cailee Spaeny", &page), "{file}");
+        assert!(!depicts("Cailee Spaeny", "", &page), "{file}");
     }
     for file in [
         "Cailee-Spaeny-Golden-Globes.jpg",
@@ -361,16 +397,16 @@ fn a_profile_title_does_not_turn_publisher_art_into_a_portrait() {
         "icon-awards-portrait.png",
     ] {
         page.image_source = format!("https://cdn.example/uploads/{file}");
-        assert!(depicts("Cailee Spaeny", &page), "{file}");
+        assert!(depicts("Cailee Spaeny", "", &page), "{file}");
     }
     page.site = "www.goldenglobes.example".into();
     page.image_source = "https://cdn.example/Golden_Globes.jpg?width=800".into();
-    assert!(!depicts("Cailee Spaeny", &page));
-    assert!(depicts("Golden Globes", &page));
+    assert!(!depicts("Cailee Spaeny", "", &page));
+    assert!(depicts("Golden Globes", "", &page));
     page.title.clear();
-    assert!(!depicts("Cailee Spaeny", &page));
+    assert!(!depicts("Cailee Spaeny", "", &page));
     page.image_source = "https://cdn.example/Golden-Globes/4f1c2b.jpg".into();
-    assert!(depicts("Cailee Spaeny", &page));
+    assert!(depicts("Cailee Spaeny", "", &page));
 
     let mut direct = fetched(
         "https://example.org/go",
@@ -380,9 +416,9 @@ fn a_profile_title_does_not_turn_publisher_art_into_a_portrait() {
         800,
     );
     direct.final_url = "https://cdn.example/site-icon-512x512.png".into();
-    assert!(!depicts("Cailee Spaeny", &direct));
+    assert!(!depicts("Cailee Spaeny", "", &direct));
     direct.final_url = "https://cdn.example/4f1c2b.jpg".into();
-    assert!(depicts("Cailee Spaeny", &direct));
+    assert!(depicts("Cailee Spaeny", "", &direct));
 }
 
 #[test]
@@ -395,7 +431,7 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
         1600,
         900,
     );
-    assert!(depicts("Porsche 911 GT3 exterior", &product));
+    assert!(depicts("Porsche 911 GT3 exterior", "", &product));
     let unrelated = fetched(
         "https://www.example.com/blog/1234",
         "Ten best road trips in Europe",
@@ -403,10 +439,10 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
         1600,
         900,
     );
-    assert!(!depicts("Porsche 911 GT3", &unrelated));
+    assert!(!depicts("Porsche 911 GT3", "", &unrelated));
     // Half the words, rounded up: two of four pass, one of four fails.
     let park = fetched("https://example.org/p/1", "Lithia Park", photo, 1200, 800);
-    assert!(depicts("Lithia Park, Ashland Oregon", &park));
+    assert!(depicts("Lithia Park, Ashland Oregon", "", &park));
     let guide = fetched(
         "https://example.org/p/1",
         "Oregon travel guide",
@@ -414,7 +450,7 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
         1200,
         800,
     );
-    assert!(!depicts("Lithia Park, Ashland Oregon", &guide));
+    assert!(!depicts("Lithia Park, Ashland Oregon", "", &guide));
     // A search redirect is judged by the page it landed on.
     let mut redirected = fetched(
         "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AbC123",
@@ -424,10 +460,10 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
         900,
     );
     redirected.final_url = "https://www.example.com/models/911-gt3".into();
-    assert!(depicts("Porsche 911 GT3", &redirected));
+    assert!(depicts("Porsche 911 GT3", "", &redirected));
     // A direct image has no page to check: safety alone decides.
     let direct = fetched(photo, "", "", 1600, 900);
-    assert!(depicts("Porsche 911 GT3", &direct));
+    assert!(depicts("Porsche 911 GT3", "", &direct));
     for (preview, why) in [
         (fetched(photo, "", "", 200, 150), "tiny"),
         (fetched(photo, "", "", 2000, 400), "banner aspect"),
@@ -459,6 +495,6 @@ fn a_composed_image_must_be_safe_and_show_its_subject() {
             "no image",
         ),
     ] {
-        assert!(!depicts("Porsche 911 GT3", &preview), "{why}");
+        assert!(!depicts("Porsche 911 GT3", "", &preview), "{why}");
     }
 }
