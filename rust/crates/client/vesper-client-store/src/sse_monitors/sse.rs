@@ -96,12 +96,6 @@ pub fn se_parse_sse_line(line: String) -> Option<SeServerEvent> {
     parse_sse_line(&line)
 }
 
-/// Returns just the event `type` of one SSE stream line, or `None` if not a valid event line.
-#[uniffi::export]
-pub fn se_parse_sse_event_type(line: String) -> Option<String> {
-    parse_sse_line(&line).map(|e| e.event_type)
-}
-
 #[uniffi::export]
 pub fn se_sse_parser_new() -> SeSseParserState {
     SeSseParserState::default()
@@ -160,20 +154,6 @@ pub fn se_sse_parser_push_chunk(mut state: SeSseParserState, chunk: String) -> S
     SeSseChunkStep { state, events }
 }
 
-/// Flushes any remaining buffered line at EOF.
-#[uniffi::export]
-pub fn se_sse_parser_finish(mut state: SeSseParserState) -> SeSseChunkStep {
-    let mut events = Vec::new();
-    if !state.buffer.is_empty() {
-        let remainder = std::mem::take(&mut state.buffer);
-        let trimmed = remainder.trim_end_matches('\r');
-        if let Some(ev) = push_line(&mut state, trimmed) {
-            events.push(ev);
-        }
-    }
-    SeSseChunkStep { state, events }
-}
-
 #[uniffi::export]
 pub fn se_reconnect_state_new() -> SeReconnectState {
     SeReconnectState::default()
@@ -212,12 +192,6 @@ pub fn se_reconnect_on_disconnected(
         compute_backoff_ms(attempt, &policy, jitter_seed)
     };
     SeDisconnectOutcome { state, delay_ms }
-}
-
-/// Pure exponential backoff with optional symmetric jitter.
-#[uniffi::export]
-pub fn se_reconnect_backoff_ms(attempt: u32, policy: SeReconnectPolicy, jitter_seed: u64) -> u64 {
-    compute_backoff_ms(attempt, &policy, jitter_seed)
 }
 
 fn push_line(state: &mut SeSseParserState, line: &str) -> Option<SeServerEvent> {
@@ -474,14 +448,16 @@ mod tests {
 
     #[test]
     fn rejects_comments_other_fields_and_malformed_lines() {
-        assert!(se_parse_sse_event_type(": keepalive".into()).is_none());
-        assert!(se_parse_sse_event_type("event: ping".into()).is_none());
-        assert!(se_parse_sse_event_type("data: not json".into()).is_none());
-        assert!(se_parse_sse_event_type(r#"data: {"nope":1}"#.into()).is_none());
-        assert!(se_parse_sse_event_type("data:   ".into()).is_none());
-        assert!(se_parse_sse_event_type("data: [1,2,3]".into()).is_none());
+        assert!(se_parse_sse_line(": keepalive".into()).is_none());
+        assert!(se_parse_sse_line("event: ping".into()).is_none());
+        assert!(se_parse_sse_line("data: not json".into()).is_none());
+        assert!(se_parse_sse_line(r#"data: {"nope":1}"#.into()).is_none());
+        assert!(se_parse_sse_line("data:   ".into()).is_none());
+        assert!(se_parse_sse_line("data: [1,2,3]".into()).is_none());
         assert_eq!(
-            se_parse_sse_event_type(r#"data: {"type":"run.updated","id":"x"}"#.into()).as_deref(),
+            se_parse_sse_line(r#"data: {"type":"run.updated","id":"x"}"#.into())
+                .map(|e| e.event_type)
+                .as_deref(),
             Some("run.updated")
         );
     }
@@ -505,12 +481,10 @@ mod tests {
         assert_eq!(step2.events[0].ids, vec!["c1"]);
         assert!(st.buffer.is_empty());
 
-        // Trailing line without newline flushed by finish.
+        // A trailing line without a newline stays buffered.
         let step3 = se_sse_parser_push_chunk(st, r#"data: {"type":"inbox.updated"}"#.into());
         assert!(step3.events.is_empty());
-        let fin = se_sse_parser_finish(step3.state);
-        assert_eq!(fin.events.len(), 1);
-        assert_eq!(fin.events[0].event_type, "inbox.updated");
+        assert!(!step3.state.buffer.is_empty());
     }
 
     #[test]
@@ -554,7 +528,7 @@ mod tests {
             jitter_pct: 20,
         };
         for seed in 0..50 {
-            let ms = se_reconnect_backoff_ms(0, jittered_policy.clone(), seed);
+            let ms = compute_backoff_ms(0, &jittered_policy, seed);
             assert!((800..=1200).contains(&ms), "ms={ms} out of [800,1200]");
         }
     }

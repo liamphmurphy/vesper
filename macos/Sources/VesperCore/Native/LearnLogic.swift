@@ -44,19 +44,7 @@ public enum LearnLogic {
         klLearnStateLabel(state: state.rawValue)
     }
 
-    public static func statePillTone(_ state: API.CourseState) -> String {
-        klLearnStatePillTone(state: state.rawValue)
-    }
-
     // MARK: Outline editing & lesson selection
-
-    public typealias OutlineUnitOrder = KlLearnOutlineUnitOrder
-
-    /// Moves a lesson one place through the module's order. At the edge of a unit
-    /// it crosses into the neighbouring one. Returns the same array if it can't move.
-    public static func moveLesson(_ units: [OutlineUnitOrder], key: String, dir: Int) -> [OutlineUnitOrder] {
-        klLearnMoveLesson(units: units, key: key, dir: Int64(dir))
-    }
 
     /// Runs still to go once the outline is approved: research, write and review per unit with something to teach.
     public static func estimatedRuns(_ units: [API.CourseOutlineUnit]) -> Int {
@@ -67,108 +55,11 @@ public enum LearnLogic {
         Int(klLearnEstimatedRuns(knownFlagsByUnit: units))
     }
 
-    /// 1-based `"unit.lesson"` numbering across every unit in an outline.
-    public static func lessonNumbers(in outline: API.CourseOutline) -> [String: String] {
-        klLearnLessonNumbers(unitLessonKeys: outline.units.map { $0.lessons.map(\.key) })
-    }
-
-    /// The lesson to open: the one asked for, else the first with work left, else the first.
-    public static func pickLesson(_ lessons: [API.CourseLesson], requested: String?) -> API.CourseLesson? {
-        let items = lessons.map {
-            KlLearnPickLessonItem(
-                key: $0.key,
-                status: $0.status.rawValue,
-                progress: $0.progress.rawValue,
-                hasChecks: !$0.checks.isEmpty
-            )
-        }
-        guard let key = klLearnPickLesson(lessons: items, requested: requested) else { return nil }
-        return lessons.first { $0.key == key }
-    }
-
-    // MARK: Time budget & guide options
-
-    /// Above this a module is built in parts (the server's learningPartMinutes).
-    public static let partMinutes = 480
-
-    /// The time slider's stops: half hours up to 3h, then whole hours to 20h.
-    public static let timeSteps: [Int] = [30, 60, 90, 120, 150, 180] + (0..<17).map { 240 + $0 * 60 }
-
-    public static func timeLabel(_ minutes: Int) -> String {
-        klLearnTimeLabel(minutes: Int64(minutes))
-    }
-
-    /// About how many parts a module of this length is planned as (the server's guidance).
-    public static func partsEstimate(_ minutes: Int) -> Int {
-        Int(klLearnPartsEstimate(minutes: Int64(minutes)))
-    }
-
-    public static func timeDetail(_ minutes: Int) -> String {
-        klLearnTimeDetail(minutes: Int64(minutes))
-    }
-
-    /// Matches `Math.round(minutes / 6) / 10` + `"h"`.
-    public static func hoursTenthsLabel(_ minutes: Int) -> String {
-        klLearnHoursTenthsLabel(minutes: Int64(minutes))
-    }
-
-    public struct ConfidenceOption: Sendable, Equatable, Identifiable {
-        public var value: Int
-        public var label: String
-        public var id: Int { value }
-
-        public init(value: Int, label: String) {
-            self.value = value
-            self.label = label
-        }
-    }
-
-    public static let confidenceOptions: [ConfidenceOption] = [
-        ConfidenceOption(value: 1, label: "Guessing"),
-        ConfidenceOption(value: 2, label: "Fairly"),
-        ConfidenceOption(value: 3, label: "Certain"),
-    ]
-
-    public struct LevelOption: Sendable, Equatable, Identifiable {
-        public var value: API.CourseCreate.Level
-        public var label: String
-        public var detail: String
-        public var id: String { value.rawValue }
-
-        public init(value: API.CourseCreate.Level, label: String, detail: String) {
-            self.value = value
-            self.label = label
-            self.detail = detail
-        }
-    }
-
-    public static let levelOptions: [LevelOption] = [
-        LevelOption(value: .new, label: "New", detail: "I\u{2019}m starting from scratch."),
-        LevelOption(value: .some, label: "Some background", detail: "I\u{2019}ve met the basics and want to go further."),
-        LevelOption(value: .experienced, label: "Experienced", detail: "I know this area and want the depth."),
-    ]
-
-    public static let quickTutorPrompts = [
-        "Explain this differently",
-        "Give me an example",
-        "Quiz me on this",
-    ]
-
     // MARK: Approval limits
 
     public static let sourceRange = 5...200
-    public static let minuteRange = 5...120
-
-    public static func approveLimitsValid(sources: Int, minutes: Int, spendText: String) -> Bool {
-        klLearnApproveLimitsValid(sources: Int64(sources), minutes: Int64(minutes), spendText: spendText)
-    }
 
     // MARK: Markdown, citation, wizard & tutor helpers
-
-    /// Markdown links, so a citation sits at the end of its paragraph.
-    public static func citationsMarkdown(_ numbers: [Int]?) -> String {
-        klLearnCitationsMarkdown(numbers: numbers?.map(Int64.init))
-    }
 
     public struct ModelSelection: Sendable, Equatable, Hashable {
         public var harness: String
@@ -180,15 +71,6 @@ public enum LearnLogic {
         }
     }
 
-    public static func defaultModelSelection(from groups: [API.ChatHarnessModels]) -> ModelSelection? {
-        for group in groups {
-            if let def = group.models.first(where: { $0.default }) {
-                return ModelSelection(harness: group.harness.rawValue, model: def.id)
-            }
-        }
-        return nil
-    }
-
     public static func modelDisplayLabel(groups: [API.ChatHarnessModels], selection: ModelSelection) -> (harness: String, model: String) {
         let group = groups.first { $0.harness.rawValue == selection.harness }
         let harnessLabel = group?.label ?? selection.harness
@@ -196,13 +78,7 @@ public enum LearnLogic {
         return (harnessLabel, modelLabel)
     }
 
-    public typealias TutorContentBlock = KlLearnTutorContentBlock
-
     // MARK: Charts
 
-    public typealias ChartType = KlLearnChartType
-    public typealias ChartPoint = KlLearnChartPoint
     public typealias ChartSeries = KlLearnChartSeries
-    public typealias ChartSpec = KlLearnChartSpec
-    public typealias ChartParseResult = KlLearnChartParseResult
 }

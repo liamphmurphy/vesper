@@ -3,10 +3,7 @@ import VesperClient
 
 // MARK: - Timeline & Waterfall Block (LAZYAGENTS-320)
 
-public typealias ChatTimelineAxisMode = RbTimelineAxisMode
 public typealias ChatTimelineSpec = RbTimelineSpec
-public typealias ChatTimelineItem = RbTimelineItem
-public typealias ChatTimelineTick = RbTimelineTick
 
 extension RbTimelineItem: Identifiable {}
 

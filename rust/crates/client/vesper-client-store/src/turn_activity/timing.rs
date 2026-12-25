@@ -4,7 +4,6 @@ use super::fold::TaTurnOutcome;
 
 pub const DEFAULT_AMBER_SECONDS: i64 = 90;
 pub const DEFAULT_RED_SECONDS: i64 = 300;
-pub const LONG_TURN_USAGE_REFRESH_INTERVAL_MS: i64 = 60_000;
 
 /// Coarse timing phase of a turn, used to reset the live timer across transitions and
 /// accumulate pure thinking time separately from tool execution and reply streaming.
@@ -31,18 +30,6 @@ impl TaGateLiveness {
             | Self::QuietAmber { seconds_ago }
             | Self::StuckRed { seconds_ago } => seconds_ago,
         }
-    }
-
-    pub fn is_quiet(&self) -> bool {
-        !matches!(self, Self::Active { .. })
-    }
-
-    pub fn is_stuck(&self) -> bool {
-        matches!(self, Self::StuckRed { .. })
-    }
-
-    pub fn badge_label(&self) -> String {
-        liveness_badge_label(*self)
     }
 }
 

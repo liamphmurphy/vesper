@@ -213,13 +213,6 @@ async fn space_coordinator_threads() {
         ),
         (Some(coord), Some(1000))
     );
-    assert_eq!(
-        get_space_by_coordinator_chat_id(pool, Some(coord))
-            .await
-            .unwrap()
-            .map(|s| s.id),
-        Some(space)
-    );
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
         lock_chat_space(&mut *tx, space, e.ws, e.me)
@@ -422,12 +415,6 @@ async fn space_coordinator_threads() {
     assert_eq!(cleared.coordinator_chat_id, None);
     assert_eq!(cleared.coordinator_thread_budget_tokens, None);
     assert_eq!(cleared.coordinator_default_tier, "deep");
-    assert!(
-        get_space_by_coordinator_chat_id(pool, Some(coord))
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[tokio::test]
@@ -583,18 +570,6 @@ async fn space_memory_proposals() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(
-        get_space_memory_proposal(pool, a.id, space, e.ws, e.me)
-            .await
-            .unwrap(),
-        Some(a.clone())
-    );
-    assert!(
-        get_space_memory_proposal(pool, a.id, space, e.ws, Uuid::new_v4())
-            .await
-            .unwrap()
-            .is_none()
-    );
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
         lock_space_memory_proposal(&mut *tx, b.id, space, e.ws, e.me)

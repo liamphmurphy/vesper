@@ -1,25 +1,6 @@
 import Foundation
 import VesperClient
 
-/// Constants and strict bounds for the narrow Custom App macOS OS capability bridge.
-public enum CustomAppOSLimits {
-    public static let protocolVersion = 1
-    public static let handlerName = "vesperCustomAppOS"
-    public static let eventName = "vesper-custom-app-os"
-
-    public static let maxRequestIdChars = 128
-    public static let maxNotifyTitleChars = 120
-    public static let maxNotifySubtitleChars = 120
-    public static let maxNotifyBodyChars = 500
-    public static let maxClipboardBytes = 1_000_000
-    public static let maxPickerTitleChars = 120
-    public static let maxPickerExtensions = 20
-    public static let maxPickedFiles = 5
-    public static let maxPickedFileBytes = 2 * 1024 * 1024
-    public static let maxPickedTotalBytes = 5 * 1024 * 1024
-    public static let maxInlineTextBytes = 512 * 1024
-}
-
 public typealias CustomAppOSCapability = ShBrCustomAppOsCapability
 
 extension ShBrCustomAppOsCapability: RawRepresentable, Codable {
@@ -48,8 +29,6 @@ extension ShBrCustomAppOsCapability: RawRepresentable, Codable {
         shBrCustomAppOsCapabilityHint(capability: self)
     }
 }
-
-public typealias CustomAppOSAction = ShBrCustomAppOsAction
 
 extension ShBrCustomAppOsAction: RawRepresentable, Codable {
     public var rawValue: String {
@@ -121,51 +100,5 @@ extension CustomAppOSResponse {
             summary: summary
         )
     }
-
-    public func toJSONObject() throws -> Any {
-        let encoded = try JSONEncoder().encode(self)
-        return try JSONSerialization.jsonObject(with: encoded)
-    }
 }
 
-public typealias CustomAppOSDecision = ShBrCustomAppOsDecision
-
-/// Pure permission and boundary enforcement for native macOS Custom App capabilities.
-public enum CustomAppOSPolicy {
-    /// Extracts the custom app slug from an `/apps/<slug>` URL path, rejecting reserved slugs or nested paths.
-    public static func customAppSlug(from url: URL?) -> String? {
-        guard let url else { return nil }
-        return shBrCustomAppOsSlugFromPath(path: url.path)
-    }
-
-    /// Confirms that the requesting web view's current URL is actually `/apps/<slug>`.
-    public static func urlMatchesSlug(_ url: URL?, slug: String) -> Bool {
-        shBrCustomAppOsUrlMatchesSlug(path: url?.path, slug: slug)
-    }
-
-    /// Effective mode for an OS capability; defaults closed to `.denied`.
-    public static func effectiveMode(
-        capabilities: API.CustomAppCapabilities,
-        capability: CustomAppOSCapability
-    ) -> API.CustomAppCapabilityMode {
-        capabilities[capability.rawValue] ?? .denied
-    }
-
-    /// Server-authoritative capability check. `.denied` (and unknown modes) always fail closed, even when `approved == true`.
-    public static func evaluate(
-        slug: String,
-        capabilities: API.CustomAppCapabilities,
-        request: CustomAppOSRequest
-    ) -> CustomAppOSDecision {
-        shBrCustomAppOsEvaluate(slug: slug, capabilities: capabilities.mapValues(\.rawValue), request: request)
-    }
-
-    /// Serializes one picked file with bounded inline UTF-8 text (never exposing host filesystem paths).
-    public static func encodePickedFile(name: String, data: Data, contentType: String) -> JSONValue {
-        let json = shBrCustomAppOsEncodePickedFile(name: name, data: data, contentType: contentType)
-        if let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) {
-            return decoded
-        }
-        return .object([:])
-    }
-}

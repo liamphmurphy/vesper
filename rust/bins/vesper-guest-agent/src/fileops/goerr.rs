@@ -58,11 +58,6 @@ impl OsError {
     pub fn is_not_exist(&self) -> bool {
         self.errno() == Some(libc::ENOENT)
     }
-
-    /// Go's `os.IsExist`.
-    pub fn is_exist(&self) -> bool {
-        matches!(self.errno(), Some(libc::EEXIST) | Some(libc::ENOTEMPTY))
-    }
 }
 
 impl fmt::Display for OsError {

@@ -486,7 +486,6 @@ async fn semantic_only_changes_are_broadcast_but_not_indexed() {
     let got = received(&mut rx);
     let ch = got.iter().find(|x| x.id == c).expect("chat change");
     assert_eq!(ch.kind, "chat");
-    assert_eq!(ch.index_kind(), Some(Kind::Chat));
     assert_eq!(ch.workspace_id, Some(f.ws));
 
     // A calendar event only the semantic index reads: broadcast with its
@@ -506,7 +505,6 @@ async fn semantic_only_changes_are_broadcast_but_not_indexed() {
     let ch = got.iter().find(|x| x.id == ev).expect("calendar change");
     assert_eq!(ch.kind, "calendar");
     assert!(vesper_search::SEMANTIC_ONLY_KINDS.contains(&ch.kind.as_str()));
-    assert_eq!(ch.index_kind(), None);
     assert_eq!(ch.workspace_id, Some(f.ws));
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM search_outbox")
         .fetch_one(pool)

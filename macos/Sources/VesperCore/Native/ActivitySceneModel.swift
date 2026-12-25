@@ -87,9 +87,6 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
         .designView: .design,
     ]
 
-    /// Unique base scenes: every kind but the split aliases.
-    public static let uniqueSceneKinds: [ActivitySceneKind] = allCases.filter { splitAliases[$0] == nil }
-
     /// Resolves split aliases (`writing-reply`, `image-view`, `design-view`) to their backing scene.
     public var resolvedScene: ActivitySceneKind {
         Self.splitAliases[self] ?? self
@@ -232,77 +229,11 @@ public struct SceneStyle: Sendable, Equatable {
     public static let paper = SceneStyle(fill: .surfaceRaised, stroke: .borderStrong, strokeWidth: 1)
     public static let empty = SceneStyle(fill: nil, stroke: .borderStrong, strokeWidth: 1.5)
     public static let line = SceneStyle(fill: nil, stroke: .textTertiary, strokeWidth: 2, lineCap: .round)
-    public static let lineAccent = SceneStyle(fill: nil, stroke: .accent, strokeWidth: 2, lineCap: .round)
-    public static let lineDone = SceneStyle(fill: nil, stroke: .stateDone, strokeWidth: 2, lineCap: .round)
 
     // MARK: - Chainable Modifiers
 
-    public func withFill(_ fill: SceneColorToken?) -> SceneStyle {
-        var copy = self; copy.fill = fill; return copy
-    }
-
-    public func withFillOpacity(_ alpha: Double) -> SceneStyle {
-        var copy = self; copy.fillOpacity = alpha; return copy
-    }
-
-    public func withStroke(_ stroke: SceneColorToken?, width: Double? = nil) -> SceneStyle {
-        var copy = self
-        copy.stroke = stroke
-        if let width { copy.strokeWidth = width }
-        return copy
-    }
-
-    public func withStrokeOpacity(_ alpha: Double) -> SceneStyle {
-        var copy = self; copy.strokeOpacity = alpha; return copy
-    }
-
-    public func withStrokeWidth(_ width: Double) -> SceneStyle {
-        var copy = self; copy.strokeWidth = width; return copy
-    }
-
-    public func withLineCap(_ cap: SceneLineCap) -> SceneStyle {
-        var copy = self; copy.lineCap = cap; return copy
-    }
-
-    public func withLineJoin(_ join: SceneLineJoin) -> SceneStyle {
-        var copy = self; copy.lineJoin = join; return copy
-    }
-
-    public func withDash(_ dashes: [Double]?) -> SceneStyle {
-        var copy = self; copy.dashArray = dashes; return copy
-    }
-
-    public func withPathLengthOne(_ enabled: Bool = true) -> SceneStyle {
-        var copy = self; copy.pathLengthOne = enabled; return copy
-    }
-
-    public func withOpacity(_ opacity: Double) -> SceneStyle {
-        var copy = self; copy.opacity = opacity; return copy
-    }
-
-    public func withBaseDashOffset(_ offset: Double) -> SceneStyle {
-        var copy = self; copy.baseDashOffset = offset; return copy
-    }
-
-    public func withBaseTransform(_ transform: MotionTransform) -> SceneStyle {
-        var copy = self; copy.baseTransform = transform; return copy
-    }
-
-    public func withOrigin(_ origin: SceneTransformOrigin) -> SceneStyle {
-        var copy = self; copy.transformOrigin = origin; return copy
-    }
-
     public func withAnimation(_ animation: MotionAnimation?) -> SceneStyle {
         var copy = self; copy.animation = animation; return copy
-    }
-
-    public func withDelay(_ seconds: Double) -> SceneStyle {
-        var copy = self
-        if var anim = copy.animation {
-            anim.delay = seconds
-            copy.animation = anim
-        }
-        return copy
     }
 }
 

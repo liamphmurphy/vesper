@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
-use serde_json::Value;
 
 const CONTEXT_MARKERS: &[&str] = &[
     "\n\n<!-- vesper:knowledge-context -->\n",
@@ -22,13 +21,6 @@ pub enum CcChatWorkbenchMode {
     Branch,
     Visual,
     Trace,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatSteerInput {
-    pub id: String,
-    pub is_pending: bool,
-    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -114,37 +106,6 @@ pub fn cc_chat_inspector_workbench_mode(panel: String) -> Option<CcChatWorkbench
         "turn" => Some(CcChatWorkbenchMode::Live),
         _ => None,
     }
-}
-
-#[uniffi::export]
-pub fn cc_chat_inspector_pending_steer_ids(steers: Vec<CcChatSteerInput>) -> Vec<String> {
-    let mut pending: Vec<CcChatSteerInput> = steers.into_iter().filter(|s| s.is_pending).collect();
-    pending.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    pending.into_iter().map(|s| s.id).collect()
-}
-
-#[uniffi::export]
-pub fn cc_chat_inspector_steer_location_label(
-    file_path: Option<String>,
-    line_number: Option<i64>,
-    end_line_number: Option<i64>,
-) -> Option<String> {
-    let raw = file_path.as_deref()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let base = raw.rsplit('/').next().unwrap_or(raw);
-    let Some(line) = line_number.filter(|&n| n > 0) else {
-        return Some(base.to_string());
-    };
-    if let Some(end) = end_line_number.filter(|&e| e > line) {
-        return Some(format!("{base}:{line}-{end}"));
-    }
-    Some(format!("{base}:{line}"))
 }
 
 #[uniffi::export]
@@ -260,13 +221,6 @@ pub fn cc_chat_inspector_stripped_prompt_preview(body_md: String, limit: i64) ->
     }
     let prefix: String = collapsed.chars().take(lim).collect();
     format!("{}\u{2026}", prefix.trim())
-}
-
-#[uniffi::export]
-pub fn cc_chat_inspector_parse_design_review_toggle(payload_json: Option<String>) -> Option<bool> {
-    let json = payload_json?;
-    let val: Value = serde_json::from_str(&json).ok()?;
-    val.get("on")?.as_bool()
 }
 
 #[uniffi::export]

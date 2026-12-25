@@ -20,14 +20,6 @@ final class LiveSpeechRecognizer {
             case let .failed(reason): reason
             }
         }
-
-        /// The Privacy & Security pane that fixes it, when there is one.
-        var settingsURL: URL? {
-            switch self {
-            case .microphoneDenied: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-            case .unavailable, .failed: nil
-            }
-        }
     }
 
     /// What the person has said in the current utterance so far: the transcriber's final text

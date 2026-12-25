@@ -23,13 +23,6 @@ public typealias TooltipPlacement = ShNavTooltipPlacement
 /// Pure positioning and hover-delay policy for floating AppKit hover tooltips.
 /// Backed by the Rust core (`shell/nav/hover_tooltip.rs`).
 public enum HoverTooltipLogic: Sendable {
-    /// Delay before showing the first tooltip from a cold hover.
-    public static let coldDelayMs = 240
-    /// Short delay when moving between icons while a tooltip is already visible or just dismissed.
-    public static let warmDelayMs = 60
-    /// Grace window after a tooltip dismisses during which the next hover uses `warmDelayMs`.
-    public static let warmWindowMs = 350
-
     public static func delayMs(isCurrentlyVisible: Bool, elapsedSinceDismissMs: Int?) -> Int {
         Int(shNavTooltipDelayMs(
             isCurrentlyVisible: isCurrentlyVisible,

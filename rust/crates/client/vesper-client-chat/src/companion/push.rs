@@ -69,15 +69,6 @@ pub fn cc_comp_push_register_token_request(token: String, environment: String) -
 }
 
 #[uniffi::export]
-pub fn cc_comp_push_clear_token_request() -> CcCompApiCall {
-    CcCompApiCall {
-        method: "DELETE".to_string(),
-        path: "/api/v1/companion/push-token".to_string(),
-        body_json: "{}".to_string(),
-    }
-}
-
-#[uniffi::export]
 pub fn cc_comp_push_action_request(
     payload: CcCompPushPayload,
     action_identifier: String,

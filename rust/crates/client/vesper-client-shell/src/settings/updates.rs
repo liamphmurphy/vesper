@@ -27,19 +27,12 @@ pub struct ShSetUpdateInfo {
 
 pub const DMG_ASSET_NAME: &str = "Vesper-arm64.dmg";
 pub const DMG_SHA256_ASSET_NAME: &str = "Vesper-arm64.dmg.sha256";
-pub const RELEASE_REPO: &str = "liamphmurphy/vesper";
 
 const TRUSTED_ASSET_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
-
-/// Parses a semver string (`v?major.minor.patch(-pre)?(+build)?`).
-#[uniffi::export]
-pub fn sh_set_updates_parse_version(raw: Option<String>) -> Option<ShSetParsedVersion> {
-    parse_version_str(raw.as_deref()?)
-}
 
 fn parse_version_str(raw: &str) -> Option<ShSetParsedVersion> {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -64,12 +57,6 @@ fn parse_version_str(raw: &str) -> Option<ShSetParsedVersion> {
         patch,
         pre,
     })
-}
-
-/// Semver-style compare (`-1`, `0`, `1`); pre-releases sort before their release. Unparseable -> `0`.
-#[uniffi::export]
-pub fn sh_set_updates_compare_versions(a: String, b: String) -> i64 {
-    compare_versions_str(&a, &b)
 }
 
 fn compare_versions_str(a: &str, b: &str) -> i64 {
@@ -127,12 +114,6 @@ fn parse_url_scheme_host(raw: &str) -> Option<(String, String)> {
         return None;
     }
     Some((scheme, host))
-}
-
-/// True when `raw` is an HTTPS URL on GitHub's release asset hosts or `feed_host`.
-#[uniffi::export]
-pub fn sh_set_updates_is_trusted_asset_url(raw: String, feed_host: Option<String>) -> bool {
-    is_trusted_asset_url_str(&raw, feed_host.as_deref())
 }
 
 fn is_trusted_asset_url_str(raw: &str, feed_host: Option<&str>) -> bool {
@@ -299,25 +280,6 @@ pub fn sh_set_updates_can_install_in_place(
     has_dmg_url && has_sha256_url
 }
 
-/// Returns `"firstRun"`, `"same"`, `"upgrade"`, or `"downgrade"`.
-#[uniffi::export]
-pub fn sh_set_updates_version_transition(
-    last_version: Option<String>,
-    current_version: String,
-) -> String {
-    let Some(last) = last_version else {
-        return "firstRun".into();
-    };
-    if parse_version_str(&last).is_none() {
-        return "firstRun".into();
-    }
-    match compare_versions_str(&current_version, &last) {
-        0 => "same".into(),
-        c if c > 0 => "upgrade".into(),
-        _ => "downgrade".into(),
-    }
-}
-
 /// Returns true when an update check is due (times in milliseconds since epoch).
 #[uniffi::export]
 pub fn sh_set_updates_is_check_due(
@@ -373,7 +335,7 @@ mod tests {
     #[test]
     fn semver_parsing_and_comparison() {
         assert_eq!(
-            sh_set_updates_parse_version(Some("v1.2.3-beta.1".into())),
+            parse_version_str("v1.2.3-beta.1"),
             Some(ShSetParsedVersion {
                 major: 1,
                 minor: 2,
@@ -381,23 +343,14 @@ mod tests {
                 pre: "beta.1".into()
             })
         );
-        assert!(sh_set_updates_parse_version(Some("1.2".into())).is_none());
-        assert_eq!(
-            sh_set_updates_compare_versions("0.2.0".into(), "0.1.9".into()),
-            1
-        );
-        assert_eq!(
-            sh_set_updates_compare_versions("1.0.0-rc.1".into(), "1.0.0".into()),
-            -1
-        );
-        assert_eq!(
-            sh_set_updates_compare_versions("v1.10.0".into(), "1.9.9".into()),
-            1
-        );
+        assert!(parse_version_str("1.2").is_none());
+        assert_eq!(compare_versions_str("0.2.0", "0.1.9"), 1);
+        assert_eq!(compare_versions_str("1.0.0-rc.1", "1.0.0"), -1);
+        assert_eq!(compare_versions_str("v1.10.0", "1.9.9"), 1);
     }
 
     #[test]
-    fn pick_update_and_assets_and_checksum() {
+    fn pick_update_assets_checksum_and_install() {
         let feed = "https://api.github.com/repos/liamphmurphy/vesper/releases/latest";
         let rel = serde_json::json!({
             "tag_name": "v0.8.0",
@@ -447,9 +400,5 @@ mod tests {
             true,
             true
         ));
-        assert_eq!(
-            sh_set_updates_version_transition(Some("0.3.0".into()), "0.2.0".into()),
-            "downgrade"
-        );
     }
 }

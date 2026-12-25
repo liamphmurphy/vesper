@@ -20,19 +20,6 @@ public enum AppleMapsHandoff: Sendable {
         case transit
     }
 
-    /// A day stop with what's needed to decide whether it's still ahead of the person.
-    public struct TimedStop: Sendable, Equatable {
-        public var coordinate: MapAnchorLogic.Coordinate
-        public var endISO: String
-        public var allDay: Bool
-
-        public init(coordinate: MapAnchorLogic.Coordinate, endISO: String, allDay: Bool) {
-            self.coordinate = coordinate
-            self.endISO = endISO
-            self.allDay = allDay
-        }
-    }
-
     /// Directions through `stops` in order: the last stop is the destination and the earlier ones
     /// are waypoints. Starts at `source`, or at the person's current location when it's nil.
     /// A nil `mode` leaves the choice to the person's default transport in Maps.
@@ -57,18 +44,6 @@ public enum AppleMapsHandoff: Sendable {
         var components = URLComponents(string: directionsBaseURL)
         components?.queryItems = items
         return components?.url
-    }
-
-    /// Stops still worth routing to at `now`: drops timed events that have already ended, so
-    /// starting the day route mid-afternoon doesn't send the person back to the morning's stops.
-    /// All-day events and events without a parseable end stay. Order is preserved.
-    public static func remainingStops(_ stops: [TimedStop], now: Date) -> [MapAnchorLogic.Coordinate] {
-        stops.compactMap { stop in
-            if !stop.allDay, let end = APIDate.parse(stop.endISO), end <= now {
-                return nil
-            }
-            return stop.coordinate
-        }
     }
 
     /// `lat,lng` with six decimals (~0.1 m), independent of the device locale's decimal separator.

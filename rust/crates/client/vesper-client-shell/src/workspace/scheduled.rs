@@ -2,8 +2,7 @@
 //! descriptions, validation, run stats, and nav command decoding (`ScheduledLogic.swift`).
 
 use crate::nav::api_date::sh_nav_parse_rfc3339;
-use std::collections::{BTreeSet, HashMap};
-use vesper_client_api::generated::schemas::{ScheduledRun, ScheduledRunState};
+use std::collections::BTreeSet;
 
 const DAY_NAMES: &[&str] = &[
     "Sunday",
@@ -34,22 +33,6 @@ pub struct ShWsScheduledTaskMetaInput {
 pub struct ShWsScheduledCronValidation {
     pub is_valid: bool,
     pub summary: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsScheduledMessageInput {
-    pub id: String,
-    pub role: String,
-    pub has_scheduled_run: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsScheduledRunStats {
-    pub total_runs: i64,
-    pub passed_runs: i64,
-    pub total_cost_micros: i64,
-    pub pass_rate_percent: i64,
-    pub footer_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -107,14 +90,6 @@ pub fn sh_ws_scheduled_filter_ids(
         })
         .map(|t| t.id)
         .collect()
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_tasks_needing_you(tasks: Vec<ShWsScheduledTaskMetaInput>) -> i64 {
-    tasks
-        .iter()
-        .filter(|t| t.latest_run_state.as_deref() == Some("waiting"))
-        .count() as i64
 }
 
 #[uniffi::export]
@@ -250,25 +225,6 @@ pub fn sh_ws_scheduled_compact_cadence(
 }
 
 #[uniffi::export]
-pub fn sh_ws_scheduled_short_until(iso: Option<String>, now_epoch: f64) -> Option<String> {
-    let target = sh_nav_parse_rfc3339(iso?)?;
-    let secs = (target - now_epoch).round() as i64;
-    if secs <= 60 {
-        return Some("now".to_string());
-    }
-    let mins = secs / 60;
-    if mins < 60 {
-        return Some(format!("{mins}m"));
-    }
-    let hours = mins / 60;
-    if hours < 48 {
-        return Some(format!("{hours}h"));
-    }
-    let days = hours / 24;
-    Some(format!("{days}d"))
-}
-
-#[uniffi::export]
 pub fn sh_ws_scheduled_run_duration_label(
     started_at: String,
     finished_at: Option<String>,
@@ -301,21 +257,6 @@ pub fn sh_ws_scheduled_run_duration_label(
 }
 
 #[uniffi::export]
-pub fn sh_ws_scheduled_trigger_label(raw_trigger: String) -> String {
-    match raw_trigger.as_str() {
-        "manual" => "Manual",
-        "catchup" => "Catch-up",
-        _ => "Scheduled",
-    }
-    .to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_money_label(micros: i64) -> String {
-    format!("${:.2}", (micros as f64) / 1_000_000.0)
-}
-
-#[uniffi::export]
 pub fn sh_ws_scheduled_run_state_label(state: String) -> String {
     match state.as_str() {
         "running" => "Running".to_string(),
@@ -342,74 +283,6 @@ pub fn sh_ws_scheduled_run_state_tone(state: String) -> String {
         _ => "neutral",
     }
     .to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_follow_up_counts(
-    messages: Vec<ShWsScheduledMessageInput>,
-) -> HashMap<String, i64> {
-    let mut counts: HashMap<String, i64> = HashMap::new();
-    let mut current_run_msg_id: Option<String> = None;
-    for msg in messages {
-        if msg.role == "user" && msg.has_scheduled_run {
-            current_run_msg_id = Some(msg.id.clone());
-            counts.insert(msg.id, 0);
-        } else if msg.role == "user"
-            && let Some(ref active) = current_run_msg_id
-        {
-            *counts.entry(active.clone()).or_insert(0) += 1;
-        }
-    }
-    counts
-}
-
-#[uniffi::export]
-pub fn sh_ws_scheduled_recent_run_stats(
-    runs: Vec<ScheduledRun>,
-    now_epoch: f64,
-) -> ShWsScheduledRunStats {
-    let cutoff = now_epoch - 30.0 * 86_400.0;
-    let recent: Vec<&ScheduledRun> = runs
-        .iter()
-        .filter(|r| match sh_nav_parse_rfc3339(r.started_at.clone()) {
-            Some(ts) => ts >= cutoff,
-            None => true,
-        })
-        .collect();
-    let total_runs = recent.len() as i64;
-    let passed_runs = recent
-        .iter()
-        .filter(|r| r.state == ScheduledRunState::Done)
-        .count() as i64;
-    let total_cost_micros: i64 = recent.iter().map(|r| r.cost_micros.0.max(0)).sum();
-    let pass_rate_percent = if total_runs > 0 {
-        ((passed_runs as f64) / (total_runs as f64) * 100.0).round() as i64
-    } else {
-        0
-    };
-    let footer_label = if total_runs == 0 {
-        "No runs in the last 30 days".to_string()
-    } else {
-        let noun = if total_runs == 1 { "run" } else { "runs" };
-        let mut parts = vec![
-            format!("30d: {total_runs} {noun}"),
-            format!("{pass_rate_percent}% passed"),
-        ];
-        if total_cost_micros > 0 {
-            parts.push(format!(
-                "{} total",
-                sh_ws_scheduled_money_label(total_cost_micros)
-            ));
-        }
-        parts.join(" \u{00B7} ")
-    };
-    ShWsScheduledRunStats {
-        total_runs,
-        passed_runs,
-        total_cost_micros,
-        pass_rate_percent,
-        footer_label,
-    }
 }
 
 fn is_valid_cron_field(field: &str, lo_bound: i64, hi_bound: i64) -> bool {
@@ -627,7 +500,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cadence_and_countdowns() {
+    fn cadence_and_run_duration() {
         assert_eq!(
             sh_ws_scheduled_compact_cadence("daily".into(), vec![], 1, "08:00".into(), "".into()),
             "Daily 8:00 AM"
@@ -653,10 +526,6 @@ mod tests {
             "15th \u{00B7} 2:00 PM"
         );
         let now = sh_nav_parse_rfc3339("2026-12-01T16:30:00Z".into()).unwrap();
-        assert_eq!(
-            sh_ws_scheduled_short_until(Some("2026-12-01T16:55:00Z".into()), now).as_deref(),
-            Some("25m")
-        );
         assert_eq!(
             sh_ws_scheduled_run_duration_label(
                 "2026-12-01T16:00:00Z".into(),
@@ -692,43 +561,5 @@ mod tests {
         });
         assert!(!bad.is_valid);
         assert!(bad.errors.len() >= 4);
-    }
-
-    #[test]
-    fn recent_run_stats_read_api_runs_from_the_last_30_days() {
-        use vesper_client_api::generated::domain_schemas::DomainInt;
-        let run = |started_at: &str, state: ScheduledRunState, cost: i64| ScheduledRun {
-            started_at: started_at.into(),
-            state,
-            cost_micros: DomainInt(cost),
-            ..Default::default()
-        };
-        let now = sh_nav_parse_rfc3339("2026-12-15T00:00:00Z".into()).unwrap();
-        let stats = sh_ws_scheduled_recent_run_stats(
-            vec![
-                run("2026-12-14T08:00:00Z", ScheduledRunState::Done, 1_250_000),
-                run("2026-12-13T08:00:00Z", ScheduledRunState::Failed, -5),
-                run(
-                    "2026-12-12T08:00:00Z",
-                    ScheduledRunState::Unknown("queued".into()),
-                    0,
-                ),
-                // Older than 30 days: left out.
-                run("2026-10-01T08:00:00Z", ScheduledRunState::Done, 9_000_000),
-            ],
-            now,
-        );
-        assert_eq!(stats.total_runs, 3);
-        assert_eq!(stats.passed_runs, 1);
-        assert_eq!(stats.total_cost_micros, 1_250_000);
-        assert_eq!(stats.pass_rate_percent, 33);
-        assert_eq!(
-            stats.footer_label,
-            "30d: 3 runs \u{00B7} 33% passed \u{00B7} $1.25 total"
-        );
-        assert_eq!(
-            sh_ws_scheduled_recent_run_stats(vec![], now).footer_label,
-            "No runs in the last 30 days"
-        );
     }
 }

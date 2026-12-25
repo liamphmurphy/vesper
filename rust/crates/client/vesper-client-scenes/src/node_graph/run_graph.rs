@@ -6,9 +6,6 @@ use std::collections::{HashMap, HashSet};
 use super::model::{NgDocument, NgEdge, NgNode, NgPoint, NgRect, NgShape, NgTone};
 use super::time::{epoch, format_duration};
 
-pub const NG_RUN_GROUP_THRESHOLD: i64 = 12;
-pub const NG_RUN_MIN_GROUP: usize = 3;
-
 pub const NG_RUN_COLUMN_STEP: f64 = 168.0;
 pub const NG_RUN_NODE_WIDTH: f64 = 148.0;
 pub const NG_RUN_NODE_HEIGHT: f64 = 54.0;
@@ -48,10 +45,6 @@ impl NgNodeStatus {
             Self::Failed => NgTone::Blocked,
             Self::Pending | Self::Cancelled => NgTone::Neutral,
         }
-    }
-
-    fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::Waiting | Self::Pending)
     }
 }
 
@@ -504,23 +497,6 @@ pub fn ng_turn_by_event(mut events: Vec<NgRunEventInput>) -> Vec<NgSeqTurn> {
     out
 }
 
-#[uniffi::export]
-pub fn ng_final_message(mut events: Vec<NgRunEventInput>) -> Option<String> {
-    events.sort_by_key(|a| std::cmp::Reverse(a.seq));
-    for e in &events {
-        if e.event_type == "message"
-            && !e.has_kind
-            && let Some(text) = &e.text
-        {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 fn turn_starts(events: &[NgRunEventInput]) -> Vec<(i64, f64)> {
     events
         .iter()
@@ -860,262 +836,6 @@ pub fn ng_build_run_graph(detail: NgRunDetailInput) -> NgRunGraph {
 }
 
 #[uniffi::export]
-pub fn ng_group_status(turns: Vec<NgTurnNode>) -> NgNodeStatus {
-    for s in [
-        NgNodeStatus::Failed,
-        NgNodeStatus::Running,
-        NgNodeStatus::Waiting,
-        NgNodeStatus::Pending,
-        NgNodeStatus::Cancelled,
-    ] {
-        if turns.iter().any(|t| t.status == s) {
-            return s;
-        }
-    }
-    NgNodeStatus::Done
-}
-
-#[uniffi::export]
-pub fn ng_layout_run_graph(
-    graph: NgRunGraph,
-    expanded: Vec<String>,
-    keep: Vec<String>,
-    threshold: i64,
-) -> NgRunGraphLayout {
-    let expanded_set: HashSet<&str> = expanded.iter().map(String::as_str).collect();
-    let keep_set: HashSet<&str> = keep.iter().map(String::as_str).collect();
-
-    let mut by_id: HashMap<&str, &NgRunGraphNode> = HashMap::new();
-    for n in &graph.nodes {
-        by_id.insert(n.id(), n);
-    }
-
-    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
-    for e in &graph.edges {
-        out.entry(e.from.as_str()).or_default().push(e.to.as_str());
-    }
-
-    fn count_runs<'a>(
-        ids: &[&'a str],
-        by_id: &HashMap<&'a str, &'a NgRunGraphNode>,
-        out: &HashMap<&'a str, Vec<&'a str>>,
-    ) -> i64 {
-        ids.iter().fold(0i64, |sum, &kid| {
-            let sub_kids: Vec<&str> = out
-                .get(kid)
-                .map(|v| {
-                    v.iter()
-                        .copied()
-                        .filter(|id| {
-                            matches!(by_id.get(id), Some(NgRunGraphNode::SubagentRun { .. }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            sum + 1 + count_runs(&sub_kids, by_id, out)
-        })
-    }
-
-    fn walk_subagent<'a>(
-        run_node_id: &'a str,
-        depth: i64,
-        by_id: &HashMap<&'a str, &'a NgRunGraphNode>,
-        out: &HashMap<&'a str, Vec<&'a str>>,
-        expanded: &HashSet<&str>,
-        items: &mut Vec<NgBranchItem>,
-    ) {
-        let Some(&node) = by_id.get(run_node_id) else {
-            return;
-        };
-        items.push(NgBranchItem::Node {
-            node: node.clone(),
-            depth,
-        });
-        let kids: Vec<&str> = out
-            .get(run_node_id)
-            .map(|v| {
-                v.iter()
-                    .copied()
-                    .filter(|id| matches!(by_id.get(id), Some(NgRunGraphNode::SubagentRun { .. })))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if kids.is_empty() {
-            return;
-        }
-        if depth >= 1 && !expanded.contains(run_node_id) {
-            items.push(NgBranchItem::More {
-                id: format!("more:{run_node_id}"),
-                parent: run_node_id.to_string(),
-                count: count_runs(&kids, by_id, out),
-                depth: depth + 1,
-            });
-            return;
-        }
-        for kid in kids {
-            walk_subagent(kid, depth + 1, by_id, out, expanded, items);
-        }
-    }
-
-    let branch_of = |turn_id: &str| -> Vec<NgBranchItem> {
-        let mut items = Vec::new();
-        let targets = out.get(turn_id).map(Vec::as_slice).unwrap_or(&[]);
-        for &k in targets {
-            if matches!(by_id.get(k), Some(NgRunGraphNode::SubagentRun { .. })) {
-                walk_subagent(k, 1, &by_id, &out, &expanded_set, &mut items);
-            }
-        }
-        for &k in targets {
-            if let Some(&n) = by_id.get(k)
-                && matches!(n, NgRunGraphNode::SubagentJob { .. })
-            {
-                items.push(NgBranchItem::Node {
-                    node: n.clone(),
-                    depth: 1,
-                });
-            }
-        }
-        for &k in targets {
-            if let Some(&n) = by_id.get(k)
-                && matches!(n, NgRunGraphNode::Error { .. })
-            {
-                items.push(NgBranchItem::Node {
-                    node: n.clone(),
-                    depth: 1,
-                });
-            }
-        }
-        items
-    };
-
-    let mut turns: Vec<NgTurnNode> = graph
-        .nodes
-        .iter()
-        .filter_map(|n| match n {
-            NgRunGraphNode::Turn { node } => Some(node.clone()),
-            _ => None,
-        })
-        .collect();
-    turns.sort_by_key(|t| t.turn);
-
-    let mut gate_after: HashMap<i64, NgRunGraphNode> = HashMap::new();
-    for n in &graph.nodes {
-        if let NgRunGraphNode::Gate { node } = n {
-            gate_after.insert(node.after_turn, n.clone());
-        }
-    }
-
-    let grouping = (turns.len() as i64) > threshold;
-    let mut columns: Vec<NgColumn> = Vec::new();
-    let mut pending_quiet: Vec<NgTurnNode> = Vec::new();
-
-    let flush = |pending: &mut Vec<NgTurnNode>, columns: &mut Vec<NgColumn>| {
-        let Some(first) = pending.first() else {
-            return;
-        };
-        let g_id = format!("group:{}", first.turn);
-        if pending.len() >= NG_RUN_MIN_GROUP && !expanded_set.contains(g_id.as_str()) {
-            let status = ng_group_status(pending.clone());
-            columns.push(NgColumn {
-                main: NgMainItem::Group {
-                    group: NgGroupItem {
-                        id: g_id,
-                        turns: std::mem::take(pending),
-                        status,
-                    },
-                },
-                branch: Vec::new(),
-            });
-        } else {
-            for t in pending.drain(..) {
-                columns.push(NgColumn {
-                    main: NgMainItem::Node {
-                        node: NgRunGraphNode::Turn { node: t },
-                    },
-                    branch: Vec::new(),
-                });
-            }
-        }
-    };
-
-    for (i, t) in turns.iter().enumerate() {
-        let branch = branch_of(&t.id);
-        let quiet = grouping
-            && i + 1 < turns.len()
-            && branch.is_empty()
-            && !t.status.is_active()
-            && !keep_set.contains(t.id.as_str());
-        if quiet {
-            pending_quiet.push(t.clone());
-        } else {
-            flush(&mut pending_quiet, &mut columns);
-            columns.push(NgColumn {
-                main: NgMainItem::Node {
-                    node: NgRunGraphNode::Turn { node: t.clone() },
-                },
-                branch,
-            });
-        }
-        if let Some(gate) = gate_after.get(&t.turn) {
-            flush(&mut pending_quiet, &mut columns);
-            columns.push(NgColumn {
-                main: NgMainItem::Node { node: gate.clone() },
-                branch: Vec::new(),
-            });
-        }
-    }
-    flush(&mut pending_quiet, &mut columns);
-
-    if let Some(outcome) = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n, NgRunGraphNode::Outcome { .. }))
-    {
-        columns.push(NgColumn {
-            main: NgMainItem::Node {
-                node: outcome.clone(),
-            },
-            branch: Vec::new(),
-        });
-    }
-
-    let placed: HashSet<String> = columns
-        .iter()
-        .flat_map(|c| {
-            std::iter::once(c.main.id().to_string())
-                .chain(c.branch.iter().map(|b| b.id().to_string()))
-        })
-        .collect();
-
-    let mut stray: Vec<NgRunGraphNode> = graph
-        .nodes
-        .iter()
-        .filter(|n| matches!(n, NgRunGraphNode::Error { .. }) && !placed.contains(n.id()))
-        .cloned()
-        .collect();
-
-    if !stray.is_empty() {
-        if columns.is_empty() {
-            let first = stray.remove(0);
-            columns.push(NgColumn {
-                main: NgMainItem::Node { node: first },
-                branch: Vec::new(),
-            });
-        }
-        for s in stray {
-            columns[0]
-                .branch
-                .push(NgBranchItem::Node { node: s, depth: 1 });
-        }
-    }
-
-    NgRunGraphLayout {
-        columns,
-        turn_count: turns.len() as i64,
-    }
-}
-
-#[uniffi::export]
 pub fn ng_run_graph_node_labels(node: NgRunGraphNode) -> NgItemLabels {
     match node {
         NgRunGraphNode::Turn { node: n } => {
@@ -1360,103 +1080,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grouping_and_nested_runs() {
-        let mut nodes: Vec<NgRunGraphNode> = (1..=20)
-            .map(|i| NgRunGraphNode::Turn {
-                node: NgTurnNode {
-                    id: format!("turn:{i}"),
-                    turn: i,
-                    trigger: if i == 1 { "start" } else { "resume" }.into(),
-                    status: if i == 20 {
-                        NgNodeStatus::Running
-                    } else {
-                        NgNodeStatus::Done
-                    },
-                    started_at: String::new(),
-                    ended_at: None,
-                    duration_ms: None,
-                    cost_usd: None,
-                },
-            })
-            .collect();
-        let mut edges: Vec<NgRunGraphEdge> = (1..20)
-            .map(|i| NgRunGraphEdge {
-                id: format!("seq:{i}"),
-                kind: NgEdgeKind::Sequence,
-                from: format!("turn:{i}"),
-                to: format!("turn:{}", i + 1),
-            })
-            .collect();
-        nodes.push(NgRunGraphNode::SubagentRun {
-            node: NgSubagentNode {
-                id: "run:a".into(),
-                run_id: "a".into(),
-                agent: "coder".into(),
-                status: NgNodeStatus::Done,
-                cost_usd: 0.12,
-                depth: 1,
-                child_count: 1,
-                expanded: true,
-            },
-        });
-        nodes.push(NgRunGraphNode::SubagentRun {
-            node: NgSubagentNode {
-                id: "run:b".into(),
-                run_id: "b".into(),
-                agent: "reviewer".into(),
-                status: NgNodeStatus::Done,
-                cost_usd: 0.05,
-                depth: 2,
-                child_count: 0,
-                expanded: false,
-            },
-        });
-        edges.push(NgRunGraphEdge {
-            id: "del:1".into(),
-            kind: NgEdgeKind::Delegation,
-            from: "turn:10".into(),
-            to: "run:a".into(),
-        });
-        edges.push(NgRunGraphEdge {
-            id: "del:2".into(),
-            kind: NgEdgeKind::Delegation,
-            from: "run:a".into(),
-            to: "run:b".into(),
-        });
-
-        let graph = NgRunGraph { nodes, edges };
-        let layout = ng_layout_run_graph(
-            graph.clone(),
-            vec![],
-            vec!["turn:15".into()],
-            NG_RUN_GROUP_THRESHOLD,
-        );
-        let main_ids: Vec<&str> = layout.columns.iter().map(|c| c.main.id()).collect();
-        assert_eq!(main_ids.first().copied(), Some("group:1"));
-        assert!(main_ids.contains(&"turn:10"));
-        assert!(main_ids.contains(&"turn:15"));
-        assert_eq!(main_ids.last().copied(), Some("turn:20"));
-
-        let col10 = layout
-            .columns
-            .iter()
-            .find(|c| c.main.id() == "turn:10")
-            .unwrap();
-        let branch_ids: Vec<&str> = col10.branch.iter().map(NgBranchItem::id).collect();
-        assert_eq!(branch_ids, vec!["run:a", "more:run:a"]);
-
-        let expanded =
-            ng_layout_run_graph(graph, vec!["run:a".into()], vec![], NG_RUN_GROUP_THRESHOLD);
-        let exp_col10 = expanded
-            .columns
-            .iter()
-            .find(|c| c.main.id() == "turn:10")
-            .unwrap();
-        let exp_ids: Vec<&str> = exp_col10.branch.iter().map(NgBranchItem::id).collect();
-        assert_eq!(exp_ids, vec!["run:a", "run:b"]);
-    }
-
-    #[test]
     fn builds_subagent_jobs_and_document() {
         let detail = NgRunDetailInput {
             run: NgRunInput {
@@ -1533,7 +1156,26 @@ mod tests {
         };
 
         let graph = ng_build_run_graph(detail);
-        let layout = ng_layout_run_graph(graph, vec![], vec![], NG_RUN_GROUP_THRESHOLD);
+        let node_of = |id: &str| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.id() == id)
+                .unwrap_or_else(|| panic!("graph should contain {id}"))
+                .clone()
+        };
+        let layout = NgRunGraphLayout {
+            columns: vec![NgColumn {
+                main: NgMainItem::Node {
+                    node: node_of("turn:1"),
+                },
+                branch: vec![NgBranchItem::Node {
+                    node: node_of("job:job-1"),
+                    depth: 1,
+                }],
+            }],
+            turn_count: 1,
+        };
         let doc = ng_run_graph_build_document(layout, None);
         let job_node = doc.nodes.iter().find(|n| n.id == "job:job-1").unwrap();
         assert_eq!(job_node.title, "↳ Codebase Researcher");

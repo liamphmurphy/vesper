@@ -1,28 +1,16 @@
 //! Remote profile owner authentication, browser-link pairing, and companion QR
 //! pairing services exposed over UniFFI (`Api*` / `api_*`).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
-use crate::client::ApiHeaderPair;
-use crate::transport::{ApiHttpTransport, ApiSessionConfig, ApiTransportClient, ApiTransportError};
+use crate::transport::ApiTransportError;
 
 const PAIRING_URI_PREFIX: &str = "vesper-pair://v1?data=";
 const PAIRING_CODE_PREFIX: &str = "vcp_";
-const POLL_TOKEN_HEADER: &str = "X-Vesper-Poll-Token";
 
 // ============================================================================
 // MARK: - Owner Credential -> Device Token Exchange
 // ============================================================================
-
-#[derive(Serialize)]
-struct AuthDeviceTokenBody<'a> {
-    login: &'a str,
-    password: &'a str,
-    device_name: &'a str,
-    platform: &'a str,
-}
 
 /// Minted revocable `vcd_` device token returned by `POST /api/v1/auth/device-token`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -39,127 +27,9 @@ pub struct ApiRemoteDeviceToken {
     pub login: String,
 }
 
-/// Exchanges owner credentials directly for an owner-scoped `vcd_` device token
-/// (`POST /api/v1/auth/device-token`).
-#[uniffi::export]
-pub async fn api_auth_exchange_device_token(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    login: String,
-    password: String,
-    device_name: String,
-    platform: String,
-    timeout_secs: f64,
-) -> Result<ApiRemoteDeviceToken, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let req = AuthDeviceTokenBody {
-        login: &login,
-        password: &password,
-        device_name: &device_name,
-        platform: &platform,
-    };
-    client
-        .send_json(
-            "POST",
-            "/api/v1/auth/device-token",
-            Some(&req),
-            timeout_secs,
-        )
-        .await
-}
-
 // ============================================================================
 // MARK: - Browser-Link Remote Desktop / CLI Pairing
 // ============================================================================
-
-#[derive(Serialize)]
-struct RemotePairingStartBody<'a> {
-    device_name: &'a str,
-    platform: &'a str,
-}
-
-/// Pending browser-link pairing session returned by `POST /api/v1/cli-auth/start`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiRemotePairingSession {
-    pub session_id: String,
-    pub poll_token: String,
-    pub code: String,
-    pub verify_url: String,
-    pub expires_at: String,
-}
-
-/// Starts a browser-link pairing session (`POST /api/v1/cli-auth/start`).
-#[uniffi::export]
-pub async fn api_remote_pairing_start(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    device_name: String,
-    platform: String,
-    timeout_secs: f64,
-) -> Result<ApiRemotePairingSession, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let req = RemotePairingStartBody {
-        device_name: &device_name,
-        platform: &platform,
-    };
-    client
-        .send_json("POST", "/api/v1/cli-auth/start", Some(&req), timeout_secs)
-        .await
-}
-
-/// Current approval state of a browser-link pairing session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum ApiRemotePairingStatus {
-    Pending,
-    Approved,
-    Denied,
-    Expired,
-}
-
-/// Poll outcome returned by `GET /api/v1/cli-auth/poll/{session_id}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiRemotePairingPoll {
-    pub status: ApiRemotePairingStatus,
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub device_name: Option<String>,
-    #[serde(default)]
-    pub device_token: Option<String>,
-    #[serde(default)]
-    pub host_name: Option<String>,
-}
-
-/// Polls a browser-link pairing session (`GET /api/v1/cli-auth/poll/{session_id}`)
-/// authenticating with `X-Vesper-Poll-Token`.
-#[uniffi::export]
-pub async fn api_remote_pairing_poll(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    session_id: String,
-    poll_token: String,
-    timeout_secs: f64,
-) -> Result<ApiRemotePairingPoll, ApiTransportError> {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() || trimmed.contains(['/', '?', '#', '&']) || trimmed.contains("..") {
-        return Err(ApiTransportError::InvalidPath {
-            path: format!("/api/v1/cli-auth/poll/{session_id}"),
-        });
-    }
-    let path = format!("/api/v1/cli-auth/poll/{trimmed}");
-    let client = ApiTransportClient::from_config(config, transport);
-    let extra = [ApiHeaderPair {
-        name: POLL_TOKEN_HEADER.to_string(),
-        value: poll_token,
-    }];
-    let bytes = client
-        .request_raw_with_headers("GET", &path, &extra, None, timeout_secs)
-        .await?;
-    serde_json::from_slice(&bytes).map_err(|e| ApiTransportError::Decoding {
-        message: e.to_string(),
-    })
-}
 
 // ============================================================================
 // MARK: - Companion QR Pairing URI Parser & Code Redemption
@@ -292,76 +162,9 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[derive(Serialize)]
-struct CompanionPairBody<'a> {
-    code: &'a str,
-    device_name: &'a str,
-    platform: &'a str,
-}
-
-/// Redeemed companion device token returned by `POST /api/v1/companion/pair`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCompanionPairResult {
-    pub device_id: String,
-    pub device_name: String,
-    pub device_token: String,
-    pub host_name: String,
-}
-
-/// Redeems a one-time `vcp_` QR pairing code (`POST /api/v1/companion/pair`).
-#[uniffi::export]
-pub async fn api_redeem_companion_pairing_code(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    code: String,
-    device_name: String,
-    platform: String,
-    timeout_secs: f64,
-) -> Result<ApiCompanionPairResult, ApiTransportError> {
-    let client = ApiTransportClient::from_config(config, transport);
-    let req = CompanionPairBody {
-        code: &code,
-        device_name: &device_name,
-        platform: &platform,
-    };
-    client
-        .send_json("POST", "/api/v1/companion/pair", Some(&req), timeout_secs)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{ApiHttpRequest, ApiHttpResponse};
-    use std::future::Future;
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
-    struct FakeTransport {
-        last_request: Mutex<Option<ApiHttpRequest>>,
-        response: ApiHttpResponse,
-    }
-
-    #[async_trait::async_trait]
-    impl ApiHttpTransport for FakeTransport {
-        async fn execute(
-            &self,
-            request: ApiHttpRequest,
-        ) -> Result<ApiHttpResponse, ApiTransportError> {
-            *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
-            Ok(self.response.clone())
-        }
-    }
-
-    fn poll_ready<F: Future>(fut: F) -> F::Output {
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        let mut pinned = Box::pin(fut);
-        match pinned.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => out,
-            Poll::Pending => panic!("FakeTransport future should complete synchronously"),
-        }
-    }
 
     fn encode_base64url_for_test(bytes: &[u8], pad: bool) -> String {
         const ALPHABET: &[u8; 64] =
@@ -394,139 +197,6 @@ mod tests {
             _ => unreachable!(),
         }
         out
-    }
-
-    #[test]
-    fn exchange_device_token_posts_credentials_and_decodes_response() {
-        let fake = Arc::new(FakeTransport {
-            last_request: Mutex::new(None),
-            response: ApiHttpResponse {
-                status_code: 201,
-                body: br#"{"device_id":"dev-1","device_name":"Studio Mac","platform":"macos-owner","device_token":"vcd_secret_123","login":"liam"}"#.to_vec(),
-            },
-        });
-        let cfg = ApiSessionConfig {
-            base_url: "https://vesper.tailnet.ts.net".to_string(),
-            auth: None,
-        };
-        let res = poll_ready(api_auth_exchange_device_token(
-            cfg,
-            fake.clone(),
-            "liam".to_string(),
-            "correct horse".to_string(),
-            "Studio Mac".to_string(),
-            "macos-owner".to_string(),
-            15.0,
-        ))
-        .expect("exchange succeeded");
-
-        assert_eq!(
-            res,
-            ApiRemoteDeviceToken {
-                device_id: "dev-1".to_string(),
-                device_name: "Studio Mac".to_string(),
-                platform: "macos-owner".to_string(),
-                device_token: "vcd_secret_123".to_string(),
-                login: "liam".to_string(),
-            }
-        );
-
-        let captured = fake
-            .last_request
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("captured request");
-        assert_eq!(captured.method, "POST");
-        assert_eq!(
-            captured.url,
-            "https://vesper.tailnet.ts.net/api/v1/auth/device-token"
-        );
-        let sent_json: serde_json::Value =
-            serde_json::from_slice(captured.body.as_deref().unwrap()).unwrap();
-        assert_eq!(sent_json["login"], "liam");
-        assert_eq!(sent_json["device_name"], "Studio Mac");
-        assert_eq!(sent_json["platform"], "macos-owner");
-    }
-
-    #[test]
-    fn remote_pairing_start_and_poll_send_poll_token_header() {
-        let start_transport = Arc::new(FakeTransport {
-            last_request: Mutex::new(None),
-            response: ApiHttpResponse {
-                status_code: 201,
-                body: br#"{"session_id":"sess-42","poll_token":"pt-xyz","code":"code-42","verify_url":"https://vesper.example.com/auth/cli/code-42","expires_at":"2030-01-01T00:00:00Z"}"#.to_vec(),
-            },
-        });
-        let cfg = ApiSessionConfig {
-            base_url: "https://vesper.example.com".to_string(),
-            auth: None,
-        };
-        let started = poll_ready(api_remote_pairing_start(
-            cfg.clone(),
-            start_transport.clone(),
-            "Studio Mac".to_string(),
-            "macos-owner".to_string(),
-            10.0,
-        ))
-        .expect("start succeeded");
-        assert_eq!(started.session_id, "sess-42");
-        assert_eq!(started.poll_token, "pt-xyz");
-
-        let poll_transport = Arc::new(FakeTransport {
-            last_request: Mutex::new(None),
-            response: ApiHttpResponse {
-                status_code: 200,
-                body: br#"{"status":"approved","device_id":"dev-99","device_name":"Studio Mac","device_token":"vcd_owner_99","host_name":"vesper-cloud"}"#.to_vec(),
-            },
-        });
-        let polled = poll_ready(api_remote_pairing_poll(
-            cfg.clone(),
-            poll_transport.clone(),
-            started.session_id,
-            started.poll_token,
-            10.0,
-        ))
-        .expect("poll succeeded");
-        assert_eq!(polled.status, ApiRemotePairingStatus::Approved);
-        assert_eq!(polled.device_token.as_deref(), Some("vcd_owner_99"));
-        assert_eq!(polled.host_name.as_deref(), Some("vesper-cloud"));
-
-        let captured = poll_transport
-            .last_request
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("captured poll request");
-        assert_eq!(captured.method, "GET");
-        assert_eq!(
-            captured.url,
-            "https://vesper.example.com/api/v1/cli-auth/poll/sess-42"
-        );
-        assert!(
-            captured
-                .headers
-                .iter()
-                .any(|h| h.name == "X-Vesper-Poll-Token" && h.value == "pt-xyz"),
-            "expected X-Vesper-Poll-Token header in {:?}",
-            captured.headers
-        );
-
-        // Reject unsafe session_id characters before hitting transport.
-        for bad_id in ["", "   ", "a/b", "a?b=1", "a#frag", "a&b", ".."] {
-            let err = poll_ready(api_remote_pairing_poll(
-                cfg.clone(),
-                poll_transport.clone(),
-                bad_id.to_string(),
-                "pt-xyz".to_string(),
-                5.0,
-            ))
-            .expect_err("bad session_id must fail");
-            assert!(
-                matches!(err, ApiTransportError::InvalidPath { .. }),
-                "unexpected error for {bad_id:?}: {err:?}"
-            );
-        }
     }
 
     #[test]

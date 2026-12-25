@@ -8,14 +8,6 @@ import VesperClient
 /// Builds the share extension's API calls and prefilled text, kept out of the extension so they
 /// can be tested.
 public enum CompanionShareLogic {
-    static let maxTitle = 120
-
-    /// Only web links are saved; a shared file URL means the sharing app offered a file, which the
-    /// extension handles as an image or not at all.
-    public static func webURLs(_ urls: [URL]) -> [URL] {
-        ccCompShareWebUrls(urls: urls.map(\.absoluteString)).compactMap(URL.init(string:))
-    }
-
     /// Keeps only web links, and treats text that is nothing but one web link (how some apps
     /// share a link) as that link.
     public static func normalized(_ content: CompanionSharedContent) -> CompanionSharedContent {

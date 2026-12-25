@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::de::DeserializeOwned;
 use tokio::sync::broadcast;
 use tracing::debug;
 use vesper_client_store::query_offline::{
@@ -87,15 +86,6 @@ impl QueryEngine {
     /// or explicit invalidations.
     pub fn subscribe_invalidations(&self) -> broadcast::Receiver<QueryInvalidationNotice> {
         self.invalidation_tx.subscribe()
-    }
-
-    /// Reads the raw cached bytes for a normalized query key, if present.
-    pub fn read_cached_bytes(&self, path: &str, template: &str, query: &str) -> Option<Vec<u8>> {
-        let key = qs_normalize_key(path.to_string(), template.to_string(), query.to_string());
-        self.cache
-            .as_ref()?
-            .load_for_key(key.canonical, key.segments)
-            .map(|snap| snap.data)
     }
 
     /// Executes a GET query with `QsQueryCoordinator` generation gating and
@@ -198,27 +188,6 @@ impl QueryEngine {
                 }
             }
         }
-    }
-
-    /// Typed JSON convenience wrapper over [`Self::fetch_bytes`].
-    pub async fn fetch_json<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        template: &str,
-        query: &str,
-        force_refresh: bool,
-    ) -> Result<QueryFetchResult<T>> {
-        let raw = self
-            .fetch_bytes(path, template, query, force_refresh)
-            .await?;
-        let value = serde_json::from_slice(&raw.value)?;
-        Ok(QueryFetchResult {
-            key: raw.key,
-            value,
-            from_cache: raw.from_cache,
-            stale: raw.stale,
-            accepted_live_write: raw.accepted_live_write,
-        })
     }
 
     /// Marks an entry as having an active UI observer (so invalidation includes

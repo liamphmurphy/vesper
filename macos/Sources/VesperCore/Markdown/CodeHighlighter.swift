@@ -21,8 +21,6 @@ public actor CodeHighlighter {
     /// Safety caps to keep highlighting fast and bounded on large diffs and minified files;
     /// inputs beyond these limits fall back cleanly to plain monospace text.
     public static let maxHighlightBytes = 128 * 1024
-    public static let maxHighlightLines = 2_500
-    public static let maxLineLength = 4_000
 
     private struct Key: Hashable {
         var code: String

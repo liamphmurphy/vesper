@@ -281,11 +281,6 @@ final class EventKitBridge {
         syncSoon()
     }
 
-    /// The Calendar screen's reload hook; the background sync keeps running after it closes.
-    func setSyncCompletedHandler(_ handler: (@MainActor (EventKitSyncResponse) -> Void)?) {
-        onSyncCompleted = handler
-    }
-
     /// Syncs shortly, e.g. when the server says Vesper queued a change for Apple. Unlike a
     /// store-changed notification this isn't an echo of our own write, so it isn't suppressed.
     func syncSoon() {

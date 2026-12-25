@@ -784,19 +784,6 @@ impl RbCodeTour {
     pub fn end_line(&self) -> i64 {
         self.start_line + text::lines(&self.code).len() as i64 - 1
     }
-
-    /// "Step 2 of 3 · lines 27–29".
-    pub fn step_caption(&self, index: i64) -> String {
-        match usize::try_from(index).ok().and_then(|i| self.steps.get(i)) {
-            Some(step) => format!(
-                "Step {} of {} · {}",
-                index + 1,
-                self.steps.len(),
-                step.range_text()
-            ),
-            None => String::new(),
-        }
-    }
 }
 
 impl RbCodeTour {

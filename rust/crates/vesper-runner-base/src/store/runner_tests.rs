@@ -123,11 +123,13 @@ async fn runners_heartbeat_and_workspace_settings() {
     set_runner_slot_limit(db, Some(3)).await.unwrap();
     assert_eq!(runner_slot_limit(db, "r1").await.unwrap(), Some(Some(3)));
     assert_eq!(runner_slot_limit(db, "nope").await.unwrap(), None);
-    delete_runner(db, "r1").await.unwrap();
-    assert!(live_runners(db).await.unwrap().is_empty());
 
     assert_eq!(host_folder_workspaces(db, e.ws).await.unwrap(), Some(false));
-    set_host_folder_workspaces(db, e.ws, true).await.unwrap();
+    sqlx::query("UPDATE workspaces SET host_folder_workspaces = true WHERE id = $1")
+        .bind(e.ws)
+        .execute(db)
+        .await
+        .unwrap();
     assert_eq!(host_folder_workspaces(db, e.ws).await.unwrap(), Some(true));
     assert_eq!(host_folder_workspaces(db, Uuid::nil()).await.unwrap(), None);
 
@@ -201,7 +203,6 @@ async fn queue_turns_and_leases() {
     let later = now + Duration::minutes(5);
 
     let run = e.run("queued", "workflow").await;
-    assert_eq!(queued_runs_count(db).await.unwrap(), 1);
     let token = Uuid::now_v7();
     let claimed = claim_queued_run(db, Some("r1"), Some(token), Some(later))
         .await
@@ -216,9 +217,7 @@ async fn queue_turns_and_leases() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(queued_runs_count(db).await.unwrap(), 0);
     // Every purpose the schema allows is excluded from the Runs nav count.
-    assert_eq!(live_work_runs_count(db).await.unwrap(), 0);
 
     assert!(owns_run_execution(db, run, Some(token)).await.unwrap());
     let renewed = renew_setup_execution(db, Some(later), run, Some(token))
@@ -369,9 +368,7 @@ async fn holds_and_run_bookkeeping() {
         .await
         .unwrap();
     set_run_context_tokens(db, run, 42_000).await.unwrap();
-    set_run_cost(db, run, Some("harness")).await.unwrap();
     set_run_dispatcher(db, run, Some(e.me)).await.unwrap();
-    set_run_report(db, run, Some("all done")).await.unwrap();
     set_run_rollover_requested(db, run, true).await.unwrap();
     set_run_session(db, run, Some("sess-1")).await.unwrap();
     set_run_workspace(db, run, Some("vol-1")).await.unwrap();
@@ -383,9 +380,7 @@ async fn holds_and_run_bookkeeping() {
     assert_eq!(r.checkpoint_branch.as_deref(), Some("vesper/ckpt"));
     assert!(r.checkpoint_at.is_some());
     assert_eq!(r.checkpoint_error, None);
-    assert_eq!(r.cost_source.as_deref(), Some("harness"));
     assert_eq!(r.dispatched_by_user_id, Some(e.me));
-    assert_eq!(r.report.as_deref(), Some("all done"));
     assert!(r.rollover_requested);
     assert_eq!(r.harness_session_id.as_deref(), Some("sess-1"));
 
@@ -497,55 +492,6 @@ async fn chats_push_requests_and_environments() {
     );
     assert!(
         idle_chat_runs(db, Utc::now() - Duration::hours(1))
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    let space: Uuid = sqlx::query_scalar(
-        "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Space') RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .fetch_one(db)
-    .await
-    .unwrap();
-    let space_chat = e.chat(Some(space)).await;
-    let pr: Uuid = sqlx::query_scalar(
-        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, title, state, pr_url, pr_number)
-         VALUES ($1, $2, $3, $4, 'https://example.com/r.git', 'feat', 'Feat', 'pushed', 'https://example.com/pr/7', 7)
-         RETURNING id",
-    )
-    .bind(e.ws)
-    .bind(e.me)
-    .bind(space_chat)
-    .bind(e.agent)
-    .fetch_one(db)
-    .await
-    .unwrap();
-    let open = push_requests_with_open_prs(db, 60).await.unwrap();
-    assert_eq!(open.len(), 1);
-    assert_eq!(
-        (open[0].id, open[0].chat_id, open[0].pr_number),
-        (pr, space_chat, Some(7))
-    );
-    touch_push_request_pr_sync(db, pr).await.unwrap();
-    assert!(
-        push_requests_with_open_prs(db, 60)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let in_space = space_push_requests_with_open_prs(db, Some(space), e.ws, e.me)
-        .await
-        .unwrap();
-    assert_eq!(in_space.len(), 1);
-    assert_eq!(in_space[0].id, pr);
-    update_push_request_pr_sync(db, pr, Some("merged"))
-        .await
-        .unwrap();
-    assert!(
-        space_push_requests_with_open_prs(db, Some(space), e.ws, e.me)
             .await
             .unwrap()
             .is_empty()
@@ -686,7 +632,7 @@ async fn runner_core_reads() {
     );
 
     // Earlier segments of the chat with an unsaved workspace, oldest first.
-    let current = e.run("running", "chat").await;
+    let _current = e.run("running", "chat").await;
     let mut older = Vec::new();
     for (state, volume, checkpointed) in [
         ("completed", Some("v1"), false),
@@ -719,46 +665,6 @@ async fn runner_core_reads() {
         .unwrap();
         older.push(run);
     }
-    let prev: Vec<Uuid> = previous_chat_workspaces(db, current, chat)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(prev, older[..2]);
-
-    // A dead runner's image step is failed; another run's is left alone.
-    let turn = e.turn(current, 1, "running").await;
-    let other = e.run("running", "chat").await;
-    let other_turn = e.turn(other, 1, "running").await;
-    for (run, turn) in [(current, turn), (other, other_turn)] {
-        sqlx::query(
-            "INSERT INTO chat_image_jobs (workspace_id, run_id, turn_id, chat_id, prompt, model, state)
-             VALUES ($1, $2, $3, $4, 'a cat', 'gpt-image', 'running')",
-        )
-        .bind(e.ws)
-        .bind(run)
-        .bind(turn)
-        .bind(chat)
-        .execute(db)
-        .await
-        .unwrap();
-    }
-    fail_stale_chat_image_jobs(db, current).await.unwrap();
-    let states: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT run_id, state, error FROM chat_image_jobs ORDER BY run_id = $1 DESC",
-    )
-    .bind(current)
-    .fetch_all(db)
-    .await
-    .unwrap();
-    assert_eq!(
-        states,
-        [
-            (current, "failed".into(), Some("interrupted".into())),
-            (other, "running".into(), None)
-        ]
-    );
 
     // Detached jobs go with the objects only they hold; the Library's copy
     // and a running job's stay.

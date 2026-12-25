@@ -3,9 +3,6 @@ import VesperClient
 
 // MARK: - flame
 
-/// A profile as an icicle: where time or memory goes, frame by frame.
-public typealias ChatFlameSpec = RbFlame
-
 extension RbFlame {
     /// The name cut to `maxChars` with an ellipsis, nil when not even a few characters fit.
     /// Counted in characters as drawn, so it stays with the shell's text.
@@ -39,9 +36,6 @@ extension RbLogs {
 }
 
 // MARK: - code-tour
-
-/// A piece of code explained one step at a time.
-public typealias ChatCodeTourSpec = RbCodeTour
 
 extension RbCodeTourStep {
     /// The highlighted lines, numbered as shown (from `startLine`).

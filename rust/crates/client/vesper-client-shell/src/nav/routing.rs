@@ -138,33 +138,6 @@ pub fn sh_nav_classify_navigation(
     ShNavNavigationKind::External
 }
 
-/// Strips a trailing `" · Vesper"`, `" - Vesper"` or `" — Vesper"` so narrow tabs stay readable.
-#[uniffi::export]
-pub fn sh_nav_clean_tab_title(raw_title: Option<String>) -> String {
-    let raw = raw_title.unwrap_or_default();
-    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() || normalized == "Vesper" {
-        return "Vesper".to_string();
-    }
-    let lower = normalized.to_ascii_lowercase();
-    if let Some(prefix_len) = lower.strip_suffix("vesper").map(|s| s.len()) {
-        let before_vesper = normalized[..prefix_len].trim_end();
-        let stripped = before_vesper
-            .strip_suffix('·')
-            .or_else(|| before_vesper.strip_suffix('-'))
-            .or_else(|| before_vesper.strip_suffix('—'))
-            .map(str::trim_end);
-        if let Some(s) = stripped {
-            return if s.is_empty() {
-                "Vesper".to_string()
-            } else {
-                s.to_string()
-            };
-        }
-    }
-    normalized
-}
-
 /// Pushes a closed tab URL onto the bounded stack, ignoring blanks, `file://`, `about:blank`,
 /// and consecutive duplicates.
 #[uniffi::export]
@@ -262,30 +235,6 @@ mod tests {
             sh_nav_classify_navigation("http://localhost:8090/".into(), remote, ports),
             ShNavNavigationKind::External
         );
-    }
-
-    #[test]
-    fn clean_tab_title_cases() {
-        assert_eq!(sh_nav_clean_tab_title(None), "Vesper");
-        assert_eq!(sh_nav_clean_tab_title(Some("".into())), "Vesper");
-        assert_eq!(sh_nav_clean_tab_title(Some("Vesper".into())), "Vesper");
-        assert_eq!(
-            sh_nav_clean_tab_title(Some("Inbox · Vesper".into())),
-            "Inbox"
-        );
-        assert_eq!(
-            sh_nav_clean_tab_title(Some("LAZYAGENTS-228 - Vesper".into())),
-            "LAZYAGENTS-228"
-        );
-        assert_eq!(
-            sh_nav_clean_tab_title(Some("Designs — Vesper".into())),
-            "Designs"
-        );
-        assert_eq!(
-            sh_nav_clean_tab_title(Some("  Chat   with   Meow  · Vesper  ".into())),
-            "Chat with Meow"
-        );
-        assert_eq!(sh_nav_clean_tab_title(Some("· Vesper".into())), "Vesper");
     }
 
     #[test]

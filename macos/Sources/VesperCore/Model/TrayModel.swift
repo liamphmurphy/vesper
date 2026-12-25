@@ -97,12 +97,6 @@ public enum TrayModel {
         shSetTrayClipLabel(text: text, maxChars: Int64(max))
     }
 
-    /// Open, unread Needs-you items, newest first.
-    public static func newestNeedsYou(_ items: [InboxItem]) -> [InboxItem] {
-        let indices = shSetTrayNewestNeedsYouIndices(items: items.map(\.shSetFFI))
-        return indices.map { items[Int($0)] }
-    }
-
     /// Builds the tray menu from the latest inbox, runs and stack health.
     public static func buildTrayMenu(_ input: TrayMenuInput) -> [TrayMenuItem] {
         let ffiInput = ShSetTrayMenuInput(
@@ -160,7 +154,3 @@ public enum TrayModel {
     }
 }
 
-/// Parses the API's ISO-8601 timestamps (with or without fractional seconds). Unparseable → distantPast.
-public func parseISODate(_ s: String) -> Date {
-    shSetParseIsoDateEpoch(raw: s).map { Date(timeIntervalSince1970: $0) } ?? .distantPast
-}

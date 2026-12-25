@@ -299,55 +299,7 @@ pub struct RbDiffSidePair {
 }
 
 #[uniffi::export]
-impl RbDiffSpec {
-    /// Collapses unchanged runs longer than `threshold` lines, keeping `keep_context` lines next
-    /// to each edit (none before the first edit or after the last).
-    #[uniffi::method(default(threshold = 7, keep_context = 2))]
-    pub fn collapsed_chunks(&self, threshold: u32, keep_context: u32) -> Vec<RbDiffChunk> {
-        let threshold = threshold as usize;
-        let keep_context = keep_context as usize;
-        let mut chunks = Vec::new();
-        let mut context_run: Vec<RbDiffLine> = Vec::new();
-        let mut next_collapse_id = 0;
-        let mut flush = |run: &mut Vec<RbDiffLine>,
-                         chunks: &mut Vec<RbDiffChunk>,
-                         is_start: bool,
-                         is_end: bool| {
-            if run.is_empty() {
-                return;
-            }
-            let lead = if is_start { 0 } else { keep_context };
-            let trail = if is_end { 0 } else { keep_context };
-            if run.len() > threshold && run.len() > lead + trail + 2 {
-                let mut lines = std::mem::take(run);
-                let tail = lines.split_off(lines.len() - trail);
-                let hidden = lines.split_off(lead);
-                chunks.extend(lines.into_iter().map(|line| RbDiffChunk::Line { line }));
-                chunks.push(RbDiffChunk::Collapsed {
-                    id: next_collapse_id,
-                    lines: hidden,
-                });
-                next_collapse_id += 1;
-                chunks.extend(tail.into_iter().map(|line| RbDiffChunk::Line { line }));
-            } else {
-                chunks.extend(run.drain(..).map(|line| RbDiffChunk::Line { line }));
-            }
-        };
-
-        let mut seen_change = false;
-        for line in &self.lines {
-            if line.kind == RbDiffLineKind::Context {
-                context_run.push(line.clone());
-            } else {
-                flush(&mut context_run, &mut chunks, !seen_change, false);
-                seen_change = true;
-                chunks.push(RbDiffChunk::Line { line: line.clone() });
-            }
-        }
-        flush(&mut context_run, &mut chunks, !seen_change, true);
-        chunks
-    }
-}
+impl RbDiffSpec {}
 
 /// Builds side-by-side rows, aligning each removed/added hunk row for row.
 #[uniffi::export]
@@ -719,44 +671,6 @@ index 1234567..89abcdef 100644
             additions: 0,
             deletions: 0,
         }
-    }
-
-    #[test]
-    fn collapses_long_unchanged_runs_keeping_context_around_edits() {
-        use RbDiffLineKind::{Added, Context};
-        let mut kinds = vec![Context; 10];
-        kinds.push(Added);
-        kinds.extend([Context; 10]);
-        kinds.push(Added);
-        kinds.extend([Context; 3]);
-        let chunks = spec_with(&kinds).collapsed_chunks(7, 2);
-
-        // Leading run: no lead context, two trailing lines before the edit.
-        let RbDiffChunk::Collapsed { id: 0, lines } = &chunks[0] else {
-            panic!("expected leading collapse, got {:?}", chunks[0]);
-        };
-        assert_eq!(lines.len(), 8);
-        assert!(matches!(&chunks[1], RbDiffChunk::Line { line } if line.id == 8));
-        assert!(matches!(&chunks[3], RbDiffChunk::Line { line } if line.id == 10));
-        // Middle run keeps two lines on each side of the fold.
-        let RbDiffChunk::Collapsed { id: 1, lines } = &chunks[6] else {
-            panic!("expected middle collapse, got {:?}", chunks[6]);
-        };
-        assert_eq!(lines.first().map(|l| l.id), Some(13));
-        assert_eq!(lines.len(), 6);
-        // A short trailing run stays expanded.
-        assert_eq!(chunks.len(), 3 + 1 + 2 + 1 + 2 + 1 + 3);
-        assert!(
-            chunks[10..]
-                .iter()
-                .all(|c| matches!(c, RbDiffChunk::Line { .. }))
-        );
-    }
-
-    #[test]
-    fn keeps_short_runs_and_unchanged_only_diffs_whole_below_threshold() {
-        let chunks = spec_with(&[RbDiffLineKind::Context; 7]).collapsed_chunks(7, 2);
-        assert_eq!(chunks.len(), 7);
     }
 
     #[test]

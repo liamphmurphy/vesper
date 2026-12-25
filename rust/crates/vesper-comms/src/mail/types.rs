@@ -27,9 +27,6 @@ pub const DEFAULT_POLL_INTERVAL: i32 = 60;
 pub const MAX_SNIPPET_RUNES: usize = 600;
 pub const MAX_TRIAGE_ATTEMPTS: i32 = 3;
 
-/// Starter set of non-inbox folders the classifier may move mail into.
-pub const DEFAULT_ALLOWED_FOLDERS: [&str; 3] = ["Low Priority", "Newsletters", "Receipts"];
-
 /// Used when the user hasn't customized their plain-English triage instructions.
 pub const DEFAULT_TRIAGE_POLICY: &str = "Keep in INBOX:
 - Personal emails from real humans, friends, family, or colleagues

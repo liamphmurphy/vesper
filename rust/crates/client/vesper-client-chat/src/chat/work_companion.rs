@@ -2,7 +2,6 @@
 //! (`WorkCompanionLogic.swift`).
 
 pub const KNOWLEDGE_CONTEXT_MARKER: &str = "\n\n<!-- vesper:knowledge-context -->\n";
-pub const MAPS_CONTEXT_MARKER: &str = "\n\n<!-- vesper:maps-context -->\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatDockedStarter {
@@ -19,59 +18,12 @@ pub struct CcChatDockedWelcome {
     pub starters: Vec<CcChatDockedStarter>,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CcChatMapsEventInput {
-    pub title: String,
-    pub status: String,
-    pub time_label: String,
-    pub location_title: String,
-    pub location: String,
-    pub location_lat: Option<f64>,
-    pub location_lng: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CcChatMapsSavedPlaceInput {
-    pub label: String,
-    pub kind: String,
-    pub address: String,
-    pub lat: f64,
-    pub lng: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CcChatMapsContextInput {
-    pub body: String,
-    pub day_key: String,
-    pub is_today: bool,
-    pub transport_mode: String,
-    pub anchor_label: String,
-    pub anchor_subtitle: String,
-    pub anchor_lat: Option<f64>,
-    pub anchor_lng: Option<f64>,
-    pub events: Vec<CcChatMapsEventInput>,
-    pub saved_places: Vec<CcChatMapsSavedPlaceInput>,
-}
-
 fn starter(icon: &str, title: &str, prompt: &str) -> CcChatDockedStarter {
     CcChatDockedStarter {
         id: title.to_string(),
         icon: icon.to_string(),
         title: title.to_string(),
         prompt: prompt.to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_work_companion_welcome() -> CcChatDockedWelcome {
-    CcChatDockedWelcome {
-        where_text: "beside this page".into(),
-        intro: "One chat that follows you around Vesper.".into(),
-        starters: vec![starter(
-            "magnifyingglass",
-            "What needs me?",
-            "What needs me right now, most urgent first?",
-        )],
     }
 }
 
@@ -182,112 +134,6 @@ pub fn cc_chat_work_companion_knowledge_welcome(
                 "Start today's daily note, carrying over anything still open from my last one.",
             ),
         ],
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_work_companion_maps_welcome(date_label: String) -> CcChatDockedWelcome {
-    CcChatDockedWelcome {
-        where_text: format!("on Map & Places \u{00B7} {date_label}"),
-        intro: "Ask anything — I can route your day, pin places on the map with MapKit, or help with any other question.".into(),
-        starters: vec![
-            starter(
-                "point.topleft.down.curvedto.point.bottomright.up",
-                "Route for today's events",
-                "What's the route for all my events today? Draw it on the map.",
-            ),
-            starter(
-                "cup.and.saucer",
-                "Coffee near my stops",
-                "Find good coffee spots near my stops today and pin them on the map.",
-            ),
-            starter(
-                "map",
-                "Plan a multi-stop route",
-                "Help me plan a route from Home through my errands today and draw it on the map.",
-            ),
-        ],
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_work_companion_maps_context_body(input: CcChatMapsContextInput) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let day_note = if input.is_today {
-        format!("{} (Today)", input.day_key)
-    } else {
-        input.day_key.clone()
-    };
-    lines.push(format!(
-        "Viewing Map & Places for {day_note} \u{00B7} transport mode: {}.",
-        input.transport_mode
-    ));
-
-    if let (Some(lat), Some(lng)) = (input.anchor_lat, input.anchor_lng) {
-        let sub = if input.anchor_subtitle.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", input.anchor_subtitle)
-        };
-        lines.push(format!(
-            "Starting anchor: {}{sub} [{lat:.5}, {lng:.5}]",
-            input.anchor_label
-        ));
-    }
-
-    let active_events: Vec<&CcChatMapsEventInput> = input
-        .events
-        .iter()
-        .filter(|e| !e.status.eq_ignore_ascii_case("cancelled"))
-        .collect();
-    if active_events.is_empty() {
-        lines.push(format!("Calendar events on {}: none.", input.day_key));
-    } else {
-        lines.push(format!("Calendar events on {}:", input.day_key));
-        for ev in active_events.into_iter().take(20) {
-            let loc_label = if ev.location_title.is_empty() {
-                ev.location.as_str()
-            } else {
-                ev.location_title.as_str()
-            };
-            let loc_part = if let (Some(lat), Some(lng)) = (ev.location_lat, ev.location_lng) {
-                let addr = if loc_label.is_empty() {
-                    String::new()
-                } else {
-                    format!(" @ {loc_label}")
-                };
-                format!("{addr} [{lat:.5}, {lng:.5}]")
-            } else if !loc_label.is_empty() {
-                format!(" @ {loc_label} (no coordinates yet)")
-            } else {
-                " (no location)".to_string()
-            };
-            lines.push(format!("- {}: {}{loc_part}", ev.time_label, ev.title));
-        }
-    }
-
-    if !input.saved_places.is_empty() {
-        lines.push("Saved places:".into());
-        for place in input.saved_places.iter().take(15) {
-            let addr = if place.address.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", place.address)
-            };
-            lines.push(format!(
-                "- {} ({}){addr} [{:.5}, {:.5}]",
-                place.label, place.kind, place.lat, place.lng
-            ));
-        }
-    }
-
-    lines.push("To draw pins or routes directly on the live MapKit canvas, include a fenced ```map JSON block with pins and/or routes (lat/lon coordinates or \"query\"/\"address\" strings for MapKit to geocode and route).".into());
-
-    let suffix = format!("{MAPS_CONTEXT_MARKER}{}", lines.join("\n"));
-    if input.body.ends_with(&suffix) {
-        input.body
-    } else {
-        format!("{}{suffix}", input.body)
     }
 }
 

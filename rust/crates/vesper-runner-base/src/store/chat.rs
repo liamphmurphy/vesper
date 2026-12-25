@@ -9,8 +9,8 @@
 //! ported with the agents store and are re-exported from it.
 
 use super::models::{
-    ApprovalRequest, ChatAttachment, ChatMessage, ChatSession, ChatSteer, PersonaCharacterProposal,
-    PersonaProposal, RunTurn,
+    ChatAttachment, ChatMessage, ChatSession, ChatSteer, PersonaCharacterProposal, PersonaProposal,
+    RunTurn,
 };
 use chrono::{DateTime, Utc};
 use sqlx::{PgExecutor, PgPool};
@@ -99,33 +99,6 @@ pub struct ListBookmarkedChatMessagesRow {
     pub persona_name: String,
 }
 
-/// A `ListChatVisualAttachments` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct ListChatVisualAttachmentsRow {
-    pub id: Uuid,
-    pub message_id: Option<Uuid>,
-    pub filename: String,
-    pub content_type: String,
-    pub size_bytes: i64,
-    pub source: String,
-    pub created_at: DateTime<Utc>,
-    pub message_seq: i64,
-    pub message_role: String,
-}
-
-/// A `ListChatVisualLibraryItems` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct ListChatVisualLibraryItemsRow {
-    pub id: Uuid,
-    pub message_id: Option<Uuid>,
-    pub filename: String,
-    pub content_type: String,
-    pub size_bytes: i64,
-    pub source: String,
-    pub created_at: DateTime<Utc>,
-    pub message_seq: Option<i64>,
-}
-
 /// A `ListRecentAssistantChecklistMessages` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ListRecentAssistantChecklistMessagesRow {
@@ -145,25 +118,6 @@ pub struct ListRecentChatMessagesRow {
     pub body_md: String,
     pub checklist_state: serde_json::Value,
     pub persona_name: String,
-}
-
-/// A `PersonaDockChats` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct PersonaDockChatsRow {
-    pub id: Uuid,
-    pub title: String,
-    pub state: String,
-    pub persona_id: Option<Uuid>,
-    pub speaker_persona_id: Option<Uuid>,
-    pub space_id: Option<Uuid>,
-    pub last_activity_at: DateTime<Utc>,
-    pub turn_started_at: DateTime<Utc>,
-    pub harness: String,
-    pub unread: i32,
-    pub waiting_approval: bool,
-    pub last_persona_id: Option<Uuid>,
-    pub last_body: String,
-    pub last_seq: i64,
 }
 
 /// A `PersonaProposalAvatars` row.
@@ -328,27 +282,6 @@ WHERE id = $3 AND repo_url IS NOT NULL"#,
     Ok(())
 }
 
-/// `ListChatSessions` (`chat.sql`).
-pub async fn list_chat_sessions<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    created_by: Uuid,
-    limit: i32,
-) -> sqlx::Result<Vec<ChatSession>> {
-    sqlx::query_as(
-        r#"SELECT c.id, c.workspace_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason, c.backend_override, c.host_node_id, c.host_approval_mode, c.host_tool_allows, c.preparation_expires_at FROM chat_sessions c
-WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
-  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
-ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
-LIMIT $3"#,
-    )
-    .bind(workspace_id)
-    .bind(created_by)
-    .bind(limit)
-    .fetch_all(db)
-    .await
-}
-
 /// `GetChatSession` (`chat.sql`).
 pub async fn get_chat_session<'e>(
     db: impl PgExecutor<'e>,
@@ -360,44 +293,6 @@ pub async fn get_chat_session<'e>(
     )
     .bind(id)
     .bind(workspace_id)
-    .fetch_optional(db)
-    .await
-}
-
-/// `RenameChatSession` (`chat.sql`): Returns no row when the revision is stale.
-pub async fn rename_chat_session<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-    title: &str,
-    revision: i32,
-) -> sqlx::Result<Option<ChatSession>> {
-    sqlx::query_as(
-        r#"UPDATE chat_sessions SET title = $3, revision = revision + 1, updated_at = now()
-WHERE id = $1 AND workspace_id = $2 AND revision = $4 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .bind(title)
-    .bind(revision)
-    .fetch_optional(db)
-    .await
-}
-
-/// `ArchiveChatSession` (`chat.sql`).
-pub async fn archive_chat_session<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-    revision: i32,
-) -> sqlx::Result<Option<ChatSession>> {
-    sqlx::query_as(
-        r#"UPDATE chat_sessions SET archived = true, revision = revision + 1, updated_at = now()
-WHERE id = $1 AND workspace_id = $2 AND revision = $3 RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .bind(revision)
     .fetch_optional(db)
     .await
 }
@@ -1177,25 +1072,6 @@ pub async fn chat_user_mentions<'e>(
     .await
 }
 
-/// `ListMatchingChatUserMessages` (`chat.sql`): User messages in a chat containing text, for exact URL or template boundary checks.
-pub async fn list_matching_chat_user_messages<'e>(
-    db: impl PgExecutor<'e>,
-    text: &str,
-    session_id: Uuid,
-) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        r#"SELECT m.body_md FROM chat_messages m
-WHERE m.role = 'user' AND strpos(m.body_md, $1::text) > 0
-  AND m.session_id = $2
-ORDER BY m.seq DESC
-LIMIT 25"#,
-    )
-    .bind(text)
-    .bind(session_id)
-    .fetch_all(db)
-    .await
-}
-
 /// `RunWebSearchEvents` (`chat.sql`): A run's WebSearch calls and results, for the WebFetch allowlist.
 pub async fn run_web_search_events<'e>(
     db: impl PgExecutor<'e>,
@@ -1643,57 +1519,6 @@ WHERE c.id = $2 AND c.last_read_seq < least($1::bigint, m.top)"#,
     Ok(())
 }
 
-/// `PersonaDockChats` (`chat.sql`): A person's chats with live or unread activity, newest first.
-/// waiting_approval: a persona, character, PR gate proposal, or live tool approval.
-pub async fn persona_dock_chats<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    created_by: Uuid,
-) -> sqlx::Result<Vec<PersonaDockChatsRow>> {
-    sqlx::query_as(
-        r#"WITH candidates AS (
-  SELECT c.id FROM chat_sessions c
-  WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
-    AND (c.state = 'running' OR c.last_assistant_seq > c.last_read_seq)
-  UNION
-  SELECT pp.chat_id AS id FROM persona_proposals pp
-  WHERE pp.state = 'pending'
-  UNION
-  SELECT pcp.chat_id AS id FROM persona_character_proposals pcp
-  WHERE pcp.state = 'pending'
-  UNION
-  SELECT pgp.chat_id AS id FROM pr_gate_proposals pgp
-  WHERE pgp.state = 'pending'
-  UNION
-  SELECT ar.chat_id AS id FROM approval_requests ar
-  WHERE ar.chat_id IS NOT NULL AND ar.state = 'pending'
-)
-SELECT c.id, c.title, c.state, c.persona_id, c.speaker_persona_id, c.space_id,
-  coalesce(c.last_message_at, c.created_at)::timestamptz AS last_activity_at,
-  -- When the running turn began; a turn with no recorded start counts as started when the chat last moved.
-  coalesce((SELECT t.started_at FROM run_turns t WHERE t.run_id = c.current_run_id AND t.status = 'running' ORDER BY t.seq DESC LIMIT 1),
-    c.last_message_at, c.created_at)::timestamptz AS turn_started_at,
-  coalesce((SELECT r.harness FROM runs r WHERE r.id = c.current_run_id), c.harness)::text AS harness,
-  u.unread, p.waiting_approval, l.persona_id AS last_persona_id, coalesce(l.body_md, '')::text AS last_body, coalesce(l.seq, 0)::bigint AS last_seq
-FROM candidates cand
-JOIN chat_sessions c ON c.id = cand.id
-CROSS JOIN LATERAL (SELECT count(*)::int AS unread FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'assistant' AND m.seq > c.last_read_seq) u
-CROSS JOIN LATERAL (SELECT coalesce(EXISTS(SELECT 1 FROM persona_proposals pp WHERE pp.chat_id = c.id AND pp.state = 'pending')
-  OR EXISTS(SELECT 1 FROM persona_character_proposals pcp WHERE pcp.chat_id = c.id AND pcp.state = 'pending')
-  OR EXISTS(SELECT 1 FROM pr_gate_proposals pgp WHERE pgp.chat_id = c.id AND pgp.state = 'pending')
-  OR EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.chat_id = c.id AND ar.state = 'pending'), false)::bool AS waiting_approval) p
-LEFT JOIN LATERAL (SELECT m.persona_id, m.body_md, m.seq FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'assistant' ORDER BY m.seq DESC LIMIT 1) l ON true
-WHERE c.workspace_id = $1 AND c.created_by = $2 AND NOT c.archived AND NOT c.hidden
-  AND NOT EXISTS (SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.app IS NOT NULL)
-  AND (c.state = 'running' OR u.unread > 0 OR p.waiting_approval)
-ORDER BY last_activity_at DESC"#,
-    )
-    .bind(workspace_id)
-    .bind(created_by)
-    .fetch_all(db)
-    .await
-}
-
 /// `LastChatUserMessage` (`chat.sql`).
 pub async fn last_chat_user_message<'e>(
     db: impl PgExecutor<'e>,
@@ -1905,19 +1730,6 @@ fn search_err(e: vesper_search::Error) -> sqlx::Error {
 /// The index's `«…»` snippet markers as the private-use characters U+E000 / U+E001.
 fn private_use_marks(snippet: &str) -> String {
     snippet.replace('«', "\u{e000}").replace('»', "\u{e001}")
-}
-
-/// `PendingApprovalForRun` (`chat.sql`).
-pub async fn pending_approval_for_run<'e>(
-    db: impl PgExecutor<'e>,
-    run_id: Uuid,
-) -> sqlx::Result<Option<ApprovalRequest>> {
-    sqlx::query_as(
-        r#"SELECT id, workspace_id, run_id, agent_id, scope, action_summary, action_detail, risk_summary, state, decided_by_user_id, decided_at, decision_note, executed_at, result, created_at, chat_id, risk_flags, explanation, explanation_model, explanation_state, explanation_claimed_at FROM approval_requests WHERE run_id = $1 AND state = 'pending' ORDER BY created_at DESC LIMIT 1"#,
-    )
-    .bind(run_id)
-    .fetch_optional(db)
-    .await
 }
 
 /// `SearchChatHistory`'s parameters.
@@ -2168,56 +1980,6 @@ pub async fn delete_chat_message_by_id<'e>(
     Ok(())
 }
 
-/// `ListChatVisualAttachments` (`chat.sql`).
-pub async fn list_chat_visual_attachments<'e>(
-    db: impl PgExecutor<'e>,
-    session_id: Uuid,
-    row_limit: i32,
-) -> sqlx::Result<Vec<ListChatVisualAttachmentsRow>> {
-    sqlx::query_as(
-        r#"SELECT a.id, a.message_id, a.filename, a.content_type, a.size_bytes, a.source, a.created_at,
-       m.seq AS message_seq, m.role AS message_role
-FROM chat_attachments a
-JOIN chat_messages m ON m.id = a.message_id
-WHERE m.session_id = $1
-  AND a.content_type LIKE 'image/%'
-ORDER BY a.created_at DESC, a.id DESC
-LIMIT $2"#,
-    )
-    .bind(session_id)
-    .bind(row_limit)
-    .fetch_all(db)
-    .await
-}
-
-/// `ListChatVisualLibraryItems` (`chat.sql`).
-pub async fn list_chat_visual_library_items<'e>(
-    db: impl PgExecutor<'e>,
-    chat_id: Option<Uuid>,
-    workspace_id: Uuid,
-    user_id: Uuid,
-    row_limit: i32,
-) -> sqlx::Result<Vec<ListChatVisualLibraryItemsRow>> {
-    sqlx::query_as(
-        r#"SELECT l.id, l.message_id, l.filename, l.content_type, l.size_bytes, l.source, l.created_at,
-       m.seq AS message_seq
-FROM library_items l
-LEFT JOIN chat_messages m ON m.id = l.message_id
-WHERE l.chat_id = $1
-  AND l.workspace_id = $2
-  AND l.user_id = $3
-  AND l.content_type LIKE 'image/%'
-ORDER BY l.created_at DESC, l.id DESC
-LIMIT $4"#,
-    )
-    .bind(chat_id)
-    .bind(workspace_id)
-    .bind(user_id)
-    .bind(row_limit)
-    .fetch_all(db)
-    .await
-}
-
 /// `ClaimNextChatSteer` (`chat.sql`).
 pub async fn claim_next_chat_steer<'e>(
     db: impl PgExecutor<'e>,
@@ -2313,26 +2075,6 @@ RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current
     )
     .bind(id)
     .bind(auto_rollover_tokens)
-    .fetch_optional(db)
-    .await
-}
-
-/// `SetChatForkOrigin` (`chat.sql`).
-pub async fn set_chat_fork_origin<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    forked_from_chat_id: Option<Uuid>,
-    forked_from_message_id: Option<Uuid>,
-) -> sqlx::Result<Option<ChatSession>> {
-    sqlx::query_as(
-        r#"UPDATE chat_sessions
-SET forked_from_chat_id = $2, forked_from_message_id = $3
-WHERE id = $1
-RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at"#,
-    )
-    .bind(id)
-    .bind(forked_from_chat_id)
-    .bind(forked_from_message_id)
     .fetch_optional(db)
     .await
 }

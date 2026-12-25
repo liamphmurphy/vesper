@@ -26,9 +26,6 @@ pub use consolidate::{Merge, run_consolidation};
 pub use persona::{PERSONA_BUDGET, persona_markdown};
 pub use secrets::{detect_secret, detect_secret_one};
 
-/// The person's memory types a ticket run may read (`Scope::Run`).
-pub const RUN_TYPES: &[&str] = &["project", "work"];
-
 /// The kinds of memory an entry can be. A moment (something the persona and
 /// the person shared) belongs in a persona's own memory only.
 pub const TYPES: &[&str] = &[
@@ -252,8 +249,6 @@ pub struct IndexEntry {
 struct NearDuplicateRow {
     #[sqlx(flatten)]
     memory: Memory,
-    #[allow(dead_code)]
-    score: f64,
     title_score: f64,
 }
 

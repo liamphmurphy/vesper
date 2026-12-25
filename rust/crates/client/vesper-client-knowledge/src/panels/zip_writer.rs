@@ -175,32 +175,6 @@ pub fn build_zip(entries: &[ZipEntryBytes]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlZipEntry {
-    pub path: String,
-    pub raw: Vec<u8>,
-    /// Optional pre-compressed raw-DEFLATE (method 8) bytes; used only if strictly smaller than `raw`.
-    pub deflated: Option<Vec<u8>>,
-}
-
-#[uniffi::export]
-pub fn kl_zip_crc32(data: Vec<u8>) -> u32 {
-    crc32(&data)
-}
-
-#[uniffi::export]
-pub fn kl_zip_archive(entries: Vec<KlZipEntry>) -> Vec<u8> {
-    let raw_entries: Vec<ZipEntryBytes> = entries
-        .into_iter()
-        .map(|e| ZipEntryBytes {
-            path: e.path,
-            raw: e.raw,
-            deflated: e.deflated,
-        })
-        .collect();
-    build_zip(&raw_entries)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

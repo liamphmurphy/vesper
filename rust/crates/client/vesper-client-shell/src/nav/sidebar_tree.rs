@@ -25,21 +25,6 @@ pub struct ShNavSidebarPath {
     pub ancestors: Vec<String>,
 }
 
-/// One group of indices in the Apps menu.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavAppsMenuGroup {
-    pub title: String,
-    pub indices: Vec<u32>,
-}
-
-/// Outcome of clicking a left-sidebar area button.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShNavAreaClickOutcome {
-    Navigate { href: String },
-    OpenInNewTab { href: String },
-    ShowAppsMenu,
-}
-
 fn walk_visible(
     target_id: &str,
     item_indices: &[u32],
@@ -133,51 +118,6 @@ pub fn sh_nav_sidebar_path(
     None
 }
 
-/// Groups app IDs into `"Your apps"` (`app:*`) and `"Tools"` (everything else), omitting empty groups.
-#[uniffi::export]
-pub fn sh_nav_sidebar_apps_menu_groups(app_ids: Vec<String>) -> Vec<ShNavAppsMenuGroup> {
-    let mut yours = Vec::new();
-    let mut tools = Vec::new();
-    for (idx, id) in app_ids.iter().enumerate() {
-        if id.starts_with("app:") {
-            yours.push(idx as u32);
-        } else {
-            tools.push(idx as u32);
-        }
-    }
-    let mut sections = Vec::new();
-    if !yours.is_empty() {
-        sections.push(ShNavAppsMenuGroup {
-            title: "Your apps".to_string(),
-            indices: yours,
-        });
-    }
-    if !tools.is_empty() {
-        sections.push(ShNavAppsMenuGroup {
-            title: "Tools".to_string(),
-            indices: tools,
-        });
-    }
-    sections
-}
-
-/// Decides what clicking a left-sidebar area button does.
-#[uniffi::export(default(is_apps_button = false, has_apps = false))]
-pub fn sh_nav_sidebar_area_click(
-    href: String,
-    is_apps_button: bool,
-    has_apps: bool,
-    command_click: bool,
-) -> ShNavAreaClickOutcome {
-    if command_click {
-        return ShNavAreaClickOutcome::OpenInNewTab { href };
-    }
-    if is_apps_button && has_apps {
-        return ShNavAreaClickOutcome::ShowAppsMenu;
-    }
-    ShNavAreaClickOutcome::Navigate { href }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,30 +160,5 @@ mod tests {
         let path = sh_nav_sidebar_path("leaf".into(), sections, nodes).unwrap();
         assert_eq!(path.section_id, "sec");
         assert_eq!(path.ancestors, vec!["folder"]);
-    }
-
-    #[test]
-    fn apps_menu_and_area_click() {
-        let groups = sh_nav_sidebar_apps_menu_groups(vec![
-            "tool:http".into(),
-            "app:crm".into(),
-            "tool:prs".into(),
-        ]);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].title, "Your apps");
-        assert_eq!(groups[0].indices, vec![1]);
-        assert_eq!(groups[1].title, "Tools");
-        assert_eq!(groups[1].indices, vec![0, 2]);
-
-        assert_eq!(
-            sh_nav_sidebar_area_click("/apps".into(), true, true, false),
-            ShNavAreaClickOutcome::ShowAppsMenu
-        );
-        assert_eq!(
-            sh_nav_sidebar_area_click("/apps".into(), true, true, true),
-            ShNavAreaClickOutcome::OpenInNewTab {
-                href: "/apps".into()
-            }
-        );
     }
 }

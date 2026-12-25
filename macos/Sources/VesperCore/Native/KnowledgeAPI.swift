@@ -96,10 +96,6 @@ public struct KnowledgePageQuery: Encodable, Sendable, Equatable {
 
 extension KnowledgeEmbed {
     public var isImageEmbed: Bool { KnowledgeAPIRust.classify(self).isImage }
-    public var isVideoEmbed: Bool { KnowledgeAPIRust.classify(self).isVideo }
-    public var isAudioEmbed: Bool { KnowledgeAPIRust.classify(self).isAudio }
-    public var isPDFEmbed: Bool { KnowledgeAPIRust.classify(self).isPdf }
-    public var isFileEmbed: Bool { KnowledgeAPIRust.classify(self).isFile }
     public var hasInlinePreview: Bool { KnowledgeAPIRust.classify(self).hasInlinePreview }
 }
 
@@ -279,9 +275,6 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
 // MARK: - Attachments & Headings
 
 extension KnowledgeAttachment {
-    public var isOrphaned: Bool { usageCount == 0 }
-    public var usageSummary: String { knApiAttachmentUsageSummary(usageCount: Int64(usageCount)) }
-
     public func asKnowledgeEmbed() -> KnowledgeEmbed {
         let e = knApiAttachmentAsEmbed(refVal: ref, filename: filename, title: title, url: url, contentType: contentType)
         return KnowledgeEmbed(
@@ -308,19 +301,8 @@ extension KnowledgeUploadedAsset {
 private struct KnowledgeDailyBody: Encodable, Sendable { var date: String?; var folder: String?; var template: String? }
 private struct KnowledgeFolderMoveBody: Encodable, Sendable { var from: String; var to: String; var agent: Bool }
 private struct KnowledgeFolderDeleteBody: Encodable, Sendable { var folder: String; var agent: Bool }
-private struct KnowledgeControlsBody: Encodable, Sendable { var direct: Bool; var paused: Bool }
-private struct KnowledgeChatBody: Encodable, Sendable {
-    var chatId: String
-    enum CodingKeys: String, CodingKey { case chatId = "chat_id" }
-}
 private struct KnowledgeReviewResolveBody: Encodable, Sendable { var decisions: [KnowledgeReviewDecision] }
 private struct KnowledgeFileCaptureBody: Encodable, Sendable { var folder: String?; var merge: String? }
-private struct KnowledgeFromCanvasBody: Encodable, Sendable {
-    var chatId: String; var canvasId: String; var folder: String?
-    enum CodingKeys: String, CodingKey { case chatId = "chat_id", canvasId = "canvas_id", folder }
-}
-private struct KnowledgeConfirmImportBody: Encodable, Sendable { var policy: KnowledgeImportPolicy }
-private struct KnowledgeAttachmentRenameBody: Encodable, Sendable { var filename: String }
 
 // MARK: - Requests & Cache Invalidation
 
@@ -369,24 +351,12 @@ public enum KnowledgeAPI {
         .get(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}")
     }
 
-    public static func createPage(_ body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
-        .post("/knowledge/pages", body: .json(body))
-    }
-
     public static func savePage(id: String, body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
         .put(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}", body: .json(body))
     }
 
-    public static func updatePage(id: String, body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
-        savePage(id: id, body: body)
-    }
-
     public static func movePage(id: String, title: String? = nil, path: String) -> APIRequest<KnowledgePage> {
         savePage(id: id, body: KnowledgePageInput(title: title, path: path))
-    }
-
-    public static func deletePage(id: String) -> APIRequest<KnowledgeDeleteResponse> {
-        .delete(KnowledgeAPIRust.buildPath("page", id: id), template: "/knowledge/pages/{id}")
     }
 
     public static func captureNote(_ body: KnowledgePageInput) -> APIRequest<KnowledgePage> {
@@ -397,14 +367,6 @@ public enum KnowledgeAPI {
         .post("/knowledge/daily", body: .json(KnowledgeDailyBody(date: date, folder: folder, template: template)))
     }
 
-    public static func updatePageControls(id: String, direct: Bool, paused: Bool) -> APIRequest<KnowledgePage> {
-        .put(KnowledgeAPIRust.buildPath("page_controls", id: id), template: "/knowledge/pages/{id}/controls", body: .json(KnowledgeControlsBody(direct: direct, paused: paused)))
-    }
-
-    public static func attachChat(id: String, chatId: String) -> APIRequest<KnowledgePage> {
-        .put(KnowledgeAPIRust.buildPath("page_chat", id: id), template: "/knowledge/pages/{id}/chat", body: .json(KnowledgeChatBody(chatId: chatId)))
-    }
-
     public static func listPendingReviews() -> APIRequest<PendingKnowledgeReviewsResponse> {
         .get("/knowledge/reviews")
     }
@@ -413,16 +375,8 @@ public enum KnowledgeAPI {
         .post(KnowledgeAPIRust.buildPath("page_review_resolve", id: id, versionId: versionId), template: "/knowledge/pages/{id}/reviews/{version}/resolve", body: .json(KnowledgeReviewResolveBody(decisions: decisions)))
     }
 
-    public static func restoreVersion(id: String, versionId: String) -> APIRequest<KnowledgePage> {
-        .post(KnowledgeAPIRust.buildPath("page_restore", id: id, versionId: versionId), template: "/knowledge/pages/{id}/restore/{version}")
-    }
-
     public static func fileCapture(id: String, folder: String? = nil, merge: String? = nil) -> APIRequest<KnowledgePage> {
         .post(KnowledgeAPIRust.buildPath("page_file", id: id), template: "/knowledge/pages/{id}/file", body: .json(KnowledgeFileCaptureBody(folder: folder, merge: merge)))
-    }
-
-    public static func moveCanvasToPage(chatId: String, canvasId: String, folder: String? = nil) -> APIRequest<KnowledgePage> {
-        .post("/knowledge/pages/from-canvas", body: .json(KnowledgeFromCanvasBody(chatId: chatId, canvasId: canvasId, folder: folder)))
     }
 
     public static func moveFolder(from: String, to: String, agent: Bool) -> APIRequest<KnowledgeMoveFolderResponse> {
@@ -431,71 +385,5 @@ public enum KnowledgeAPI {
 
     public static func deleteFolder(folder: String, agent: Bool) -> APIRequest<KnowledgeDeleteResponse> {
         .post("/knowledge/folders/delete", body: .json(KnowledgeFolderDeleteBody(folder: folder, agent: agent)))
-    }
-
-    public static func getSavedQuery(id: String) -> APIRequest<KnowledgePageTable> {
-        .get(KnowledgeAPIRust.buildPath("page_saved_query", id: id), template: "/knowledge/pages/{id}/query")
-    }
-
-    public static func getNetwork(includeAgent: Bool = false) -> APIRequest<KnowledgeNetwork> {
-        .get("/knowledge/network", query: queryItems([("include_agent", includeAgent ? "true" : nil)]))
-    }
-
-    public static func getTemplates() -> APIRequest<KnowledgeTemplatesResponse> {
-        .get("/knowledge/templates")
-    }
-
-    public static func listAssets(q: String? = nil) -> APIRequest<KnowledgeAssetsResponse> {
-        .get("/knowledge/assets", query: queryItems([("q", q)]))
-    }
-
-    public static func listAttachments(q: String? = nil) -> APIRequest<KnowledgeAttachmentsResponse> {
-        .get("/knowledge/attachments", query: queryItems([("q", q)]))
-    }
-
-    public static func renameAttachment(id: String, filename: String) -> APIRequest<KnowledgeAttachment> {
-        .patch(KnowledgeAPIRust.buildPath("attachment", id: id), template: "/knowledge/attachments/{id}", body: .json(KnowledgeAttachmentRenameBody(filename: filename)))
-    }
-
-    public static func deleteAttachment(id: String) -> APIRequest<KnowledgeAttachmentDeleteResponse> {
-        .delete(KnowledgeAPIRust.buildPath("attachment", id: id), template: "/knowledge/attachments/{id}")
-    }
-
-    public static func listHeadings(q: String? = nil, includeAgent: Bool = false) -> APIRequest<KnowledgeHeadingsResponse> {
-        .get("/knowledge/headings", query: queryItems([("q", q), ("include_agent", includeAgent ? "true" : nil)]))
-    }
-
-    public static func uploadAsset(data: Data, filename: String) -> APIRequest<KnowledgeUploadedAsset> {
-        .post("/knowledge/assets", query: queryItems([("filename", filename)]), body: .raw(data, contentType: "application/octet-stream"))
-    }
-
-    public static func resolveLegacy(path: String) -> APIRequest<KnowledgeLegacyResponse> {
-        var query: [URLQueryItem] = []
-        APIQuery.append(&query, "path", path)
-        return .get("/knowledge/legacy", query: query)
-    }
-
-    public static func listImports() -> APIRequest<KnowledgeImportsListResponse> {
-        .get("/knowledge/imports")
-    }
-
-    public static func getImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        .get(KnowledgeAPIRust.buildPath("import", id: id), template: "/knowledge/imports/{id}")
-    }
-
-    public static func uploadVault(zipData: Data, folder: String = "") -> APIRequest<KnowledgeImportJob> {
-        .post("/knowledge/imports", query: queryItems([("folder", folder)]), body: .raw(zipData, contentType: "application/zip"))
-    }
-
-    public static func confirmImport(id: String, policy: KnowledgeImportPolicy) -> APIRequest<KnowledgeImportJob> {
-        .post(KnowledgeAPIRust.buildPath("import_confirm", id: id), template: "/knowledge/imports/{id}/confirm", body: .json(KnowledgeConfirmImportBody(policy: policy)))
-    }
-
-    public static func cancelImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        .post(KnowledgeAPIRust.buildPath("import_cancel", id: id), template: "/knowledge/imports/{id}/cancel")
-    }
-
-    public static func undoImport(id: String) -> APIRequest<KnowledgeImportJob> {
-        .post(KnowledgeAPIRust.buildPath("import_undo", id: id), template: "/knowledge/imports/{id}/undo")
     }
 }

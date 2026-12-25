@@ -916,12 +916,6 @@ impl Service {
         Ok(started)
     }
 
-    /// Wakes every standing goal whose trigger source matches an automation
-    /// event. Returns how many goals started or queued a wake.
-    pub async fn wake_goals_for_event(&self, ev: &AutomationEventInput) -> Result<usize, AppError> {
-        self.wake_goals_for_event_at(ev, Utc::now()).await
-    }
-
     pub(super) async fn wake_goals_for_event_at(
         &self,
         ev: &AutomationEventInput,

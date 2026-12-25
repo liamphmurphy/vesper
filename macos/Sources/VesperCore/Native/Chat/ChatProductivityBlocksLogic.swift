@@ -114,22 +114,6 @@ public struct ChatDataTableSpec: Sendable, Equatable, Hashable {
         return out
     }
 
-    public func csvText() -> String {
-        func escape(_ cell: String) -> String {
-            if cell.contains(",") || cell.contains("\"") || cell.contains("\n") {
-                return "\"\(cell.replacingOccurrences(of: "\"", with: "\"\""))\""
-            }
-            return cell
-        }
-        let header = columns.map { escape($0.label) }.joined(separator: ",")
-        let body = rows.map { row in
-            columns.map { col in
-                escape((row[col.key] ?? .empty).formatted(for: col))
-            }.joined(separator: ",")
-        }
-        return ([header] + body).joined(separator: "\n")
-    }
-
     /// Parsed by the Rust core (`rich_blocks/data/datatable.rs`).
     public static func parse(_ code: String) -> Result<ChatDataTableSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbDataTable(source: code) }) { table in
@@ -194,28 +178,9 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
             )
         }
     }
-
-    public static func parseLineRanges(_ raw: JSONValue?) -> Set<Int> {
-        guard let arr = raw?.arrayVal else { return [] }
-        var out: Set<Int> = []
-        for entry in arr {
-            if case .int(let n) = entry, n > 0 {
-                out.insert(n)
-            } else if let str = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
-                let parts = str.split(separator: "-")
-                if parts.count == 2, let lo = Int(parts[0]), let hi = Int(parts[1]), lo > 0, hi >= lo, hi - lo <= 200 {
-                    for line in lo...hi { out.insert(line) }
-                } else if let single = Int(str), single > 0 {
-                    out.insert(single)
-                }
-            }
-        }
-        return out
-    }
 }
 
 // MARK: - Structured Key-Value Spec Card (LAZYAGENTS-330)
-
 
 extension ChatKVSpec {
     public static func isKVFence(_ info: String?) -> Bool {
@@ -414,7 +379,6 @@ public struct ChatHTTPSpec: Sendable, Equatable, Hashable {
 }
 
 // MARK: - Tabs & Collapsible Details Blocks (LAZYAGENTS-332)
-
 
 extension ChatTabsSpec {
     public static func isTabsFence(_ info: String?) -> Bool {

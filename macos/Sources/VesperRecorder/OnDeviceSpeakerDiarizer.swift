@@ -230,37 +230,6 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         )
     }
 
-    /// Hot-swaps the CoreML embedding extractor (e.g. when the on-demand model finishes loading
-    /// mid-recording).
-    func setExtractor(_ extractor: (any SpeakerEmbeddingExtractor)?) {
-        state.withLock { st in
-            st.extractor = extractor
-            st.telemetry.embeddingDimension = extractor?.embeddingDimension ?? 0
-        }
-        onStateChanged?()
-    }
-
-    /// Hot-swaps the CoreML powerset segmentation model (e.g. when `pyannote_segmentation.mlmodelc`
-    /// finishes loading mid-recording).
-    func setSegmenter(_ segmenter: (any SpeakerActivitySegmenter)?) {
-        state.withLock { st in
-            st.segmenter = segmenter
-            st.telemetry.segmentationActive = segmenter != nil
-        }
-        onStateChanged?()
-    }
-
-    /// Updates clustering, overlap, and windowing parameters live; takes effect immediately on the
-    /// next buffered speech window without stopping capture.
-    func updateSettings(_ settings: SpeakerDiarizationSettings) {
-        let clamped = settings.clamped()
-        state.withLock { st in
-            st.settings = clamped
-            st.telemetry.confirmationRequiredWindows = clamped.newClusterConfirmationWindows
-        }
-        onStateChanged?()
-    }
-
     /// Current live diarization settings.
     func currentSettings() -> SpeakerDiarizationSettings {
         state.withLock { $0.settings }
@@ -917,11 +886,6 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
             currentLabel: snapshot.currentLabel,
             lastRealSpeakerLabel: snapshot.lastRealSpeakerLabel
         )
-    }
-
-    /// Returns the ordered list of detected real speaker cluster labels (never includes `"Multiple"`).
-    func detectedClusterLabels() -> [String] {
-        state.withLock { $0.clusters.map(\.label) }
     }
 
     /// Returns neural cluster centroids (256-D WeSpeaker embeddings) formatted for

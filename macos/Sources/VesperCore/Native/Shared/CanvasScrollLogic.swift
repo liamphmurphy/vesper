@@ -2,43 +2,11 @@ import CoreGraphics
 import Foundation
 import VesperClient
 
-// MARK: - Canvas Scroll Wheel Logic (Cmd/Ctrl+Scroll Zoom & Trackpad Pan)
-
-/// Normalized scroll-wheel event data extracted from `NSEvent` in local top-left canvas coordinates.
-public typealias CanvasScrollInput = KlCanvasScrollInput
-
-/// Interpreted canvas viewport action from a scroll-wheel event.
-public typealias CanvasScrollAction = KlCanvasScrollAction
-
-public enum CanvasScrollLogic: Sendable {
-    /// Exponential zoom gain per point of scroll delta (matches smooth Figma/Vesper feel).
-    public static let defaultZoomSensitivity: Double = 0.0035
-    /// Line-to-point multiplier for non-precise (notched) scroll wheels.
-    public static let lineScrollScale: Double = 16.0
-    /// Per-event exponent clamp so a rogue scroll spike cannot jump zoom wildly.
-    public static let maxExponentMagnitude: Double = 0.5
-
-    /// Interprets an AppKit scroll-wheel event into either a pointer-anchored zoom (when Command
-    /// or Control is held) or a screen-space pan (otherwise).
-    public static func interpret(
-        _ input: CanvasScrollInput,
-        zoomSensitivity: Double = defaultZoomSensitivity
-    ) -> CanvasScrollAction {
-        klCanvasInterpretScroll(input: input, zoomSensitivity: zoomSensitivity)
-    }
-}
-
-// MARK: - Canvas Backdrop Theme Resolution
-
-public typealias CanvasBackdropColor = KlCanvasBackdropColor
-
 // MARK: - Design Infinite Canvas Camera
 
 public typealias DesignCamera = KlDesignCamera
 
 extension KlDesignCamera {
-    public static let minZoom: Double = 0.02
-    public static let maxZoom: Double = 8.0
     public static let initial = DesignCamera(x: -80, y: -80, z: 1)
 
     public func worldToScreen(_ pt: CGPoint) -> CGPoint {

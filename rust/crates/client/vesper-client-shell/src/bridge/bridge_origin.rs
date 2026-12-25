@@ -1,7 +1,5 @@
 //! Origin checks for the page bridge (`BridgeOrigin.swift`).
 
-use super::common::parse_url;
-
 /// Default port for a URL scheme (`https` → 443, anything else → 80).
 #[uniffi::export]
 pub fn sh_br_default_port(scheme: String) -> i64 {
@@ -57,25 +55,6 @@ pub fn sh_br_origin_matches(
         Some(v) => v,
     };
     p == bp
-}
-
-/// Checks whether `url` has the same origin as `base_url` (with loopback folding).
-#[uniffi::export]
-pub fn sh_br_origin_matches_url(url: String, base_url: String) -> bool {
-    let Some(u) = parse_url(&url) else {
-        return false;
-    };
-    let Some(b) = parse_url(&base_url) else {
-        return false;
-    };
-    sh_br_origin_matches(
-        u.scheme,
-        u.host,
-        u.port.map(i64::from),
-        b.scheme,
-        b.host,
-        b.port.map(i64::from),
-    )
 }
 
 #[cfg(test)]
@@ -143,44 +122,6 @@ mod tests {
             base_s,
             base_h,
             base_p
-        ));
-    }
-
-    #[test]
-    fn default_ports_and_url_form() {
-        assert_eq!(sh_br_default_port("HTTPS".into()), 443);
-        assert_eq!(sh_br_default_port("http".into()), 80);
-        assert!(sh_br_origin_matches(
-            "https".into(),
-            "vesper.example".into(),
-            Some(0),
-            "https".into(),
-            "vesper.example".into(),
-            None
-        ));
-        assert!(sh_br_origin_matches(
-            "https".into(),
-            "vesper.example".into(),
-            Some(443),
-            "https".into(),
-            "vesper.example".into(),
-            None
-        ));
-        assert!(!sh_br_origin_matches(
-            "https".into(),
-            "vesper.example".into(),
-            Some(8443),
-            "https".into(),
-            "vesper.example".into(),
-            None
-        ));
-        assert!(sh_br_origin_matches_url(
-            "http://localhost:8080/chat".into(),
-            "http://127.0.0.1:8080".into()
-        ));
-        assert!(!sh_br_origin_matches_url(
-            "http://localhost:8091/chat".into(),
-            "http://127.0.0.1:8080".into()
         ));
     }
 }

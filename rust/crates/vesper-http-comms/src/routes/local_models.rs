@@ -41,20 +41,6 @@ const LOCK_JSON_LIMIT: usize = 16 << 10;
 
 type Handled = Result<Response, ApiError>;
 
-/// Non-OpenAPI `(METHOD, path)` entries mounted by this module (relative to `/api/v1`).
-pub const ROUTES: &[(&str, &str)] = &[
-    ("GET", "/local-models/providers"),
-    ("POST", "/local-models/providers"),
-    ("PATCH", "/local-models/providers/{id}"),
-    ("DELETE", "/local-models/providers/{id}"),
-    ("POST", "/local-models/providers/{id}/probe"),
-    ("GET", "/local-models/status"),
-    ("PUT", "/spaces/{id}/local-only"),
-    ("PUT", "/personas/{id}/local-only"),
-    ("PUT", "/chats/{id}/local-only"),
-    ("GET", "/local-models/privacy-locks"),
-];
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -393,18 +379,13 @@ async fn list_privacy_locks(State(state): State<AppState>, ext: Extensions) -> H
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use vesper_core::secrets::SecretsError;
     use vesper_proto::error::ErrorCode;
 
     use super::*;
 
     #[test]
-    fn route_list_has_10_unique_entries() {
-        assert_eq!(ROUTES.len(), 10);
-        let set: HashSet<_> = ROUTES.iter().copied().collect();
-        assert_eq!(set.len(), 10);
+    fn router_builds_without_conflicting_routes() {
         let _r = router();
     }
 

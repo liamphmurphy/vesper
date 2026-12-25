@@ -267,17 +267,6 @@ WHERE space_id = $1 AND is_default_target = true",
     Ok(())
 }
 
-/// CountChatSpaceSources.
-pub async fn count_chat_space_sources<'e>(
-    db: impl PgExecutor<'e>,
-    space_id: Uuid,
-) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar("SELECT count(*)::int FROM chat_space_sources WHERE space_id = $1")
-        .bind(space_id)
-        .fetch_optional(db)
-        .await
-}
-
 /// CountNotesInFolderPrefix.
 pub async fn count_notes_in_folder_prefix<'e>(
     db: impl PgExecutor<'e>,
@@ -335,41 +324,6 @@ GROUP BY p.folder",
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().collect())
-}
-
-/// Parameters of the `CreateAppSpace` query.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreateAppSpaceParams {
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub color: String,
-    pub instructions: String,
-    pub app_name: String,
-}
-
-/// CreateAppSpace. ON CONFLICT: two tabs opening the app at once get the
-/// same space.
-pub async fn create_app_space<'e>(
-    db: impl PgExecutor<'e>,
-    arg: &CreateAppSpaceParams,
-) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(
-        "INSERT INTO chat_spaces (workspace_id, user_id, name, description, color, instructions, connector_ids, space_memory, app)
-VALUES ($1, $2, $3, $4, $5, $6, '{}', true, $7::text)
-ON CONFLICT (workspace_id, user_id, app) WHERE app IS NOT NULL DO UPDATE SET updated_at = chat_spaces.updated_at
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
-    )
-    .bind(arg.workspace_id)
-    .bind(arg.user_id)
-    .bind(&arg.name)
-    .bind(&arg.description)
-    .bind(&arg.color)
-    .bind(&arg.instructions)
-    .bind(&arg.app_name)
-    .fetch_optional(db)
-    .await
 }
 
 /// Parameters of the `CreateChatSpace` query.
@@ -602,23 +556,6 @@ pub async fn delete_chat_space_task<'e>(
     )
     .bind(id)
     .bind(space_id)
-    .fetch_optional(db)
-    .await
-}
-
-/// GetAppSpace: the person's space for one app.
-pub async fn get_app_space<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    user_id: Uuid,
-    app_name: &str,
-) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(
-        "SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces WHERE workspace_id = $1 AND user_id = $2 AND app = $3::text",
-    )
-    .bind(workspace_id)
-    .bind(user_id)
-    .bind(app_name)
     .fetch_optional(db)
     .await
 }
@@ -988,62 +925,6 @@ RETURNING cv.reviewed_seq",
     .await
 }
 
-/// RenameSpaceKnowledgeLinksFolder.
-pub async fn rename_space_knowledge_links_folder<'e>(
-    db: impl PgExecutor<'e>,
-    from_path: &str,
-    to_path: &str,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE chat_space_knowledge_links l
-SET path = CASE
-  WHEN l.path = $1::text THEN $2::text
-  ELSE $2::text || substring(l.path FROM length($1::text) + 1)
-END
-FROM chat_spaces s
-WHERE l.space_id = s.id
-  AND s.workspace_id = $3
-  AND s.user_id = $4
-  AND (l.path = $1::text OR l.path LIKE $1::text || '/%')",
-    )
-    .bind(from_path)
-    .bind(to_path)
-    .bind(workspace_id)
-    .bind(user_id)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-/// RenameSpaceKnowledgeLinksPage.
-pub async fn rename_space_knowledge_links_page<'e>(
-    db: impl PgExecutor<'e>,
-    to_path: &str,
-    workspace_id: Uuid,
-    user_id: Uuid,
-    from_path: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE chat_space_knowledge_links l
-SET path = $1::text
-FROM chat_spaces s
-WHERE l.space_id = s.id
-  AND s.workspace_id = $2
-  AND s.user_id = $3
-  AND l.kind = 'page'
-  AND l.path = $4::text",
-    )
-    .bind(to_path)
-    .bind(workspace_id)
-    .bind(user_id)
-    .bind(from_path)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// SetChatSpace.
 pub async fn set_chat_space<'e>(
     db: impl PgExecutor<'e>,
@@ -1055,28 +936,6 @@ pub async fn set_chat_space<'e>(
     )
     .bind(space_id)
     .bind(id)
-    .fetch_optional(db)
-    .await
-}
-
-/// SetChatSpaceVMDeps.
-pub async fn set_chat_space_vm_deps<'e>(
-    db: impl PgExecutor<'e>,
-    vm_deps: &serde_json::Value,
-    id: Uuid,
-    workspace_id: Uuid,
-    user_id: Uuid,
-) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(
-        "UPDATE chat_spaces
-SET vm_deps = $1::jsonb, updated_at = now()
-WHERE id = $2 AND workspace_id = $3 AND user_id = $4
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode",
-    )
-    .bind(vm_deps)
-    .bind(id)
-    .bind(workspace_id)
-    .bind(user_id)
     .fetch_optional(db)
     .await
 }

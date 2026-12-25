@@ -25,9 +25,7 @@ pub use schema::{
     SlThemeFonts,
 };
 
-use schema::{
-    Slide, SlideDeck, SlideElement, SlideFill, SlideGroupElement, SlideParagraph, SlideTextBox,
-};
+use schema::{Slide, SlideDeck, SlideElement, SlideFill, SlideTextBox};
 
 /// Result of duplicating or ungrouping elements (typed elements + resulting IDs).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -106,36 +104,6 @@ pub fn sl_gradient_line(angle: f64, x: f64, y: f64, w: f64, h: f64) -> SlGradien
     schema::gradient_line(angle, x, y, w, h)
 }
 
-#[uniffi::export(default(title = ""))]
-pub fn sl_placeholders(layout: SlLayoutKind, title: String) -> Vec<SlElement> {
-    schema::placeholders(layout, &title)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn sl_new_slide(layout: SlLayoutKind) -> SlSlide {
-    schema::new_slide(layout).into()
-}
-
-#[uniffi::export]
-pub fn sl_relayout(slide: SlSlide, layout: SlLayoutKind) -> SlSlide {
-    let s: Slide = slide.into();
-    schema::relayout(&s, layout).into()
-}
-
-#[uniffi::export]
-pub fn sl_slide_title(slide: SlSlide) -> String {
-    let s: Slide = slide.into();
-    schema::slide_title(&s)
-}
-
-#[uniffi::export]
-pub fn sl_contrast_ratio(a: String, b: String) -> f64 {
-    schema::contrast_ratio(&a, &b)
-}
-
 #[uniffi::export]
 pub fn sl_contrast_issues(theme: SlTheme) -> Vec<SlContrastIssue> {
     schema::contrast_issues(&theme)
@@ -148,20 +116,9 @@ pub fn sl_parse_hex_rgba(hex: String) -> SlRgba {
 
 // MARK: - Geometry & Arrange UniFFI Exports
 
-#[uniffi::export(default(radius = 24.0))]
-pub fn sl_shape_geometry(shape: SlShapeKind, frame: SlFrame, radius: f64) -> SlShapeGeom {
-    geometry::shape_geometry(shape, frame, radius)
-}
-
 #[uniffi::export]
 pub fn sl_svg_path(segs: Vec<SlPathSeg>) -> String {
     geometry::svg_path(&segs)
-}
-
-#[uniffi::export]
-pub fn sl_line_height(paragraph: SlParagraph) -> f64 {
-    let p: SlideParagraph = paragraph.into();
-    geometry::line_height(&p)
 }
 
 #[uniffi::export]
@@ -181,11 +138,6 @@ pub fn sl_image_source(
 }
 
 #[uniffi::export]
-pub fn sl_box_of(frame: SlFrame) -> SlBox {
-    geometry::box_of(frame)
-}
-
-#[uniffi::export]
 pub fn sl_union_box(frames: Vec<SlFrame>) -> Option<SlBox> {
     geometry::union_box(&frames)
 }
@@ -198,17 +150,6 @@ pub fn sl_reorder(elements: Vec<SlElement>, ids: Vec<String>, op: SlZOrder) -> V
         .into_iter()
         .map(Into::into)
         .collect()
-}
-
-#[uniffi::export]
-pub fn sl_duplicate(elements: Vec<SlElement>, ids: Vec<String>, offset: f64) -> SlElementsWithIds {
-    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
-    let id_set: HashSet<String> = ids.into_iter().collect();
-    let (out, new_ids) = geometry::duplicate(&els, &id_set, offset);
-    SlElementsWithIds {
-        elements: out.into_iter().map(Into::into).collect(),
-        ids: new_ids,
-    }
 }
 
 #[uniffi::export]
@@ -240,18 +181,6 @@ pub fn sl_snap_move(
 }
 
 #[uniffi::export]
-pub fn sl_fit_group(group: SlGroupElement) -> SlGroupElement {
-    let g: SlideGroupElement = group.into();
-    geometry::fit_group(&g).into()
-}
-
-#[uniffi::export]
-pub fn sl_with_frame(element: SlElement, frame: SlFrame) -> SlElement {
-    let el: SlideElement = element.into();
-    geometry::with_frame(&el, frame).into()
-}
-
-#[uniffi::export]
 pub fn sl_group_elements(elements: Vec<SlElement>, ids: Vec<String>) -> Option<SlGroupResult> {
     let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     let id_set: HashSet<String> = ids.into_iter().collect();
@@ -274,28 +203,9 @@ pub fn sl_ungroup_elements(elements: Vec<SlElement>, ids: Vec<String>) -> SlElem
 }
 
 #[uniffi::export]
-pub fn sl_remove_deep(elements: Vec<SlElement>, ids: Vec<String>) -> Vec<SlElement> {
-    let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
-    let id_set: HashSet<String> = ids.into_iter().collect();
-    geometry::remove_deep(&els, &id_set)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
 pub fn sl_flatten(elements: Vec<SlElement>) -> Vec<SlElement> {
     let els: Vec<SlideElement> = elements.into_iter().map(Into::into).collect();
     geometry::flatten(&els)
-        .into_iter()
-        .map(Into::into)
-        .collect()
-}
-
-#[uniffi::export]
-pub fn sl_applying_plain_text(text: String, text_box: SlTextBox) -> Vec<SlParagraph> {
-    let tb: SlideTextBox = text_box.into();
-    geometry::applying_plain_text(&text, &tb)
         .into_iter()
         .map(Into::into)
         .collect()
@@ -364,12 +274,6 @@ pub fn sl_merge_decks(base: SlDeck, mine: SlDeck, theirs: SlDeck) -> Option<SlDe
 }
 
 #[uniffi::export]
-pub fn sl_build_pptx_entries(deck: SlDeck, assets: Vec<SlAssetBytes>) -> Vec<SlPptxEntry> {
-    let d: SlideDeck = deck.into();
-    layout::build_pptx_entries(&d, &assets)
-}
-
-#[uniffi::export]
 pub fn sl_export_pptx_zip(deck: SlDeck, assets: Vec<SlAssetBytes>) -> Vec<u8> {
     let d: SlideDeck = deck.into();
     let entries = layout::build_pptx_entries(&d, &assets);
@@ -381,7 +285,7 @@ mod tests {
     use super::*;
     use crate::slides::schema::{
         SLIDE_HEIGHT, SLIDE_WIDTH, SlideAsset, SlideBackground, SlideDeckSize, SlideImageElement,
-        SlideLineElement, SlideRun, SlideShapeElement, SlideTextElement,
+        SlideLineElement, SlideParagraph, SlideRun, SlideShapeElement, SlideTextElement,
     };
     use std::collections::BTreeMap;
 
@@ -613,16 +517,6 @@ mod tests {
         let ids: HashSet<String> = ["e_a".into(), "e_b".into()].into_iter().collect();
         let (grouped_els, gid) = geometry::group_elements(&[a.clone(), b.clone()], &ids).unwrap();
         assert_eq!(grouped_els.len(), 1);
-        let scaled = geometry::with_frame(
-            &grouped_els[0],
-            SlFrame {
-                x: 0.0,
-                y: 0.0,
-                w: 1200.0,
-                h: 600.0,
-            },
-        );
-        assert_eq!(scaled.frame().w, 1200.0);
 
         let g_ids: HashSet<String> = [gid].into_iter().collect();
         let (ungrouped, freed) = geometry::ungroup_elements(&grouped_els, &g_ids);
@@ -657,28 +551,6 @@ mod tests {
         assert_eq!(duped.len(), 3);
         assert_eq!(dup_ids.len(), 1);
         assert_eq!(duped[1].frame().x, 40.0);
-    }
-
-    #[test]
-    fn remove_deep_and_applying_plain_text() {
-        let a = shape_el("e_a", 0.0, 0.0, 100.0, 100.0, SlShapeKind::Rect);
-        let b = shape_el("e_b", 200.0, 0.0, 100.0, 100.0, SlShapeKind::Rect);
-        let (grouped, _) =
-            geometry::group_elements(&[a, b], &["e_a".into(), "e_b".into()].into_iter().collect())
-                .unwrap();
-        // Removing one child from a 2-child group dissolves the group
-        let after = geometry::remove_deep(&grouped, &["e_a".into()].into_iter().collect());
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].id(), "e_b");
-
-        let empty_box = SlideTextBox {
-            paragraphs: vec![],
-            valign: Some("top".into()),
-        };
-        let next = geometry::applying_plain_text("Line 1\nLine 2", &empty_box);
-        assert_eq!(next.len(), 2);
-        assert_eq!(next[0].runs[0].text, "Line 1");
-        assert_eq!(next[1].runs[0].text, "Line 2");
     }
 
     #[test]
@@ -837,19 +709,18 @@ mod tests {
         assert!(layout::merge_decks(&base, &mine, &theirs_conflict).is_none());
 
         // Review changes + reject reverts back to base
-        let changes = layout::deck_changes(&base, &mine).unwrap();
+        let changes = layout::deck_changes_typed(&base, &mine);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, SlReviewChangeKind::Modified);
-        let resolved = layout::resolve_deck(
+        let resolved = layout::resolve_deck_typed(
             &base,
             &mine,
             &changes,
             &[SlReviewDecisionEntry {
-                id: changes[0].id,
+                id: changes[0].id_raw,
                 decision: SlReviewDecision::Reject,
             }],
-        )
-        .unwrap();
+        );
         assert_eq!(resolved.slides[0].notes, None);
     }
 

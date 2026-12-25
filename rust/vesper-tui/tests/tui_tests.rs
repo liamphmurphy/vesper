@@ -116,17 +116,6 @@ fn vim_composer_modal_editing_and_external_editor_trigger() {
 }
 
 #[test]
-fn composer_detects_active_persona_mention_prefix() {
-    let mut c = Composer::new();
-    for ch in "hey @ju".chars() {
-        c.handle_key(key(KeyCode::Char(ch)));
-    }
-    assert_eq!(c.active_mention_prefix().as_deref(), Some("ju"));
-    c.handle_key(key(KeyCode::Char(' ')));
-    assert_eq!(c.active_mention_prefix(), None);
-}
-
-#[test]
 fn markdown_renderer_handles_headings_lists_and_syntect_rust_code() {
     let md = "# Milestone 2\n\n- [x] streaming\n- [ ] approvals\n\n```rust\nfn main() { println!(\"hi\"); }\n```\n";
     let lines = render_markdown_lines(md, 80);

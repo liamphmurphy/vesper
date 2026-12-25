@@ -175,15 +175,6 @@ impl NodeScheduleRequirements {
     }
 
     #[must_use]
-    pub fn with_arch(mut self, arch: impl Into<String>) -> Self {
-        let a = arch.into();
-        if !a.trim().is_empty() {
-            self.required_arch = Some(a);
-        }
-        self
-    }
-
-    #[must_use]
     pub fn with_allowed_node_ids<I, S>(mut self, ids: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -704,16 +695,6 @@ fn relax_unservable_harness<'a>(
     } else {
         std::borrow::Cow::Owned(without)
     }
-}
-
-/// Computes the headroom and platform-affinity score for `node` without
-/// repository cache-hit hints.
-#[must_use]
-pub fn score_candidate_node(
-    node: &RunnerNode,
-    reference_node: Option<&RunnerNode>,
-) -> NodeCandidateScore {
-    score_candidate_node_for_reqs(node, reference_node, &NodeScheduleRequirements::default())
 }
 
 fn is_disk_critically_low(disk_stats: &Value, available_bytes: u64) -> bool {

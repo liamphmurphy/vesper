@@ -174,8 +174,6 @@ fn code_tour_numbers_lines_and_captions_steps() {
     )
     .unwrap();
     assert_eq!(spec.end_line(), 11);
-    assert_eq!(spec.step_caption(0), "Step 1 of 2 · lines 9–10");
-    assert_eq!(spec.step_caption(5), "");
     assert_eq!(
         spec.markdown_fallback(),
         "`main.go` · go\n\n```text\n   9  a\n  10  b\n  11  c\n```\n\n1. **Lines 9–10**: Setup\n2. **Line 11**: Done"

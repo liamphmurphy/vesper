@@ -11,12 +11,6 @@ use std::collections::{HashMap, HashSet};
 pub const DONE_WINDOW_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsSpaceBoardStatus {
-    pub label: String,
-    pub tone: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsSpaceBoardAttentionStatus {
     pub label: String,
     pub tone: String,
@@ -270,66 +264,6 @@ pub fn sh_ws_space_board_conversation_meta(
     };
     let line = sh_ws_space_board_first_line(preview).unwrap_or_else(|| "No replies yet".into());
     format!("{persona} \u{00B7} {line}")
-}
-
-fn repo_name_from_url(url: &str) -> String {
-    let out = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .unwrap_or(url);
-    out.strip_suffix(".git").unwrap_or(out).to_string()
-}
-
-#[uniffi::export]
-pub fn sh_ws_space_board_header_subtitle(
-    description: String,
-    repo_urls: Vec<String>,
-    persona_name: Option<String>,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(d) = sh_ws_space_board_first_line(Some(description)) {
-        parts.push(d);
-    }
-    if !repo_urls.is_empty() {
-        let names: Vec<String> = repo_urls.iter().map(|u| repo_name_from_url(u)).collect();
-        parts.push(names.join(", "));
-    }
-    parts.push(
-        sh_ws_space_board_first_line(persona_name).unwrap_or_else(|| "Default persona".into()),
-    );
-    parts.join(" \u{00B7} ")
-}
-
-#[uniffi::export]
-pub fn sh_ws_space_board_open_pr_count(branches: Vec<ShWsSpaceBoardBranchInput>) -> i64 {
-    branches
-        .iter()
-        .filter(|b| b.active && matches!(b.pr_state.as_deref(), Some("open") | Some("draft")))
-        .count() as i64
-}
-
-#[uniffi::export]
-pub fn sh_ws_space_board_budget_summary(
-    threads: Vec<ShWsSpaceBoardThreadInput>,
-) -> Option<ShWsSpaceBoardBudgetSummary> {
-    let active: Vec<&ShWsSpaceBoardThreadInput> = threads
-        .iter()
-        .filter(|t| t.coordinator_state != "resolved")
-        .collect();
-    if active.is_empty() {
-        return None;
-    }
-    let used: i64 = active.iter().map(|t| t.tokens_used.max(0)).sum();
-    let caps: Vec<i64> = active
-        .iter()
-        .filter_map(|t| t.token_budget_cap.filter(|&c| c > 0))
-        .collect();
-    let cap = if caps.len() == active.len() {
-        Some(caps.into_iter().sum())
-    } else {
-        None
-    };
-    Some(ShWsSpaceBoardBudgetSummary { used, cap })
 }
 
 fn newest_first_cmp(a_time: &str, a_id: &str, b_time: &str, b_id: &str) -> std::cmp::Ordering {
@@ -938,14 +872,6 @@ mod tests {
         assert_eq!(
             sh_ws_space_board_meta_line(None, Some("feat/pr".into()), Some(42), 2, 3, None),
             "PR #42 \u{00B7} 2 approvals pending \u{00B7} 3 files changed"
-        );
-        assert_eq!(
-            sh_ws_space_board_header_subtitle(
-                "Core workspace".into(),
-                vec!["https://github.com/acme/vesper.git".into()],
-                Some("Ada".into())
-            ),
-            "Core workspace \u{00B7} acme/vesper \u{00B7} Ada"
         );
     }
 

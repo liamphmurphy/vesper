@@ -16,7 +16,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-uuid.workspace = true
 vesper-client-rich-blocks.workspace = true
 vesper-client-store.workspace = true
 vesper-transport = { path = "../vesper-transport" }

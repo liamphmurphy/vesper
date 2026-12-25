@@ -57,7 +57,3 @@ public enum CompanionConnectionBannerLogic: Sendable {
     }
 }
 
-/// Pure route mapping from validated `DeepLinks` navigation paths into iOS Companion destinations.
-public enum CompanionRouteLogic: Sendable {
-    public typealias Destination = CcCompRouteDestination
-}

@@ -2564,9 +2564,6 @@ struct ProposeSkillIn {
     scope: String,
     #[serde(default)]
     target_id: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    project_key: String,
     name: String,
     description: String,
     body: String,

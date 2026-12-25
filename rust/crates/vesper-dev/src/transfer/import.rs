@@ -65,15 +65,6 @@ impl Importer {
         self.import_from_entries(&entries, None).await
     }
 
-    /// Imports an already-opened [`ZipArchive`].
-    pub async fn import_zip<R: Read + Seek>(
-        &self,
-        archive: &mut ZipArchive<R>,
-    ) -> Result<(), TransferError> {
-        let entries = read_zip_entries(archive)?;
-        self.import_from_entries(&entries, None).await
-    }
-
     /// Imports an unpacked Vesper export directory containing `manifest.json`,
     /// `db/`, and `blobs/`.
     pub async fn import_dir(&self, dir: &Path) -> Result<(), TransferError> {

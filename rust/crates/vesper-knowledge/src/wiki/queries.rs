@@ -84,20 +84,8 @@ pub(crate) async fn lock_paths(conn: &mut PgConnection, ws: Uuid) -> Result<(), 
 
 /// Row of `ListSuggestions`.
 #[derive(Debug, Clone, sqlx::FromRow)]
-#[allow(dead_code)]
 pub struct SuggestionRow {
     pub id: Uuid,
-    pub artifact_id: Uuid,
-    pub label: String,
-    pub note: String,
-    pub body_md: Option<String>,
-    pub created_by_type: String,
-    pub created_by_id: Uuid,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub based_on_version_id: Option<Uuid>,
-    pub path: Option<String>,
-    pub title: String,
-    pub current_version_id: Option<Uuid>,
 }
 
 /// `ListSuggestions`: pending suggested versions, oldest first, optionally of
@@ -109,8 +97,7 @@ pub(crate) async fn list_suggestions(
     artifact_id: Option<Uuid>,
 ) -> Result<Vec<SuggestionRow>, AppError> {
     sqlx::query_as::<_, SuggestionRow>(
-        "SELECT v.id, v.artifact_id, v.label, v.note, v.body_md, v.created_by_type, v.created_by_id, v.created_at,
-  v.based_on_version_id, ar.path, ar.title, ar.current_version_id
+        "SELECT v.id
 FROM artifact_versions v JOIN artifacts ar ON ar.id = v.artifact_id
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ar.workspace_id = $1 AND v.state = 'suggested'
   AND ($3::uuid IS NULL OR v.artifact_id = $3)
@@ -284,19 +271,19 @@ pub(crate) async fn delete_links_from_source(
 }
 
 /// `ListNotesRow`.
+///
+/// `id`, `canvas_kind` and `sheet_workbook_id` are only read by the visibility
+/// and sheet tests; the proposed-patterns list uses the rest.
 #[derive(Debug, Clone, sqlx::FromRow)]
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ListNotesRow {
     pub id: Uuid,
     pub path: Option<String>,
     pub title: String,
-    pub audience: String,
     pub author_type: String,
     pub author_id: Uuid,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub published: bool,
-    pub suggestions: i32,
-    pub canvas_id: Option<Uuid>,
     pub canvas_kind: String,
     pub sheet_workbook_id: Option<Uuid>,
 }
@@ -310,10 +297,9 @@ pub(crate) async fn list_notes(
     tag: Option<&str>,
 ) -> Result<Vec<ListNotesRow>, AppError> {
     sqlx::query_as::<_, ListNotesRow>(
-        "SELECT ar.id, ar.path, ar.title, ar.audience, ar.author_type, ar.author_id, ar.updated_at,
+        "SELECT ar.id, ar.path, ar.title, ar.author_type, ar.author_id, ar.updated_at,
   (ar.current_version_id IS NOT NULL)::bool AS published,
-  (SELECT count(*) FROM artifact_versions v WHERE v.artifact_id = ar.id AND v.state = 'suggested')::int AS suggestions,
-  ar.canvas_id, coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
+  coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
   ar.sheet_workbook_id
 FROM artifacts ar
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ($3::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type = 'note'

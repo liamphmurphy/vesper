@@ -57,20 +57,4 @@ public enum SidebarTree {
         }
         return (result.sectionId, result.ancestors)
     }
-
-    /// The Apps menu's groups, in order: the person's own apps (ids `app:…`), then the tools (`tool:…`).
-    /// The page sends them as one flat list; an empty group is left out rather than shown as a bare header.
-    public static func appsMenuSections(_ apps: [ShellApp]) -> [AppsMenuSection] {
-        shNavSidebarAppsMenuGroups(appIds: apps.map(\.id)).map { group in
-            AppsMenuSection(
-                title: group.title,
-                apps: group.indices.compactMap { idx in
-                    let i = Int(idx)
-                    return i < apps.count ? apps[i] : nil
-                }
-            )
-        }
-    }
-
-    public typealias AreaClickOutcome = ShNavAreaClickOutcome
 }

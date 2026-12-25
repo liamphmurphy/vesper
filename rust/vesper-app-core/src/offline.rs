@@ -3,16 +3,14 @@
 
 use std::sync::Arc;
 
-use serde_json::{Value, json};
-use uuid::Uuid;
+use serde_json::Value;
 use vesper_client_store::query_offline::{
     OqActionRecord, OqFlushDecision, OqOfflineQueue, oq_build_replay_request,
-    oq_classify_http_flush_error, oq_extract_created_id, oq_should_queue_http_status,
+    oq_classify_http_flush_error, oq_extract_created_id,
 };
 use vesper_transport::{Method, TransportError, VesperHttpClient};
 
 use crate::error::{AppCoreError, Result};
-use crate::query::unix_now_ms;
 
 /// Outcome of an offline-capable mutation attempt.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,80 +48,6 @@ impl OfflineQueueWorker {
 
     pub fn pending_count(&self) -> u64 {
         self.queue.count()
-    }
-
-    pub fn list_pending(&self) -> Vec<OqActionRecord> {
-        self.queue.list()
-    }
-
-    /// Sends a quick capture live or queues it in `OqOfflineQueue` when offline
-    /// or facing a retryable server error (`429` / `5xx`).
-    pub async fn send_or_queue_quick_capture(&self, text: &str) -> Result<OfflineMutationOutcome> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err(AppCoreError::InvalidPayload(
-                "quick capture text cannot be empty".to_string(),
-            ));
-        }
-        let body = json!({ "content": trimmed });
-        match self
-            .http
-            .request_json::<Value>(Method::POST, "/api/v1/knowledge/capture", Some(&body), &[])
-            .await
-        {
-            Ok(resp) => Ok(OfflineMutationOutcome::Sent(resp)),
-            Err(err) if should_queue_transport_error(&err) => {
-                let id = Uuid::new_v4().to_string();
-                let rec = self
-                    .queue
-                    .enqueue_quick_capture(id, trimmed.to_string(), unix_now_ms())?
-                    .ok_or_else(|| {
-                        AppCoreError::InvalidPayload("quick capture text cannot be empty".into())
-                    })?;
-                Ok(OfflineMutationOutcome::Queued(rec))
-            }
-            Err(err) => Err(err.into()),
-        }
-    }
-
-    /// Sends a chat message live or queues it as a `ChatDraft` when offline or
-    /// facing a retryable server error (`429` / `5xx`).
-    pub async fn send_or_queue_chat_message(
-        &self,
-        chat_id: &str,
-        body_md: &str,
-    ) -> Result<OfflineMutationOutcome> {
-        let trimmed = body_md.trim();
-        if trimmed.is_empty() {
-            return Err(AppCoreError::InvalidPayload(
-                "chat message body cannot be empty".to_string(),
-            ));
-        }
-        let path = format!("/api/v1/chats/{chat_id}/messages");
-        let body = crate::api::message_payload(trimmed);
-        match self
-            .http
-            .request_json::<Value>(Method::POST, &path, Some(&body), &[])
-            .await
-        {
-            Ok(resp) => Ok(OfflineMutationOutcome::Sent(resp)),
-            Err(err) if should_queue_transport_error(&err) => {
-                let id = Uuid::new_v4().to_string();
-                let rec = self
-                    .queue
-                    .enqueue_chat_draft(
-                        id,
-                        chat_id.to_string(),
-                        trimmed.to_string(),
-                        unix_now_ms(),
-                    )?
-                    .ok_or_else(|| {
-                        AppCoreError::InvalidPayload("chat message body cannot be empty".into())
-                    })?;
-                Ok(OfflineMutationOutcome::Queued(rec))
-            }
-            Err(err) => Err(err.into()),
-        }
     }
 
     /// Flushes queued offline actions in strict FIFO order.
@@ -183,16 +107,6 @@ impl OfflineQueueWorker {
             .request_bytes(method, &planned.path, body.as_ref(), &[])
             .await?;
         Ok(oq_extract_created_id(bytes))
-    }
-}
-
-fn should_queue_transport_error(err: &TransportError) -> bool {
-    match err {
-        TransportError::Network(_) => true,
-        TransportError::HttpStatus { status, .. } => {
-            u16::try_from(*status).is_ok_and(oq_should_queue_http_status)
-        }
-        _ => false,
     }
 }
 

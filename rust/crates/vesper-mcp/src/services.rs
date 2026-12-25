@@ -379,23 +379,6 @@ impl ApplicationServices {
         Self::try_new(cfg).expect("initialize ApplicationServices HTTP clients")
     }
 
-    /// Async constructor that eagerly resolves [`default_embedder_for_data_dir`]
-    /// before returning.
-    pub async fn try_new_async(cfg: ApplicationServicesConfig) -> Result<Self, reqwest::Error> {
-        let dir = cfg.data_dir.clone().unwrap_or_default();
-        let embedder = default_embedder_for_data_dir(&dir).await;
-        Self::try_build_with_embedder(&cfg, embedder)
-    }
-
-    /// Async constructor that eagerly resolves [`default_embedder_for_data_dir`]
-    /// before returning.
-    #[allow(clippy::expect_used)]
-    pub async fn new_async(cfg: ApplicationServicesConfig) -> Self {
-        Self::try_new_async(cfg)
-            .await
-            .expect("initialize ApplicationServices HTTP clients")
-    }
-
     // -----------------------------------------------------------------------
     // Compile-time override builders (for tests and custom wiring)
     // -----------------------------------------------------------------------
@@ -407,38 +390,8 @@ impl ApplicationServices {
     }
 
     #[must_use]
-    pub fn with_wiki(mut self, wiki: Arc<WikiService>) -> Self {
-        self.wiki = wiki;
-        self
-    }
-
-    #[must_use]
-    pub fn with_sheets(mut self, sheets: Arc<SheetsService>) -> Self {
-        self.sheets = sheets;
-        self
-    }
-
-    #[must_use]
-    pub fn with_designs(mut self, designs: Arc<DesignsService>) -> Self {
-        self.designs = designs;
-        self
-    }
-
-    #[must_use]
     pub fn with_semantic(mut self, semantic: Arc<SemanticService>) -> Self {
         self.semantic = semantic;
-        self
-    }
-
-    #[must_use]
-    pub fn with_home(mut self, home: Arc<HomeService>) -> Self {
-        self.home = home;
-        self
-    }
-
-    #[must_use]
-    pub fn with_retention(mut self, retention: Arc<RetentionService>) -> Self {
-        self.retention = retention;
         self
     }
 
@@ -461,26 +414,8 @@ impl ApplicationServices {
     }
 
     #[must_use]
-    pub fn with_recordings(mut self, recordings: Arc<RecordingsService>) -> Self {
-        self.recordings = recordings;
-        self
-    }
-
-    #[must_use]
     pub fn with_msg_bridge(mut self, msg_bridge: Arc<MsgBridgeService>) -> Self {
         self.msg_bridge = msg_bridge;
-        self
-    }
-
-    #[must_use]
-    pub fn with_media(mut self, media: Arc<MediaService>) -> Self {
-        self.media = media;
-        self
-    }
-
-    #[must_use]
-    pub fn with_connectors(mut self, connectors: Option<Arc<ConnectorsService>>) -> Self {
-        self.connectors = connectors;
         self
     }
 
@@ -495,62 +430,8 @@ impl ApplicationServices {
     }
 
     #[must_use]
-    pub fn with_music(mut self, music: Arc<MusicRunner>) -> Self {
-        self.music = music;
-        self
-    }
-
-    #[must_use]
-    pub fn with_pdf_renderer(mut self, pdf_renderer: Arc<NativePdfRenderer>) -> Self {
-        self.pdf_renderer = pdf_renderer;
-        self
-    }
-
-    #[must_use]
-    pub fn with_youtube(mut self, youtube: Arc<YouTubeTranscripts>) -> Self {
-        self.youtube = youtube;
-        self
-    }
-
-    #[must_use]
     pub fn with_custom_apps(mut self, custom_apps: Arc<CustomAppsService>) -> Self {
         self.custom_apps = custom_apps;
-        self
-    }
-
-    #[must_use]
-    pub fn with_db_studio(mut self, db_studio: Arc<DbStudioService>) -> Self {
-        self.db_studio = db_studio;
-        self
-    }
-
-    #[must_use]
-    pub fn with_github_pr(mut self, github_pr: Arc<GitHubPrService>) -> Self {
-        self.github_pr = github_pr;
-        self
-    }
-
-    #[must_use]
-    pub fn with_war_room(mut self, war_room: Arc<WarRoomService>) -> Self {
-        self.war_room = war_room;
-        self
-    }
-
-    #[must_use]
-    pub fn with_evals(mut self, evals: Arc<EvalsService>) -> Self {
-        self.evals = evals;
-        self
-    }
-
-    #[must_use]
-    pub fn with_skill_proposals(mut self, skill_proposals: Arc<SkillProposalsService>) -> Self {
-        self.skill_proposals = skill_proposals;
-        self
-    }
-
-    #[must_use]
-    pub fn with_checkpoints(mut self, checkpoints: Arc<CheckpointsService>) -> Self {
-        self.checkpoints = checkpoints;
         self
     }
 }

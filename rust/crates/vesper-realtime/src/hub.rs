@@ -29,8 +29,6 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 pub const CHANNEL: &str = "vesper_changes";
 /// Per-subscriber buffer; a durable publish to a full buffer drops the client.
 pub const CLIENT_BUFFER_SIZE: usize = 256;
-/// Ephemeral frames skip subscribers at or above this fill level.
-pub const EPHEMERAL_BUFFER_CEILING: usize = CLIENT_BUFFER_SIZE * 3 / 4;
 /// Interval between `: heartbeat` comments on an idle stream.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
 /// The write deadline set before every SSE write.

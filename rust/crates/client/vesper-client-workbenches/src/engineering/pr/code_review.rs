@@ -290,14 +290,7 @@ pub enum EnPrCommentSide {
     Old,
 }
 
-impl EnPrCommentSide {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::New => "new",
-            Self::Old => "old",
-        }
-    }
-}
+impl EnPrCommentSide {}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EnPrLineComment {
@@ -308,101 +301,14 @@ pub struct EnPrLineComment {
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrFlattenedItem {
-    pub kind: String,
-    pub hunk_index: i64,
-    pub row_index: Option<i64>,
-    pub token_index: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrFileGroupIndices {
-    pub dir: String,
-    pub indices: Vec<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnPrLastTurnChanges {
-    pub message_index: Option<i64>,
-    pub change_indices: Vec<i64>,
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_flatten_hunks(hunks: Vec<EnPrFlattenHunkInput>) -> Vec<EnPrFlattenedItem> {
-    flatten_hunks(&hunks)
-        .into_iter()
-        .map(|item| EnPrFlattenedItem {
-            kind: item.kind,
-            hunk_index: item.hunk_index as i64,
-            row_index: item.row_index.map(|i| i as i64),
-            token_index: item.token_index.map(|i| i as i64),
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_content_fingerprint(text: Option<String>) -> u64 {
-    content_fingerprint(text.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_comment_key(path: String, line: i64, side: EnPrCommentSide) -> String {
-    comment_key(&path, line, side.as_str())
-}
-
 #[uniffi::export]
 pub fn en_pr_cr_repo_name(url: String) -> String {
     repo_name(&url)
 }
 
 #[uniffi::export]
-pub fn en_pr_cr_base_name(path: String) -> String {
-    base_name(&path)
-}
-
-#[uniffi::export]
 pub fn en_pr_cr_totals(files: Vec<EnPrFileStats>) -> EnPrTotals {
     totals(&files)
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_grouped_files(paths: Vec<String>) -> Vec<EnPrFileGroupIndices> {
-    grouped_files(&paths)
-        .into_iter()
-        .map(|g| EnPrFileGroupIndices {
-            dir: g.dir,
-            indices: g.indices.into_iter().map(|i| i as i64).collect(),
-        })
-        .collect()
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_review_message(comments: Vec<EnPrLineComment>, branch: Option<String>) -> String {
-    let inputs: Vec<LineCommentInput> = comments
-        .into_iter()
-        .map(|c| LineCommentInput {
-            path: c.path,
-            line: c.line,
-            side: c.side.as_str().to_string(),
-            code: c.code,
-            body: c.body,
-        })
-        .collect();
-    review_message(&inputs, branch.as_deref())
-}
-
-#[uniffi::export]
-pub fn en_pr_cr_last_turn_changes(
-    messages: Vec<EnPrTurnMessageInput>,
-    review_repo: Option<String>,
-    primary_repo: Option<String>,
-) -> EnPrLastTurnChanges {
-    let out = last_turn_changes(&messages, review_repo.as_deref(), primary_repo.as_deref());
-    EnPrLastTurnChanges {
-        message_index: out.message_index.map(|i| i as i64),
-        change_indices: out.change_indices.into_iter().map(|i| i as i64).collect(),
-    }
 }
 
 #[uniffi::export]

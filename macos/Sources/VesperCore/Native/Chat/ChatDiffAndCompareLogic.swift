@@ -21,20 +21,11 @@ extension JSONValue {
     }
 }
 
-public typealias ChatDiffMode = RbDiffMode
 public typealias ChatDiffLineKind = RbDiffLineKind
-public typealias ChatDiffWordSpan = RbDiffWordSpan
-
-public typealias ChatDiffLine = RbDiffLine
 
 extension RbDiffLine: Identifiable {}
 
-public typealias ChatDiffSidePair = RbDiffSidePair
-
 extension RbDiffSidePair: Identifiable {}
-
-/// A unified-view row from `collapsedChunks()`: one line, or an unchanged run behind a banner.
-public typealias ChatDiffChunk = RbDiffChunk
 
 extension RbDiffChunk: Identifiable {
     public var id: String {
@@ -62,11 +53,7 @@ extension RbDiffSpec {
 
 // MARK: - Compare / Weighted Decision Matrix (LAZYAGENTS-319)
 
-public typealias ChatCompareMatrixOption = RbCompareMatrixOption
-
 extension RbCompareMatrixOption: Identifiable {}
-
-public typealias ChatCompareCriterion = RbCompareCriterion
 
 extension RbCompareCriterion: Identifiable {}
 

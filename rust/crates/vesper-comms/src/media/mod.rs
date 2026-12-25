@@ -54,7 +54,7 @@ mod tests {
     use super::*;
     use crate::media::providers::fake::{
         self, Controller, FAKE_IMAGE_PNG, PROVIDER_ID as FAKE_ID,
-        SPEECH_PROVIDER_ID as FAKE_SPEECH_ID, VIDEO_PROVIDER_ID as FAKE_VIDEO_ID, sine_wav,
+        SPEECH_PROVIDER_ID as FAKE_SPEECH_ID, sine_wav,
     };
     use crate::media::providers::gemini::{self, GeminiProvider, Options as GeminiOptions};
 
@@ -196,7 +196,7 @@ mod tests {
         let check = svc.check_provider(ws, FAKE_ID).await.expect("check");
         assert!(check.ok);
 
-        // Save image + speech + video providers and resolve them.
+        // Save image + speech providers and resolve them.
         svc.save_provider(
             ws,
             "gemini",
@@ -209,29 +209,6 @@ mod tests {
         let img_status = svc.image_provider_status(ws, "gemini").await;
         assert!(img_status.available);
         assert_eq!(img_status.model, "fake-nano-banana");
-
-        svc.save_provider(
-            ws,
-            FAKE_VIDEO_ID,
-            Some(true),
-            &HashMap::new(),
-            &HashMap::from([("api_key".to_owned(), "vid-key".to_owned())]),
-        )
-        .await
-        .expect("save video");
-        let (vgen, _) = svc.resolve_video(ws, "").await.expect("resolve video");
-        let vclip = vgen
-            .generate_video(
-                VideoRequest {
-                    prompt: "sunset".into(),
-                    duration_sec: 4,
-                    ..Default::default()
-                },
-                None,
-            )
-            .await
-            .expect("gen video");
-        assert_eq!(vclip.duration_ms, 4000);
 
         svc.save_provider(
             ws,

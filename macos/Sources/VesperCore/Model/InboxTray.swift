@@ -4,11 +4,6 @@ import VesperClient
 // Pure parts of the Needs-you tray (trayItems, trayAction, isOpen, isExternalHref),
 // so the native Needs-you popover groups and acts on items exactly as the web tray did.
 
-public typealias InboxTrayTab = ShBrInboxTrayTab
-
-/// What a tray row offers inline: approve/deny, a reply box, a Start button, or a labelled link.
-public typealias InboxTrayAction = ShBrInboxTrayAction
-
 public struct InboxTrayItems: Equatable, Sendable {
     public var needs: [InboxItem]
     public var updates: [InboxItem]
@@ -30,16 +25,6 @@ public enum InboxTray {
     /// Still waiting and not marked done since it last changed.
     public static func isOpen(_ item: InboxItem) -> Bool {
         shBrInboxIsOpen(resolved: item.resolved, read: item.read)
-    }
-
-    /// Opening an item from the tray reads it, except a needs-you item (which resolves itself) unless it is a mention.
-    public static func shouldMarkRead(_ item: InboxItem) -> Bool {
-        shBrInboxShouldMarkRead(
-            resolved: item.resolved,
-            read: item.read,
-            needsYou: item.needsYou,
-            kind: item.kind
-        )
     }
 
     /// Needs you: open needs_you items by urgency, longest wait first. Updates: open updates, newest first.
@@ -67,11 +52,6 @@ public enum InboxTray {
         return InboxTrayItems(needs: needs, updates: updates, unread: order.unreadIds)
     }
 
-    /// Opens directly onto Updates when nothing needs action and there are unread updates (e.g. finished scheduled runs).
-    public static func defaultTab(for tray: InboxTrayItems) -> InboxTrayTab {
-        shBrInboxDefaultTab(needsEmpty: tray.needs.isEmpty, unreadEmpty: tray.unread.isEmpty)
-    }
-
     private static func decodeAPICall(_ call: ShBrApiCall) -> APICall {
         let body = (try? JSONDecoder().decode(APIBody.self, from: Data(call.bodyJson.utf8))) ?? [:]
         return APICall(method: call.method, path: call.path, body: body)
@@ -85,10 +65,5 @@ public enum InboxTray {
     /// POST /inbox/read-all for bulk clearing Needs you or Updates items in one round-trip.
     public static func readAllRequest(_ itemIds: [String]) -> APICall {
         decodeAPICall(shBrInboxReadAllRequest(itemIds: itemIds))
-    }
-
-    /// POST /inbox/unread-all for undoing a bulk clear.
-    public static func unreadAllRequest(_ itemIds: [String]) -> APICall {
-        decodeAPICall(shBrInboxUnreadAllRequest(itemIds: itemIds))
     }
 }

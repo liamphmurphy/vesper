@@ -85,14 +85,6 @@ use crate::chatmodels::{DiscoverFn, PlanModelsFn, SecretReader};
 use crate::store::models::Run;
 use crate::store::runs as q;
 
-/// Lifecycle verbs recorded on runs.
-pub const VERB_RUN_STARTED: &str = "run_started"; // {run_id, mode}
-pub const VERB_APPROVAL_REQUESTED: &str = "approval_requested"; // {approval_id, scope, summary}
-pub const VERB_APPROVAL_APPROVED: &str = "approval_approved"; // {approval_id, scope, note}
-pub const VERB_APPROVAL_DENIED: &str = "approval_denied"; // {approval_id, scope, note}
-pub const VERB_WAITING_FOR_HUMAN: &str = "waiting_for_human"; // {run_id, reason}
-pub const VERB_RUN_PAUSED: &str = "run_paused";
-pub const VERB_RUN_RESUMED: &str = "run_resumed";
 pub const VERB_RUN_CANCELLED: &str = "run_cancelled";
 pub const VERB_RUN_COMPLETED: &str = "run_completed"; // {run_id, outcome}
 pub const VERB_RUN_FAILED: &str = "run_failed"; // {run_id, reason}

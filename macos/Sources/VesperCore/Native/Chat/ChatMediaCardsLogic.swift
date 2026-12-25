@@ -3,7 +3,6 @@ import VesperClient
 
 // MARK: - Gallery & Product Cards (Web & Article Images)
 
-public typealias ChatGalleryItem = RbGalleryItem
 public typealias ChatGallerySpec = RbGallerySpec
 
 public typealias ChatProductItem = RbProductItem

@@ -33,16 +33,6 @@ pub fn cc_chat_context_chip_symbol(kind: String) -> String {
     .into()
 }
 
-/// The chip kind a workspace-search result of `search_kind` attaches as, if it can be attached.
-#[uniffi::export]
-pub fn cc_chat_context_chip_kind_for_search(search_kind: String) -> Option<String> {
-    matches!(
-        search_kind.as_str(),
-        "page" | "recording" | "mail" | "calendar" | "annotation" | "sheet"
-    )
-    .then_some(search_kind)
-}
-
 /// Whether a chip with `key` may be added to a composer already holding `existing_keys`.
 #[uniffi::export]
 pub fn cc_chat_context_can_add_chip(existing_keys: Vec<String>, key: String) -> bool {
@@ -67,15 +57,6 @@ mod tests {
         assert_eq!(k(Some("1"), Some("p"), None), "page:1:");
         assert_eq!(k(None, Some("p"), Some("a")), "page:p:a");
         assert_eq!(k(None, None, None), "page:Label:");
-    }
-
-    #[test]
-    fn only_attachable_search_kinds_map() {
-        assert_eq!(
-            cc_chat_context_chip_kind_for_search("mail".into()).as_deref(),
-            Some("mail")
-        );
-        assert_eq!(cc_chat_context_chip_kind_for_search("task".into()), None);
     }
 
     #[test]

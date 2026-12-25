@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use super::models::{GoalIteration, GoalProposal, GoalRun};
 
-pub const GOAL_STATUS_DRAFT: &str = "draft";
 pub const GOAL_STATUS_RUNNING_WORKER: &str = "running_worker";
 pub const GOAL_STATUS_VERIFYING: &str = "verifying";
 pub const GOAL_STATUS_COUNTDOWN_NEXT: &str = "countdown_next";
@@ -24,7 +23,6 @@ pub const GOAL_VERDICT_PENDING: &str = "pending";
 pub const GOAL_VERDICT_MET: &str = "met";
 pub const GOAL_VERDICT_NOT_DONE: &str = "not_done";
 pub const GOAL_VERDICT_BLOCKED: &str = "blocked";
-pub const GOAL_VERDICT_ERROR: &str = "error";
 
 pub const GOAL_PROPOSAL_MODE_SUGGESTION: &str = "suggestion";
 pub const GOAL_PROPOSAL_MODE_CONTRACT: &str = "contract";
@@ -32,7 +30,6 @@ pub const GOAL_PROPOSAL_MODE_CONTRACT: &str = "contract";
 pub const GOAL_PROPOSAL_STATUS_PENDING: &str = "pending";
 pub const GOAL_PROPOSAL_STATUS_ACCEPTED: &str = "accepted";
 pub const GOAL_PROPOSAL_STATUS_DISMISSED: &str = "dismissed";
-pub const GOAL_PROPOSAL_STATUS_SUPERSEDED: &str = "superseded";
 
 #[derive(Debug, Clone)]
 pub struct CreateGoalRunParams<'a> {
@@ -274,34 +271,6 @@ pub async fn list_due_countdown_goal_runs<'e>(
          ORDER BY countdown_until ASC
          LIMIT $1",
     )
-    .bind(limit)
-    .fetch_all(db)
-    .await
-}
-
-pub async fn list_paused_needs_you_goal_runs<'e>(
-    db: impl PgExecutor<'e>,
-    workspace_id: Uuid,
-    limit: i64,
-) -> Result<Vec<GoalRun>> {
-    sqlx::query_as(
-        "SELECT id, workspace_id, chat_id, status, title, original_prompt,
-            worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
-            verifier_effort, criteria_json, protected_paths, approved_protected_exceptions,
-            max_iterations, max_tokens, max_spend_usd, max_wall_clock_sec, stall_threshold,
-            auto_continue_sec, current_iteration, consecutive_no_progress, last_brief_hash,
-            start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
-            spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
-            pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
-            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
-         FROM goal_runs
-         WHERE workspace_id = $1 AND status = 'paused_needs_you'
-         ORDER BY updated_at DESC
-         LIMIT $2",
-    )
-    .bind(workspace_id)
     .bind(limit)
     .fetch_all(db)
     .await

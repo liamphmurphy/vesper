@@ -15,7 +15,7 @@ pub mod work_log;
 #[cfg(test)]
 mod tests;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 pub use events::{
     TaParsedNarration, TaRunEvent, TaStatusInfo, TaToolCall, TaTurnTier, ta_classify_turn_tier,
@@ -52,39 +52,8 @@ pub fn ta_shell_command_unwrapped(command: String) -> String {
 // MARK: - Code Mode Script Activity FFI
 
 #[uniffi::export]
-pub fn ta_fold_script_runs(events: Vec<TaRunEvent>) -> TaScriptFoldResult {
-    let mut fold = script::ScriptFold::default();
-    for e in &events {
-        let at = timing::parse_epoch(Some(&e.at));
-        let payload_val: Value = serde_json::from_str(&e.payload_json).unwrap_or(Value::Null);
-        let empty = Map::new();
-        let payload = payload_val.as_object().unwrap_or(&empty);
-        match e.event_type.as_str() {
-            "tool_call" => {
-                if let Some(tool) = payload.get("tool").and_then(Value::as_str) {
-                    fold.note_tool_call(e.seq, tool);
-                }
-            }
-            "script" => {
-                fold.ingest(payload, at);
-            }
-            _ => {}
-        }
-    }
-    TaScriptFoldResult {
-        scripts: fold.scripts(),
-        pairings: fold.pairings(),
-    }
-}
-
-#[uniffi::export]
 pub fn ta_script_format_ms(ms: i64) -> String {
     script::format_ms(ms)
-}
-
-#[uniffi::export]
-pub fn ta_script_format_clock(ms: i64) -> String {
-    script::format_clock(ms)
 }
 
 #[uniffi::export]
@@ -205,12 +174,6 @@ pub fn ta_work_log_entries(
     steps: Vec<TaTurnStep>,
 ) -> Vec<TaWorkLogEntry> {
     work_log::entries(&thoughts, &notes, &steps)
-}
-
-/// How far ahead of its own timestamp a work note sorts (seconds).
-#[uniffi::export]
-pub fn ta_work_log_note_lead() -> f64 {
-    work_log::NOTE_LEAD_SECONDS
 }
 
 /// The log's rows grouped under the work notes that lead them.

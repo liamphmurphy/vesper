@@ -73,12 +73,6 @@ pub fn sh_nav_waited(epoch_secs: f64, now_secs: f64) -> String {
     format!("{}d", hours / 24)
 }
 
-/// An hour or more elapsed since `epoch_secs`.
-#[uniffi::export]
-pub fn sh_nav_long_wait(epoch_secs: f64, now_secs: f64) -> bool {
-    now_secs - epoch_secs >= 3600.0
-}
-
 /// `"40s"`, `"3m"`, `"1h 12m"`: elapsed duration from `since_secs` to `until_secs`.
 #[uniffi::export]
 pub fn sh_nav_duration(since_secs: f64, until_secs: f64) -> String {
@@ -180,15 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn waited_and_long_wait() {
+    fn waited_formatting() {
         let base = 1_794_052_800.0;
         assert_eq!(sh_nav_waited(base, base), "now");
         assert_eq!(sh_nav_waited(base - 42.0 * 60.0, base), "42m");
         assert_eq!(sh_nav_waited(base - 65.0 * 60.0, base), "1h 5m");
         assert_eq!(sh_nav_waited(base - 180.0 * 60.0, base), "3h");
         assert_eq!(sh_nav_waited(base - 50.0 * 3600.0, base), "2d");
-        assert!(sh_nav_long_wait(base - 3600.0, base));
-        assert!(!sh_nav_long_wait(base - 59.0 * 60.0, base));
     }
 
     #[test]

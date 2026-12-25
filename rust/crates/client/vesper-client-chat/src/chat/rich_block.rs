@@ -554,25 +554,6 @@ pub fn cc_chat_rich_block_knowledge_path(
     parts.join("/")
 }
 
-#[uniffi::export]
-pub fn cc_chat_rich_block_knowledge_candidate(path: String, attempt: i64) -> String {
-    if attempt <= 1 {
-        path
-    } else {
-        format!("{path} {attempt}")
-    }
-}
-
-#[uniffi::export]
-pub fn cc_chat_rich_block_is_path_taken(status_code: i64, message: String) -> bool {
-    (status_code == 400 || status_code == 409) && message.contains("already exists")
-}
-
-#[uniffi::export]
-pub fn cc_chat_rich_block_looks_like_json(code: String) -> bool {
-    code.trim().starts_with('{')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,10 +644,6 @@ mod tests {
                 "Mara".into()
             ),
             "Campaign/NPCs/Mara"
-        );
-        assert_eq!(
-            cc_chat_rich_block_knowledge_candidate("Decisions/Auth".into(), 2),
-            "Decisions/Auth 2"
         );
     }
 }

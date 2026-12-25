@@ -138,7 +138,6 @@ vesper-desktop = { path = "crates/vesper-desktop" }
 aes-gcm = "0.11"
 anyhow = "1"
 argon2 = "0.6"
-async-stream = "0.3"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.23"
 bytes = "1"
@@ -184,7 +183,6 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"

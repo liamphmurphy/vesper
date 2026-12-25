@@ -224,16 +224,6 @@ pub fn ke_markdown_source_wiki_refs(md: String) -> Vec<KeWikiRef> {
 }
 
 #[uniffi::export]
-pub fn ke_markdown_source_default_label(target: String, anchor: String, display: String) -> String {
-    default_label(&target, &anchor, &display)
-}
-
-#[uniffi::export]
-pub fn ke_markdown_source_encode_uri_component(text: String) -> String {
-    encode_uri_component(&text)
-}
-
-#[uniffi::export]
 pub fn ke_markdown_source_language_from_fence(info: String) -> Option<String> {
     language_from_fence(&info)
 }

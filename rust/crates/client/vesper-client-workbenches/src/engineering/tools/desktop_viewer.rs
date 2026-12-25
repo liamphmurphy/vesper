@@ -38,15 +38,11 @@ const MSG_ERROR: u8 = 0x07;
 
 // Client -> Server message types.
 const MSG_CLIENT_HELLO: u8 = 0x81;
-const MSG_RESIZE: u8 = 0x82;
 const MSG_POINTER_MOVE: u8 = 0x83;
 const MSG_POINTER_BUTTON: u8 = 0x84;
 const MSG_POINTER_SCROLL: u8 = 0x85;
 const MSG_KEY_EVENT: u8 = 0x86;
 const MSG_MODIFIERS: u8 = 0x87;
-const MSG_CLIPBOARD_CLIENT: u8 = 0x88;
-const MSG_REQUEST_KEYFRAME: u8 = 0x89;
-const MSG_PING: u8 = 0x8A;
 
 /// Damaged rectangle updated inside [`DtDesktopDecoder`]'s backing BGRA8888 framebuffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -544,12 +540,6 @@ fn wrap_client_msg(msg_type: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Encodes a `ClientHello` handshake requesting `RawBgra` at the given Retina geometry.
-#[uniffi::export]
-pub fn dt_encode_client_hello(width: u32, height: u32, scale_x100: u16) -> Vec<u8> {
-    dt_encode_client_hello_with_options(width, height, scale_x100, 0, true)
-}
-
 /// Encodes a `ClientHello` handshake with explicit preferred tile encoding
 /// (`0` = RawBgra, `1` = ZlibBgra, `2` = Jpeg, `3` = Webp) and optional audio capture.
 #[uniffi::export]
@@ -578,15 +568,6 @@ pub fn dt_encode_client_hello_with_options(
     p.push(0); // reserved
     p.extend_from_slice(&caps.to_be_bytes());
     wrap_client_msg(MSG_CLIENT_HELLO, &p)
-}
-
-#[uniffi::export]
-pub fn dt_encode_resize(width: u32, height: u32, scale_x100: u16) -> Vec<u8> {
-    let mut p = Vec::with_capacity(10);
-    p.extend_from_slice(&width.clamp(320, MAX_DISPLAY_DIMENSION).to_be_bytes());
-    p.extend_from_slice(&height.clamp(240, MAX_DISPLAY_DIMENSION).to_be_bytes());
-    p.extend_from_slice(&scale_x100.clamp(100, 300).to_be_bytes());
-    wrap_client_msg(MSG_RESIZE, &p)
 }
 
 #[uniffi::export]
@@ -632,29 +613,6 @@ pub fn dt_encode_modifiers(depressed: u32, latched: u32, locked: u32, group: u32
     p.extend_from_slice(&locked.to_be_bytes());
     p.extend_from_slice(&group.to_be_bytes());
     wrap_client_msg(MSG_MODIFIERS, &p)
-}
-
-#[uniffi::export]
-pub fn dt_encode_clipboard_set(mime_type: String, data: Vec<u8>) -> Vec<u8> {
-    let mime_bytes = mime_type.as_bytes();
-    let mime_len = u16::try_from(mime_bytes.len().min(256)).unwrap_or(256);
-    let data_len = u32::try_from(data.len()).unwrap_or(0);
-    let mut p = Vec::with_capacity(2 + usize::from(mime_len) + 4 + data.len());
-    p.extend_from_slice(&mime_len.to_be_bytes());
-    p.extend_from_slice(&mime_bytes[..usize::from(mime_len)]);
-    p.extend_from_slice(&data_len.to_be_bytes());
-    p.extend_from_slice(&data);
-    wrap_client_msg(MSG_CLIPBOARD_CLIENT, &p)
-}
-
-#[uniffi::export]
-pub fn dt_encode_request_keyframe() -> Vec<u8> {
-    wrap_client_msg(MSG_REQUEST_KEYFRAME, &[])
-}
-
-#[uniffi::export]
-pub fn dt_encode_ping(nonce: u64) -> Vec<u8> {
-    wrap_client_msg(MSG_PING, &nonce.to_be_bytes())
 }
 
 /// Converts macOS modifier booleans into the standard XKB `depressed` bitmask.
@@ -942,10 +900,6 @@ mod tests {
             dt_pty_ws_url("http://127.0.0.1:8000/".into(), "dt-1".into(), 120, 36),
             Some("ws://127.0.0.1:8000/api/v1/desktops/dt-1/pty?cols=120&rows=36".into())
         );
-
-        let ping = dt_encode_ping(42);
-        assert_eq!(ping[0], MSG_PING);
-        assert_eq!(u32::from_be_bytes([ping[2], ping[3], ping[4], ping[5]]), 8);
 
         let hello_wan = dt_encode_client_hello_with_options(1920, 1080, 200, 2, true);
         assert_eq!(hello_wan[0], MSG_CLIENT_HELLO);

@@ -4,18 +4,6 @@ import VesperClient
 /// Pure logic for standalone Custom App macOS windows and their Permissions popover.
 /// Backed by Rust core (`shell/workspace/custom_app_standalone.rs`).
 public enum CustomAppStandaloneLogic {
-    public static let defaultWindowWidth: Double = 960
-    public static let defaultWindowHeight: Double = 700
-    public static let minWindowWidth: Double = 480
-    public static let minWindowHeight: Double = 360
-
-    /// True when a navigation inside a standalone Custom App window belongs to this app itself.
-    /// Any other Vesper route redirects to the main Vesper workbench window.
-    public static func shouldStayInStandaloneWindow(url: URL, baseURL: URL, slug: String) -> Bool {
-        guard BridgeOrigin.matches(url: url, base: baseURL) else { return false }
-        return CustomAppOSPolicy.urlMatchesSlug(url, slug: slug)
-    }
-
     public enum CapabilityGroup: String, Sendable, Equatable, CaseIterable {
         case os
         case bridge
@@ -150,52 +138,6 @@ public enum CustomAppStandaloneLogic {
         public var stateLabel: String {
             shWsCustomAppVmStateLabel(state: state)
         }
-    }
-
-    public static func getVMStatusRequest(slug: String) -> APIRequest<VMStatus> {
-        APIRequest(
-            method: "GET",
-            template: "/custom-apps/{slug}/vm",
-            path: shWsCustomAppVmEndpointPath(slug: slug, suffix: ""),
-            decode: .json
-        )
-    }
-
-    public static func stopVMRequest(slug: String) -> APIRequest<VMStatus> {
-        APIRequest(
-            method: "POST",
-            template: "/custom-apps/{slug}/vm/stop",
-            path: shWsCustomAppVmEndpointPath(slug: slug, suffix: "stop"),
-            decode: .json
-        )
-    }
-
-    public static func restartVMRequest(slug: String) -> APIRequest<VMStatus> {
-        APIRequest(
-            method: "POST",
-            template: "/custom-apps/{slug}/vm/restart",
-            path: shWsCustomAppVmEndpointPath(slug: slug, suffix: "restart"),
-            decode: .json
-        )
-    }
-
-    public static func notifyWindowClosedRequest(slug: String) -> APIRequest<APIEmpty> {
-        APIRequest(
-            method: "POST",
-            template: "/custom-apps/{slug}/vm/window-closed",
-            path: shWsCustomAppVmEndpointPath(slug: slug, suffix: "window-closed"),
-            decode: .empty
-        )
-    }
-
-    public static func updatedCapabilities(
-        _ current: API.CustomAppCapabilities,
-        key: String,
-        mode: API.CustomAppCapabilityMode
-    ) -> API.CustomAppCapabilities {
-        var next = current
-        next[key] = mode
-        return next
     }
 }
 

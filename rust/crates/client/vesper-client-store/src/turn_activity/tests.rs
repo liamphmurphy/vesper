@@ -328,10 +328,8 @@ fn script_error_line_taint_pairing_and_formatting() {
     assert!(finished.scripts[0].calls[0].done);
     assert!(finished.scripts[0].tainted);
     let script = &finished.scripts[0];
-    assert_eq!(script.error_line(), Some(3));
     assert_eq!(script.error_message().as_deref(), Some("TypeError: bad"));
-    assert!(script.is_untrusted("mcp__vesper__fetch_url".into()));
-    assert!(!script.is_untrusted("search_knowledge".into()));
+    assert_eq!(script.taint_sources, vec!["fetch_url"]);
     assert!(!script.is_running());
     assert_eq!(
         (script.done_call_count(), script.running_call_count()),
@@ -777,11 +775,17 @@ fn formatting_liveness_and_pr_gates_helpers() {
     );
 
     let active = timing::evaluate_liveness(Some(100.0), 101.0, 90, 300).unwrap();
-    assert_eq!(active.badge_label(), "Active · live");
+    assert_eq!(timing::liveness_badge_label(active), "Active · live");
     let amber = timing::evaluate_liveness(Some(100.0), 200.0, 90, 300).unwrap();
-    assert_eq!(amber.badge_label(), "Quiet 1m 40s · still running");
+    assert_eq!(
+        timing::liveness_badge_label(amber),
+        "Quiet 1m 40s · still running"
+    );
     let red = timing::evaluate_liveness(Some(100.0), 460.0, 90, 300).unwrap();
-    assert_eq!(red.badge_label(), "Quiet 6m 00s · may be stuck");
+    assert_eq!(
+        timing::liveness_badge_label(red),
+        "Quiet 6m 00s · may be stuck"
+    );
 
     assert_eq!(
         ta_compact_subcommand_name("Go server build".into()),

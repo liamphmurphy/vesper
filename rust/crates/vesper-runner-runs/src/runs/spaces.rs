@@ -535,12 +535,6 @@ pub struct SpaceLiveContext {
     pub knowledge_links: Vec<SpaceKnowledgeManifestEntry>,
 }
 
-/// The "## Space" part of a chat turn's instructions: the space's name,
-/// instructions, sources and memory. Empty outside a space.
-pub fn space_section(sp: Option<&ChatSpace>, files: &[SpaceFile]) -> String {
-    space_section_with_context(sp, files, &SpaceLiveContext::default())
-}
-
 /// Renders the "## Space" section including live linked repositories and
 /// Knowledge folders/pages.
 pub fn space_section_with_context(

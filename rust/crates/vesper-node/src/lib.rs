@@ -26,8 +26,6 @@ pub mod workspace_cleanup;
 #[cfg(test)]
 mod tests;
 
-pub const CRATE_NAME: &str = "vesper-node";
-
 pub use blobs::{NodeCasBlobClient, NodeCasBlobConfig, UploadedCasBlob, normalize_sha256_hex};
 pub use credentials::{
     ZeroizingCredentialGuard, sweep_stale_turn_scratch, zeroize_bundle, zeroize_string,

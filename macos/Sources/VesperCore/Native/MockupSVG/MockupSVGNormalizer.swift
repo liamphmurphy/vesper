@@ -33,24 +33,4 @@ struct MockupSVGCSS {
     let strict: Bool
 
     init(strict: Bool) { self.strict = strict }
-
-    mutating func parseSelectorList(_ list: String) throws(MockupSVGNormalizeError) {
-        do {
-            try msValidateCssSelectorList(list: list)
-        } catch let MsError.Normalize(message) {
-            throw MockupSVGNormalizeError(message: message)
-        } catch {
-            throw MockupSVGNormalizeError(message: String(describing: error))
-        }
-    }
-
-    mutating func parseStylesheet(_ text: String) throws(MockupSVGNormalizeError) {
-        do {
-            try msValidateCssStylesheet(text: text)
-        } catch let MsError.Normalize(message) {
-            throw MockupSVGNormalizeError(message: message)
-        } catch {
-            throw MockupSVGNormalizeError(message: String(describing: error))
-        }
-    }
 }

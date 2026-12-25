@@ -1411,9 +1411,6 @@ struct BrowserSnapshotIn {
     title: String,
     #[serde(default)]
     text: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    selection: String,
     #[serde(default)]
     screenshot_base64: String,
     #[serde(default)]
@@ -1809,7 +1806,6 @@ struct BrowserAskBody {
     url: String,
     #[serde(default)]
     title: String,
-    #[allow(dead_code)]
     #[serde(default)]
     selection: String,
     #[serde(default)]
@@ -1890,7 +1886,6 @@ struct BrowserClipBody {
     url: String,
     #[serde(default)]
     title: String,
-    #[allow(dead_code)]
     #[serde(default)]
     selection: String,
     #[serde(default)]
@@ -2663,11 +2658,8 @@ async fn list_skill_mining_jobs(
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct TriggerSkillMiningBody {
     chat_id: String,
-    #[serde(default)]
-    note: String,
 }
 
 async fn trigger_skill_mining_job(

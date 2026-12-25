@@ -285,20 +285,6 @@ pub async fn list_mail_rules<'e>(db: impl PgExecutor<'e>, account_id: Uuid) -> R
     .await
 }
 
-pub async fn get_mail_rule<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    account_id: Uuid,
-) -> Res<Option<MailRule>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {RULE_COLS} FROM mail_rules WHERE id = $1 AND account_id = $2"
-    )))
-    .bind(id)
-    .bind(account_id)
-    .fetch_optional(db)
-    .await
-}
-
 pub struct CreateMailRuleParams {
     pub account_id: Uuid,
     pub priority: i32,
@@ -331,50 +317,6 @@ pub async fn create_mail_rule<'e>(
     .bind(&p.target_folder)
     .bind(p.enabled)
     .fetch_one(db)
-    .await
-}
-
-#[derive(Default)]
-pub struct UpdateMailRuleParams {
-    pub priority: Option<i32>,
-    pub name: Option<String>,
-    pub match_field: Option<String>,
-    pub match_value: Option<String>,
-    pub action: Option<String>,
-    pub target_folder: Option<String>,
-    pub enabled: Option<bool>,
-}
-
-pub async fn update_mail_rule<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    account_id: Uuid,
-    p: &UpdateMailRuleParams,
-) -> Res<Option<MailRule>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE mail_rules SET
-           priority      = coalesce($1, priority),
-           name          = coalesce($2, name),
-           match_field   = coalesce($3, match_field),
-           match_value   = coalesce(lower(btrim($4::text)), match_value),
-           action        = coalesce($5, action),
-           target_folder = coalesce($6, target_folder),
-           enabled       = coalesce($7, enabled),
-           updated_at    = now()
-         WHERE id = $8
-           AND account_id = $9
-         RETURNING {RULE_COLS}"
-    )))
-    .bind(p.priority)
-    .bind(&p.name)
-    .bind(&p.match_field)
-    .bind(&p.match_value)
-    .bind(&p.action)
-    .bind(&p.target_folder)
-    .bind(p.enabled)
-    .bind(id)
-    .bind(account_id)
-    .fetch_optional(db)
     .await
 }
 

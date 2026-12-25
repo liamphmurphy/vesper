@@ -48,14 +48,6 @@ pub fn plan_event(source: &str, steps: &[PlanStep]) -> Event {
     .into()
 }
 
-/// The steps of a plan event; empty for any other event.
-pub fn plan_steps(e: &Event) -> Vec<PlanStep> {
-    e.payload
-        .get("steps")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default()
-}
-
 /// Maps each harness's step status onto `PlanStep`'s. `None` for a step that
 /// left the plan (Claude's cancelled or deleted).
 pub fn plan_status(s: &str) -> Option<&'static str> {
@@ -387,7 +379,12 @@ mod tests {
         let sink_out = out.clone();
         let sink = track_plans(Arc::new(move |e: Event| {
             if e.kind == EventType::Lifecycle && e.str_field("state") == "plan" {
-                sink_out.lock().unwrap().push(plan_steps(&e));
+                sink_out.lock().unwrap().push(
+                    e.payload
+                        .get("steps")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default(),
+                );
             }
         }));
         for e in events {

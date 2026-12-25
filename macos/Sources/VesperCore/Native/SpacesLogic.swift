@@ -12,25 +12,14 @@ public enum SpacesLogic {
     }
 
     public static let pageChatsLimit = 5
-    public static let maxInstructions = 4000
 
     /// Request for every chat in a space regardless of persona.
     public static func spaceChatsRequest(spaceId: String) -> APIRequest<API.ListChatsResponse> {
         API.listChats(personaId: "all", space: spaceId)
     }
 
-    /// Request for every chat across spaces regardless of persona.
-    public static let allSpaceChatsRequest: APIRequest<API.ListChatsResponse> = API.listChats(
-        personaId: "all",
-        space: "all"
-    )
-
     public static func colorHex(for color: API.ChatSpaceColor) -> String {
         shWsSpacesColorHex(color: color.rawValue)
-    }
-
-    public static func colorLabel(for color: API.ChatSpaceColor) -> String {
-        shWsSpacesColorLabel(color: color.rawValue)
     }
 
     public static func formatTokens(_ n: Int, precise: Bool = false) -> String {
@@ -43,10 +32,6 @@ public enum SpacesLogic {
 
     public static func sourceName(_ source: API.ChatSpaceSource) -> String {
         shWsSpacesSourceName(kind: source.kind.rawValue, url: source.url, title: source.title)
-    }
-
-    public static func sourceDetail(_ source: API.ChatSpaceSource) -> String {
-        shWsSpacesSourceDetail(kind: source.kind.rawValue, tokens: Int64(source.tokens), sizeBytes: Int64(source.sizeBytes))
     }
 
     private static func projectChatSort(_ chat: API.ChatSession) -> ShWsSpaceChatSortInput {
@@ -62,30 +47,6 @@ public enum SpacesLogic {
     public static func sortChats(_ chats: [API.ChatSession], sort: ChatSort) -> [API.ChatSession] {
         let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return shWsSpacesSortChatIds(chats: chats.map(projectChatSort), sort: sort.rawValue).compactMap { byId[$0] }
-    }
-
-    public static func inFlightChats(_ chats: [API.ChatSession]) -> [API.ChatSession] {
-        let byId = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return shWsSpacesInFlightChatIds(chats: chats.map(projectChatSort)).compactMap { byId[$0] }
-    }
-
-    public static func activeBranches(_ branches: [API.ChatSpaceBranch]) -> [API.ChatSpaceBranch] {
-        branches.filter(\.active)
-    }
-
-    public static func closedBranches(_ branches: [API.ChatSpaceBranch]) -> [API.ChatSpaceBranch] {
-        branches.filter { !$0.active }
-    }
-
-    public static func branchStatusLabel(for branch: API.ChatSpaceBranch) -> String {
-        shWsSpacesBranchStatusLabel(branch: ShWsSpaceBranchStatusInput(
-            active: branch.active,
-            prState: branch.prState?.rawValue,
-            pushState: branch.pushState,
-            hasPrUrl: branch.prUrl != nil,
-            live: branch.live,
-            dirty: branch.dirty
-        ))
     }
 
     public static func sortSpacesByActivity(_ spaces: [API.ChatSpace]) -> [API.ChatSpace] {
@@ -221,7 +182,6 @@ public enum SpacesLogic {
     public static let newSpaceAction = "new-space"
     public static let spacePrefix = "space:"
     public static let chatPrefix = "chat:"
-    public static let newChatPrefix = "new-chat:"
     public static let openNewTabMenu = "open-new-tab"
 
     public static func navModel(
@@ -317,73 +277,6 @@ public enum SpacesLogic {
             nil
         }
     }
-
-    // MARK: - Knowledge Link Autocomplete
-
-    public struct KnowledgeLinkSuggestion: Sendable, Equatable, Hashable, Identifiable {
-        public var id: String { "\(kind.rawValue):\(path)" }
-        public var kind: API.ChatSpaceKnowledgeLinkKind
-        public var path: String
-        public var title: String
-        public var subtitle: String?
-        public var pageCount: Int?
-
-        public init(
-            kind: API.ChatSpaceKnowledgeLinkKind,
-            path: String,
-            title: String,
-            subtitle: String? = nil,
-            pageCount: Int? = nil
-        ) {
-            self.kind = kind
-            self.path = path
-            self.title = title
-            self.subtitle = subtitle
-            self.pageCount = pageCount
-        }
-    }
-
-    /// Filters and ranks Knowledge folder or page suggestions for the Space Knowledge-link input.
-    public static func knowledgeLinkSuggestions(
-        query: String,
-        kind: API.ChatSpaceKnowledgeLinkKind,
-        pages: [KnowledgePageRow],
-        existingLinks: [API.ChatSpaceKnowledgeLink] = [],
-        limit: Int = 8
-    ) -> [KnowledgeLinkSuggestion] {
-        let pageInputs = pages.map {
-            ShWsKnowledgePageInput(path: $0.path, title: $0.title, updatedAt: $0.updatedAt)
-        }
-        let existingInputs = existingLinks.map {
-            ShWsKnowledgeExistingLinkInput(kind: $0.kind.rawValue, path: $0.path)
-        }
-        return shWsSpacesKnowledgeLinkSuggestions(
-            query: query,
-            kind: kind.rawValue,
-            pages: pageInputs,
-            existingLinks: existingInputs,
-            limit: Int64(limit)
-        ).map { item in
-            KnowledgeLinkSuggestion(
-                kind: API.ChatSpaceKnowledgeLinkKind(rawValue: item.kind),
-                path: item.path,
-                title: item.title,
-                subtitle: item.subtitle,
-                pageCount: item.pageCount.map(Int.init)
-            )
-        }
-    }
-
-    // MARK: - Connectors & Memory helpers
-
-    /// Formats a space's saved memory count, or nil when zero.
-    public static func memoryCountLabel(_ count: Int) -> String? {
-        shWsSpacesMemoryCountLabel(count: Int64(count))
-    }
-}
-
-public extension API.ChatSpaceBranch {
-    var spaceBranchKey: String { "\(chatId)|\(repoUrl)|\(branch)" }
 }
 
 extension NavItem {

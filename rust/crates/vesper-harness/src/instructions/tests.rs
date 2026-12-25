@@ -523,7 +523,7 @@ fn persona_tones_and_injection() {
         &[("readonly", "true")],
         &[("repo:read", "allowed")],
     );
-    for tone in PERSONA_TONES {
+    for tone in ["neutral", "friendly", "concise", "formal", "playful"] {
         let sentence = persona_tone_sentence(tone).unwrap();
         let md = chat_agents_md(
             &s,

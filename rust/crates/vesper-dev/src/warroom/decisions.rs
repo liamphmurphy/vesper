@@ -168,35 +168,6 @@ impl Service {
         Ok(entry)
     }
 
-    pub async fn get_decision(
-        &self,
-        ws: Uuid,
-        user_id: Uuid,
-        decision_id: Uuid,
-    ) -> Result<DecisionEntry, AppError> {
-        let row = sqlx::query(
-            r#"
-            SELECT id, workspace_id, user_id, war_room_session_id, space_id, title,
-                   decision_summary, chosen_option, alternatives_json, confidence_pct,
-                   kill_criteria, dissent_summary, knowledge_artifact_id, knowledge_path,
-                   reminder_id, review_interval_days, review_due_at, status,
-                   outcome, outcome_score, outcome_notes, prescient_persona_ids,
-                   reviewed_at, created_at, updated_at
-            FROM decision_ledger_entries
-            WHERE id = $1 AND workspace_id = $2 AND user_id = $3
-            "#,
-        )
-        .bind(decision_id)
-        .bind(ws)
-        .bind(user_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(AppError::internal)?
-        .ok_or_else(AppError::not_found)?;
-
-        row_to_decision(&row, Utc::now()).map_err(AppError::internal)
-    }
-
     pub async fn list_decisions(
         &self,
         ws: Uuid,

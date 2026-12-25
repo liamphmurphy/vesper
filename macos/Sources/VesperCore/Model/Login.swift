@@ -4,17 +4,5 @@ import VesperClient
 // Port of desktop/src/login.ts. SMAppService.mainApp registers the app as a login item; a login
 // launch can't be told from the arguments, so the app reads the launch Apple event (see AuxWindows).
 
-public typealias LoginItemStatus = ShBrLoginItemStatus
-
 public enum Login {
-    /// Whether this launch should start without a window. Needs the menu bar icon, or the person
-    /// would have no way to reach the app.
-    public static func shouldStartHidden(_ login: NativeSettings.Login, trayEnabled: Bool, launchedAtLogin: Bool) -> Bool {
-        shBrLoginShouldStartHidden(
-            openAtLogin: login.openAtLogin,
-            startHidden: login.startHidden,
-            trayEnabled: trayEnabled,
-            launchedAtLogin: launchedAtLogin
-        )
-    }
 }

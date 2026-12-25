@@ -35,8 +35,6 @@ extension VizPalette {
 /// two in step.
 public enum ChatSVG {
     public static let namespace = "http://www.w3.org/2000/svg"
-    /// lib/chat-svg.ts `MAX_STEPS`.
-    public static let maxSteps = 12
 
     /// A self-contained copy for downloads and the Library, readable wherever it ends up (`exportSvg`).
     public static func export(_ source: String, palette: VizPalette = .light) -> String {

@@ -228,10 +228,6 @@ async fn compact_chat_manual_and_auto_rollover() {
 async fn compact_preserves_pinned_messages_and_default_auto_rollover() {
     let Some(e) = env().await else { return };
     let chat = e.start("Pinned compact").await;
-    assert_eq!(
-        effective_chat_auto_rollover(&chat, 0),
-        DEFAULT_CHAT_AUTO_ROLLOVER_TOKENS
-    );
 
     e.post(chat.id, "Constraint: never drop audit logs").await;
     let run_id = e.chat(chat.id).await.current_run_id.unwrap();

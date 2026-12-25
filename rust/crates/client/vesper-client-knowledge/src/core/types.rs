@@ -121,39 +121,6 @@ pub fn percent_encode_unreserved(input: &str) -> String {
     out
 }
 
-/// Percent encoding matching Swift's `.urlPathAllowed.subtracting(["/"])`.
-pub fn percent_encode_url_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        let allowed = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-            );
-        if allowed {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{:02X}", byte));
-        }
-    }
-    out
-}
-
 /// Encodes `(name, value)` query pairs using RFC 3986 unreserved encoding.
 pub fn encode_query_items(items: &[(String, String)]) -> String {
     items
@@ -230,33 +197,6 @@ pub struct KnowledgeAttachmentUsageDto {
     pub title: String,
     #[serde(default)]
     pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeAttachmentDto {
-    pub id: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub ref_str: String,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub content_type: String,
-    #[serde(default)]
-    pub size_bytes: i64,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub usage_count: i64,
-    #[serde(default)]
-    pub used_in: Vec<KnowledgeAttachmentUsageDto>,
-    #[serde(default = "default_true")]
-    pub is_owner: bool,
 }
 
 fn default_true() -> bool {
@@ -388,55 +328,4 @@ pub struct KnowledgeVaultEntryWire {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeImportResultWire {
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeVaultPlanWire {
-    #[serde(default)]
-    pub entries: Vec<KnowledgeVaultEntryWire>,
-    #[serde(default)]
-    pub notes: i64,
-    #[serde(default)]
-    pub attachments: i64,
-    #[serde(default)]
-    pub resolved: i64,
-    #[serde(default)]
-    pub unresolved: Vec<String>,
-    #[serde(default)]
-    pub folders: Vec<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KnowledgeImportJobWire {
-    pub id: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub folder: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<KnowledgeVaultPlanWire>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<Vec<KnowledgeImportResultWire>>,
-    #[serde(default)]
-    pub files_done: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
 }

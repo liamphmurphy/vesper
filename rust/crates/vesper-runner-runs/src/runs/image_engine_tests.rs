@@ -18,6 +18,11 @@ fn harness(name: &str, available: bool, reason: &str, models: Vec<Model>) -> Har
     }
 }
 
+/// The pick with Gemini API unconfigured.
+fn pick_image_engine(catalog: &[Harness], preference: &str) -> Result<(String, String), String> {
+    pick_image_engine_with(catalog, &GeminiImageInfo::default(), preference)
+}
+
 #[test]
 fn pick_image_engine_with_gemini() {
     let codex_ready = harness(

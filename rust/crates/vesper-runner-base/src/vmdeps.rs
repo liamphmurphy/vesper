@@ -48,12 +48,9 @@ pub const STATE_EXPIRED: &str = "expired";
 pub const SCOPE_ONCE: &str = "once";
 pub const SCOPE_REPO: &str = "repo";
 pub const SCOPE_SPACE: &str = "space";
-pub const SCOPE_ALWAYS: &str = "always";
 pub const SCOPE_CHAT: &str = "chat";
-pub const SCOPE_PERSONA: &str = "persona";
 pub const SCOPE_AUTO: &str = "auto";
 pub const SCOPE_TOOLBOX: &str = "toolbox";
-pub const SCOPE_DENY: &str = "deny";
 
 // Default pinned nixpkgs channel, verified fallback commit revision, and
 // auto-refresh policy shipped with Vesper so all microVMs resolve identical
@@ -72,7 +69,6 @@ pub const MAX_PREINSTALLED_PACKAGES: usize = 32;
 pub const MAX_SPACE_PACKAGES: usize = 64;
 pub const MAX_TOOLBOX_PACKAGES: usize = 100;
 pub const MAX_REQUEST_PACKAGES: usize = 16;
-pub const MAX_REASON_RUNES: usize = 500;
 
 /// NixOS's Hydra-backed channel publication host.
 /// `GET <base>/<channel>/git-revision` redirects to `releases.nixos.org` and
@@ -233,18 +229,6 @@ impl PersonaConfig {
             _ => CAP_MODE_OFF,
         }
     }
-
-    /// Returns a copy of `self` with `capability` set to `allow`.
-    pub fn with_capability_allowed(&self, capability: &str) -> Self {
-        let mut out = self.clone();
-        match capability {
-            CAP_DOCKER => out.docker = CAP_MODE_ALLOW.to_owned(),
-            CAP_UNFREE => out.unfree = CAP_MODE_ALLOW.to_owned(),
-            CAP_MAC => out.mac = CAP_MODE_ALLOW.to_owned(),
-            _ => {}
-        }
-        out
-    }
 }
 
 /// Stores Space-wide microVM Nix package dependencies in `chat_spaces.vm_deps`
@@ -293,34 +277,6 @@ pub fn normalize_space_config(input: SpaceConfig) -> Result<SpaceConfig, AppErro
 }
 
 impl SpaceConfig {
-    /// Merges `pkgs` into `self.nix_packages` without duplicates, returning the
-    /// updated config and the list of newly added package names.
-    pub fn add_packages(&self, pkgs: &[String]) -> Result<(SpaceConfig, Vec<String>), AppError> {
-        let clean = normalize_nix_package_list(pkgs, MAX_SPACE_PACKAGES)?;
-        let mut existing = self.nix_packages.clone();
-        let mut added = Vec::new();
-        for p in clean {
-            if existing.contains(&p) {
-                continue;
-            }
-            if existing.len() >= MAX_SPACE_PACKAGES {
-                return Err(AppError::invalid(
-                    "packages",
-                    format!("space toolchain is full (max {MAX_SPACE_PACKAGES} packages)"),
-                ));
-            }
-            existing.push(p.clone());
-            added.push(p);
-        }
-        existing.sort();
-        Ok((
-            SpaceConfig {
-                nix_packages: existing,
-            },
-            added,
-        ))
-    }
-
     /// Applies an add/remove or replace update to `self.nix_packages` and
     /// reports whether the resulting package list changed and which packages
     /// were newly added.
@@ -601,40 +557,6 @@ impl WorkspaceConfig {
             return DEFAULT_NIXPKGS_SHORT_REV;
         }
         prefix_chars(rev, 7)
-    }
-
-    /// Adds `raw` to `approved_toolbox` if not already present.
-    pub fn add_toolbox_package(
-        &self,
-        raw: &str,
-    ) -> Result<(WorkspaceConfig, String, bool), AppError> {
-        let pkg = valid_nix_attr(raw)?;
-        let mut out = self.clone();
-        if out.approved_toolbox.contains(&pkg) {
-            return Ok((out, pkg, false));
-        }
-        if out.approved_toolbox.len() >= MAX_TOOLBOX_PACKAGES {
-            return Err(AppError::invalid(
-                "packages",
-                format!("workspace toolbox is full (max {MAX_TOOLBOX_PACKAGES} packages)"),
-            ));
-        }
-        out.approved_toolbox.push(pkg.clone());
-        out.approved_toolbox.sort();
-        Ok((out, pkg, true))
-    }
-
-    /// Removes `raw` from `approved_toolbox`.
-    pub fn remove_toolbox_package(&self, raw: &str) -> (WorkspaceConfig, bool) {
-        let Ok(pkg) = valid_nix_attr(raw) else {
-            return (self.clone(), false);
-        };
-        let Some(idx) = self.approved_toolbox.iter().position(|p| p == &pkg) else {
-            return (self.clone(), false);
-        };
-        let mut out = self.clone();
-        out.approved_toolbox.remove(idx);
-        (out, true)
     }
 }
 
@@ -1076,17 +998,6 @@ mod tests {
         assert_eq!(cfg.nixpkgs_rev, DEFAULT_NIXPKGS_REV);
         assert_eq!(cfg.nixpkgs_channel, DEFAULT_NIXPKGS_CHANNEL);
 
-        let (cfg, pkg, added) = cfg.add_toolbox_package("nixpkgs#rustc").unwrap();
-        assert!(added);
-        assert_eq!(pkg, "rustc");
-
-        let (cfg, _, added) = cfg.add_toolbox_package("rustc").unwrap();
-        assert!(!added, "duplicate add_toolbox_package should be no-op");
-
-        let (cfg, removed) = cfg.remove_toolbox_package("rustc");
-        assert!(removed);
-        assert!(cfg.approved_toolbox.is_empty());
-
         let reg = nix_registry_json(DEFAULT_NIXPKGS_REV).unwrap();
         let _parsed: serde_json::Value = serde_json::from_slice(&reg).unwrap();
         let reg_str = String::from_utf8(reg).unwrap();
@@ -1173,14 +1084,11 @@ mod tests {
     }
 
     #[test]
-    fn space_config_normalize_add_and_apply_patch() {
+    fn space_config_normalize_and_apply_patch() {
         let cfg = parse_space_config(&[]);
         assert!(cfg.nix_packages.is_empty());
 
-        let (cfg, added) = cfg
-            .add_packages(&ss(&["nixpkgs#rustc", "cargo", "rustc"]))
-            .unwrap();
-        assert_eq!(added, ss(&["cargo", "rustc"]));
+        let cfg = parse_space_config(br#"{"nix_packages":["nixpkgs#rustc","cargo","rustc"]}"#);
         assert_eq!(cfg.nix_packages, ss(&["cargo", "rustc"]));
 
         // Merge add + remove

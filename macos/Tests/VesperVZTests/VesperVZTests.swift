@@ -103,10 +103,6 @@ private final class FakeVMFactory: VMFactory, @unchecked Sendable {
         lock.withLock { lastVM }
     }
 
-    func latestParams() -> StartParams? {
-        lock.withLock { lastParams }
-    }
-
     func startVM(params: StartParams, onAccept: @escaping AcceptedVsockHandler) async throws -> any ManagedVM {
         let vm = FakeManagedVM(vmId: "vm-fake-1", onAccept: onAccept)
         lock.withLock {

@@ -69,14 +69,6 @@ pub struct VmExecRequest {
     pub files: Vec<VmFileWrite>,
 }
 
-/// Output captured from a finished VM process.
-#[derive(Debug, Clone, Default)]
-pub struct VmProcessOutput {
-    pub exit_code: i32,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
-
 /// Running process inside a Custom App's microVM.
 pub trait VmProcess: Send + Sync {
     fn write_stdin(&self, data: Vec<u8>) -> BoxFuture<'_, Result<(), String>>;

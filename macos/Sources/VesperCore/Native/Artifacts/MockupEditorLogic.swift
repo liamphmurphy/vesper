@@ -4,8 +4,6 @@ import VesperClient
 /// Pure logic for the native SVG mockup editor (`/artifacts/:id?edit=1`): bounded undo/redo history
 /// with edit coalescing. Backed by Rust core (`shell/workspace/mockup_editor.rs`).
 public enum MockupEditorLogic {
-    /// Bounded undo/redo stack for SVG source strings with optional coalescing keys.
-    public typealias SourceHistory = ShWsSourceHistoryState
 }
 
 extension ShWsSourceHistoryState {
@@ -32,9 +30,5 @@ extension ShWsSourceHistoryState {
         let res = shWsMockupHistoryRedo(state: self)
         self = res.state
         return res.value
-    }
-
-    public mutating func breakCoalesce() {
-        self = shWsMockupHistoryBreakCoalesce(state: self)
     }
 }

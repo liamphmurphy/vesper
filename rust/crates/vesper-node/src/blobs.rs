@@ -59,18 +59,6 @@ impl NodeCasBlobConfig {
             request_timeout: DEFAULT_BLOB_HTTP_TIMEOUT,
         }
     }
-
-    #[must_use]
-    pub fn with_max_cache_bytes(mut self, max_cache_bytes: u64) -> Self {
-        self.max_cache_bytes = max_cache_bytes;
-        self
-    }
-
-    #[must_use]
-    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
-        self.request_timeout = timeout;
-        self
-    }
 }
 
 /// Metadata returned by `PUT /api/v1/runner-nodes/blobs/{bucket}?key=...&sha256=...`.
@@ -161,12 +149,6 @@ impl NodeCasBlobClient {
             cache_hits: AtomicU64::new(0),
             network_fetches: AtomicU64::new(0),
         })
-    }
-
-    /// Updates the `vrn_…` bearer token used for subsequent CAS requests.
-    pub fn set_node_token(&self, token: impl Into<String>) {
-        let mut guard = self.node_token.write().unwrap_or_else(|e| e.into_inner());
-        *guard = token.into().trim().to_string();
     }
 
     /// Root directory of the local CAS disk cache (`<data_dir>/cas`).

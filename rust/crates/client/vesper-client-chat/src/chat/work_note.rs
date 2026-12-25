@@ -1,8 +1,7 @@
 //! Work note vs reply classification, decision-tag stripping, and stored work-note grouping
 //! (`ChatWorkNoteLogic.swift`).
 
-use super::live_caption::outgrows_caption;
-use vesper_client_store::turn_activity::{TaIntentTag, TaTurnTimingPhase};
+use vesper_client_store::turn_activity::TaIntentTag;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatTaggedWorkNote {
@@ -22,15 +21,6 @@ pub struct CcChatWorkNoteMessageInput {
 pub struct CcChatWorkNoteGroup {
     pub reply_id: String,
     pub note_ids: Vec<String>,
-}
-
-#[uniffi::export]
-pub fn cc_chat_work_note_live_reads_as_reply(
-    live_text: String,
-    is_settling: bool,
-    timing_phase: TaTurnTimingPhase,
-) -> bool {
-    is_settling || timing_phase == TaTurnTimingPhase::WritingReply || outgrows_caption(&live_text)
 }
 
 #[uniffi::export]

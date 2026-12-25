@@ -488,11 +488,6 @@ pub fn kn_api_pending_change_indices(changes: Vec<KnApiPendingChange>) -> Vec<i6
 }
 
 #[uniffi::export]
-pub fn kn_api_attachment_usage_summary(usage_count: i64) -> String {
-    attachment_usage_summary(usage_count)
-}
-
-#[uniffi::export]
 pub fn kn_api_attachment_as_embed(
     ref_val: String,
     filename: String,

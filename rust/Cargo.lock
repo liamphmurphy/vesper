@@ -8098,7 +8098,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
  "vesper-client-rich-blocks",
  "vesper-client-store",
  "vesper-transport",
@@ -8247,7 +8246,6 @@ dependencies = [
  "flate2",
  "hex",
  "image",
- "regex",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -8349,7 +8347,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
- "flate2",
  "futures-util",
  "hex",
  "regex",
@@ -8359,7 +8356,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -8369,9 +8365,6 @@ dependencies = [
  "vesper-core",
  "vesper-db",
  "vesper-harness",
- "vesper-proto",
- "vesper-realtime",
- "zip",
 ]
 
 [[package]]
@@ -8484,7 +8477,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "url",
  "vesper-guest-proto",
 ]
 
@@ -8515,7 +8507,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -8802,7 +8793,6 @@ dependencies = [
  "vesper-design",
  "vesper-harness",
  "vesper-proto",
- "vesper-realtime",
  "vesper-search",
  "zip",
 ]

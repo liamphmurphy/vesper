@@ -787,12 +787,6 @@ pub fn build_snapshot(
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlGraphRelaxResult {
-    pub nodes: Vec<KlGraphRenderNode>,
-    pub max_displacement: f64,
-}
-
 pub fn relax_step(
     nodes: &mut [KlGraphRenderNode],
     edges: &[KlGraphRenderEdge],
@@ -921,38 +915,6 @@ pub fn hit_test(
 // MARK: - UniFFI Exports
 
 #[uniffi::export]
-pub fn kl_graph_layout(
-    nodes: Vec<KlGraphInputNode>,
-    links: Vec<KlGraphInputLink>,
-    iterations: u32,
-) -> Vec<KlGraphPlacedNode> {
-    layout_graph(&nodes, &links, iterations as usize)
-}
-
-#[uniffi::export(default(margin = 60.0))]
-pub fn kl_graph_bounds(placed: Vec<KlGraphPlacedNode>, margin: f64) -> KlGraphBounds {
-    bounds_of(&placed, margin)
-}
-
-#[uniffi::export]
-pub fn kl_graph_group_name(path: String) -> String {
-    group_name(&path)
-}
-
-#[uniffi::export]
-pub fn kl_graph_neighborhood(
-    node_id: String,
-    edges: Vec<KlGraphInputLink>,
-    hops: u32,
-) -> Vec<String> {
-    let mut ids: Vec<String> = neighborhood(&node_id, &edges, hops as usize)
-        .into_iter()
-        .collect();
-    ids.sort();
-    ids
-}
-
-#[uniffi::export]
 pub fn kl_graph_build_snapshot(
     network: KnowledgeNetwork,
     filter: KlGraphFilterInput,
@@ -991,59 +953,6 @@ pub fn kl_graph_build_snapshot(
     )
 }
 
-#[uniffi::export]
-pub fn kl_graph_node_radius(degree: i64, unit: f64) -> f64 {
-    node_radius(degree, unit)
-}
-
-#[uniffi::export]
-pub fn kl_graph_label_opacity(
-    scale: f64,
-    node_count: u32,
-    degree: i64,
-    is_focused: bool,
-    matches_search: bool,
-    has_search: bool,
-) -> f64 {
-    label_opacity(
-        scale,
-        node_count as usize,
-        degree,
-        is_focused,
-        matches_search,
-        has_search,
-    )
-}
-
-#[uniffi::export]
-pub fn kl_graph_relax_step(
-    mut nodes: Vec<KlGraphRenderNode>,
-    edges: Vec<KlGraphRenderEdge>,
-    pinned_node_id: Option<String>,
-    alpha: f64,
-) -> KlGraphRelaxResult {
-    let max_displacement = relax_step(&mut nodes, &edges, pinned_node_id.as_deref(), alpha);
-    KlGraphRelaxResult {
-        nodes,
-        max_displacement,
-    }
-}
-
-#[uniffi::export]
-pub fn kl_graph_hit_test(
-    world_x: f64,
-    world_y: f64,
-    nodes: Vec<KlGraphRenderNode>,
-    min_hit_radius: f64,
-) -> Option<KlGraphRenderNode> {
-    hit_test(world_x, world_y, &nodes, min_hit_radius)
-}
-
-#[uniffi::export]
-pub fn kl_graph_clamp_scale(value: f64) -> f64 {
-    KlGraphViewport::clamp_scale(value)
-}
-
 /// The empty graph shown before the network loads.
 #[uniffi::export]
 pub fn kl_graph_empty_snapshot() -> KlGraphSnapshot {
@@ -1061,16 +970,6 @@ pub fn kl_graph_empty_snapshot() -> KlGraphSnapshot {
         unresolved_count: 0,
         total_link_count: 0,
     }
-}
-
-#[uniffi::export]
-pub fn kl_graph_viewport_ppu(
-    bounds: KlGraphBounds,
-    canvas_width: f64,
-    canvas_height: f64,
-    scale: f64,
-) -> f64 {
-    KlGraphViewport::pixels_per_world_unit(bounds, canvas_width, canvas_height, scale)
 }
 
 #[cfg(test)]
@@ -1197,8 +1096,6 @@ mod tests {
         }
         .reset();
         assert_eq!((vp.pan_x, vp.pan_y, vp.scale), (0.0, 0.0, 1.0));
-        assert_eq!(kl_graph_clamp_scale(100.0), MAX_SCALE);
-        assert_eq!(kl_graph_clamp_scale(0.0), MIN_SCALE);
         let empty = kl_graph_empty_snapshot();
         assert!(empty.nodes.is_empty() && empty.bounds.width == 200.0);
     }

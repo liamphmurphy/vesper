@@ -172,18 +172,6 @@ extension ThemeTokens {
     }
 }
 
-/// Markdown to attributed text with the page's theme tokens, reproducing the web's
-/// `components/domain/markdown.tsx` (and `code-fence.tsx` for the chat's code blocks).
-@MainActor
-public enum MarkdownRenderer {
-    public static func render(_ document: MarkdownDocument, theme: ThemeTokens, options: MarkdownRenderOptions) -> MarkdownRendering {
-        var builder = Builder(theme: theme, options: options)
-        builder.blocks(document.blocks, context: builder.root, gap: Builder.blockGap)
-        builder.footnotes(document.footnotes)
-        return builder.finish()
-    }
-}
-
 // MARK: - Builder
 
 /// Builds the text paragraph by paragraph; decorations that span paragraphs (quotes, boxes) are

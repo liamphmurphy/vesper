@@ -5,6 +5,11 @@ use chrono::Utc;
 
 use super::*;
 
+/// The section with no live repositories or Knowledge.
+fn space_section(sp: Option<&ChatSpace>, files: &[SpaceFile]) -> String {
+    space_section_with_context(sp, files, &SpaceLiveContext::default())
+}
+
 fn blank(title: &str) -> ChatSpaceSource {
     ChatSpaceSource {
         id: Uuid::new_v4(),

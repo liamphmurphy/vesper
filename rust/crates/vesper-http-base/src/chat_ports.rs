@@ -22,9 +22,6 @@ use crate::AppState;
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
-/// The default `DESIGN_WORKER_URL`.
-const DEFAULT_DESIGN_WORKER_URL: &str = "http://127.0.0.1:3000/internal/designs";
-
 /// `runs.Service.StartChat` / `DeleteChat` for the Docs, Designs and Slides
 /// services, which can't depend on the runner.
 pub struct RunsChats {
@@ -152,24 +149,6 @@ pub fn slides_service(state: &AppState) -> SlidesService {
     SlidesService::new(state.pool.clone(), Some(chats(state)))
 }
 
-/// The design worker's `(url, token)`: what the app supervisor handed the
-/// state, else the process environment (`vesper serve`).
-pub fn design_worker_endpoint(
-    configured: Option<&(Arc<str>, Arc<str>)>,
-    env_url: Option<String>,
-    env_token: Option<String>,
-) -> (String, String) {
-    if let Some((url, token)) = configured {
-        return (url.to_string(), token.to_string());
-    }
-    (
-        env_url
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| DEFAULT_DESIGN_WORKER_URL.to_owned()),
-        env_token.unwrap_or_default(),
-    )
-}
-
 /// A Designs service wired to the in-process Rust design engine (or an
 /// explicit remote worker override when configured) and the blob store.
 pub fn designs_renderer(state: &AppState) -> DesignsService {
@@ -191,32 +170,4 @@ pub fn designs_renderer(state: &AppState) -> DesignsService {
     svc.blobs = Some(Arc::clone(&state.blobs));
     svc.bucket = ARTIFACT_BUCKET.to_owned();
     svc
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn configured_worker_wins_over_env() {
-        let cfg: (Arc<str>, Arc<str>) = (Arc::from("http://127.0.0.1:9/x"), Arc::from("tok"));
-        let got = design_worker_endpoint(
-            Some(&cfg),
-            Some("http://env".to_owned()),
-            Some("envtok".to_owned()),
-        );
-        assert_eq!(got, ("http://127.0.0.1:9/x".to_owned(), "tok".to_owned()));
-    }
-
-    #[test]
-    fn env_is_the_serve_fallback_with_go_default_url() {
-        assert_eq!(
-            design_worker_endpoint(None, None, None),
-            (DEFAULT_DESIGN_WORKER_URL.to_owned(), String::new())
-        );
-        assert_eq!(
-            design_worker_endpoint(None, Some("http://w".into()), Some("t".into())),
-            ("http://w".to_owned(), "t".to_owned())
-        );
-    }
 }

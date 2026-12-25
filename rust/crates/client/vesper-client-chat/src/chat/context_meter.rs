@@ -4,11 +4,6 @@
 use vesper_client_store::chat_stream::transcript::cs_strip_context;
 
 pub const DEFAULT_AUTO_ROLLOVER_TOKENS: i64 = 160_000;
-pub const MIN_AUTO_ROLLOVER_TOKENS: i64 = 50_000;
-pub const MAX_AUTO_ROLLOVER_TOKENS: i64 = 1_000_000;
-pub const SLIDER_STEP_TOKENS: i64 = 10_000;
-pub const FOLD_CHAR_THRESHOLD: usize = 2400;
-pub const FOLD_LINE_THRESHOLD: usize = 42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatContextMeterTone {
@@ -94,32 +89,6 @@ pub fn cc_chat_context_mode_presets(effective_default: Option<i64>) -> Vec<CcCha
             value: Some(0),
         },
     ]
-}
-
-#[uniffi::export]
-pub fn cc_chat_context_clamped_slider_tokens(count: i64) -> i64 {
-    let clamped = count.clamp(MIN_AUTO_ROLLOVER_TOKENS, MAX_AUTO_ROLLOVER_TOKENS);
-    let stepped =
-        ((clamped as f64) / (SLIDER_STEP_TOKENS as f64)).round() as i64 * SLIDER_STEP_TOKENS;
-    stepped.clamp(MIN_AUTO_ROLLOVER_TOKENS, MAX_AUTO_ROLLOVER_TOKENS)
-}
-
-#[uniffi::export]
-pub fn cc_chat_context_initial_slider_tokens(
-    auto_rollover_tokens: Option<i64>,
-    effective_limit: Option<i64>,
-) -> i64 {
-    if let Some(explicit) = auto_rollover_tokens
-        && explicit > 0
-    {
-        return cc_chat_context_clamped_slider_tokens(explicit);
-    }
-    if let Some(effective) = effective_limit
-        && effective > 0
-    {
-        return cc_chat_context_clamped_slider_tokens(effective);
-    }
-    cc_chat_context_clamped_slider_tokens(DEFAULT_AUTO_ROLLOVER_TOKENS)
 }
 
 #[uniffi::export]
@@ -289,45 +258,6 @@ pub fn cc_chat_context_breakdown(
         .collect()
 }
 
-#[uniffi::export]
-pub fn cc_chat_reply_folding_line_count(body_md: String) -> i64 {
-    if body_md.is_empty() {
-        return 0;
-    }
-    (body_md.chars().filter(|&c| c == '\n').count() + 1) as i64
-}
-
-#[uniffi::export]
-pub fn cc_chat_reply_folding_is_foldable(body_md: String) -> bool {
-    if body_md.chars().count() >= FOLD_CHAR_THRESHOLD {
-        return true;
-    }
-    cc_chat_reply_folding_line_count(body_md) >= (FOLD_LINE_THRESHOLD as i64)
-}
-
-#[uniffi::export]
-pub fn cc_chat_reply_folding_collapsed_preview(
-    body_md: String,
-    max_lines: i64,
-    max_chars: i64,
-) -> String {
-    let max_l = max_lines.max(0) as usize;
-    let max_c = max_chars.max(1) as usize;
-    let normalized = body_md.replace("\r\n", "\n");
-    let head = normalized
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(max_l)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if head.chars().count() <= max_c {
-        return head;
-    }
-    let prefix: String = head.chars().take(max_c.saturating_sub(1)).collect();
-    format!("{}\u{2026}", prefix.trim_end())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,17 +275,5 @@ mod tests {
 
         let off = cc_chat_context_meter_state(Some(0), Some(0));
         assert_eq!(off.label, "Auto-compact off");
-    }
-
-    #[test]
-    fn folding_thresholds_and_preview() {
-        assert!(!cc_chat_reply_folding_is_foldable("short".into()));
-        let many_lines = (0..45)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(cc_chat_reply_folding_is_foldable(many_lines.clone()));
-        let preview = cc_chat_reply_folding_collapsed_preview(many_lines, 3, 10);
-        assert!(preview.ends_with('\u{2026}'));
     }
 }

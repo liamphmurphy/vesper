@@ -525,11 +525,6 @@ impl QsQueryCoordinator {
         }
     }
 
-    pub fn entry_generation(&self, key: String) -> u64 {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.entries.get(&key).map_or(0, |e| e.generation)
-    }
-
     pub fn session_generation(&self) -> u64 {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.session_generation

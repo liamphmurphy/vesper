@@ -186,15 +186,6 @@ impl RbAsk {
             .all(|f| f.problem(answers.get(&f.id).cloned()).is_none())
     }
 
-    /// The labels of required fields still empty.
-    pub fn missing_required(&self, answers: HashMap<String, RbAskAnswer>) -> Vec<String> {
-        self.fields
-            .iter()
-            .filter(|f| f.required && !rb_ask_is_answered(answers.get(&f.id).cloned()))
-            .map(|f| f.label.clone())
-            .collect()
-    }
-
     /// The whole form as one reply: a `**Label:** value` line per field, in order, which
     /// `submitted_answers` reads back.
     pub fn reply_message(&self, answers: HashMap<String, RbAskAnswer>) -> String {
@@ -294,15 +285,6 @@ impl RbQuiz {
         self.deck.clone().unwrap_or_else(|| "General".into())
     }
 
-    /// The cards with no retention id, which the card offers to save.
-    pub fn unsaved_cards(&self) -> Vec<super::quiz::RbQuizCard> {
-        self.cards
-            .iter()
-            .filter(|c| c.card_id.is_none())
-            .cloned()
-            .collect()
-    }
-
     /// The progress label for a zero-based position: "3 / 10".
     pub fn progress_label(&self, index: i64) -> String {
         let count = self.cards.len() as i64;
@@ -323,12 +305,6 @@ impl RbQuiz {
 
 /// Rest when neither the exercise nor the block sets one.
 const DEFAULT_REST_SECONDS: i64 = 90;
-
-/// The stable key a ticked set is stored under.
-#[uniffi::export]
-pub fn rb_workout_set_id(exercise: i64, set: i64) -> String {
-    format!("{exercise}.{set}")
-}
 
 /// One set as "10 @ 55 lb".
 fn row_label(row: &RbWorkoutSet) -> String {
@@ -398,17 +374,6 @@ impl RbWorkout {
 
     pub fn total_sets(&self) -> i64 {
         self.exercises.iter().map(|e| e.sets.len() as i64).sum()
-    }
-
-    /// Every set's key, in order.
-    pub fn all_set_ids(&self) -> Vec<String> {
-        self.exercises
-            .iter()
-            .enumerate()
-            .flat_map(|(ei, ex)| {
-                (0..ex.sets.len()).map(move |si| rb_workout_set_id(ei as i64, si as i64))
-            })
-            .collect()
     }
 
     pub fn markdown_fallback(&self) -> String {
@@ -537,13 +502,6 @@ impl RbRecipe {
                 .map(|i| format!("- [ ] {}", self.line(i.clone(), servings))),
         );
         lines.join("\n")
-    }
-
-    pub fn total_minutes(&self) -> Option<i64> {
-        if self.prep_minutes.is_none() && self.cook_minutes.is_none() {
-            return None;
-        }
-        Some(self.prep_minutes.unwrap_or(0) + self.cook_minutes.unwrap_or(0))
     }
 
     /// "Calories 420 · Protein 14 g".
@@ -767,18 +725,8 @@ fn host_label(raw: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
-fn is_external_http_url(raw: &str) -> bool {
-    let lower = raw.to_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
-
 #[uniffi::export]
 impl RbBriefingItem {
-    /// Direct `http(s)` image URL when `image` points to a remote web image.
-    pub fn external_image_url(&self) -> Option<String> {
-        self.image.clone().filter(|i| is_external_http_url(i))
-    }
-
     /// Concise display host extracted from `source` or `url`.
     pub fn source_label(&self) -> Option<String> {
         if let Some(source) = self.source.as_ref().filter(|s| !s.is_empty()) {
@@ -832,16 +780,6 @@ impl RbBriefing {
             }
         }
         lines.join("\n")
-    }
-}
-
-/// The briefing layout named by `wire_name`, None for anything else.
-#[uniffi::export]
-pub fn rb_briefing_layout_from_wire(raw: String) -> Option<RbBriefingLayout> {
-    match raw.as_str() {
-        "hero" => Some(RbBriefingLayout::Hero),
-        "grid" => Some(RbBriefingLayout::Grid),
-        _ => None,
     }
 }
 
@@ -964,17 +902,6 @@ pub fn rb_week_visible_hours(
     }
 }
 
-/// An hour row's label: "9 AM", "12 PM".
-#[uniffi::export]
-pub fn rb_week_hour_label(hour: i64) -> String {
-    let h = hour.rem_euclid(24);
-    format!(
-        "{} {}",
-        if h % 12 == 0 { 12 } else { h % 12 },
-        if h < 12 { "AM" } else { "PM" }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::ask::parse_rb_ask;
@@ -1071,11 +998,6 @@ mod tests {
         assert_eq!(answers["budget"], RbAskAnswer::Number { value: 10.0 });
         assert!(!answers.contains_key("notes"));
         assert!(!spec.can_send(answers.clone()), "1200 is over the max");
-        assert!(
-            spec.missing_required(HashMap::new())
-                .contains(&"Platforms".to_string())
-        );
-        assert!(spec.missing_required(answers).is_empty());
     }
 
     #[test]
@@ -1133,7 +1055,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(quiz.deck_name(), "General");
-        assert_eq!(quiz.unsaved_cards().len(), 1);
         assert_eq!(quiz.progress_label(0), "1 / 2");
         assert_eq!(quiz.progress_label(5), "2 / 2");
         assert_eq!(
@@ -1165,7 +1086,6 @@ mod tests {
         assert_eq!(workout.rest_for_exercise(1), 60);
         assert_eq!(workout.rest_for_exercise(9), 60);
         assert_eq!(workout.total_sets(), 7);
-        assert_eq!(workout.all_set_ids()[4], "1.0");
         assert_eq!(
             workout.markdown_fallback().lines().next(),
             Some("1. **Squat**: 4 × 6–8 @ 135 lb, rest 2:00")
@@ -1201,7 +1121,6 @@ mod tests {
             recipe.line(recipe.ingredients[0].clone(), Some(6)),
             "1½ large onion"
         );
-        assert_eq!(recipe.total_minutes(), Some(75));
         assert_eq!(recipe.steps[0].timer_seconds(), Some(330.0));
         assert_eq!(recipe.steps[1].timer_seconds(), None);
         let list = recipe.shopping_list(Some(2));
@@ -1250,19 +1169,10 @@ mod tests {
         );
         assert_eq!(briefing.items[1].source_label().as_deref(), Some("Wire"));
         assert_eq!(
-            briefing.items[0].external_image_url().as_deref(),
-            Some("HTTPS://x/y.png")
-        );
-        assert_eq!(
             briefing.markdown_fallback(),
             "**News**\n\n1. **Lead** · Tech · example.com\n   - One\n   [example.com](https://www.example.com/a)\n2. **Second** · Wire"
         );
-        assert_eq!(
-            rb_briefing_layout_from_wire("grid".into()),
-            Some(RbBriefingLayout::Grid)
-        );
         assert_eq!(RbBriefingLayout::Hero.wire_name(), "hero");
-        assert_eq!(rb_briefing_layout_from_wire("x".into()), None);
     }
 
     fn block(item_index: i64, start: f64, end: f64) -> RbWeekBlock {
@@ -1312,8 +1222,5 @@ mod tests {
             rb_week_visible_hours(wide, 9, 17),
             RbWeekHours { start: 7, end: 19 }
         );
-        assert_eq!(rb_week_hour_label(0), "12 AM");
-        assert_eq!(rb_week_hour_label(13), "1 PM");
-        assert_eq!(rb_week_hour_label(-1), "11 PM");
     }
 }

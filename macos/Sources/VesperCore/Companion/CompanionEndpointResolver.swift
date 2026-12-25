@@ -133,12 +133,4 @@ public enum CompanionEndpointResolver {
             }
         }
     }
-
-    static func makeHTTPSURL(host: String, port: Int) -> URL? {
-        var comps = URLComponents()
-        comps.scheme = "https"
-        comps.host = host
-        comps.port = port
-        return comps.url
-    }
 }

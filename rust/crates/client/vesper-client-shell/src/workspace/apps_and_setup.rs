@@ -1,7 +1,6 @@
 //! Custom Apps hub helpers, tool tiers, legacy route redirects, and `/` landing resolution
 //! (`AppsAndSetupLogic.swift`).
 
-use crate::nav::api_date::sh_nav_parse_rfc3339;
 use std::collections::BTreeSet;
 
 const ICONS: &[&str] = &[
@@ -27,13 +26,6 @@ pub struct ShWsToolEntry {
     pub label: String,
     pub icon: String,
     pub tier: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsLandingPersonaInput {
-    pub id: String,
-    pub chat_count: i64,
-    pub last_used_at: Option<String>,
 }
 
 #[uniffi::export]
@@ -87,18 +79,6 @@ pub fn sh_ws_apps_validate_slug(slug: String) -> Option<String> {
         return Some(format!("\"{s}\" is a reserved Vesper route."));
     }
     None
-}
-
-#[uniffi::export]
-pub fn sh_ws_apps_legacy_redirect_path(path: String) -> Option<String> {
-    match path.as_str() {
-        "/apps" => Some("/home".to_string()),
-        "/apps/docs" => Some("/knowledge?kind=document".to_string()),
-        "/apps/slides" => Some("/knowledge?kind=deck".to_string()),
-        "/apps/designs" => Some("/knowledge?kind=design".to_string()),
-        "/sheets" | "/apps/sheets" => Some("/knowledge?kind=sheet".to_string()),
-        _ => None,
-    }
 }
 
 #[uniffi::export]
@@ -219,94 +199,6 @@ pub fn sh_ws_apps_encode_pinned_tool_hrefs(hrefs: Vec<String>) -> String {
     set.into_iter().collect::<Vec<_>>().join(",")
 }
 
-#[uniffi::export]
-pub fn sh_ws_landing_needs_profile_setup(name: String, email: String) -> bool {
-    let lower_email = email.trim().to_ascii_lowercase();
-    name.trim() == "Local user"
-        || lower_email == "me@localhost"
-        || lower_email == "me@localhost.com"
-}
-
-#[uniffi::export]
-pub fn sh_ws_landing_most_used_persona(
-    personas: Vec<ShWsLandingPersonaInput>,
-    fallback: Option<String>,
-) -> Option<String> {
-    let mut best: Option<(String, i64, f64)> = None;
-    for p in personas {
-        if p.chat_count < 1 {
-            continue;
-        }
-        let used = p
-            .last_used_at
-            .and_then(sh_nav_parse_rfc3339)
-            .unwrap_or(f64::NEG_INFINITY);
-        let replace = match &best {
-            None => true,
-            Some((_, best_count, best_used)) => {
-                p.chat_count > *best_count || (p.chat_count == *best_count && used > *best_used)
-            }
-        };
-        if replace {
-            best = Some((p.id, p.chat_count, used));
-        }
-    }
-    best.map(|(id, _, _)| id).or(fallback)
-}
-
-fn percent_encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-                    | b'/'
-                    | b'?'
-            )
-        {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-#[uniffi::export]
-pub fn sh_ws_landing_path(
-    needs_wizard: bool,
-    personas: Vec<ShWsLandingPersonaInput>,
-    default_persona_id: Option<String>,
-    prefer_chat: bool,
-) -> String {
-    if needs_wizard {
-        return "/chat?new".to_string();
-    }
-    if !prefer_chat {
-        return "/home".to_string();
-    }
-    if let Some(persona) = sh_ws_landing_most_used_persona(personas, default_persona_id) {
-        return format!("/chat?new&persona={}", percent_encode_query(&persona));
-    }
-    "/chat?new".to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,19 +223,6 @@ mod tests {
 
     #[test]
     fn redirects_and_tools() {
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps/docs".into()).as_deref(),
-            Some("/knowledge?kind=document")
-        );
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps".into()).as_deref(),
-            Some("/home")
-        );
-        assert_eq!(
-            sh_ws_apps_legacy_redirect_path("/apps/finance".into()),
-            None
-        );
-
         let core = sh_ws_apps_tool_entries(false);
         let hrefs: Vec<&str> = core.iter().map(|t| t.href.as_str()).collect();
         assert_eq!(hrefs, vec!["/mission", "/workflows", "/learn"]);
@@ -370,34 +249,6 @@ mod tests {
         assert_eq!(
             sh_ws_apps_decode_pinned_tool_hrefs(enc),
             vec!["/prs".to_string(), "/war-room".to_string()]
-        );
-    }
-
-    #[test]
-    fn landing_logic() {
-        assert!(sh_ws_landing_needs_profile_setup(
-            "Local user".into(),
-            "me@example.com".into()
-        ));
-        assert!(sh_ws_landing_needs_profile_setup(
-            "Liam".into(),
-            "me@localhost".into()
-        ));
-        assert!(!sh_ws_landing_needs_profile_setup(
-            "Liam".into(),
-            "liam@example.com".into()
-        ));
-        assert_eq!(
-            sh_ws_landing_path(false, vec![], Some("p-default".into()), false),
-            "/home"
-        );
-        assert_eq!(
-            sh_ws_landing_path(false, vec![], Some("p-default".into()), true),
-            "/chat?new&persona=p-default"
-        );
-        assert_eq!(
-            sh_ws_landing_path(true, vec![], Some("p-default".into()), false),
-            "/chat?new"
         );
     }
 }

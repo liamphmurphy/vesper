@@ -334,33 +334,6 @@ fn chat_suggestions_bad_answer_keeps_nothing_and_backs_off() {
     });
 }
 
-#[tokio::test]
-async fn forget_clears_suggestions_and_discards_in_flight_batch() {
-    let Some(e) = setup().await else { return };
-    let claimed = qcs::claim_chat_suggestions(&e.pool, e.ws, e.me, None, Utc::now())
-        .await
-        .expect("claim")
-        .expect("claimed row");
-    let items = json!([{"title": "t", "prompt": "p", "icon": "msg"}]);
-    let saved = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, None, claimed)
-        .await
-        .expect("save");
-    assert_eq!(saved, 1);
-
-    // Forgetting a memory clears the chat_suggestions row.
-    qcs::clear_chat_suggestions(&e.pool, e.ws, e.me)
-        .await
-        .expect("clear");
-    assert!(suggestions(&e).await.is_none());
-
-    let late = qcs::save_chat_suggestions(&e.pool, &items, e.ws, e.me, None, claimed)
-        .await
-        .expect("late save");
-    assert_eq!(late, 0);
-
-    e.finish().await;
-}
-
 #[test]
 fn clearing_suggestions_regenerates_on_next_sweep() {
     big_stack(|| async {
@@ -388,7 +361,10 @@ fn clearing_suggestions_regenerates_on_next_sweep() {
         assert_eq!(suggestions(&e).await.expect("regenerated").len(), 3);
 
         // Same after clearing suggestions (as memory.Forget does).
-        qcs::clear_chat_suggestions(&e.pool, e.ws, e.me)
+        sqlx::query("DELETE FROM chat_suggestions WHERE workspace_id = $1 AND user_id = $2")
+            .bind(e.ws)
+            .bind(e.me)
+            .execute(&e.pool)
             .await
             .expect("clear");
         assert!(suggestions(&e).await.is_none());

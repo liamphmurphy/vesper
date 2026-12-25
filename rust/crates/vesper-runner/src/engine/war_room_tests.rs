@@ -180,6 +180,19 @@ fn parse_war_room_response_clamps_and_links_red_team_target() {
     assert_eq!(parsed.target_persona, "Alpha");
 }
 
+/// Queues a session for the runner as the API does when a person asks for a deliberation.
+async fn queue_deliberation(pool: &PgPool, session_id: Uuid) {
+    sqlx::query(
+        "UPDATE war_room_sessions SET status = $2, requested_phase = $3, updated_at = now() WHERE id = $1",
+    )
+    .bind(session_id)
+    .bind(STATUS_QUEUED)
+    .bind(PHASE_ALL)
+    .execute(pool)
+    .await
+    .expect("queue deliberation");
+}
+
 #[tokio::test]
 async fn runner_war_room_executes_real_model_and_never_falls_back() {
     let Some(mut e) = setup().await else { return };
@@ -242,9 +255,7 @@ async fn runner_war_room_executes_real_model_and_never_falls_back() {
     .await
     .expect("create war room session");
 
-    enqueue_war_room_deliberation(&e.pool, e.ws, e.me, sess.id, PHASE_ALL)
-        .await
-        .expect("enqueue deliberation");
+    queue_deliberation(&e.pool, sess.id).await;
 
     e.runner.tick_war_rooms(&e.ctx).await;
     e.runner.wait().await;
@@ -318,9 +329,7 @@ async fn runner_war_room_fails_visibly_when_no_harness_configured() {
     .await
     .expect("create war room session");
 
-    enqueue_war_room_deliberation(&e.pool, e.ws, e.me, sess.id, PHASE_ALL)
-        .await
-        .expect("enqueue deliberation");
+    queue_deliberation(&e.pool, sess.id).await;
 
     e.runner.tick_war_rooms(&e.ctx).await;
     e.runner.wait().await;

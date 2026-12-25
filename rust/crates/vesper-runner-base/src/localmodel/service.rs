@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::{SecretBox, SecretsError};
-use vesper_harness::gocompat::go_quote;
 use vesper_harness::local::{
     APPLE_FOUNDATION_TOKEN_ENV, Client, DiscoveredModel, KIND_APPLE_FOUNDATION, KIND_MLX,
     KIND_OLLAMA, KIND_OPENAI_COMPAT, effective_api_key_with, error_message,
@@ -22,8 +21,7 @@ use vesper_harness::local::{
 };
 
 use super::locality::{
-    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality,
-    discover_mesh_local_models, validate_local_only_provider,
+    LocalModelLocality, MeshLocalModelOffer, classify_provider_locality, discover_mesh_local_models,
 };
 
 /// Whether `kind` is a supported provider kind.
@@ -324,11 +322,6 @@ impl Service {
         .await
         .map_err(db)?;
         Ok(rows.into_iter().map(|r| r.split().0).collect())
-    }
-
-    /// One provider by ID within a workspace.
-    pub async fn get_provider(&self, ws: Uuid, id: Uuid) -> Result<Provider, AppError> {
-        Ok(self.get_provider_with_key(ws, id).await?.0)
     }
 
     async fn get_provider_with_key(
@@ -683,28 +676,6 @@ impl Service {
         Ok(PrivacyLocks { spaces, personas })
     }
 
-    /// Fails closed: under any local-only lock in scope, every harness but
-    /// "local" is a conflict.
-    pub async fn validate_harness_for_scope(
-        &self,
-        ws: Uuid,
-        harness: &str,
-        space_id: Option<Uuid>,
-        persona_id: Option<Uuid>,
-        session_id: Option<Uuid>,
-    ) -> Result<(), AppError> {
-        let (locked, reason) = self
-            .effective_local_only(ws, space_id, persona_id, session_id)
-            .await?;
-        if locked && harness.trim() != "local" {
-            return Err(AppError::conflict(format!(
-                "local-only privacy lock is active on {reason}: harness {} is not permitted; switch to a local model",
-                go_quote(harness)
-            )));
-        }
-        Ok(())
-    }
-
     /// Picks an enabled provider and model for a tier ("fast", "deep",
     /// "default" or "") or an explicit model ID, returning the provider, the
     /// model and the bearer token to send. The reason for a miss
@@ -843,23 +814,5 @@ impl Service {
             .await
             .map_err(db)?;
         Ok(discover_mesh_local_models(&nodes, Utc::now()))
-    }
-
-    /// Enforces `effective_local_only` privacy locks against `provider`'s
-    /// [`LocalModelLocality`], rejecting non-local cloud URLs and (unless
-    /// `allow_mesh_on_private_tailnet` is `true`) non-loopback mesh providers.
-    pub async fn validate_provider_for_scope(
-        &self,
-        ws: Uuid,
-        provider: &Provider,
-        allow_mesh_on_private_tailnet: bool,
-        space_id: Option<Uuid>,
-        persona_id: Option<Uuid>,
-        session_id: Option<Uuid>,
-    ) -> Result<Option<LocalModelLocality>, AppError> {
-        let (locked, _) = self
-            .effective_local_only(ws, space_id, persona_id, session_id)
-            .await?;
-        validate_local_only_provider(provider, locked, allow_mesh_on_private_tailnet)
     }
 }

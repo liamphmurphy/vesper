@@ -353,12 +353,6 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_mcp_deps(mut self, mcp_deps: vesper_mcp::Deps) -> Self {
-        self.mcp_deps = mcp_deps;
-        self
-    }
-
-    #[must_use]
     pub fn with_usage(mut self, usage: Arc<vesper_runner::usage::Service>) -> Self {
         self.usage = Some(usage);
         self
@@ -440,21 +434,6 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_custom_app_vm(
-        mut self,
-        vm: Arc<dyn vesper_customapps::customapps::VmBackend>,
-    ) -> Self {
-        self.custom_app_vm = Arc::new(tokio::sync::RwLock::new(Some(vm)));
-        self
-    }
-
-    #[must_use]
-    pub fn with_nixpkgs_rev_hook(mut self, hook: NixpkgsRevHook) -> Self {
-        self.nixpkgs_rev_hook = Arc::new(std::sync::RwLock::new(Some(hook)));
-        self
-    }
-
-    #[must_use]
     pub fn with_semantic(mut self, semantic: Arc<vesper_knowledge::semantic::Service>) -> Self {
         self.semantic = Some(Arc::clone(&semantic));
         self.update_services(|s| s.semantic = semantic);
@@ -492,21 +471,8 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn with_companion_info(mut self, info: CompanionRuntimeInfo) -> Self {
-        self.companion_enabled = info.enabled;
-        self.companion_info = Arc::new(std::sync::RwLock::new(Some(info)));
-        self
-    }
-
-    #[must_use]
     pub fn with_artifact_bucket(mut self, bucket: impl Into<Arc<str>>) -> Self {
         self.artifact_bucket = bucket.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_github_api_url(mut self, url: impl Into<Arc<str>>) -> Self {
-        self.github_api_url = Some(url.into());
         self
     }
 

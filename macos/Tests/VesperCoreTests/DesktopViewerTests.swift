@@ -2,19 +2,17 @@ import XCTest
 @testable import VesperCore
 
 final class DesktopViewerTests: XCTestCase {
-    func testDesktopRoutesResolveWithHomeAreaAndSharedHostGroup() {
+    func testDesktopRoutesResolveWithHomeArea() {
         let registry = NativeRouteRegistry.standard(debug: false)
 
         let fleet = registry.resolve("/desktops")
         XCTAssertEqual(fleet?.screen, .desktops)
         XCTAssertEqual(fleet?.screen.area, .home)
-        XCTAssertEqual(fleet?.screen.hostGroup, .desktops)
 
         let detail = registry.resolve("/desktops/vm-42")
         XCTAssertEqual(detail?.screen, .desktopDetail)
         XCTAssertEqual(detail?.params["id"], "vm-42")
         XCTAssertEqual(detail?.screen.area, .home)
-        XCTAssertEqual(detail?.screen.hostGroup, .desktops)
     }
 
     func testUniFFIDecoderAndKeymapAcrossFFIBoundary() throws {
@@ -78,9 +76,6 @@ final class DesktopViewerTests: XCTestCase {
             dtMacosModifiersToXkb(shift: true, capsLock: false, control: true, option: false, command: true),
             (1 << 0) | (1 << 2) | (1 << 6)
         )
-        let helloOut = dtEncodeClientHello(width: 1280, height: 800, scaleX100: 200)
-        XCTAssertEqual(helloOut.first, 0x81)
-        XCTAssertEqual(helloOut.count, 6 + 18)
         XCTAssertEqual(
             dtStreamWsUrl(baseUrl: "http://127.0.0.1:8000", desktopId: "dt-1"),
             "ws://127.0.0.1:8000/api/v1/desktops/dt-1/stream"

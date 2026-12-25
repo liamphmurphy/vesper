@@ -134,7 +134,6 @@ public final class QueryStore {
     @ObservationIgnored private var scopeObserved: [QueryKey: Int] = [:]
 
     public var client: APIClient? { backing.client }
-    public var isScopeActive: Bool { scopeActive }
     /// True when the local SQLite snapshot cache holds at least one entry for instant cold-start reads.
     public var hasSnapshotData: Bool { backing.snapshotCache?.hasAnyEntries ?? false }
 
@@ -211,18 +210,6 @@ public final class QueryStore {
             }
         } else {
             backing.coordinator.deactivateScopeKeys(keys: keys, counts: counts)
-        }
-    }
-
-    /// Releases every observation owned by this scope (safe to call on tab teardown).
-    public func releaseScope() {
-        guard isScoped, !scopeObserved.isEmpty else { return }
-        let held = scopeObserved
-        scopeObserved.removeAll()
-        for (key, count) in held where count > 0 {
-            for _ in 0..<count {
-                backing.coordinator.removeObserver(key: key.description, active: scopeActive)
-            }
         }
     }
 

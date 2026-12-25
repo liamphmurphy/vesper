@@ -7,17 +7,8 @@ import VesperClient
 /// bridge message parsing, video embed resolution, and validation helpers.
 public enum CustomAppBridgeLogic: Sendable {
     public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs"]
-    public static let maxBridgeURLChars = 4000
-    public static let maxOSNotifyTitleChars = 120
-    public static let maxOSNotifySubtitleChars = 120
-    public static let maxOSNotifyBodyChars = 500
-    public static let maxOSClipboardChars = 1_000_000
-    public static let maxOSFilePickerTitleChars = 120
-    public static let maxOSFilePickerExtensions = 20
-    public static let maxAskDockPromptChars = 4_000
 
     public typealias NavSpec = ShBrCustomAppNavSpec
-    public typealias VideoEmbed = ShBrVideoEmbed
 
     public enum BridgeMessage: Sendable, Equatable {
         case sql(id: String, query: String, params: [JSONValue])
@@ -39,32 +30,6 @@ public enum CustomAppBridgeLogic: Sendable {
         case appError(message: String)
         case playerClosed
         case playerTheaterChanged(theater: Bool)
-
-        public var osCapability: CustomAppOSCapability? {
-            switch self {
-            case .osNotify: .notifications
-            case .osClipboardRead, .osClipboardWrite: .clipboard
-            case .osFilePick: .filePicker
-            default: nil
-            }
-        }
-
-        public var osApprovalSummary: String? {
-            switch self {
-            case .osNotify(_, let title, _, _, _):
-                return "Send macOS notification: \u{201C}\(title)\u{201D}"
-            case .osClipboardRead:
-                return "Read plain text from the macOS clipboard"
-            case .osClipboardWrite:
-                return "Copy text to the macOS clipboard"
-            case .osFilePick(_, let multiple, _, _):
-                return multiple
-                    ? "Choose files using the macOS file picker"
-                    : "Choose a file using the macOS file picker"
-            default:
-                return nil
-            }
-        }
     }
 
     // MARK: - Slug & Input Validation
@@ -95,24 +60,6 @@ public enum CustomAppBridgeLogic: Sendable {
             bundleCss: bundleCSS,
             themeVars: themeVars
         )
-    }
-
-    // MARK: - URL & Video Embed Resolution
-
-    public static func parseSafeURL(_ raw: String?, allowedSchemes: Set<String>) -> String? {
-        shBrCaParseSafeUrl(raw: raw, allowedSchemes: Array(allowedSchemes))
-    }
-
-    public static func parseSafeExternalURL(_ raw: String?) -> String? {
-        parseSafeURL(raw, allowedSchemes: ["https", "http"])
-    }
-
-    public static func parseSafeHttpsURL(_ raw: String?) -> String? {
-        parseSafeURL(raw, allowedSchemes: ["https"])
-    }
-
-    public static func parseSafeWssURL(_ raw: String?) -> String? {
-        parseSafeURL(raw, allowedSchemes: ["wss"])
     }
 
     // MARK: - Bridge Message Parsing
@@ -174,85 +121,9 @@ public enum CustomAppBridgeLogic: Sendable {
         }
     }
 
-    public static func withCustomAppContext(
-        _ body: String,
-        slug: String,
-        name: String,
-        seq: Int,
-        activeNav: String?,
-        error: String?
-    ) -> String {
-        shBrCaWithContext(
-            body: body,
-            slug: slug,
-            name: name,
-            seq: Int64(seq),
-            activeNav: activeNav,
-            error: error
-        )
-    }
-
     // MARK: - Host WebView Origin, Navigation & Ask-Dock Security Guards
 
     public typealias BridgeOrigin = ShBrCustomAppBridgeOrigin
-
-    public enum NavigationDecision: Sendable, Equatable {
-        case allow
-        case cancel
-        case openExternally(URL)
-    }
-
-    public typealias AskDockDecision = ShBrAskDockDecision
-
-    /// Verifies that an incoming `WKScriptMessage` originates from the trusted main-frame
-    /// Custom App host document at the expected `http`/`https` origin.
-    public static func isTrustedBridgeFrame(
-        isMainFrame: Bool,
-        originProtocol: String,
-        originHost: String,
-        originPort: Int,
-        frameURL: URL?,
-        expectedAppURL: URL?
-    ) -> Bool {
-        shBrCaIsTrustedBridgeFrame(
-            isMainFrame: isMainFrame,
-            originProtocol: originProtocol,
-            originHost: originHost,
-            originPort: Int64(originPort),
-            frameUrl: frameURL?.absoluteString,
-            expectedAppUrl: expectedAppURL?.absoluteString
-        )
-    }
-
-    /// Navigation policy for the privileged Custom App host `WKWebView`.
-    /// Permits only the initial host document load (exact app host origin & path or `about:blank`),
-    /// sandboxed `srcdoc` / `about:blank` subframes, and trusted HTTPS video embed subframes.
-    /// Blocks all arbitrary top-level navigations; user-activated external links open outside the host WebView.
-    public static func navigationDecision(
-        url: URL?,
-        isMainFrame: Bool,
-        isNewWindow: Bool,
-        isLinkActivated: Bool,
-        expectedAppURL: URL?
-    ) -> NavigationDecision {
-        switch shBrCaNavigationDecision(
-            url: url?.absoluteString,
-            isMainFrame: isMainFrame,
-            isNewWindow: isNewWindow,
-            isLinkActivated: isLinkActivated,
-            expectedAppUrl: expectedAppURL?.absoluteString
-        ) {
-        case .allow:
-            return .allow
-        case .cancel:
-            return .cancel
-        case .openExternally(let safe):
-            if let safeURL = URL(string: safe) {
-                return .openExternally(safeURL)
-            }
-            return .cancel
-        }
-    }
 }
 
 extension ShBrCustomAppNavSpec: Identifiable {

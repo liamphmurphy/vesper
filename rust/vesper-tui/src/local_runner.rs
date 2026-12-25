@@ -87,10 +87,6 @@ impl LocalPolicy {
             },
         }
     }
-
-    pub fn is_session_allowed(&self, tool: &str) -> bool {
-        self.session_allowlist.contains(tool)
-    }
 }
 
 /// Pending interactive tool approval surfaced to the TUI modal.

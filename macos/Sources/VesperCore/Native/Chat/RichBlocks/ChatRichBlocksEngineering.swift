@@ -11,5 +11,3 @@ import VesperClient
 /// A command and what it printed: one or more runs (a failing repro, then the passing fix).
 public typealias ChatRunSpec = RbRun
 
-/// The files a change touched.
-public typealias ChatChangesetSpec = RbChangeset

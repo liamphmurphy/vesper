@@ -619,11 +619,6 @@ impl From<KeCompletionInsertion> for CompletionInsertion {
 }
 
 #[uniffi::export]
-pub fn ke_completion_match_trigger(text: String, caret_utf16: i64) -> Option<KeCompletionTrigger> {
-    match_trigger(&text, caret_utf16.max(0) as usize).map(Into::into)
-}
-
-#[uniffi::export]
 pub fn ke_completion_rank_candidates(
     candidates: Vec<KeCompletionCandidate>,
     trigger: KeCompletionTrigger,
@@ -651,15 +646,6 @@ pub fn ke_completion_insertion(
 pub fn ke_completion_apply_insertion(insertion: KeCompletionInsertion, text: String) -> String {
     let i: CompletionInsertion = insertion.into();
     apply_insertion(&i, &text)
-}
-
-#[uniffi::export]
-pub fn ke_completion_move_selection(active_index: i64, candidate_count: i64, delta: i64) -> i64 {
-    move_selection(
-        active_index.max(0) as usize,
-        candidate_count.max(0) as usize,
-        delta,
-    ) as i64
 }
 
 #[cfg(test)]

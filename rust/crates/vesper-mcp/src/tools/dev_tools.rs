@@ -44,7 +44,7 @@ use vesper_runner::store::chat::{chat_session_for_run, get_chat_session};
 use vesper_runner::store::chat_image_jobs::running_chat_turn;
 use vesper_runner::store::chat_spaces::{get_chat_space, list_chat_spaces};
 use vesper_runner::store::code_review::get_repository_push_policy;
-use vesper_runner::store::models::{ChatRepository, ChatSession, ChatSpace, PrGateJob};
+use vesper_runner::store::models::{ChatRepository, ChatSpace, PrGateJob};
 use vesper_runner::store::pr_gates::fail_pr_gate_job;
 use vesper_runner::store::repositories::chat_repositories;
 use vesper_runner::store::runs::get_run;
@@ -1781,9 +1781,6 @@ struct RequestPackagesIn {
     #[serde(default)]
     capability: String,
     reason: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    scope: String,
 }
 
 #[derive(Deserialize)]
@@ -1848,8 +1845,6 @@ struct VmDependencyRequestRow {
 
 struct ChatVmDepsContext {
     scope: ChatScope,
-    #[allow(dead_code)]
-    chat: ChatSession,
     ws: Uuid,
     ws_cfg: WorkspaceConfig,
     persona_cfg: PersonaConfig,
@@ -1949,7 +1944,6 @@ async fn load_chat_vm_deps_context(
     let space_id = chat.space_id;
     Ok(ChatVmDepsContext {
         scope,
-        chat,
         ws,
         ws_cfg,
         persona_cfg,

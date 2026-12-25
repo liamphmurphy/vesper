@@ -12,7 +12,6 @@ use vesper_harness::agentdef::{self, Budget, HARNESS_CLAUDE_CODE, Mode, Resolved
 
 use super::assistant::KIND_ASSISTANT;
 use super::store::{self, Agent, AgentDefinitionVersion};
-use crate::personas::store as persona_store;
 
 /// The agent service.
 #[derive(Debug, Clone)]
@@ -32,26 +31,7 @@ pub struct Identity {
 /// A persona's work record: it takes tickets.
 pub const KIND_MAIN: &str = "main";
 
-impl Identity {
-    fn normalize(&mut self) -> Result<(), AppError> {
-        self.name = self.name.trim().to_owned();
-        self.role = self.role.trim().to_owned();
-        self.specialty = self.specialty.trim().to_owned();
-        if self.name.is_empty() || self.name.chars().count() > 40 {
-            return Err(AppError::invalid(
-                "name",
-                "is required (at most 40 characters)",
-            ));
-        }
-        if !(0..=7).contains(&self.color_index) {
-            return Err(AppError::invalid(
-                "color_index",
-                "must be 0–7 (the fixed identity palette)",
-            ));
-        }
-        Ok(())
-    }
-}
+impl Identity {}
 
 /// Maps `agentdef` validation onto the API's error type.
 pub(crate) fn to_app_err(err: agentdef::ValidationError) -> AppError {
@@ -127,60 +107,6 @@ pub async fn write_version(
 }
 
 impl Service {
-    /// Writes a new immutable version (the "Save as v8" button). Runs
-    /// already in progress keep their snapshot (§6.4).
-    pub async fn save_definition(
-        &self,
-        ws: Uuid,
-        by: Uuid,
-        handle: &str,
-        mut id: Identity,
-        mut spec: Spec,
-        note: &str,
-    ) -> Result<Agent, AppError> {
-        id.normalize()?;
-        spec.normalize().map_err(to_app_err)?;
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let cur = store::lock_agent_by_handle(&mut *tx, ws, handle)
-            .await
-            .map_err(db)?
-            .ok_or(AppError::NotFound)?;
-        if cur.kind == KIND_ASSISTANT {
-            return Err(AppError::conflict(
-                "the Personal Assistant's definition is managed by Vesper",
-            ));
-        }
-        // The persona owns the name: its profile renames both.
-        let owner_persona = persona_store::persona_owner_of(&mut *tx, cur.id, ws)
-            .await
-            .map_err(db)?;
-        if let Some(p) = &owner_persona {
-            id.name = p.name.clone();
-        }
-        let a = write_version(&mut tx, &cur, &id, &spec, note, Some(by), None).await?;
-        if let Some(p) = owner_persona {
-            let effort = spec.effort();
-            if p.default_harness != spec.harness
-                || p.default_model != spec.model
-                || p.default_effort != effort
-            {
-                persona_store::sync_persona_default_model(
-                    &mut *tx,
-                    p.id,
-                    ws,
-                    &spec.harness,
-                    &spec.model,
-                    effort,
-                )
-                .await
-                .map_err(db)?
-                .ok_or_else(|| AppError::internal("no rows in result set"))?;
-            }
-        }
-        tx.commit().await.map_err(db)?;
-        Ok(a)
-    }
-
     /// Archives an agent: it disappears from lists and can't be assigned or
     /// delegated to, but its runs and chats stay intact. Refused while the
     /// agent has a run in progress.

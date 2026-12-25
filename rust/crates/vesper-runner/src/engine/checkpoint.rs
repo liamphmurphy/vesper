@@ -149,29 +149,6 @@ echo 'vesper-checkpoint-branch '"$branch_name"
 echo 'vesper-checkpoint-uncommitted '"$uncommitted"
 "#;
 
-/// Pushes the workspace's unsaved work to `r#ref`: a commit of the working
-/// tree on top of HEAD, built with a scratch copy of the index so the
-/// checkout is left as it was. The copy keeps AGENTS.md's skip-worktree bit,
-/// so Vesper's own section is not saved. Work already on a real remote branch
-/// needs no checkpoint; earlier checkpoints don't count as saved, so work
-/// recovered from one survives another run. It prints nothing when there is
-/// nothing to save, and [`CHECKPOINT_PUSHED`] after a push.
-pub fn checkpoint_script(r#ref: &str) -> String {
-    let mut b = checkpoint_commit_script();
-    b.push_str(&format!(
-        "if [ \"$commit\" = \"$(git rev-parse HEAD)\" ] && [ -z \"$(git rev-list -1 HEAD --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes)\" ]; then exit 0; fi\n"
-    ));
-    b.push_str(&format!(
-        "if remote_heads=$(git ls-remote --heads origin 2>/dev/null) && printf '%s\\n' \"$remote_heads\" | grep -v '[[:space:]]refs/heads/{LEGACY_CHECKPOINT_PREFIX}' | grep -q \"^${{commit}}[[:space:]]\"; then echo '{CHECKPOINT_REMOTE_HAS}'; exit 0; fi\n"
-    ));
-    b.push_str(&format!(
-        "git push --quiet --no-verify origin \"+$commit:\"{}\n",
-        shell_quote(r#ref)
-    ));
-    b.push_str(&format!("echo '{CHECKPOINT_PUSHED}'\n"));
-    b
-}
-
 /// Holds a coding chat's checkpoint commit between building it (no
 /// credential) and pushing it.
 pub const CHAT_CHECKPOINT_REF: &str = "refs/vesper/checkpoint";

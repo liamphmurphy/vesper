@@ -583,11 +583,7 @@ async fn nixpkgs_auto_refresh_bootstrap_cadence_and_batched_toolbox_prewarm() {
         r.nixpkgs_now = Some(Arc::new(move || *c.lock().unwrap()));
     }
 
-    // 1. Startup hydration self-heals to the compiled-in real fallback before network.
-    e.runner.sync_nixpkgs_rev_from_db(&e.ctx).await;
-    assert_eq!(stub.state.lock().unwrap().nixpkgs_rev, DEFAULT_NIXPKGS_REV);
-
-    // 2. Offline bootstrap keeps fallback and leaves pinned_at None for retry.
+    // 1. Offline bootstrap keeps fallback and leaves pinned_at None for retry.
     e.runner.refresh_nixpkgs_pins(&e.ctx).await;
     {
         let rs = resolver.0.lock().unwrap();
@@ -596,7 +592,7 @@ async fn nixpkgs_auto_refresh_bootstrap_cadence_and_batched_toolbox_prewarm() {
     }
     assert_eq!(stub.state.lock().unwrap().nixpkgs_rev, DEFAULT_NIXPKGS_REV);
 
-    // 3. Online bootstrap resolves rev1, persists previous rev, updates backend, queues batched prewarm.
+    // 2. Online bootstrap resolves rev1, persists previous rev, updates backend, queues batched prewarm.
     {
         let mut rs = resolver.0.lock().unwrap();
         rs.err = None;
@@ -620,13 +616,13 @@ async fn nixpkgs_auto_refresh_bootstrap_cadence_and_batched_toolbox_prewarm() {
         vec![vec!["jq".to_string(), "rustc".to_string()]]
     );
 
-    // 4. Before 14 days elapse, sweep must not hit Hydra again.
+    // 3. Before 14 days elapse, sweep must not hit Hydra again.
     *clock.lock().unwrap() += chrono::Duration::days(10);
     resolver.0.lock().unwrap().rev = REV2.into();
     e.runner.refresh_nixpkgs_pins(&e.ctx).await;
     assert_eq!(resolver.0.lock().unwrap().calls, 2);
 
-    // 5. After 14 days elapse, sweep advances to rev2 and saves rev1 for rollback.
+    // 4. After 14 days elapse, sweep advances to rev2 and saves rev1 for rollback.
     *clock.lock().unwrap() += chrono::Duration::days(4);
     e.runner.refresh_nixpkgs_pins(&e.ctx).await;
     assert_eq!(resolver.0.lock().unwrap().calls, 3);
@@ -639,7 +635,7 @@ async fn nixpkgs_auto_refresh_bootstrap_cadence_and_batched_toolbox_prewarm() {
     assert_eq!(parsed.nixpkgs_rev, REV2);
     assert_eq!(parsed.previous_nixpkgs_rev, REV1);
 
-    // 6. Disabling auto_update stops future sweeps even after 30 days.
+    // 5. Disabling auto_update stops future sweeps even after 30 days.
     parsed.auto_update = false;
     set_workspace_vm_deps_config(&e.pool, e.ws, &serde_json::to_value(&parsed).unwrap())
         .await

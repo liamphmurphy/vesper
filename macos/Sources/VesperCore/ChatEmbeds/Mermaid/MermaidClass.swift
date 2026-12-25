@@ -26,10 +26,4 @@ struct MermaidClass {
             relations: parsed.relations
         )
     }
-
-    static func cardinalityCandidates(_ text: String, at pts: [CGPoint], atEnd: Bool) -> (lines: [String], rects: [CGRect]) {
-        let emPts = pts.map { EmMermaidPoint(x: $0.x, y: $0.y) }
-        let res = emMermaidClassCardinalityCandidates(text: text, pts: emPts, atEnd: atEnd)
-        return (res.lines, res.rects.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
-    }
 }

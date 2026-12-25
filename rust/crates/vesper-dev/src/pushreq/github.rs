@@ -362,16 +362,6 @@ impl GitHub {
             .await
     }
 
-    pub async fn delete_branch(
-        &self,
-        owner: &str,
-        name: &str,
-        branch: &str,
-    ) -> Result<(), PushReqError> {
-        self.delete_ref(owner, name, &format!("refs/heads/{branch}"))
-            .await
-    }
-
     pub async fn delete_ref(
         &self,
         owner: &str,

@@ -177,25 +177,6 @@ impl Composer {
         self.pending_d = false;
     }
 
-    /// Returns the active `@prefix` token under the cursor (if any) for persona mention hints.
-    pub fn active_mention_prefix(&self) -> Option<String> {
-        let line = self.lines.get(self.row)?;
-        let byte_idx = char_to_byte_idx(line, self.col);
-        let before = &line[..byte_idx];
-        let at_pos = before.rfind('@')?;
-        if at_pos > 0 {
-            let prev = before[..at_pos].chars().next_back()?;
-            if !prev.is_whitespace() {
-                return None;
-            }
-        }
-        let token = &before[at_pos + 1..];
-        if token.chars().any(char::is_whitespace) {
-            return None;
-        }
-        Some(token.to_string())
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent) -> ComposerAction {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {

@@ -6,9 +6,6 @@ import VesperClient
 // The pure D&D 2024 arithmetic, dice and turn logic behind the tabletop cards, kept out of the
 // views so it can be tested without drawing anything.
 
-/// The six abilities, in stat block order.
-public typealias TabAbility = RbStatblockAbility
-
 public enum TabRules {
     /// An ability score's modifier: floor((score − 10) / 2).
     public static func modifier(score: Int) -> Int {
@@ -21,15 +18,6 @@ public enum TabRules {
     }
 
     // MARK: Limits
-
-    /// The ranges numbers from a block are clamped to when parsed, so the card's arithmetic on them
-    /// (modifiers, 10 + initiative, healing) can't overflow on a persona's typo or a hostile block.
-    /// The Rust parser (`rich_blocks/tabletop/rules.rs`) clamps to the same; the tracker uses
-    /// them for what the card adds itself.
-    public static let scoreRange = 0...99
-    public static let bonusRange = -99...99
-    public static let armorClassRange = 0...99
-    public static let hitPointRange = 0...1_000_000
 
     /// `n` pulled into `range`.
     public static func clamp(_ n: Int, to range: ClosedRange<Int>) -> Int {
@@ -46,38 +34,7 @@ public enum TabRules {
         ccChatTabExperience(cr: cr).map(Int.init)
     }
 
-    /// The leading signed whole number of text like "+5", "-1", "+2 (12)" or "45 (6d8 + 18)".
-    public static func leadingInt(_ text: String) -> Int? {
-        ccChatTabLeadingInt(text: text).map(Int.init)
-    }
-
     // MARK: Weapons
-
-    /// The eight 2024 weapon mastery properties with a short paraphrase of each.
-    public static let masteries: [String: String] = [
-        "Cleave": "Hit a creature with a melee attack: make one more attack against a second creature within 5 feet of it. Once per turn; the extra hit adds no ability modifier unless it's negative.",
-        "Graze": "Miss with an attack: the target still takes damage equal to the attack's ability modifier.",
-        "Nick": "The extra attack from the Light property is part of the Attack action instead of a Bonus Action. Once per turn.",
-        "Push": "Hit: push a Large or smaller creature up to 10 feet straight away from you.",
-        "Sap": "Hit: the target has Disadvantage on its next attack roll before your next turn starts.",
-        "Slow": "Hit and deal damage: the target's Speed drops by 10 feet until your next turn starts. Doesn't stack.",
-        "Topple": "Hit: the target makes a Constitution save (DC 8 + the attack's ability modifier + your Proficiency Bonus) or falls Prone.",
-        "Vex": "Hit and deal damage: you have Advantage on your next attack roll against that creature before your next turn ends.",
-    ]
-
-    /// Short paraphrases of the weapon properties, keyed by their first word.
-    public static let weaponProperties: [String: String] = [
-        "Ammunition": "Needs ammunition to make a ranged attack; you can recover half of what you spent after a fight.",
-        "Finesse": "Use Strength or Dexterity for the attack and damage rolls.",
-        "Heavy": "Disadvantage on attacks if your Strength (melee) or Dexterity (ranged) is below 13.",
-        "Light": "After attacking with it, you can make one extra attack with a different Light weapon as a Bonus Action; that attack adds no ability modifier to its damage unless the modifier is negative.",
-        "Loading": "Fires only one piece of ammunition per action, bonus action or reaction.",
-        "Range": "Ranged attacks: normal range, then long range at Disadvantage.",
-        "Reach": "Adds 5 feet to your reach when you attack with it.",
-        "Thrown": "Throw it to make a ranged attack, using the same ability as a melee attack.",
-        "Two-Handed": "Needs two hands to attack with.",
-        "Versatile": "Can be used one- or two-handed; two-handed uses the larger damage die.",
-    ]
 
     /// The mastery's canonical name and paraphrase, nil for an unknown one.
     public static func mastery(_ name: String) -> (name: String, help: String)? {
@@ -101,12 +58,6 @@ public protocol TabDieSource {
     mutating func roll(sides: Int) -> Int
 }
 
-/// The system's random number generator.
-public struct TabSystemDice: TabDieSource {
-    public init() {}
-    public mutating func roll(sides: Int) -> Int { Int.random(in: 1...max(1, sides)) }
-}
-
 public typealias TabRollMode = RbInitiativeRollMode
 
 extension RbInitiativeRollMode: Codable {
@@ -122,11 +73,6 @@ extension RbInitiativeRollMode: Codable {
         var container = encoder.singleValueContainer()
         try container.encode(wireName())
     }
-}
-
-extension RbStatblockCreature {
-    /// The hit dice as an expression, for rolling hit points.
-    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(ccChatTabParseDice(raw:)) }
 }
 
 /// One group of dice in an expression: "2d6", or "-1d4" subtracted.
@@ -209,51 +155,7 @@ public struct TabRollResult: Sendable, Equatable, Hashable, Codable {
     public var natural: Int?
 
     public var isNatural20: Bool { natural == 20 }
-    public var isNatural1: Bool { natural == 1 }
 }
-
-// MARK: - Rollable text
-
-/// A run of stat block text: markdown to show as written, or a roll the person can click.
-public typealias TabRollSegment = CcChatTabRollSegment
-
-public enum TabRollText {
-    /// The link scheme rolls use inside the markdown built by `markdown(_:)`.
-    public static let linkScheme = "tabroll"
-
-    /// The segments as one markdown string, each roll a `tabroll:<index>` link around its text as
-    /// written and every "DC 13" in bold, so emphasis around and across rolls still renders.
-    public static func markdown(_ segments: [TabRollSegment]) -> String {
-        segments.enumerated().map { i, segment in
-            switch segment {
-            case .text(let s): ccChatTabBoldDcs(text: s)
-            case .roll(let display, _): "[\(display)](\(linkScheme):\(i))"
-            }
-        }.joined()
-    }
-
-    /// What names the roll at `index` on a line of bare bonuses: the words since the last comma,
-    /// semicolon or bold label before it, so "**Skills** Perception +4, Stealth +6" names its rolls
-    /// "Perception" and "Stealth" rather than both "Skills". Nil when nothing precedes it.
-    public static func leadIn(_ segments: [TabRollSegment], before index: Int) -> String? {
-        guard index > 0, segments.indices.contains(index), case .text(let prior) = segments[index - 1] else { return nil }
-        let tail = prior.split(omittingEmptySubsequences: false) { ",;".contains($0) }.last ?? ""
-        let words = (tail.components(separatedBy: "**").last ?? "").trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
-        return words.isEmpty ? nil : words
-    }
-
-    /// The segment index a roll link points at.
-    public static func rollIndex(_ url: URL) -> Int? {
-        guard url.scheme == linkScheme else { return nil }
-        return Int(url.absoluteString.dropFirst(linkScheme.count + 1))
-    }
-}
-
-// MARK: - Simple markdown blocks
-
-/// A block of the small markdown subset handouts draw in their own type: they can't use the chat's
-/// markdown view, whose colors follow the app theme and which doesn't render into an image.
-public typealias TabMarkdownBlock = CcChatTabMarkdownBlock
 
 // MARK: - Interactive state coding
 
@@ -270,291 +172,5 @@ public enum TabStateCoding {
     }
 }
 
-// MARK: - Initiative tracker
-
-/// One combatant in turn order.
-public struct TabInitiativeEntry: Sendable, Equatable, Hashable {
-    public var combatant: ChatInitiativeSpec.Combatant
-    /// The initiative total, nil while a bonus-only combatant hasn't been rolled.
-    public var total: Int?
-    /// The d20 the card rolled, nil for an initiative the block gave.
-    public var roll: Int?
-    public var hp: Int?
-    public var conditions: [String]
-    /// The other d20 of a roll with Advantage or Disadvantage, the one not kept.
-    public var setAside: Int? = nil
-    /// Added on the card mid-fight rather than written in the block, so the person can remove it.
-    public var isAdded = false
-
-    public var id: String { combatant.id }
-    public var isDown: Bool { hp == 0 }
-
-    /// How the card got the initiative: "Rolled 14 and 7 with Advantage, kept 14; +3 bonus".
-    /// Nil for an initiative the block gave.
-    public var rollSummary: String? {
-        guard let roll else { return nil }
-        let bonus = "\(TabRules.signed(combatant.initiativeBonus ?? 0)) bonus"
-        guard let setAside else { return "Rolled \(roll) on the d20; \(bonus)" }
-        let mode = combatant.initiativeMode == .disadvantage ? "Disadvantage" : "Advantage"
-        return "Rolled \(roll) and \(setAside) with \(mode), kept \(roll); \(bonus)"
-    }
-
-    fileprivate var sortInput: CcChatTabInitiativeSortInput {
-        CcChatTabInitiativeSortInput(
-            id: id,
-            name: combatant.name,
-            index: Int64(combatant.index),
-            total: total.map(Int64.init),
-            initiativeBonus: Int64(combatant.initiativeBonus ?? 0),
-            isDown: isDown,
-            isEnemyOrNeutral: combatant.side == .enemy || combatant.side == .neutral
-        )
-    }
-}
-
-/// A combatant the person adds to a fight already under way, as the tracker's form fills it in.
-public struct TabNewCombatant: Sendable, Equatable {
-    public var name: String
-    /// A total to place them at; nil rolls d20 + `bonus`.
-    public var initiative: Int?
-    public var bonus: Int
-    public var mode: TabRollMode
-    public var hp: Int?
-    public var ac: Int?
-    public var side: ChatInitiativeSpec.Side
-
-    public init(
-        name: String,
-        initiative: Int? = nil,
-        bonus: Int = 0,
-        mode: TabRollMode = .normal,
-        hp: Int? = nil,
-        ac: Int? = nil,
-        side: ChatInitiativeSpec.Side = .enemy
-    ) {
-        self.name = name
-        self.initiative = initiative
-        self.bonus = bonus
-        self.mode = mode
-        self.hp = hp
-        self.ac = ac
-        self.side = side
-    }
-}
-
-/// The tracker's moving parts: rolled initiatives, hit points, conditions and whose turn it is.
-/// Kept in the state store so they survive the row being recycled.
-public struct TabInitiativeState: Sendable, Equatable, Hashable, Codable {
-    /// The kept d20 rolled for each bonus-only combatant, by combatant id.
-    public var rolls: [String: Int]
-    /// The d20 each roll with Advantage or Disadvantage didn't keep, by combatant id.
-    public var setAside: [String: Int]
-    public var hp: [String: Int]
-    public var conditions: [String: [String]]
-    public var round: Int
-    /// Whose turn it is, by combatant id; nil before the first turn is taken.
-    public var current: String?
-    /// Combatants added on the card after the block was written (summons, reinforcements), in the
-    /// order they joined. Their indexes carry on after the block's own.
-    public var added: [ChatInitiativeSpec.Combatant]
-
-    /// The block as written, before anything is rolled: what a card draws until its rolls are stored.
-    public init(spec: ChatInitiativeSpec) {
-        rolls = [:]
-        setAside = [:]
-        hp = [:]
-        conditions = [:]
-        round = spec.round
-        current = nil
-        added = []
-        reset(spec)
-    }
-
-    /// The block's starting state, rolling initiative for every combatant that gave only a bonus.
-    public init<S: TabDieSource>(spec: ChatInitiativeSpec, dice: inout S) {
-        self.init(spec: spec)
-        reroll(spec, dice: &dice)
-    }
-
-    /// Everyone in the fight: the block's combatants, then those added on the card.
-    public func combatants(_ spec: ChatInitiativeSpec) -> [ChatInitiativeSpec.Combatant] {
-        spec.combatants + added
-    }
-
-    /// Combatants by initiative, highest first; ties go to the higher bonus, then by name.
-    public func order(_ spec: ChatInitiativeSpec) -> [TabInitiativeEntry] {
-        let addedIDs = Set(added.map(\.id))
-        return Self.order(combatants(spec), rolls: rolls).map { entry in
-            var e = entry
-            e.setAside = e.roll == nil ? nil : setAside[e.id]
-            e.isAdded = addedIDs.contains(e.id)
-            e.hp = hp[e.id] ?? e.combatant.hp
-            e.conditions = conditions[e.id] ?? e.combatant.conditions
-            return e
-        }
-    }
-
-    private static func order(_ combatants: [ChatInitiativeSpec.Combatant], rolls: [String: Int]) -> [TabInitiativeEntry] {
-        let entries = combatants.map { c -> TabInitiativeEntry in
-            let roll = c.initiative == nil ? rolls[c.id] : nil
-            let total = c.initiative ?? roll.map { $0 + (c.initiativeBonus ?? 0) }
-            return TabInitiativeEntry(combatant: c, total: total, roll: roll, hp: c.hp, conditions: c.conditions)
-        }
-        let byId = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return ccChatTabSortInitiativeIds(entries: entries.map(\.sortInput)).compactMap { byId[$0] }
-    }
-
-    /// Rolls (again) for every bonus-only combatant. The new order restarts the turns from its top
-    /// in the same round: keeping the turn with whoever had it would skip or repeat others' turns
-    /// once they move around it.
-    public mutating func reroll<S: TabDieSource>(_ spec: ChatInitiativeSpec, dice: inout S) {
-        for c in combatants(spec) where c.initiative == nil {
-            roll(c, dice: &dice)
-        }
-        current = firstTurn(spec)
-    }
-
-    /// A d20 for `c`'s initiative, two with Advantage or Disadvantage.
-    private mutating func roll<S: TabDieSource>(_ c: ChatInitiativeSpec.Combatant, dice: inout S) {
-        let result = TabDiceExpression.d20(c.initiativeBonus ?? 0).roll(mode: c.initiativeMode, using: &dice)
-        rolls[c.id] = result.natural
-        setAside[c.id] = result.dice.first(where: \.dropped)?.value
-    }
-
-    /// Back to the block as written: its round, hit points and conditions, the first turn, and
-    /// nobody added on the card. Rolls stay.
-    public mutating func reset(_ spec: ChatInitiativeSpec) {
-        for c in added {
-            rolls[c.id] = nil
-            setAside[c.id] = nil
-        }
-        added = []
-        round = spec.round
-        hp = [:]
-        conditions = [:]
-        for c in spec.combatants {
-            if let h = c.hp { hp[c.id] = h }
-            conditions[c.id] = c.conditions
-        }
-        current = firstTurn(spec)
-    }
-
-    /// Adds a combatant to the fight, rolling its initiative unless it comes with one, and returns
-    /// its id (nil for a blank name). The turn stays where it is: a newcomer placed above the
-    /// current turn acts next round, one below it acts when the order gets there.
-    @discardableResult
-    public mutating func add<S: TabDieSource>(_ new: TabNewCombatant, spec: ChatInitiativeSpec, dice: inout S) -> String? {
-        let name = new.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return nil }
-        let hitPoints = new.hp.map { TabRules.clamp($0, to: TabRules.hitPointRange) }
-        let c = ChatInitiativeSpec.Combatant(
-            index: (combatants(spec).map(\.index).max() ?? -1) + 1,
-            name: name,
-            initiative: new.initiative.map { TabRules.clamp($0, to: TabRules.bonusRange) },
-            initiativeBonus: TabRules.clamp(new.bonus, to: TabRules.bonusRange),
-            initiativeMode: new.mode,
-            hp: hitPoints,
-            maxHp: hitPoints,
-            ac: new.ac.map { TabRules.clamp($0, to: TabRules.armorClassRange) },
-            side: new.side,
-            conditions: []
-        )
-        added.append(c)
-        if let h = hitPoints { hp[c.id] = h }
-        conditions[c.id] = []
-        if c.initiative == nil { roll(c, dice: &dice) }
-        if current == nil { current = firstTurn(spec) }
-        return c.id
-    }
-
-    /// Takes out a combatant added on the card; the block's own can't be removed. If it was their
-    /// turn, the turn passes on first.
-    public mutating func remove(_ id: String, spec: ChatInitiativeSpec) {
-        guard added.contains(where: { $0.id == id }) else { return }
-        if current == id { next(spec) }
-        added.removeAll { $0.id == id }
-        rolls[id] = nil
-        setAside[id] = nil
-        hp[id] = nil
-        conditions[id] = nil
-        if current == id { current = firstTurn(spec) }
-    }
-
-    /// Who acts first: the top of the order, past enemies and neutrals already at 0 HP.
-    public func firstTurn(_ spec: ChatInitiativeSpec) -> String? {
-        let list = order(spec)
-        return (list.first { !Self.skips($0) } ?? list.first)?.id
-    }
-
-    /// The index of the current turn in `order(spec)`.
-    public func currentIndex(_ spec: ChatInitiativeSpec) -> Int? {
-        order(spec).firstIndex { $0.id == current }
-    }
-
-    /// Passes the turn on, past enemies and neutrals at 0 HP (party members and allies at 0 still
-    /// take their turn, for death saves), wrapping into the next round.
-    public mutating func next(_ spec: ChatInitiativeSpec) {
-        let list = order(spec)
-        guard !list.isEmpty else { return }
-        let res = ccChatTabInitiativeStepNext(ordered: list.map(\.sortInput), currentId: current, round: Int64(round))
-        current = res.currentId
-        round = Int(res.round)
-    }
-
-    /// Takes the turn back, unwinding into the previous round (never before round 1). With no
-    /// earlier turn that isn't skipped, the turn stays where it was.
-    public mutating func previous(_ spec: ChatInitiativeSpec) {
-        let list = order(spec)
-        guard !list.isEmpty else { return }
-        let res = ccChatTabInitiativeStepPrevious(ordered: list.map(\.sortInput), currentId: current, round: Int64(round))
-        current = res.currentId
-        round = Int(res.round)
-    }
-
-    private static func skips(_ entry: TabInitiativeEntry) -> Bool {
-        entry.isDown && (entry.combatant.side == .enemy || entry.combatant.side == .neutral)
-    }
-
-    /// Deals damage, never below 0. The sign of `amount` is ignored.
-    public mutating func damage(_ id: String, _ amount: Int, spec: ChatInitiativeSpec) {
-        adjust(id, -Self.magnitude(amount), spec: spec)
-    }
-
-    /// Restores hit points, never above the maximum. The sign of `amount` is ignored.
-    public mutating func heal(_ id: String, _ amount: Int, spec: ChatInitiativeSpec) {
-        adjust(id, Self.magnitude(amount), spec: spec)
-    }
-
-    /// A typed amount's size within the hit point range; clamping before `abs` keeps Int.min from
-    /// trapping, and the cap keeps `now + delta` from overflowing.
-    private static func magnitude(_ amount: Int) -> Int {
-        let cap = TabRules.hitPointRange.upperBound
-        return abs(TabRules.clamp(amount, to: -cap...cap))
-    }
-
-    private mutating func adjust(_ id: String, _ delta: Int, spec: ChatInitiativeSpec) {
-        guard let c = combatants(spec).first(where: { $0.id == id }), let now = hp[id] ?? c.hp else { return }
-        let top = c.maxHp ?? max(now, c.hp ?? now)
-        hp[id] = min(top, max(0, now + delta))
-    }
-
-    public mutating func addCondition(_ id: String, _ condition: String) {
-        var list = conditions[id] ?? []
-        guard !list.contains(where: { $0.caseInsensitiveCompare(condition) == .orderedSame }) else { return }
-        list.append(ccChatTabCondition(name: condition))
-        conditions[id] = list
-    }
-
-    public mutating func removeCondition(_ id: String, _ condition: String) {
-        conditions[id]?.removeAll { $0.caseInsensitiveCompare(condition) == .orderedSame }
-    }
-}
-
 // MARK: - Scene speakers
 
-public enum TabScene {
-    /// A stable palette slot for a speaker, the same in every session (Swift's `hashValue` isn't).
-    public static func colorIndex(for speaker: String, count: Int) -> Int {
-        Int(ccChatTabSceneColorIndex(speaker: speaker, count: Int64(count)))
-    }
-}

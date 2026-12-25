@@ -126,7 +126,7 @@ pub(crate) fn probe_sysfs_power_supply(power_supply_dir: &Path) -> NodePowerStat
 
 /// Parses `pmset -g batt` stdout on macOS into [`NodePowerState`].
 #[must_use]
-#[allow(dead_code)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn parse_pmset_batt_output(output: &str) -> NodePowerState {
     if output.contains("Battery Power") {
         NodePowerState::Battery
@@ -1065,9 +1065,7 @@ pub struct NodeLinkClient {
     job_registry: NodeJobRegistry,
     config_handler: Option<NodeConfigHandler>,
     drained_tx: watch::Sender<bool>,
-    drained_rx: watch::Receiver<bool>,
     active_slots_tx: watch::Sender<u32>,
-    active_slots_rx: watch::Receiver<u32>,
 }
 
 impl NodeLinkClient {
@@ -1081,8 +1079,8 @@ impl NodeLinkClient {
             cfg.name = cfg.node_id.clone();
         }
         let ws_url = build_node_ws_url(&cfg.server_url)?;
-        let (drained_tx, drained_rx) = watch::channel(false);
-        let (active_slots_tx, active_slots_rx) = watch::channel(0u32);
+        let (drained_tx, _) = watch::channel(false);
+        let (active_slots_tx, _) = watch::channel(0u32);
         Ok(Self {
             config: cfg,
             ws_url,
@@ -1092,9 +1090,7 @@ impl NodeLinkClient {
             job_registry: NodeJobRegistry::new(),
             config_handler: None,
             drained_tx,
-            drained_rx,
             active_slots_tx,
-            active_slots_rx,
         })
     }
 
@@ -1118,12 +1114,6 @@ impl NodeLinkClient {
     #[must_use]
     pub fn with_config_handler(mut self, handler: NodeConfigHandler) -> Self {
         self.config_handler = Some(handler);
-        self
-    }
-
-    #[must_use]
-    pub fn with_workload_registry(mut self, workloads: WorkloadRegistry) -> Self {
-        self.workloads = workloads;
         self
     }
 
@@ -1152,19 +1142,6 @@ impl NodeLinkClient {
         spec: WorkloadSpec,
     ) -> ClientFrame {
         self.workloads.handle_manage_workload(action, spec)
-    }
-
-    /// Subscribes to drain completion (`true` once the node enters draining mode
-    /// and `active_slots` reaches `0`).
-    #[must_use]
-    pub fn subscribe_drained(&self) -> watch::Receiver<bool> {
-        self.drained_rx.clone()
-    }
-
-    /// Subscribes to the live active turn slot count on this node.
-    #[must_use]
-    pub fn subscribe_active_slots(&self) -> watch::Receiver<u32> {
-        self.active_slots_rx.clone()
     }
 
     /// Resolved WebSocket endpoint URL (`ws(s)://.../api/v1/runner-nodes/ws`).

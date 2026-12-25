@@ -4,8 +4,6 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-const DOCK_TAB_PREFIX: &str = "dock.tab:";
-const PR_ITEM_ID: &str = "pr";
 const PR_SETUP_ID: &str = "pr.setup";
 const PR_OPEN_PREFIX: &str = "pr:";
 const PR_DISMISS_PREFIX: &str = "pr.dismiss:";
@@ -14,9 +12,6 @@ const PR_RESTORE_ID: &str = "pr.restore";
 const PR_REFRESH_ID: &str = "pr.refresh";
 const PR_DIRECT_ID: &str = "pr.direct";
 const PR_TEAM_ID: &str = "pr.team";
-const NEEDS_YOU_ITEM_ID: &str = "needsYou";
-const CUSTOMIZATION_ITEM_ID: &str = "customization";
-const SETTINGS_ITEM_ID: &str = "settings";
 const MAX_LISTED_PRS: usize = 15;
 
 fn default_true() -> bool {
@@ -57,27 +52,6 @@ pub struct ShNavReviewSummary {
     pub visible_indices: Vec<u32>,
     pub counts: ShNavReviewCounts,
     pub dismissed_count: i64,
-}
-
-/// Input projection of an inspector tab for building top rail dock items.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavRailDockTabInput {
-    pub id: String,
-    pub label: String,
-    pub icon: Option<String>,
-    pub busy: bool,
-    pub unread: bool,
-}
-
-/// Output dock item for the right rail.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavRailDockItemOut {
-    pub id: String,
-    pub label: String,
-    pub icon: Option<String>,
-    pub has_unread_badge: bool,
-    pub is_busy_accent: bool,
-    pub active: bool,
 }
 
 /// Child menu item under a rail menu submenu.
@@ -125,20 +99,6 @@ pub struct ShNavRailChromePresentation {
     pub needs_badge: Option<ShNavRailBadge>,
 }
 
-/// Resolved action from clicking a right-rail item or menu entry.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShNavRailAction {
-    DockTab { tab_id: String },
-    OpenSettings { pane: Option<String> },
-    OpenExternalUrl { url: String },
-    RefreshReviews,
-    ClearReviews,
-    DismissReview { id: String },
-    RestoreReviews,
-    ToggleReviewPref { key: String },
-    Navigate { path: String },
-}
-
 fn badge_count(n: i64) -> String {
     if n > 99 {
         "99+".to_string()
@@ -161,40 +121,6 @@ fn is_path_active(pathname: &str, href: &str) -> bool {
     clean == href || clean.starts_with(&format!("{href}/"))
 }
 
-/// Builds the top rail dock items from inspector tabs.
-#[uniffi::export]
-pub fn sh_nav_rail_dock_items(
-    tabs: Vec<ShNavRailDockTabInput>,
-    open: bool,
-    popped_out: bool,
-    active_tab_id: Option<String>,
-) -> Vec<ShNavRailDockItemOut> {
-    if tabs.is_empty() {
-        return Vec::new();
-    }
-    let expanded = open || popped_out;
-    tabs.into_iter()
-        .map(|tab| {
-            let label = if tab.busy {
-                format!("{} (working)", tab.label)
-            } else if tab.unread {
-                format!("{} (unread)", tab.label)
-            } else {
-                tab.label
-            };
-            let active = expanded && active_tab_id.as_deref() == Some(tab.id.as_str());
-            ShNavRailDockItemOut {
-                id: format!("{DOCK_TAB_PREFIX}{}", tab.id),
-                label,
-                icon: tab.icon,
-                has_unread_badge: tab.unread,
-                is_busy_accent: tab.busy,
-                active,
-            }
-        })
-        .collect()
-}
-
 /// Dismiss marker for a GitHub review request.
 #[uniffi::export]
 pub fn sh_nav_rail_dismiss_marker(updated_at: String) -> String {
@@ -203,52 +129,6 @@ pub fn sh_nav_rail_dismiss_marker(updated_at: String) -> String {
     } else {
         updated_at
     }
-}
-
-/// Parses `ReviewFilterPrefs` JSON, defaulting both flags to `true`.
-#[uniffi::export]
-pub fn sh_nav_rail_parse_review_filter_prefs(raw: Option<String>) -> ShNavReviewFilterPrefs {
-    raw.and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(ShNavReviewFilterPrefs {
-            direct: true,
-            team: true,
-        })
-}
-
-/// Encodes `ReviewFilterPrefs` as JSON.
-#[uniffi::export]
-pub fn sh_nav_rail_encode_review_filter_prefs(prefs: ShNavReviewFilterPrefs) -> Option<String> {
-    serde_json::to_string(&prefs).ok()
-}
-
-/// Parses the dismissed-reviews map JSON, dropping empty keys/values.
-#[uniffi::export]
-pub fn sh_nav_rail_parse_dismissed_reviews(raw: Option<String>) -> HashMap<String, String> {
-    let parsed: HashMap<String, String> = raw
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    parsed
-        .into_iter()
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .collect()
-}
-
-/// Encodes the dismissed-reviews map as JSON.
-#[uniffi::export]
-pub fn sh_nav_rail_encode_dismissed_reviews(dismissed: HashMap<String, String>) -> Option<String> {
-    serde_json::to_string(&dismissed).ok()
-}
-
-/// Returns whether a review request is currently dismissed.
-#[uniffi::export]
-pub fn sh_nav_rail_is_dismissed(
-    id: String,
-    updated_at: String,
-    dismissed: HashMap<String, String>,
-) -> bool {
-    dismissed
-        .get(&id)
-        .is_some_and(|marker| *marker == sh_nav_rail_dismiss_marker(updated_at))
 }
 
 /// Filters active/visible review requests and computes direct/team/dismissed counts.
@@ -531,101 +411,12 @@ pub fn sh_nav_rail_build_chrome(
     }
 }
 
-/// Routes a right-rail item or menu click to a typed action.
-#[uniffi::export]
-pub fn sh_nav_rail_resolve_action(
-    item_id: String,
-    menu_item_id: Option<String>,
-    resolved_review_url: Option<String>,
-) -> Option<ShNavRailAction> {
-    if menu_item_id.is_none()
-        && let Some(tab_id) = item_id.strip_prefix(DOCK_TAB_PREFIX)
-        && !tab_id.is_empty()
-    {
-        return Some(ShNavRailAction::DockTab {
-            tab_id: tab_id.to_string(),
-        });
-    }
-
-    match item_id.as_str() {
-        SETTINGS_ITEM_ID if menu_item_id.is_none() => {
-            Some(ShNavRailAction::OpenSettings { pane: None })
-        }
-        CUSTOMIZATION_ITEM_ID if menu_item_id.is_none() => Some(ShNavRailAction::OpenSettings {
-            pane: Some("memory".to_string()),
-        }),
-        NEEDS_YOU_ITEM_ID if menu_item_id.is_none() => Some(ShNavRailAction::Navigate {
-            path: "/inbox".to_string(),
-        }),
-        PR_ITEM_ID => {
-            let mid = menu_item_id?;
-            match mid.as_str() {
-                PR_SETUP_ID => Some(ShNavRailAction::OpenSettings {
-                    pane: Some("secrets".to_string()),
-                }),
-                PR_REFRESH_ID => Some(ShNavRailAction::RefreshReviews),
-                PR_CLEAR_ID => Some(ShNavRailAction::ClearReviews),
-                PR_RESTORE_ID => Some(ShNavRailAction::RestoreReviews),
-                PR_DIRECT_ID => Some(ShNavRailAction::ToggleReviewPref {
-                    key: "direct".to_string(),
-                }),
-                PR_TEAM_ID => Some(ShNavRailAction::ToggleReviewPref {
-                    key: "team".to_string(),
-                }),
-                other => {
-                    if let Some(id) = other.strip_prefix(PR_DISMISS_PREFIX) {
-                        return if id.is_empty() {
-                            None
-                        } else {
-                            Some(ShNavRailAction::DismissReview { id: id.to_string() })
-                        };
-                    }
-                    if let Some(id) = other.strip_prefix(PR_OPEN_PREFIX) {
-                        if id.is_empty() {
-                            return None;
-                        }
-                        let url = resolved_review_url?;
-                        let lower = url.to_ascii_lowercase();
-                        if lower.starts_with("https://") || lower.starts_with("http://") {
-                            return Some(ShNavRailAction::OpenExternalUrl { url });
-                        }
-                    }
-                    None
-                }
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Returns the keyboard shortcut hint for a right-rail item tooltip.
-#[uniffi::export]
-pub fn sh_nav_rail_tooltip_hint(
-    item_id: String,
-    active: bool,
-    outline_tab_id: String,
-    default_companion_tab_id: String,
-) -> Option<String> {
-    if item_id == SETTINGS_ITEM_ID {
-        return Some("⌘,".to_string());
-    }
-    if item_id == format!("{DOCK_TAB_PREFIX}{outline_tab_id}") {
-        return Some("⌘⇧O".to_string());
-    }
-    if item_id.starts_with(DOCK_TAB_PREFIX)
-        && (active || item_id == format!("{DOCK_TAB_PREFIX}{default_companion_tab_id}"))
-    {
-        return Some("⌘\\".to_string());
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn review_summary_and_actions() {
+    fn review_summary() {
         let items = vec![
             ShNavReviewItemInput {
                 id: "1".into(),
@@ -656,40 +447,16 @@ mod tests {
         assert_eq!(summary.visible_indices, vec![0]);
         assert_eq!(summary.counts, ShNavReviewCounts { direct: 1, team: 0 });
         assert_eq!(summary.dismissed_count, 1);
-
-        assert_eq!(
-            sh_nav_rail_resolve_action("settings".into(), None, None),
-            Some(ShNavRailAction::OpenSettings { pane: None })
-        );
-        assert_eq!(
-            sh_nav_rail_resolve_action(
-                "pr".into(),
-                Some("pr:1".into()),
-                Some("https://github.com/org/repo/pull/42".into())
-            ),
-            Some(ShNavRailAction::OpenExternalUrl {
-                url: "https://github.com/org/repo/pull/42".into()
-            })
-        );
     }
 
     #[test]
-    fn chrome_and_tooltip_hints() {
+    fn build_chrome() {
         let chrome = sh_nav_rail_build_chrome("/settings/secrets".into(), 120, 0, true);
         assert!(chrome.settings_active);
         assert_eq!(chrome.needs_label, "Needs you, 120 waiting");
         assert_eq!(
             chrome.needs_badge.and_then(|b| b.text).as_deref(),
             Some("99+")
-        );
-        assert_eq!(
-            sh_nav_rail_tooltip_hint(
-                "settings".into(),
-                false,
-                "outline".into(),
-                "companion".into()
-            ),
-            Some("⌘,".into())
         );
     }
 }

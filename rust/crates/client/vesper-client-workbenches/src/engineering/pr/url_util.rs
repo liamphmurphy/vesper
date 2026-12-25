@@ -1,8 +1,6 @@
 //! Lightweight, zero-dependency URL parsing, host normalization, and percent-encoding helpers
 //! used across `domains/engineering/pr`.
 
-#![allow(dead_code)]
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedUrl {
     pub scheme: String,
@@ -15,48 +13,7 @@ pub(crate) struct ParsedUrl {
     pub fragment: Option<String>,
 }
 
-impl ParsedUrl {
-    pub(crate) fn is_web_url(&self) -> bool {
-        (self.scheme == "http" || self.scheme == "https") && !self.host.is_empty()
-    }
-
-    pub(crate) fn host_without_brackets(&self) -> &str {
-        if self.host.starts_with('[') && self.host.ends_with(']') && self.host.len() >= 2 {
-            &self.host[1..self.host.len() - 1]
-        } else {
-            &self.host
-        }
-    }
-
-    pub(crate) fn to_url_string(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&self.scheme);
-        if self.has_authority {
-            out.push_str("://");
-            if let Some(ref ui) = self.userinfo {
-                out.push_str(ui);
-                out.push('@');
-            }
-            out.push_str(&self.host);
-            if let Some(p) = self.port {
-                out.push(':');
-                out.push_str(&p.to_string());
-            }
-        } else {
-            out.push(':');
-        }
-        out.push_str(&self.path);
-        if let Some(ref q) = self.query {
-            out.push('?');
-            out.push_str(q);
-        }
-        if let Some(ref f) = self.fragment {
-            out.push('#');
-            out.push_str(f);
-        }
-        out
-    }
-}
+impl ParsedUrl {}
 
 pub(crate) fn parse_url(raw: &str) -> Option<ParsedUrl> {
     let trimmed = raw.trim();
@@ -163,130 +120,6 @@ fn parse_host_port(hostport: &str) -> Option<(String, Option<u16>)> {
     Some((hostport.to_string(), None))
 }
 
-/// Lower case, no "www.", no port, no trailing dot; None for non-hosts.
-/// Matches `BrowserPageGuard.normalizeHost`.
-pub(crate) fn normalize_host(raw: &str) -> Option<String> {
-    let mut host = raw.trim().to_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    if host.contains("://") {
-        let parsed = parse_url(&host)?;
-        if parsed.host.is_empty() {
-            return None;
-        }
-        host = parsed.host.to_lowercase();
-    } else if let Some(colon) = host.rfind(':') {
-        let after = &host[colon + 1..];
-        if after.chars().all(|c| c.is_ascii_digit()) {
-            host = host[..colon].to_string();
-        }
-    }
-    if let Some(stripped) = host.strip_prefix("www.") {
-        host = stripped.to_string();
-    }
-    while host.ends_with('.') {
-        host.pop();
-    }
-    if host.is_empty() || host.len() > 253 {
-        return None;
-    }
-    if host
-        .chars()
-        .any(|c| matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_whitespace())
-    {
-        return None;
-    }
-    Some(host)
-}
-
-/// Normalizes a raw host or URL string without stripping `www.` and while preserving IPv6 literals.
-/// Matches `PublicSuffixList.normalizeHost`.
-pub(crate) fn normalize_host_psl(raw: &str) -> Option<String> {
-    let mut host = raw.trim().to_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-
-    if host.contains("://") {
-        let parsed = parse_url(&host)?;
-        let parsed_host = parsed.host_without_brackets().to_lowercase();
-        if parsed_host.is_empty() {
-            return None;
-        }
-        host = parsed_host;
-    } else if host.starts_with('[') {
-        let close = host.find(']')?;
-        let after = &host[close + 1..];
-        if !after.is_empty() {
-            let port_part = after.strip_prefix(':')?;
-            if port_part.is_empty() || !port_part.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-        }
-        host = host[1..close].to_string();
-    } else {
-        let first_colon = host.find(':');
-        let last_colon = host.rfind(':');
-        if let (Some(first), Some(last)) = (first_colon, last_colon)
-            && first == last
-        {
-            let port_part = &host[first + 1..];
-            if port_part.is_empty() || !port_part.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            host = host[..first].to_string();
-        }
-    }
-
-    while host.ends_with('.') {
-        host.pop();
-    }
-
-    if host.is_empty() || host.len() > 253 {
-        return None;
-    }
-    if host
-        .chars()
-        .any(|c| matches!(c, '/' | '?' | '#' | '@' | '\\' | '[' | ']') || c.is_whitespace())
-    {
-        return None;
-    }
-
-    if !host.contains(':') && (host.starts_with('.') || host.contains("..")) {
-        return None;
-    }
-    Some(host)
-}
-
-pub(crate) fn is_covered(host: &str, entry: &str) -> bool {
-    if host == entry {
-        return true;
-    }
-    if let Some(prefix) = host.strip_suffix(entry) {
-        return prefix.ends_with('.');
-    }
-    false
-}
-
-/// Percent-encodes a query parameter value matching Swift's `URLComponents.queryItems`.
-pub(crate) fn percent_encode_query_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        let b = *byte;
-        let allowed = b.is_ascii_alphanumeric()
-            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':' | b'@');
-        if allowed {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(hex_upper(b >> 4));
-            out.push(hex_upper(b & 0x0f));
-        }
-    }
-    out
-}
-
 /// Percent-encodes a single URL path segment matching `APIPath.escape`.
 pub(crate) fn percent_encode_path_segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -312,23 +145,6 @@ fn hex_upper(nibble: u8) -> char {
     }
 }
 
-pub(crate) fn is_ipv4_literal(host: &str) -> bool {
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|p| {
-            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u8>().is_ok()
-        })
-}
-
-pub(crate) fn is_ip_address(host: &str) -> bool {
-    if host.contains(':') {
-        return host
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
-    }
-    is_ipv4_literal(host)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,29 +161,7 @@ mod tests {
 
         let v6 = parse_url("http://[::1]:8080/login").unwrap();
         assert_eq!(v6.host, "[::1]");
-        assert_eq!(v6.host_without_brackets(), "::1");
         assert_eq!(v6.port, Some(8080));
         assert_eq!(v6.path, "/login");
-    }
-
-    #[test]
-    fn normalize_host_strips_www_port_and_trailing_dots() {
-        assert_eq!(
-            normalize_host("https://www.Example.COM:8443/path").as_deref(),
-            Some("example.com")
-        );
-        assert_eq!(
-            normalize_host("www.docs.example.com...").as_deref(),
-            Some("docs.example.com")
-        );
-        assert_eq!(normalize_host("bad host/path"), None);
-    }
-
-    #[test]
-    fn percent_encode_query_uses_percent20() {
-        assert_eq!(
-            percent_encode_query_value("swift wkwebview snapshot"),
-            "swift%20wkwebview%20snapshot"
-        );
     }
 }

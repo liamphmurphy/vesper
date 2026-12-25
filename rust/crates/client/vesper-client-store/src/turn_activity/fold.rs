@@ -437,13 +437,6 @@ impl TaPrGateLiveState {
             .collect()
     }
 
-    pub fn active_check(&self) -> Option<TaPrGateCheck> {
-        self.checks
-            .iter()
-            .find(|c| c.status == TaPrGateCheckStatus::Running)
-            .cloned()
-    }
-
     /// Evaluates liveness across all concurrently running checks, picking the freshest active
     /// check so a quiet parallel lane does not falsely flag the overall gate run as quiet or
     /// stuck while another lane is streaming.
@@ -465,15 +458,6 @@ impl TaPrGateLiveState {
 
     pub fn reused_count(&self) -> i64 {
         self.checks.iter().filter(|c| c.reused).count() as i64
-    }
-
-    pub fn all_tier2_reused(&self) -> bool {
-        let mut tier2_passed = self
-            .checks
-            .iter()
-            .filter(|c| c.tier == 2 && c.status == TaPrGateCheckStatus::Passed)
-            .peekable();
-        tier2_passed.peek().is_some() && tier2_passed.all(|c| c.reused)
     }
 }
 

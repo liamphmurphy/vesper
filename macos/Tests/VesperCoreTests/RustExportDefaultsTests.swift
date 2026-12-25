@@ -9,21 +9,10 @@ import Testing
 struct RustExportDefaultsTests {
     @Test("omitted arguments take the Rust-declared default")
     func omittedArgumentsTakeTheDeclaredDefault() {
-        #expect(knShellPageHref(id: "p1") == knShellPageHref(id: "p1", title: ""))
         #expect(
             ccChatRichBlockKnowledgeSegment(raw: "   ")
                 == ccChatRichBlockKnowledgeSegment(raw: "   ", fallback: "Untitled")
         )
         #expect(shSetDockNewChatHref() == shSetDockNewChatHref(personaId: nil))
-        #expect(
-            csScrollDistanceFromBottom(contentHeight: 900, containerHeight: 300, contentOffsetY: 100)
-                == csScrollDistanceFromBottom(
-                    contentHeight: 900, containerHeight: 300, contentOffsetY: 100, contentInsetBottom: 0
-                )
-        )
-        #expect(
-            csScrollShouldAutoScrollWhileStreaming(isNearBottom: true)
-                == csScrollShouldAutoScrollWhileStreaming(isNearBottom: true, isActiveTab: true)
-        )
     }
 }

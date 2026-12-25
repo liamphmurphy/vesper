@@ -261,9 +261,6 @@ async fn effective_local_only_inheritance_and_fail_closed() {
             .unwrap(),
         (false, "")
     );
-    svc.validate_harness_for_scope(ws, "claude-code", all.0, all.1, all.2)
-        .await
-        .unwrap();
 
     svc.set_persona_local_only(ws, f.persona, true)
         .await
@@ -274,20 +271,6 @@ async fn effective_local_only_inheritance_and_fail_closed() {
             .unwrap(),
         (true, "persona")
     );
-    match svc
-        .validate_harness_for_scope(ws, "claude-code", None, None, Some(f.session))
-        .await
-    {
-        Err(AppError::Conflict { message, .. }) => assert_eq!(
-            message,
-            r#"local-only privacy lock is active on persona: harness "claude-code" is not permitted; switch to a local model"#
-        ),
-        other => panic!("{other:?}"),
-    }
-    svc.validate_harness_for_scope(ws, "local", None, None, Some(f.session))
-        .await
-        .unwrap();
-
     svc.set_space_local_only(ws, f.space, true).await.unwrap();
     assert_eq!(
         svc.effective_local_only(ws, None, None, Some(f.session))

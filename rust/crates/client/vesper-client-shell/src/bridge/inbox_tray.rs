@@ -2,20 +2,6 @@
 
 use super::common::{ShBrApiCall, parse_iso8601_utc_millis};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrInboxTrayTab {
-    Needs,
-    Updates,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShBrInboxTrayAction {
-    Approve,
-    Reply,
-    Dispatch,
-    Open { label: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShBrInboxItemMeta {
     pub index: i64,
@@ -77,16 +63,6 @@ pub fn sh_br_inbox_is_open(resolved: bool, read: bool) -> bool {
 }
 
 #[uniffi::export]
-pub fn sh_br_inbox_should_mark_read(
-    resolved: bool,
-    read: bool,
-    needs_you: bool,
-    kind: String,
-) -> bool {
-    !resolved && !read && (!needs_you || kind == "mention")
-}
-
-#[uniffi::export]
 pub fn sh_br_inbox_partition_items(
     items: Vec<ShBrInboxItemMeta>,
     updates_limit: i64,
@@ -127,53 +103,6 @@ pub fn sh_br_inbox_partition_items(
     }
 }
 
-#[uniffi::export(default(has_run = true))]
-pub fn sh_br_inbox_action(kind: String, has_run: bool) -> ShBrInboxTrayAction {
-    if kind == "approval" {
-        return ShBrInboxTrayAction::Approve;
-    }
-    if kind == "question" && has_run {
-        return ShBrInboxTrayAction::Reply;
-    }
-    if kind == "dispatch" {
-        return ShBrInboxTrayAction::Dispatch;
-    }
-    let label = match kind.as_str() {
-        "review" | "mockup" => "Open review",
-        "planning" => "Review plan",
-        "suggestion" => "Review edit",
-        "workflow_gate" | "connector_approval" | "secret_approval" | "vm_dep_approval" => "Review",
-        "secret_expiring" => "Replace",
-        "pr_approved" => "Open on GitHub",
-        "pr_ci_failed" => "Fix CI",
-        "pr_review_comments" => "Address comments",
-        "blocked" | "stalled" => "Open run",
-        "scheduled" => "Open chat",
-        "budget_paused" => "Review budget",
-        "goal_paused" => "Review goal",
-        "space_memory_proposal" => "Review memory",
-        "skill_proposal" => "Review skill",
-        _ => "Open",
-    };
-    ShBrInboxTrayAction::Open {
-        label: label.to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_br_inbox_default_tab(needs_empty: bool, unread_empty: bool) -> ShBrInboxTrayTab {
-    if needs_empty && !unread_empty {
-        ShBrInboxTrayTab::Updates
-    } else {
-        ShBrInboxTrayTab::Needs
-    }
-}
-
-#[uniffi::export]
-pub fn sh_br_inbox_is_external_href(href: String) -> bool {
-    href.starts_with("http://") || href.starts_with("https://")
-}
-
 #[uniffi::export]
 pub fn sh_br_inbox_read_request(item_id: String) -> ShBrApiCall {
     ShBrApiCall {
@@ -188,15 +117,6 @@ pub fn sh_br_inbox_read_all_request(item_ids: Vec<String>) -> ShBrApiCall {
     ShBrApiCall {
         method: "POST".to_string(),
         path: "/api/v1/inbox/read-all".to_string(),
-        body_json: serde_json::json!({ "ids": item_ids }).to_string(),
-    }
-}
-
-#[uniffi::export]
-pub fn sh_br_inbox_unread_all_request(item_ids: Vec<String>) -> ShBrApiCall {
-    ShBrApiCall {
-        method: "POST".to_string(),
-        path: "/api/v1/inbox/unread-all".to_string(),
         body_json: serde_json::json!({ "ids": item_ids }).to_string(),
     }
 }
@@ -321,43 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn actions_href_and_read_rules() {
-        assert_eq!(
-            sh_br_inbox_action("approval".into(), true),
-            ShBrInboxTrayAction::Approve
-        );
-        assert_eq!(
-            sh_br_inbox_action("question".into(), true),
-            ShBrInboxTrayAction::Reply
-        );
-        assert_eq!(
-            sh_br_inbox_action("question".into(), false),
-            ShBrInboxTrayAction::Open {
-                label: "Open".into()
-            }
-        );
-        assert_eq!(
-            sh_br_inbox_action("pr_ci_failed".into(), true),
-            ShBrInboxTrayAction::Open {
-                label: "Fix CI".into()
-            }
-        );
-        assert!(sh_br_inbox_is_external_href(
-            "https://github.com/o/r/pull/1".into()
-        ));
-        assert!(!sh_br_inbox_is_external_href("/tickets/WEB-4".into()));
-        assert!(sh_br_inbox_should_mark_read(
-            false,
-            false,
-            true,
-            "mention".into()
-        ));
-        assert!(!sh_br_inbox_should_mark_read(
-            false,
-            false,
-            true,
-            "approval".into()
-        ));
+    fn read_request_path() {
         assert_eq!(
             sh_br_inbox_read_request("x".into()).path,
             "/api/v1/inbox/read"

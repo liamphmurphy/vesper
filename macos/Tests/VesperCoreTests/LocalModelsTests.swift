@@ -2,7 +2,7 @@ import XCTest
 @testable import VesperCore
 
 final class LocalModelsTests: XCTestCase {
-    func testLocalModelsLogicDefaultsLabelsTonesAndSummary() {
+    func testLocalModelsLogicDefaultsLabelsAndTones() {
         XCTAssertEqual(LocalModelsLogic.defaultBaseURL(for: .ollama), "http://127.0.0.1:11434/v1")
         XCTAssertEqual(LocalModelsLogic.defaultBaseURL(for: .mlx), "http://127.0.0.1:8080/v1")
         XCTAssertEqual(LocalModelsLogic.defaultBaseURL(for: .openaiCompat), "http://127.0.0.1:1234/v1")
@@ -23,25 +23,6 @@ final class LocalModelsTests: XCTestCase {
         XCTAssertEqual(LocalModelsLogic.statusTone(for: okProvider), "done")
         XCTAssertEqual(LocalModelsLogic.statusTone(for: errProvider), "blocked")
         XCTAssertEqual(LocalModelsLogic.statusTone(for: pendingProvider), "muted")
-
-        let emptyStatus = LocalModelsStatusResponse()
-        XCTAssertEqual(LocalModelsLogic.summaryLine(status: emptyStatus), "No local model providers configured.")
-
-        let populatedStatus = LocalModelsStatusResponse(
-            providers: [okProvider, pendingProvider],
-            models: [
-                CatalogLocalModel(providerId: "p1", providerName: "Ollama", providerKind: "ollama", modelId: "llama3.2:latest")
-            ],
-            autoFallback: true,
-            backgroundTasksLocal: true,
-            hasHealthyProvider: true
-        )
-        let summary = LocalModelsLogic.summaryLine(status: populatedStatus)
-        XCTAssertTrue(summary.contains("1 of 2 providers enabled"))
-        XCTAssertTrue(summary.contains("1 healthy"))
-        XCTAssertTrue(summary.contains("1 model available"))
-        XCTAssertTrue(summary.contains("offline auto-fallback on"))
-        XCTAssertTrue(summary.contains("local background tasks on"))
     }
 
     func testProvidersAndStatusCodableRoundTrip() throws {
@@ -186,11 +167,6 @@ final class LocalModelsTests: XCTestCase {
     }
 
     func testLocalModelsAPIRequestPathsMethodsAndPayloads() throws {
-        let listReq = LocalModelsAPI.listProviders()
-        XCTAssertEqual(listReq.method, "GET")
-        XCTAssertEqual(listReq.path, "/api/v1/local-models/providers")
-        XCTAssertEqual(listReq.template, "/local-models/providers")
-
         let createReq = LocalModelsAPI.createProvider(
             name: "MLX Local",
             kind: .mlx,
@@ -233,47 +209,8 @@ final class LocalModelsTests: XCTestCase {
         XCTAssertEqual(patchObj["auto_fallback"] as? Bool, false)
         XCTAssertNil(patchObj["name"])
 
-        let deleteReq = LocalModelsAPI.deleteProvider(id: "prov-1")
-        XCTAssertEqual(deleteReq.method, "DELETE")
-        XCTAssertEqual(deleteReq.path, "/api/v1/local-models/providers/prov-1")
-        XCTAssertEqual(try deleteReq.decoding.decode(Data()), APIEmpty())
-
-        let probeReq = LocalModelsAPI.probeProvider(id: "prov-1")
-        XCTAssertEqual(probeReq.method, "POST")
-        XCTAssertEqual(probeReq.path, "/api/v1/local-models/providers/prov-1/probe")
-
-        let statusReq = LocalModelsAPI.getStatus()
-        XCTAssertEqual(statusReq.method, "GET")
-        XCTAssertEqual(statusReq.path, "/api/v1/local-models/status")
-
-        let spaceLockReq = LocalModelsAPI.setSpaceLocalOnly(spaceId: "sp-1", localOnly: true)
-        XCTAssertEqual(spaceLockReq.method, "PUT")
-        XCTAssertEqual(spaceLockReq.path, "/api/v1/spaces/sp-1/local-only")
-        let (spaceData, _) = try XCTUnwrap(spaceLockReq.body?.encode())
-        let spaceObj = try XCTUnwrap(JSONSerialization.jsonObject(with: spaceData) as? [String: Any])
-        XCTAssertEqual(spaceObj["local_only"] as? Bool, true)
-
-        let personaLockReq = LocalModelsAPI.setPersonaLocalOnly(personaId: "per-1", localOnly: false)
-        XCTAssertEqual(personaLockReq.method, "PUT")
-        XCTAssertEqual(personaLockReq.path, "/api/v1/personas/per-1/local-only")
-        let (personaData, _) = try XCTUnwrap(personaLockReq.body?.encode())
-        let personaObj = try XCTUnwrap(JSONSerialization.jsonObject(with: personaData) as? [String: Any])
-        XCTAssertEqual(personaObj["local_only"] as? Bool, false)
-
-        let chatLockReq = LocalModelsAPI.setChatLocalOnly(chatId: "chat-1", localOnly: true)
-        XCTAssertEqual(chatLockReq.method, "PUT")
-        XCTAssertEqual(chatLockReq.path, "/api/v1/chats/chat-1/local-only")
-        let (chatData, _) = try XCTUnwrap(chatLockReq.body?.encode())
-        let chatObj = try XCTUnwrap(JSONSerialization.jsonObject(with: chatData) as? [String: Any])
-        XCTAssertEqual(chatObj["local_only"] as? Bool, true)
-
-        let locksReq = LocalModelsAPI.getPrivacyLocks()
-        XCTAssertEqual(locksReq.method, "GET")
-        XCTAssertEqual(locksReq.path, "/api/v1/local-models/privacy-locks")
-
         // Mutating local model providers must also refresh the chat model picker and bootstrap state.
         XCTAssertTrue(LocalModelsAPI.invalidation.matches(API.listChatModels().key))
-        XCTAssertTrue(LocalModelsAPI.invalidation.matches(LocalModelsAPI.getStatus().key))
         XCTAssertTrue(LocalModelsAPI.invalidation.resources.contains("bootstrap"))
     }
 

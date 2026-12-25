@@ -61,15 +61,6 @@ pub struct ShWsHomeNavModel {
     pub selected_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum ShWsHomeSidebarIntent {
-    Navigate { path: String, new_tab: bool },
-    NewApp,
-    OpenStandalone { slug: String },
-    DeleteApp { slug: String },
-    Search { value: String },
-}
-
 #[uniffi::export]
 pub fn sh_ws_home_lens_label(lens: String) -> String {
     match lens.as_str() {
@@ -390,98 +381,6 @@ pub fn sh_ws_home_build_nav_model(
     }
 }
 
-fn path_from_item_id(item_id: &str) -> Option<String> {
-    item_id.strip_prefix(ITEM_PREFIX).map(|s| s.to_string())
-}
-
-fn app_slug_from_item_id(item_id: &str) -> Option<String> {
-    let p = path_from_item_id(item_id)?;
-    let slug = p.strip_prefix(APP_HREF_PREFIX)?;
-    if slug.is_empty() {
-        None
-    } else {
-        Some(slug.to_string())
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_home_sidebar_intent(
-    command_kind: String,
-    navigator_id: String,
-    control_id: String,
-    item_id: Option<String>,
-    value: String,
-    new_tab: bool,
-) -> Option<ShWsHomeSidebarIntent> {
-    if navigator_id != "home" {
-        return None;
-    }
-    match command_kind.as_str() {
-        "navAction" => match control_id.as_str() {
-            "quick-capture" => Some(ShWsHomeSidebarIntent::Navigate {
-                path: "/chat?new".into(),
-                new_tab: false,
-            }),
-            "new-app" => Some(ShWsHomeSidebarIntent::NewApp),
-            "open-standalone" => {
-                let slug = app_slug_from_item_id(item_id.as_deref()?)?;
-                Some(ShWsHomeSidebarIntent::OpenStandalone { slug })
-            }
-            "delete-app" => {
-                let slug = app_slug_from_item_id(item_id.as_deref()?)?;
-                Some(ShWsHomeSidebarIntent::DeleteApp { slug })
-            }
-            "open-new-tab" => {
-                let path = path_from_item_id(item_id.as_deref()?)?;
-                Some(ShWsHomeSidebarIntent::Navigate {
-                    path,
-                    new_tab: true,
-                })
-            }
-            _ => None,
-        },
-        "navSearch" if control_id == "home-search" => Some(ShWsHomeSidebarIntent::Search { value }),
-        "navActivate" => {
-            let path = path_from_item_id(&control_id)?;
-            Some(ShWsHomeSidebarIntent::Navigate { path, new_tab })
-        }
-        _ => None,
-    }
-}
-
-#[uniffi::export]
-pub fn sh_ws_home_dismiss_card_path(id: String) -> String {
-    let mut encoded = String::with_capacity(id.len());
-    for &b in id.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-            )
-        {
-            encoded.push(b as char);
-        } else {
-            encoded.push_str(&format!("%{:02X}", b));
-        }
-    }
-    format!("/api/v1/home/cards/{encoded}/dismiss")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn nav_model_and_intents() {
+    fn nav_model() {
         let nav = sh_ws_home_build_nav_model(
             "all".into(),
             4,
@@ -566,31 +465,6 @@ mod tests {
         assert!(
             !nav.sections[2].items.iter().any(|it| it.href == "/learn"),
             "Learn should not be tucked under More tools"
-        );
-
-        assert_eq!(
-            sh_ws_home_sidebar_intent(
-                "navAction".into(),
-                "home".into(),
-                "delete-app".into(),
-                Some("nav:/apps/budget".into()),
-                "".into(),
-                false
-            ),
-            Some(ShWsHomeSidebarIntent::DeleteApp {
-                slug: "budget".into()
-            })
-        );
-        assert_eq!(
-            sh_ws_home_sidebar_intent(
-                "navAction".into(),
-                "home".into(),
-                "delete-app".into(),
-                Some("nav:/http".into()),
-                "".into(),
-                false
-            ),
-            None
         );
     }
 }

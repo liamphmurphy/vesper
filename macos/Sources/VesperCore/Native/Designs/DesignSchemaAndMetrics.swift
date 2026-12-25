@@ -4,17 +4,10 @@ import VesperClient
 
 // MARK: - Designs Schema (parity with rust/crates/vesper-knowledge/src/design/schema.rs)
 
-
 extension DesignNodeType {
     public var isContainer: Bool {
         switch self {
         case .frame, .component, .group, .section: true
-        default: false
-        }
-    }
-    public var isBoard: Bool {
-        switch self {
-        case .frame, .component, .section: true
         default: false
         }
     }
@@ -166,7 +159,6 @@ public struct DesignTextBox: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-
 public struct DesignOverride: Codable, Sendable, Equatable, Hashable {
     public var text: String?
     public var fill: DesignPaint?
@@ -178,7 +170,6 @@ public struct DesignOverride: Codable, Sendable, Equatable, Hashable {
         self.visible = visible
     }
 }
-
 
 public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
@@ -522,7 +513,6 @@ public struct DesignPage: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-
 public struct DesignDocument: Codable, Sendable, Equatable, Hashable {
     public var schema: Int
     public var mode: DesignMode
@@ -559,34 +549,7 @@ public enum DesignSchema: Sendable {
     public static func parse(_ json: String) throws -> DesignDocument {
         try JSONDecoder().decode(DesignDocument.self, from: Data(json.utf8))
     }
-
-    public static func encodeCanonical(_ doc: DesignDocument) throws -> String {
-        let data = try JSONEncoder().encode(doc)
-        let raw = String(decoding: data, as: UTF8.self)
-        return try dsCanonicalizeDocument(json: raw)
-    }
 }
 
 // MARK: - Inter Advance Metrics (backed by embedded metrics in rust/vesper-client)
 
-public typealias DesignLineDecoMetrics = DsLineDecoMetrics
-public typealias DesignFaceMetrics = DsFaceMetrics
-
-public enum DesignMetrics: Sendable {
-    private static let faceCache = OSAllocatedUnfairLock<[String: DesignFaceMetrics]>(initialState: [:])
-
-    public static func face(weight: Int, italic: Bool) -> DesignFaceMetrics {
-        let key = "\(weight)\(italic ? "i" : "")"
-        if let cached = faceCache.withLock({ $0[key] }) {
-            return cached
-        }
-        let metrics = dsFaceMetrics(weight: Int32(weight), italic: italic)
-        faceCache.withLock { $0[key] = metrics }
-        return metrics
-    }
-
-    /// Width in design px of `text` in Inter at a weight and size (matches the Rust measure in `rust/crates/vesper-design`).
-    public static func measure(text: String, weight: Int, italic: Bool, size: Double) -> Double {
-        dsMeasureText(text: text, weight: Int32(weight), italic: italic, size: size)
-    }
-}

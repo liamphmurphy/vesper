@@ -13,7 +13,6 @@ use super::time::{
 };
 
 pub const CHAT_GRACE_PERIOD_SECONDS: f64 = 4.0;
-pub const MAX_CONCURRENT_LOCAL_ACTIVITIES: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcCompApiCall {
@@ -261,15 +260,6 @@ pub fn cc_comp_live_activity_register_start_token_request(
 }
 
 #[uniffi::export]
-pub fn cc_comp_live_activity_clear_start_token_request() -> CcCompApiCall {
-    CcCompApiCall {
-        method: "DELETE".to_string(),
-        path: "/api/v1/companion/live-activity-start-token".to_string(),
-        body_json: "{}".to_string(),
-    }
-}
-
-#[uniffi::export]
 pub fn cc_comp_live_activity_register_activity_token_request(
     run_id: String,
     token: String,
@@ -447,9 +437,6 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&start.body_json).unwrap();
         assert_eq!(parsed["token"], "aabbcc");
         assert_eq!(parsed["environment"], "sandbox");
-
-        let clear = cc_comp_live_activity_clear_start_token_request();
-        assert_eq!(clear.method, "DELETE");
 
         let run_id = "11111111-1111-1111-1111-111111111111".to_string();
         let reg =

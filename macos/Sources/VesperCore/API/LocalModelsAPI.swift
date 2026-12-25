@@ -15,7 +15,6 @@ extension LocalModelProviderKind: Identifiable {
 
 // MARK: - Models
 
-
 extension LocalModelProvider {
     public var providerKind: LocalModelProviderKind? {
         LocalModelProviderKind(rawValue: kind)
@@ -25,7 +24,6 @@ extension LocalModelProvider {
 extension CatalogLocalModel: Identifiable {
     public var id: String { "\(providerId):\(modelId)" }
 }
-
 
 // MARK: - Request Bodies
 
@@ -57,7 +55,6 @@ extension CreateLocalModelProviderBody {
     }
 }
 
-
 // MARK: - API Request Builders
 
 public enum LocalModelsAPI {
@@ -68,11 +65,6 @@ public enum LocalModelsAPI {
 
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
         peLlmRoutePath(route: route, id: id) ?? fallback
-    }
-
-    /// GET /api/v1/local-models/providers
-    public static func listProviders() -> APIRequest<LocalModelsProvidersResponse> {
-        .get(routePath("providers", fallback: "/local-models/providers"))
     }
 
     /// POST /api/v1/local-models/providers
@@ -144,53 +136,6 @@ public enum LocalModelsAPI {
             )
         )
     }
-
-    /// DELETE /api/v1/local-models/providers/{id} (204 No Content)
-    public static func deleteProvider(id: String) -> APIRequest<APIEmpty> {
-        .delete(routePath("provider", id: id, fallback: "/local-models/providers/\(APIPath.escape(id))"), template: "/local-models/providers/{id}", decode: .empty)
-    }
-
-    /// POST /api/v1/local-models/providers/{id}/probe
-    public static func probeProvider(id: String) -> APIRequest<LocalModelProviderResponse> {
-        .post(routePath("probe_provider", id: id, fallback: "/local-models/providers/\(APIPath.escape(id))/probe"), template: "/local-models/providers/{id}/probe")
-    }
-
-    /// GET /api/v1/local-models/status
-    public static func getStatus() -> APIRequest<LocalModelsStatusResponse> {
-        .get(routePath("status", fallback: "/local-models/status"))
-    }
-
-    /// PUT /api/v1/spaces/{id}/local-only
-    public static func setSpaceLocalOnly(spaceId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        .put(
-            routePath("space_local_only", id: spaceId, fallback: "/spaces/\(APIPath.escape(spaceId))/local-only"),
-            template: "/spaces/{id}/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly))
-        )
-    }
-
-    /// PUT /api/v1/personas/{id}/local-only
-    public static func setPersonaLocalOnly(personaId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        .put(
-            routePath("persona_local_only", id: personaId, fallback: "/personas/\(APIPath.escape(personaId))/local-only"),
-            template: "/personas/{id}/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly))
-        )
-    }
-
-    /// PUT /api/v1/chats/{id}/local-only
-    public static func setChatLocalOnly(chatId: String, localOnly: Bool) -> APIRequest<LocalOnlyToggleResponse> {
-        .put(
-            routePath("chat_local_only", id: chatId, fallback: "/chats/\(APIPath.escape(chatId))/local-only"),
-            template: "/chats/{id}/local-only",
-            body: .json(SetLocalOnlyBody(localOnly: localOnly))
-        )
-    }
-
-    /// GET /api/v1/local-models/privacy-locks
-    public static func getPrivacyLocks() -> APIRequest<LocalPrivacyLocksResponse> {
-        .get(routePath("privacy_locks", fallback: "/local-models/privacy-locks"))
-    }
 }
 
 // MARK: - Pure Logic Helpers
@@ -206,16 +151,5 @@ public enum LocalModelsLogic: Sendable {
 
     public static func statusTone(for provider: LocalModelProvider) -> String {
         peLlmStatusTone(lastStatus: provider.lastStatus)
-    }
-
-    public static func summaryLine(status: LocalModelsStatusResponse) -> String {
-        peLlmSummaryLine(
-            providers: status.providers.map {
-                PeLlmProviderSummaryInput(enabled: $0.enabled, lastStatus: $0.lastStatus)
-            },
-            modelCount: Int64(status.models.count),
-            autoFallback: status.autoFallback,
-            backgroundTasksLocal: status.backgroundTasksLocal
-        )
     }
 }

@@ -28,8 +28,6 @@ public enum NativeMermaidError: Error, Equatable, Sendable {
 public enum NativeMermaid {
     static let maxNodes = 400
     static let maxEdges = 800
-    static let maxRows = 600
-    public static let maxSource = 20_000
 
     /// The diagram as an SVG string sized to its content.
     public static func svg(_ source: String, palette: VizPalette) throws(NativeMermaidError) -> String {
@@ -51,9 +49,6 @@ public enum NativeMermaid {
 /// A rendered diagram: the SVG plus the frames of its nodes and the text it drew, which tests use
 /// to check that boxes don't overlap and every label made it in.
 typealias MermaidDrawing = EmMermaidDrawing
-
-/// One statement line of a fence with its 1-based line number in the original source.
-typealias MermaidLine = EmMermaidLine
 
 /// A fence split into its diagram keyword, header remainder and statement lines, with front matter
 /// (`---\ntitle: …\n---`), `%%{init}%%` directives and `%%` comments removed.

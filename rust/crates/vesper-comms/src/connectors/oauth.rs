@@ -73,9 +73,6 @@ pub fn oauth_config(c: &Connector) -> OAuthConfigInfo {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct AuthServer {
     #[serde(default)]
-    #[allow(dead_code)]
-    pub issuer: String,
-    #[serde(default)]
     pub authorization_endpoint: String,
     #[serde(default)]
     pub token_endpoint: String,

@@ -856,8 +856,7 @@ mod tests {
         for input in ["5in", "-1in", "1em", "abc", ""] {
             let err = parse_inches(input, "margins.top", 0.0, 4.0).expect_err(input);
             assert!(
-                err.rejected_message()
-                    .is_some_and(|m| m.starts_with("margins.top")),
+                matches!(&err, PdfRenderError::Rejected(m) if m.starts_with("margins.top")),
                 "parse_inches({input:?}) = {err:?}"
             );
         }
@@ -1043,7 +1042,10 @@ mod tests {
         ];
         for (name, req) in cases {
             let err = prepare(&req).expect_err(name);
-            assert!(err.is_rejected(), "{name}: got {err:?}, want Rejected");
+            assert!(
+                matches!(err, PdfRenderError::Rejected(_)),
+                "{name}: got {err:?}, want Rejected"
+            );
         }
     }
 
@@ -1155,10 +1157,10 @@ echo '{{"pages":3,"pdf":"document.pdf","previews":[{{"page":1,"width":900,"heigh
             r#"cat >/dev/null; echo "WebKit noise" >&2; echo "vesper-pdf: header_html or footer_html is too tall for its margin" >&2; exit 2"#,
         ));
         let err = rejected.render_pdf(&req).await.expect_err("exit 2");
-        assert_eq!(
-            err.rejected_message(),
-            Some("header_html or footer_html is too tall for its margin")
-        );
+        assert!(matches!(
+            &err,
+            PdfRenderError::Rejected(m) if m == "header_html or footer_html is too tall for its margin"
+        ));
 
         let d2 = tempfile::tempdir().unwrap();
         let broken = Native::with_bin(stub_helper(
@@ -1185,7 +1187,7 @@ echo '{{"pages":3,"pdf":"document.pdf","previews":[{{"page":1,"width":900,"heigh
         };
         let start = std::time::Instant::now();
         let err = slow.render_pdf(&req).await.expect_err("timeout");
-        assert!(err.is_rejected());
+        assert!(matches!(err, PdfRenderError::Rejected(_)));
         assert!(err.to_string().contains("timed out"));
         assert!(start.elapsed() < Duration::from_secs(5));
 
@@ -1203,7 +1205,7 @@ echo '{{"pages":3,"pdf":"document.pdf","previews":[{{"page":1,"width":900,"heigh
             })
             .await
             .expect_err("empty html");
-        assert!(err.is_rejected());
+        assert!(matches!(err, PdfRenderError::Rejected(_)));
     }
 
     #[test]

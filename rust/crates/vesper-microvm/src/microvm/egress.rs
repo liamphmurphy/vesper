@@ -545,11 +545,6 @@ impl Egress {
         &self.table
     }
 
-    pub fn set_cache_handler(&self, handler: Option<Router>) {
-        let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
-        st.cache_handler = handler;
-    }
-
     /// Sets the host-enforced repository scope for `/build/rust/` WebDAV cache
     /// requests on `cache.vesper.internal`. Guest VMs cannot modify or spoof it.
     pub fn set_build_cache_scope(&self, scope: Option<BuildCacheScope>) {
@@ -594,11 +589,6 @@ impl Egress {
     pub fn set_app_rpc_handler(&self, handler: Option<Router>) {
         let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
         st.app_rpc_handler = handler;
-    }
-
-    pub fn set_allow_public(&self, gate: Option<GateFn>) {
-        let mut st = self.dyn_state.write().unwrap_or_else(|e| e.into_inner());
-        st.allow_public = gate;
     }
 
     pub fn set_allow_cache_upstream(&self, gate: Option<GateFn>) {

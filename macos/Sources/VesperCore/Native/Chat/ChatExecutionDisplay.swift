@@ -4,16 +4,13 @@ import VesperClient
 /// Per-chat execution backend display (microVM vs. the person's own machine); logic lives in
 /// `rust/crates/client/vesper-client-chat/src/chat/execution_display.rs`.
 public enum ChatExecutionDisplay {
-    public typealias MarkerKind = CcChatExecMarkerKind
     public typealias Pill = CcChatExecPill
-    public typealias MenuState = CcChatExecMenuState
 
     public static func labels(_ node: API.HostNode?, persona: String? = nil) -> CcChatExecHostLabels {
         ccChatExecHostLabels(nodeName: node?.name, persona: persona)
     }
 
     public static func nodeName(_ node: API.HostNode?) -> String { labels(node).nodeName }
-    public static func runButtonLabel(_ node: API.HostNode?) -> String { labels(node).runButton }
     public static func proposalTitle(_ node: API.HostNode?) -> String { labels(node).proposalTitle }
     public static func liveApprovalTitle(persona: String?, node: API.HostNode?) -> String {
         labels(node, persona: persona).liveApprovalTitle
@@ -30,15 +27,9 @@ public enum ChatExecutionDisplay {
     /// The header pill for where the next turn runs.
     public static func pill(for exec: API.ChatExecution) -> Pill { ccChatExecPill(input: input(exec)) }
 
-    public static func menuState(for exec: API.ChatExecution, spaceName: String) -> MenuState {
-        ccChatExecMenuState(input: input(exec), spaceName: spaceName)
-    }
-
     // MARK: Host approval cards (install / sudo / ordinary)
 
     public typealias CommandKind = CcHostCommandKind
-    public typealias ApprovalCard = CcHostApprovalCard
-    public typealias ResolvedRow = CcHostResolvedRow
 
     public static func commandKind(of approval: API.Approval) -> CommandKind {
         ccHostCommandKind(raw: approval.commandKind?.rawValue)
@@ -49,18 +40,5 @@ public enum ChatExecutionDisplay {
         guard let data = try? JSONEncoder().encode(approval.actionDetail),
               let json = String(data: data, encoding: .utf8) else { return nil }
         return ccHostApprovalShellCommand(actionDetailJson: json)
-    }
-
-    public static func approvalCard(for approval: API.Approval) -> ApprovalCard {
-        ccHostApprovalCard(kind: commandKind(of: approval), persona: approval.agent.name,
-                           allowLabel: approval.allowInChatLabel)
-    }
-
-    /// The compact row for a resolved install/sudo approval; nil keeps the standard card.
-    public static func resolvedRow(for approval: API.Approval) -> ResolvedRow? {
-        ccHostApprovalResolvedRow(
-            kind: commandKind(of: approval), state: approval.state.rawValue,
-            persona: approval.agent.name,
-            command: shellCommand(of: approval) ?? approval.actionSummary)
     }
 }

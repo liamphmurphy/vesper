@@ -4,11 +4,8 @@ import VesperClient
 
 /// Portable Server Profile types owned by Rust `vesper-client-store::profiles`.
 public typealias ServerProfile = CrServerProfile
-public typealias ServerProfileKind = CrProfileKind
-public typealias ServerProfileAuthMode = CrProfileAuthMode
 public typealias ServerTransportKind = CrTransportKind
 public typealias ServerEndpointCandidate = CrEndpointCandidate
-public typealias RuntimeConnectionPhase = CrConnectionPhase
 public typealias RuntimeSnapshot = CrRuntimeSnapshot
 
 extension CrServerProfile: Identifiable {}
@@ -34,7 +31,6 @@ public final class VesperStore {
     @ObservationIgnored public let runtime: CrClientRuntime
 
     public var invalidationTick: UInt64 { snapshot.invalidationTick }
-    public var connectionPhase: RuntimeConnectionPhase { snapshot.phase }
     public var pendingOfflineCount: Int { Int(snapshot.pendingOfflineCount) }
 
     /// Opens a persistent store under `storageDirectory` (storing `profiles.sqlite`,

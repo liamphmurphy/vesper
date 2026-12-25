@@ -174,10 +174,6 @@ impl KlLibrarySelectionState {
             self.select_all(ids);
         }
     }
-
-    pub fn shows_bar(&self, selecting: bool) -> bool {
-        selecting || self.selected.len() > 1
-    }
 }
 
 pub fn tap_modifier(selecting: bool, command: bool, shift: bool) -> KlSelectionModifier {
@@ -188,88 +184,6 @@ pub fn tap_modifier(selecting: bool, command: bool, shift: bool) -> KlSelectionM
     } else {
         KlSelectionModifier::None
     }
-}
-
-#[uniffi::export]
-pub fn kl_selection_click(
-    mut state: KlLibrarySelectionState,
-    id: String,
-    ids: Vec<String>,
-    modifier: KlSelectionModifier,
-) -> KlLibrarySelectionState {
-    state.click(&id, &ids, modifier);
-    state
-}
-
-#[uniffi::export]
-pub fn kl_selection_move(
-    mut state: KlLibrarySelectionState,
-    offset: i64,
-    ids: Vec<String>,
-    extend: bool,
-) -> KlLibrarySelectionState {
-    state.move_by(offset as isize, &ids, extend);
-    state
-}
-
-#[uniffi::export]
-pub fn kl_selection_select_all(
-    mut state: KlLibrarySelectionState,
-    ids: Vec<String>,
-) -> KlLibrarySelectionState {
-    state.select_all(&ids);
-    state
-}
-
-#[uniffi::export]
-pub fn kl_selection_prune(
-    mut state: KlLibrarySelectionState,
-    ids: Vec<String>,
-) -> KlLibrarySelectionState {
-    state.prune(&ids);
-    state
-}
-
-#[uniffi::export]
-pub fn kl_selection_toggle_all(
-    mut state: KlLibrarySelectionState,
-    ids: Vec<String>,
-) -> KlLibrarySelectionState {
-    state.toggle_all(&ids);
-    state
-}
-
-#[uniffi::export]
-pub fn kl_selection_targets(
-    state: KlLibrarySelectionState,
-    id: String,
-    ids: Vec<String>,
-) -> Vec<String> {
-    state.targets(&id, &ids)
-}
-
-#[uniffi::export]
-pub fn kl_selection_ordered(state: KlLibrarySelectionState, ids: Vec<String>) -> Vec<String> {
-    state.ordered(&ids)
-}
-
-#[uniffi::export]
-pub fn kl_selection_is_all_selected(state: KlLibrarySelectionState, ids: Vec<String>) -> bool {
-    state.is_all_selected(&ids)
-}
-
-#[uniffi::export]
-pub fn kl_selection_shows_bar(state: KlLibrarySelectionState, selecting: bool) -> bool {
-    state.shows_bar(selecting)
-}
-
-#[uniffi::export]
-pub fn kl_selection_tap_modifier(
-    selecting: bool,
-    command: bool,
-    shift: bool,
-) -> KlSelectionModifier {
-    tap_modifier(selecting, command, shift)
 }
 
 #[cfg(test)]
@@ -320,7 +234,6 @@ mod tests {
         assert_eq!(s.selected, vec!["d"]);
         s.toggle_all(&ids);
         assert!(s.is_all_selected(&ids));
-        assert!(s.shows_bar(false));
         s.toggle_all(&ids);
         assert!(s.selected.is_empty());
     }
