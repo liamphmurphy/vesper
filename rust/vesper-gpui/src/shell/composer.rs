@@ -38,9 +38,19 @@ enum Choice {
     Attach,
 }
 impl Document {
+    /// Who answers next: the server's routed speaker for a saved chat (the
+    /// persona last @mentioned or handed the conversation), else the chat's
+    /// persona.
     pub(super) fn speaker(&self, demo: bool) -> String {
-        self.persona
-            .clone()
+        let routed = self
+            .existing
+            .as_ref()
+            .and_then(|_| self.extra["speaker"]["name"].as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        routed
+            .or_else(|| self.persona.clone())
             .or_else(|| self.fallback_persona.clone())
             .unwrap_or_else(|| {
                 if self.session.is_none() && self.existing.is_none() {

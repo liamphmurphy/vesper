@@ -957,6 +957,87 @@ async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
     e.finish().await;
 }
 
+/// A Node Link turn's generate_image requests are made by the control
+/// plane's `ChatImageWorker` after the reply settles. Settlement must leave
+/// a successful turn's jobs queued for it, not fail them as never run, and
+/// must not queue the image follow-up itself (the worker does, once the jobs
+/// finish). A failed turn's jobs still end with it.
+#[tokio::test]
+async fn node_turn_leaves_queued_image_jobs_for_the_image_worker() {
+    let Some(e) = setup().await else { return };
+    for turn_failed in [false, true] {
+        let (c, turn, chat) = running_chat(&e, "antigravity").await;
+        let job = create_chat_image_job(
+            &e.pool,
+            &CreateChatImageJobParams {
+                workspace_id: c.run.workspace_id,
+                run_id: c.run.id,
+                turn_id: turn.id,
+                chat_id: chat,
+                prompt: "an emerald silk gown at twilight".into(),
+                model: "gemini-image".into(),
+                harness: "gemini".into(),
+                reference_roles: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        settle_node_chat_turn(
+            &e.pool,
+            e.runs.clone(),
+            NodeChatTurn {
+                run_id: c.run.id,
+                workspace_id: c.run.workspace_id,
+                turn_id: turn.id,
+                final_text: "I'm trying to make it now.".into(),
+                error: turn_failed.then(|| "harness exited".to_owned()),
+                exit_code: i32::from(turn_failed),
+                ..Default::default()
+            },
+            NodeSettleDeps::default(),
+        )
+        .await
+        .unwrap();
+
+        let (state, error): (String, Option<String>) =
+            sqlx::query_as("SELECT state, error FROM chat_image_jobs WHERE id = $1")
+                .bind(job.id)
+                .fetch_one(&e.pool)
+                .await
+                .unwrap();
+        let followups: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM run_turns WHERE run_id = $1 AND trigger = $2")
+                .bind(c.run.id)
+                .bind(TRIGGER_IMAGE_FOLLOWUP)
+                .fetch_one(&e.pool)
+                .await
+                .unwrap();
+        if turn_failed {
+            assert_eq!(state, "failed");
+            assert_eq!(
+                error.as_deref(),
+                Some("the reply failed before the image could be made")
+            );
+        } else {
+            assert_eq!(state, "queued", "error: {error:?}");
+            assert_eq!(followups, 0, "the image worker queues the follow-up");
+            let picked_up =
+                crate::store::chat_image_jobs::settled_turns_with_queued_chat_image_jobs(
+                    &e.pool, 3600.0, 16,
+                )
+                .await
+                .unwrap();
+            assert!(
+                picked_up.contains(&(c.run.id, turn.id)),
+                "the image worker must see the settled turn: {picked_up:?}"
+            );
+        }
+    }
+    e.finish().await;
+}
+
 /// A node reports the work branches each checkout pushed; settlement keeps
 /// them on the chat only for a chat allowed to write repositories, and only
 /// valid work-branch names, once each (as the legacy `chat_pushed_branches`).

@@ -521,6 +521,14 @@ impl Workspace {
             }
             return;
         }
+        if let Update::Speaker(speaker) = update {
+            // An @mention routes the message to another persona; the reply
+            // that starts now is theirs, not the chat host's.
+            tab.extra["speaker"] = speaker;
+            self.refresh_speaker(page, window, cx);
+            cx.notify();
+            return;
+        }
         if let Update::Opened(chat) = update {
             let first = tab.existing.is_none();
             if let Some(session) = &mut tab.session {
@@ -581,7 +589,7 @@ impl Workspace {
                     session.submit(Intent::Refresh);
                 }
             }
-            Update::Opened(_) | Update::Title(_) => unreachable!(),
+            Update::Opened(_) | Update::Title(_) | Update::Speaker(_) => unreachable!(),
             Update::Invalidated => {
                 if !tab.deleted
                     && !tab.mutating
@@ -1334,6 +1342,72 @@ mod interaction_tests {
             });
             gpui_component::Root::new(view, w, cx)
         });
+    }
+
+    #[gpui::test]
+    fn a_mentioned_persona_answers_under_its_own_name(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let people = serde_json::json!({"personas":[{"id":"iris","name":"Iris"},{"id":"judy","name":"Judy"}]});
+                let d = &mut v.pages[0];
+                d.existing = Some("chat".into());
+                d.persona = Some("Iris".into());
+                d.options.persona = Some("iris".into());
+                d.session = Some(Session::fixture());
+                d.page.messages.clear();
+                v.update_personas(&people, w, cx);
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        let deliver = |ui: &mut VisualTestContext, update| {
+            ui.update(|w, cx| view.update(cx, |v, cx| v.receive(0, update, w, cx)));
+            ui.run_until_parked();
+        };
+        assert_eq!(ui.read(|cx| view.read(cx).pages[0].speaker(false)), "Iris");
+        // The server routed "@Judy …" to Judy: the reply that streams is hers.
+        deliver(
+            &mut ui,
+            Update::Speaker(serde_json::json!({"id":"judy","name":"Judy"})),
+        );
+        deliver(
+            &mut ui,
+            Update::Accepted("@Judy can you take a look?".into(), false, None),
+        );
+        deliver(
+            &mut ui,
+            Update::Text(
+                vesper_client_store::chat_stream::stream_store::CsDeltaInput {
+                    chat_id: "chat".into(),
+                    run_id: "run".into(),
+                    turn_id: "turn".into(),
+                    seq: 1,
+                    delta: "On it.".into(),
+                    reset: true,
+                    done: false,
+                },
+            ),
+        );
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            // The live row, the activity orbit and the composer all name
+            // the speaker.
+            assert_eq!(d.speaker(false), "Judy");
+            // The chat still belongs to its host; only the speaker moved.
+            assert_eq!(d.persona.as_deref(), Some("Iris"));
+            assert_eq!(
+                d.page.messages.last().map(|m| m.author.as_str()),
+                Some("You")
+            );
+        });
+        // A chat whose server sends no speaker keeps its own persona.
+        ui.update(|_, cx| view.update(cx, |v, _| v.pages[0].extra = serde_json::Value::Null));
+        assert_eq!(ui.read(|cx| view.read(cx).pages[0].speaker(false)), "Iris");
     }
 
     #[gpui::test]
