@@ -4,11 +4,15 @@
 //! the per-run gate that keeps removal away from the turns using that workspace.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
-use vesper_node_proto::{NodeJobRequest, NodeJobResult};
+use vesper_node_proto::{
+    NodeJobRequest, NodeJobResult, STORAGE_PRUNE_MIN_AGE_SECS, VESPER_WORKSPACE_ENTRIES,
+    WorkspaceReleaseOutcome, WorkspaceReleaseRequest,
+};
 
 use crate::executor::ProcessTurnExecutor;
 use crate::jobs::{BoxNodeFuture, NodeJobContext, NodeJobHandler};
@@ -124,6 +128,186 @@ impl NodeJobHandler for ProcessWorkspaceCleanupHandler {
     }
 }
 
+/// [`NodeJobHandler`] for `WorkspaceRelease` on process, bwrap, contained and
+/// host nodes: removes an ended run's `<data_dir>/workspaces/<run_id>` (and
+/// its dependency cache) only when [`unsaved_work`] finds nothing, so a run
+/// whose checkpoint failed or never ran is freed once its work is pushed.
+pub struct ProcessWorkspaceReleaseHandler {
+    executor: Arc<ProcessTurnExecutor>,
+}
+
+impl ProcessWorkspaceReleaseHandler {
+    #[must_use]
+    pub fn new(executor: Arc<ProcessTurnExecutor>) -> Self {
+        Self { executor }
+    }
+
+    async fn release(
+        executor: &ProcessTurnExecutor,
+        req: &WorkspaceReleaseRequest,
+    ) -> Result<WorkspaceReleaseOutcome, String> {
+        let run_id = req.run_id.trim();
+        if uuid::Uuid::parse_str(run_id).is_err() {
+            return Err(format!("workspace_release: invalid run_id {run_id:?}"));
+        }
+        let workspace = executor
+            .workspace_dir_for_run(run_id)
+            .map_err(|e| e.to_string())?;
+        // The removal claim covers the check too: a turn that starts now
+        // waits, then builds a fresh workspace.
+        let Some(_removal) = executor.run_locks().try_remove(run_id) else {
+            return Err(format!("run {run_id} has a turn running on this node"));
+        };
+        if !workspace.is_dir() {
+            return Ok(WorkspaceReleaseOutcome {
+                missing: true,
+                ..WorkspaceReleaseOutcome::default()
+            });
+        }
+        let kept = unsaved_work(&workspace, &req.trusted_commits)
+            .await
+            .map_err(|e| format!("workspace_release: check {run_id}: {e}"))?;
+        if !kept.is_empty() {
+            return Ok(WorkspaceReleaseOutcome {
+                kept,
+                ..WorkspaceReleaseOutcome::default()
+            });
+        }
+        executor.invalidate_session(run_id);
+        let cache = executor.run_cache_dir(run_id);
+        tokio::task::spawn_blocking(move || {
+            remove_dir_if_present(&workspace)?;
+            remove_dir_if_present(&cache)
+        })
+        .await
+        .map_err(|e| format!("workspace_release join error: {e}"))?
+        .map_err(|e| format!("remove workspace of run {run_id}: {e}"))?;
+        Ok(WorkspaceReleaseOutcome {
+            removed: true,
+            ..WorkspaceReleaseOutcome::default()
+        })
+    }
+}
+
+impl NodeJobHandler for ProcessWorkspaceReleaseHandler {
+    fn handle(&self, _ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let executor = Arc::clone(&self.executor);
+        Box::pin(async move {
+            let res = match serde_json::from_value::<WorkspaceReleaseRequest>(req.payload.clone()) {
+                Ok(payload) => Self::release(&executor, &payload).await,
+                Err(err) => Err(format!("workspace_release: bad payload: {err}")),
+            };
+            match res {
+                Ok(outcome) => NodeJobResult {
+                    job_id: req.job_id.clone(),
+                    kind: req.kind,
+                    ok: true,
+                    output: serde_json::to_value(&outcome).unwrap_or_default(),
+                    error: None,
+                },
+                Err(msg) => NodeJobResult {
+                    job_id: req.job_id.clone(),
+                    kind: req.kind,
+                    ok: false,
+                    output: serde_json::Value::Null,
+                    error: Some(msg),
+                },
+            }
+        })
+    }
+}
+
+/// How deep under a workspace checkouts are looked for when its root isn't
+/// one (Space repositories sit one level down).
+const CHECKOUT_SCAN_DEPTH: usize = 3;
+
+/// Checkouts under `workspace`, the root alone when it is one. A checkout's
+/// own subdirectories aren't searched: its status covers them.
+fn find_checkouts(workspace: &Path) -> Vec<PathBuf> {
+    let is_checkout = |d: &Path| {
+        std::fs::symlink_metadata(d.join(".git")).is_ok_and(|m| !m.file_type().is_symlink())
+    };
+    if is_checkout(workspace) {
+        return vec![workspace.to_path_buf()];
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(workspace.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // `file_type` doesn't follow symlinks: a link out of the
+            // workspace is never walked.
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if is_checkout(&path) {
+                out.push(path);
+            } else if depth + 1 < CHECKOUT_SCAN_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Places in `workspace` holding work that exists nowhere else, relative to
+/// it (`.` for a root checkout); empty means the workspace can go.
+///
+/// Every checkout counts when it has unsaved work (see
+/// [`crate::git::checkout_has_unsaved_work`]). When the root isn't a
+/// checkout, so does every other top-level entry except Vesper's own
+/// ([`VESPER_WORKSPACE_ENTRIES`]). Gitignored files aren't checked, as with
+/// the checkpoints this stands in for.
+pub async fn unsaved_work(
+    workspace: &Path,
+    trusted: &[String],
+) -> Result<Vec<String>, crate::NodeError> {
+    let root = workspace.to_path_buf();
+    let checkouts = tokio::task::spawn_blocking(move || find_checkouts(&root))
+        .await
+        .map_err(|e| crate::NodeError::Protocol(format!("scan workspace: {e}")))?;
+    let label = |dir: &Path| match dir.strip_prefix(workspace) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => ".".to_owned(),
+    };
+    let mut unsaved = Vec::new();
+    for dir in &checkouts {
+        if crate::git::checkout_has_unsaved_work(dir, workspace, trusted).await? {
+            unsaved.push(label(dir));
+        }
+    }
+    if checkouts.first().is_some_and(|d| d == workspace) {
+        return Ok(unsaved);
+    }
+    let tops: HashSet<String> = checkouts
+        .iter()
+        .filter_map(|d| d.strip_prefix(workspace).ok())
+        .filter_map(|rel| rel.components().next())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let mut stray: Vec<String> = std::fs::read_dir(workspace)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| !VESPER_WORKSPACE_ENTRIES.contains(&name.as_str()) && !tops.contains(name))
+        .collect();
+    stray.sort();
+    unsaved.extend(stray);
+    Ok(unsaved)
+}
+
+/// Whether `dir` was modified within `min_age` (a missing one wasn't).
+fn modified_within(dir: &Path, min_age: Duration) -> bool {
+    std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < min_age)
+}
+
 fn remove_dir_if_present(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
@@ -216,6 +400,12 @@ impl NodeJobHandler for ProcessStoragePruneHandler {
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
+            let min_age = Duration::from_secs(
+                req.payload
+                    .get(STORAGE_PRUNE_MIN_AGE_SECS)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            );
 
             let swept = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, usize)> {
                 let mut candidates = BTreeSet::new();
@@ -238,11 +428,19 @@ impl NodeJobHandler for ProcessStoragePruneHandler {
                     if ws_dir.file_name().is_none_or(|n| n != run_id.as_str()) {
                         continue;
                     }
+                    let cache_dir = executor.run_cache_dir(&run_id);
+                    // A directory this new may belong to a run whose row the
+                    // `active_run_ids` snapshot predates.
+                    if !min_age.is_zero()
+                        && (modified_within(&ws_dir, min_age)
+                            || modified_within(&cache_dir, min_age))
+                    {
+                        continue;
+                    }
                     let Some(_removal) = executor.run_locks().try_remove(&run_id) else {
                         continue;
                     };
                     executor.invalidate_session(&run_id);
-                    let cache_dir = executor.run_cache_dir(&run_id);
                     let mut removed_any = false;
                     if prune_workspaces && ws_dir.exists() {
                         freed_bytes = freed_bytes.saturating_add(dir_size_bytes(&ws_dir));
@@ -443,5 +641,165 @@ mod tests {
         assert!(exec.run_cache_dir(active).exists());
         assert!(exec.workspace_dir_for_run(locked).unwrap().exists());
         assert!(exec.run_cache_dir(locked).exists());
+    }
+
+    #[tokio::test]
+    async fn storage_prune_honours_min_age_for_fresh_orphans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec = Arc::new(ProcessTurnExecutor::new(
+            ProcessTurnExecutorConfig::from_env(tmp.path()),
+            None,
+        ));
+        let fresh = "019a0000-0000-7000-8000-000000000020";
+        std::fs::create_dir_all(exec.workspace_dir_for_run(fresh).unwrap()).unwrap();
+        let handler = ProcessStoragePruneHandler::new(Arc::clone(&exec));
+        let prune = |min_age: u64| NodeJobRequest {
+            job_id: "prune-age".into(),
+            workspace_id: "ws-1".into(),
+            kind: NodeJobKind::StoragePrune,
+            payload: serde_json::json!({
+                "target": "orphans",
+                "active_run_ids": [],
+                STORAGE_PRUNE_MIN_AGE_SECS: min_age,
+            }),
+            secrets: BTreeMap::new(),
+        };
+        let res = handler.handle(job_ctx(), prune(900)).await;
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.output["removed"], 0);
+        assert!(exec.workspace_dir_for_run(fresh).unwrap().is_dir());
+        let res = handler.handle(job_ctx(), prune(0)).await;
+        assert_eq!(res.output["removed"], 1, "{res:?}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Clones a bare origin with one pushed commit into `ws`.
+    fn pushed_checkout(tmp: &Path, ws: &Path) {
+        let origin = tmp.join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "--bare"]);
+        std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
+        git(
+            tmp,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                ws.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(ws.join(".gitignore"), "/target\n").unwrap();
+        git(ws, &["add", "-A"]);
+        git(ws, &["commit", "-q", "-m", "init"]);
+        git(ws, &["push", "-q", "origin", "HEAD:main"]);
+    }
+
+    fn release_req(run_id: &str, trusted: &[String]) -> NodeJobRequest {
+        NodeJobRequest {
+            job_id: "job-release-1".into(),
+            workspace_id: "ws-1".into(),
+            kind: NodeJobKind::WorkspaceRelease,
+            payload: serde_json::to_value(WorkspaceReleaseRequest {
+                run_id: run_id.into(),
+                trusted_commits: trusted.to_vec(),
+            })
+            .unwrap(),
+            secrets: BTreeMap::new(),
+        }
+    }
+
+    fn outcome(res: &NodeJobResult) -> WorkspaceReleaseOutcome {
+        assert!(res.ok, "{res:?}");
+        serde_json::from_value(res.output.clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn release_removes_only_workspaces_with_nothing_unsaved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec = Arc::new(ProcessTurnExecutor::new(
+            ProcessTurnExecutorConfig::from_env(tmp.path()),
+            None,
+        ));
+        let handler = ProcessWorkspaceReleaseHandler::new(Arc::clone(&exec));
+        let run_id = "019a0000-0000-7000-8000-000000000030";
+        let ws = exec.workspace_dir_for_run(run_id).unwrap();
+        pushed_checkout(tmp.path(), &ws);
+        // Ignored build output and Vesper's own files never keep it.
+        std::fs::create_dir_all(ws.join("target/debug")).unwrap();
+        std::fs::write(ws.join("target/debug/big"), "x").unwrap();
+
+        // An unpushed commit keeps it, until Vesper says it pushed that commit.
+        std::fs::write(ws.join("lib.rs"), "fn x() {}").unwrap();
+        git(&ws, &["add", "-A"]);
+        git(&ws, &["commit", "-q", "-m", "work"]);
+        let head = git(&ws, &["rev-parse", "HEAD"]);
+        let kept = outcome(&handler.handle(job_ctx(), release_req(run_id, &[])).await);
+        assert_eq!(kept.kept, vec!["."]);
+        assert!(!kept.removed && ws.join("lib.rs").is_file());
+
+        // A turn on the run: refused, nothing touched.
+        let guard = exec.run_locks().enter(run_id).await;
+        let busy = handler
+            .handle(job_ctx(), release_req(run_id, std::slice::from_ref(&head)))
+            .await;
+        assert!(!busy.ok && ws.is_dir(), "{busy:?}");
+        drop(guard);
+
+        let removed = outcome(
+            &handler
+                .handle(job_ctx(), release_req(run_id, std::slice::from_ref(&head)))
+                .await,
+        );
+        assert!(removed.removed, "{removed:?}");
+        assert!(!ws.exists());
+
+        // Again: nothing there any more.
+        let missing = outcome(&handler.handle(job_ctx(), release_req(run_id, &[])).await);
+        assert!(missing.missing);
+        for bad in ["", "../escape", "not-a-uuid"] {
+            assert!(!handler.handle(job_ctx(), release_req(bad, &[])).await.ok);
+        }
+    }
+
+    #[tokio::test]
+    async fn unsaved_work_names_dirty_checkouts_stashes_and_stray_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        pushed_checkout(tmp.path(), &root.join("repo"));
+        std::fs::write(root.join("AGENTS.md"), "rules").unwrap();
+        std::fs::create_dir_all(root.join(".vesper-run")).unwrap();
+        assert!(unsaved_work(&root, &[]).await.unwrap().is_empty());
+
+        std::fs::write(root.join("repo/wip.rs"), "x").unwrap();
+        std::fs::write(root.join("notes.md"), "the agent's output").unwrap();
+        assert_eq!(
+            unsaved_work(&root, &[]).await.unwrap(),
+            vec!["repo", "notes.md"]
+        );
+        git(&root.join("repo"), &["stash", "-u", "-q"]);
+        std::fs::remove_file(root.join("notes.md")).unwrap();
+        assert_eq!(unsaved_work(&root, &[]).await.unwrap(), vec!["repo"]);
     }
 }
