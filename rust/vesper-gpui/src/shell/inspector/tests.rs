@@ -553,7 +553,7 @@ fn push_review_rejects_changed_request_after_confirmation(cx: &mut TestAppContex
                 let sha=if remote.get(){"second"}else{"first"};
                 return json!({"requests":[{"id":"r","head_sha":sha,"state":"pending","branch":"feat/a","repository":"example/test"}]});
             }
-            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
         });
         let view=cx.new(|cx|{
             let mut ws=Workspace::new(w,cx);

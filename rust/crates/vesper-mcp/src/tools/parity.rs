@@ -1574,7 +1574,7 @@ async fn list_learning_modules_tool(ctx: ToolContext, _args: Value) -> Result<Va
     let rows: Vec<LearningCourse> = sqlx::query_as(
         "SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, \
                 minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, \
-                outline, current_lesson, created_at, ready_at, part \
+                outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id \
          FROM learning_courses \
          WHERE workspace_id = $1 AND user_id = $2 \
          ORDER BY created_at DESC, id DESC LIMIT 100",

@@ -772,6 +772,21 @@ impl Workspace {
             }
             d.scroll.scroll_to_bottom();
         }
+        if matches!(mode, "learning-module" | "learning-outline") {
+            self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+            let d = &mut self.pages[0];
+            d.existing = Some("review".into());
+            d.page.title = "Test learning module".into();
+            d.page.messages[0].body = "Please create a test learn module for me".into();
+            d.page.messages[1].body = "I started a test Guided Learning module on spaced repetition basics, at the new level with a 15-minute budget. Vesper is drafting the outline now; you review and approve it before the lessons are written.".into();
+            d.proposals.learning_sample(if mode == "learning-outline" {
+                "outline_ready"
+            } else {
+                "scoping"
+            });
+            d.proposals.place(&d.meta, d.more);
+            d.scroll.scroll_to_bottom();
+        }
         if mode == "new-chat" {
             self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
             self.pages[0].existing = Some("recent".into());

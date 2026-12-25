@@ -28,6 +28,8 @@ fn pending(k: Kind, v: &Value) -> bool {
     match k {
         Kind::Vm => v["state"] == "pending",
         Kind::Audio | Kind::Video | Kind::Mining => false,
+        // The outline waits on the person in Learn; building needs nothing.
+        Kind::Learning => v["state"] == "outline_ready",
         Kind::Workflow => gate(v).is_some(),
         Kind::Goal => matches!(
             field(v, "status"),
@@ -175,7 +177,13 @@ impl Cards {
         use vesper_client_workbenches::engineering::tools::vm_deps::*;
         self.anchors.clear();
         let vm = self.rows.get(&Kind::Vm).map_or(&[][..], Vec::as_slice);
-        let jobs = [Kind::Audio, Kind::Video, Kind::Workflow, Kind::Push];
+        let jobs = [
+            Kind::Audio,
+            Kind::Video,
+            Kind::Learning,
+            Kind::Workflow,
+            Kind::Push,
+        ];
         if vm.is_empty()
             && !jobs
                 .iter()
@@ -231,6 +239,11 @@ impl Cards {
             rows.iter().any(|v| {
                 *k == Kind::Mining
                     || (*k == Kind::Vm && v["state"] == "approved")
+                    || (*k == Kind::Learning
+                        && matches!(
+                            field(v, "state"),
+                            "scoping" | "researching" | "authoring" | "verifying"
+                        ))
                     || (*k == Kind::Goal
                         && matches!(
                             field(v, "status"),
@@ -258,7 +271,12 @@ impl Document {
             })
             .filter(move |(k, v)| self.proposals.visible(*k, v))
             .filter(move |(k, v)| match k {
-                Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm | Kind::Push => {
+                Kind::Audio
+                | Kind::Video
+                | Kind::Learning
+                | Kind::Workflow
+                | Kind::Vm
+                | Kind::Push => {
                     self.proposals
                         .anchors
                         .get(field(v, "id"))
@@ -389,7 +407,12 @@ impl Workspace {
                         }
                         if matches!(
                             kind,
-                            Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm | Kind::Push
+                            Kind::Audio
+                                | Kind::Video
+                                | Kind::Learning
+                                | Kind::Workflow
+                                | Kind::Vm
+                                | Kind::Push
                         ) {
                             p.place(&d.meta, d.more)
                         }
@@ -775,6 +798,17 @@ impl Cards {
                 "runner_choices":[{"id":"studio","name":"Mac mini","os":"macOS","isolation":"microvm","labels":["always-on"]}]
             }
         }]})));
+    }
+    #[cfg(feature = "snapshots")]
+    pub(super) fn learning_sample(&mut self, state: &str) {
+        self.chat = "review".into();
+        self.receive(
+            Kind::Learning,
+            Some(serde_json::json!({"modules":[{
+                "id":"module-1","chat_id":"review","message_id":"reply","state":state,"error":"",
+                "topic":"Spaced Repetition Basics","level":"new","minutes_budget":15
+            }]})),
+        );
     }
     pub(super) fn skill_sample(&mut self, locked: bool) {
         use serde_json::json;

@@ -9,7 +9,7 @@ use vesper_transport::Method;
 // An empty response object represents a failed read for each card kind.
 // Return the expected list shapes for a healthy chat with no proposals.
 fn empty_lists() -> Value {
-    json!({"requests":[], "proposals":[], "jobs":[], "runs":[], "audio":[], "videos":[]})
+    json!({"requests":[], "proposals":[], "jobs":[], "runs":[], "audio":[], "videos":[], "modules":[]})
 }
 
 fn click(ui: &mut VisualTestContext, id: &'static str) {

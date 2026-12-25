@@ -1422,7 +1422,7 @@ async fn list_courses(State(state): State<AppState>, ext: Extensions) -> Handled
     let rows: Vec<LearningCourse> = sqlx::query_as(
         "SELECT id, workspace_id, user_id, chat_id, research_job_id, topic, goal, level, \
                 minutes_budget, state, error, round, max_sources, max_minutes, max_cost_micros, \
-                outline, current_lesson, created_at, ready_at, part \
+                outline, current_lesson, created_at, ready_at, part, origin_chat_id, origin_run_id \
          FROM learning_courses WHERE workspace_id = $1 AND user_id = $2 \
          ORDER BY created_at DESC, id DESC LIMIT 100",
     )
@@ -1469,6 +1469,9 @@ async fn create_course(State(state): State<AppState>, ext: Extensions, body: Bod
         harness: req.harness.unwrap_or_default(),
         model: req.model.unwrap_or_default(),
         effort: req.effort.unwrap_or_default(),
+        // Started from Learn, not a chat: no chat shows its card.
+        origin_chat_id: None,
+        origin_run_id: None,
     };
     let c = state
         .runs

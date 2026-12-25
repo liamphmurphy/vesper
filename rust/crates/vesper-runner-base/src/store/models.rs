@@ -788,6 +788,8 @@ pub struct LearningCourse {
     pub created_at: DateTime<Utc>,
     pub ready_at: Option<DateTime<Utc>>,
     pub part: i32,
+    pub origin_chat_id: Option<Uuid>,
+    pub origin_run_id: Option<Uuid>,
 }
 
 /// A `learning_lessons` row.
@@ -1468,7 +1470,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("goal_wake_sources", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("goal_run_id", "uuid", false), ("kind", "text", false), ("label", "text", false), ("frequency", "text", false), ("weekdays", "_int4", false), ("month_day", "int4", false), ("at_time", "text", false), ("timezone", "text", false), ("cron", "text", false), ("interval_sec", "int4", false), ("trigger_kind", "text", false), ("filter_json", "jsonb", false), ("enabled", "bool", false), ("next_wake_at", "timestamptz", true), ("last_fired_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("learning_attempts", &[("id", "uuid", false), ("check_id", "uuid", false), ("user_id", "uuid", false), ("response", "_text", false), ("correct", "bool", true), ("confidence", "int2", false), ("created_at", "timestamptz", false)]),
     ("learning_checks", &[("id", "uuid", false), ("lesson_id", "uuid", false), ("seq", "int4", false), ("objective", "text", false), ("kind", "text", false), ("prompt", "text", false), ("options", "_text", false), ("answer", "text", false), ("rubric", "text", false), ("explanation", "text", false), ("sources", "_int4", false)]),
-    ("learning_courses", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("research_job_id", "uuid", true), ("topic", "text", false), ("goal", "text", false), ("level", "text", false), ("minutes_budget", "int4", false), ("state", "text", false), ("error", "text", false), ("round", "int4", false), ("max_sources", "int4", false), ("max_minutes", "int4", false), ("max_cost_micros", "int8", true), ("outline", "jsonb", true), ("current_lesson", "text", false), ("created_at", "timestamptz", false), ("ready_at", "timestamptz", true), ("part", "int4", false)]),
+    ("learning_courses", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("research_job_id", "uuid", true), ("topic", "text", false), ("goal", "text", false), ("level", "text", false), ("minutes_budget", "int4", false), ("state", "text", false), ("error", "text", false), ("round", "int4", false), ("max_sources", "int4", false), ("max_minutes", "int4", false), ("max_cost_micros", "int8", true), ("outline", "jsonb", true), ("current_lesson", "text", false), ("created_at", "timestamptz", false), ("ready_at", "timestamptz", true), ("part", "int4", false), ("origin_chat_id", "uuid", true), ("origin_run_id", "uuid", true)]),
     ("learning_lessons", &[("id", "uuid", false), ("course_id", "uuid", false), ("seq", "int4", false), ("unit_seq", "int4", false), ("key", "text", false), ("title", "text", false), ("objectives", "_text", false), ("prereqs", "_text", false), ("minutes", "int4", false), ("status", "text", false), ("body", "jsonb", false), ("issues", "_text", false)]),
     ("learning_runs", &[("run_id", "uuid", false), ("course_id", "uuid", false), ("role", "text", false), ("round", "int4", false), ("unit_seq", "int4", false), ("part", "int4", false)]),
     ("learning_sources", &[("course_id", "uuid", false), ("n", "int4", false), ("title", "text", false), ("url", "text", false)]),

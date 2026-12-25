@@ -3632,6 +3632,27 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/learning-modules:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: listChatLearningModules
+      summary: The Guided Learning modules started from the chat, oldest first
+      description: |
+        Modules the chat's assistant started with create_learning_module. The
+        chat shows each as a card with its build progress and a link into
+        Learn, whatever the reply says. The module's own tutor chat is
+        separate; this lists by the chat it was started from.
+      tags: [chats]
+      responses:
+        "200":
+          description: The chat's learning modules
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatLearningModules" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/music:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -11120,6 +11141,26 @@ components:
       required: [audio]
       properties:
         audio: { type: array, items: { $ref: "#/components/schemas/ChatAudio" } }
+    ChatLearningModules:
+      type: object
+      required: [modules]
+      properties:
+        modules: { type: array, items: { $ref: "#/components/schemas/ChatLearningModule" } }
+    ChatLearningModule:
+      type: object
+      required: [id, topic, level, minutes_budget, state, error, created_at, chat_id, href]
+      properties:
+        id: { type: string, format: uuid }
+        topic: { type: string }
+        level: { type: string, enum: [new, some, experienced] }
+        minutes_budget: { type: integer }
+        state: { $ref: "#/components/schemas/CourseState" }
+        error: { type: string, description: Why the build failed; empty otherwise }
+        created_at: { type: string, format: date-time }
+        ready_at: { type: string, format: date-time }
+        chat_id: { type: string, format: uuid, description: The chat the module was started from (not its tutor chat) }
+        message_id: { type: string, format: uuid, description: "The reply of the turn that started the module, which the card sits under; absent while that turn is still running" }
+        href: { type: string, description: "The module in Learn, /learn/{id}" }
     StartChatMusicRequest:
       type: object
       required: [prompt]

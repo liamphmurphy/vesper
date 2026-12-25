@@ -35,7 +35,7 @@ width=study
 theme=(VESPER_GPUI_MODE=dark)
 capture_view home-empty VESPER_GPUI_PAGE=home
 capture_view split VESPER_GPUI_SPLIT=1
-for mode in branch workbench work-log agents-live skill skill-locked new-chat model palette; do
+for mode in branch workbench work-log agents-live skill skill-locked learning-module learning-outline new-chat model palette; do
     capture_view "$mode" VESPER_GPUI_MOCK="$mode"
 done
 for block in math mermaid svg-steps bar stacked-area scatter histogram heatmap calendar-heatmap radar sankey waterfall; do
