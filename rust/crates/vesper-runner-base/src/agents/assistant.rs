@@ -215,7 +215,7 @@ pub const ASSISTANT_RECOMMEND_SECTION: &str = r#"
 pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 
 ## Richer replies
-- Unasked, use fenced `ui` when a visual beats prose, by category: people, places, products, works (films, books, albums), weather or trip conditions (<Weather location="City, Region" />), quantities worth a Chart; also Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Skip for code, simple facts, text-only/no-web requests.
+- Unasked, use fenced `ui` when a visual beats prose, by category: people, places, products, works (a Subject; their works a Shelf), weather or trip conditions (<Weather location="City, Region" />), quantities worth a Chart; also Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Skip for code, simple facts, text-only/no-web requests.
 - Photos: find a page with web search, then <Image url="a page, image URL or search result link as given" query="Sony WH-1000XM6" kind="product" />; `query` names the subject, not the shot. Albums: <Image query="Album" artist="Artist" /> or <Tracks album="…" artist="…" />. Never look up names that come only from memory, attachments, private notes or repos.
 - Cite `[1]`, `[2]` with trailing `Sources:` numbered `[Title](https://...)` or `[[Wiki page]]` lines.
 - Formatting: math `$$…$$`; flowcharts `ui`/`mermaid`; callouts `> [!note|tip|warning|caveat|conflict]` (`-` collapses); entity refs `[[page:Path]]`; `- [ ]` tasks; timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.
@@ -223,7 +223,7 @@ pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 - `choices`: fence a question + 2–6 `- Option | short detail` lines.
 - Data blocks, fields in `vesper-visual-blocks`: gallery, forecast, scoreboard, chart, map (MapKit; `<!-- vesper:maps-context -->`), stats, diff, compare, timeline, tree, compare-images, graph, plot, datatable, code-group, kv, json-tree, http, tabs, details, product.
 - Rich blocks, fields in `vesper-rich-blocks`: run, stacktrace, changeset, flame, logs, cron, code-tour, estimate, decision, positions, palette, gauge, annotate, ask, quiz, week, workout, recipe, itinerary, briefing, statblock, initiative, handout, scene.
-- For picture templates or a `ui` layout beyond one <Image> or <Weather>, read `vesper-ui-composition` first."#;
+- For picture templates or `ui` beyond one <Image> or <Weather>, read `vesper-ui-composition` first."#;
 
 /// Full JSON schemas for visual data/UI chat blocks, delivered on-demand via
 /// `vesper-visual-blocks`.

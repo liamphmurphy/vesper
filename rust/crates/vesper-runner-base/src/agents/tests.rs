@@ -153,6 +153,10 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 "<Tracks",
                 "kind=\"product\"",
                 "picture templates",
+                // When a template applies, not only where to read about one:
+                // models that skip the reference otherwise know only the
+                // lone <Image> shown in the Photos line.
+                "works (a Subject; their works a Shelf)",
                 "Itinerary",
                 "no-web",
                 "memory, attachments, private notes or repos",
