@@ -648,3 +648,88 @@ fn settling_a_streamed_reply_keeps_its_text_and_pictures_in_place(cx: &mut TestA
         );
     }
 }
+
+#[gpui::test]
+fn tool_start_reset_keeps_the_draft_mounted(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (commands, _requests) = async_channel::bounded(1);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(760.), px(840.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, _| {
+            let d = &mut ws.pages[0];
+            d.session = Some(Session {
+                commands,
+                busy: true,
+                ..Session::fixture()
+            });
+            d.existing = Some("chat".into());
+            d.page.messages.clear();
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let send = |ui: &mut VisualTestContext, seq, chunk: &str, reset| {
+        let update = Update::Text(CsDeltaInput {
+            chat_id: "chat".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            seq,
+            delta: chunk.into(),
+            reset,
+            done: false,
+        });
+        ui.update(|w, cx| view.update(cx, |ws, cx| ws.receive(0, update, w, cx)));
+        ui.run_until_parked();
+    };
+    let partial = |ui: &mut VisualTestContext| {
+        ui.read(|cx| {
+            view.read(cx).pages[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .partial
+                .clone()
+        })
+    };
+    send(&mut ui, 1, "Let me check.", true);
+    assert!(ui.debug_bounds("body-0").is_some());
+    // A tool start arrives as an empty reset that closes the segment.
+    send(&mut ui, 2, "", true);
+    assert!(
+        ui.debug_bounds("body-0").is_some(),
+        "the draft must stay mounted while a tool runs"
+    );
+    assert_eq!(partial(&mut ui).as_deref(), Some("Let me check.\n\n"));
+    // The empty new segment means a tool is running, not that text is streaming.
+    ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            let a = &mut ws.pages[0].activity;
+            assert!(
+                !a.streaming,
+                "the orbit must not show writing while a tool runs"
+            );
+            a.sample_log(true);
+            assert!(a.tool_running());
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    let body = ui.debug_bounds("body-0").unwrap();
+    let done = ui
+        .debug_bounds("draft-chip-done")
+        .expect("finished steps fold into one chip");
+    let running = ui
+        .debug_bounds("draft-chip-running")
+        .expect("the running tool shows inside the draft");
+    assert!(done.top() >= body.bottom() && running.top() >= body.bottom());
+    send(&mut ui, 3, "Found it.", false);
+    assert_eq!(
+        partial(&mut ui).as_deref(),
+        Some("Let me check.\n\nFound it.")
+    );
+    ui.read(|cx| assert!(view.read(cx).pages[0].activity.streaming));
+}
