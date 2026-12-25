@@ -462,6 +462,8 @@ impl Runner {
             log_key: log_key.map(str::to_string),
             work,
             imgs,
+            // The caller ran the turn's jobs already (`run_chat_image_jobs`).
+            image_worker_runs_jobs: false,
             svc: self.runs_service(),
             voicer: self.reply_voicer.clone(),
         });
@@ -741,6 +743,7 @@ pub async fn settle_node_chat_turn(
             ..ChatTurnCode::default()
         },
         imgs,
+        image_worker_runs_jobs: true,
         svc,
         voicer: None,
     };
@@ -886,6 +889,9 @@ struct TurnFinish {
     log_key: Option<String>,
     work: ChatTurnCode,
     imgs: Vec<GeneratedImage>,
+    /// The turn's queued image jobs run after settlement
+    /// (`ChatImageWorker`, Node Link), not before it.
+    image_worker_runs_jobs: bool,
     svc: runs::Service,
     voicer: Option<Arc<dyn ReplyVoicer>>,
 }
@@ -998,17 +1004,24 @@ async fn settle_chat_turn(
     .await)?;
     // generate_image requests the turn never got to (its reply failed, or
     // the run was stopped) end as failed rather than staying queued with
-    // nothing to show for them.
+    // nothing to show for them. A successful Node Link turn's requests are
+    // still ahead of it: the control plane's image worker makes them once
+    // this commits, and queues the follow-up then.
     let drop_reason = if run.state != "running" {
-        "stopped"
+        Some("stopped")
     } else if f.turn_failed {
-        "the reply failed before the image could be made"
+        Some("the reply failed before the image could be made")
+    } else if f.image_worker_runs_jobs {
+        None
     } else {
-        "the image step never ran"
+        Some("the image step never ran")
     };
-    let dropped = qij::fail_queued_chat_image_jobs(&mut *conn, drop_reason, run.id, turn.id)
-        .await
-        .map_err(db)?;
+    let dropped = match drop_reason {
+        Some(reason) => qij::fail_queued_chat_image_jobs(&mut *conn, reason, run.id, turn.id)
+            .await
+            .map_err(db)?,
+        None => Vec::new(),
+    };
     if run.state != "running" && run.state != "paused" {
         return Ok(out);
     }
