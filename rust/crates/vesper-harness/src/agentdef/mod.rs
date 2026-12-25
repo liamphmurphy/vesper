@@ -563,15 +563,6 @@ pub const EAGER_VESPER_TOOLS: [&str; 4] = [
     "run_subagents",
 ];
 
-/// Load up front alongside `EAGER_VESPER_TOOLS` on coding turns.
-pub const EAGER_CODE_VESPER_TOOLS: [&str; 5] = [
-    "code_symbols",
-    "code_definition",
-    "code_callers",
-    "code_grep",
-    "code_search",
-];
-
 /// The vesper tools Code Mode adds.
 pub const CODE_MODE_TOOLS: [&str; 2] = ["run_script", "search_tools"];
 
@@ -616,9 +607,6 @@ pub fn eager_tools_for_spec(spec: &Resolved) -> Vec<&'static str> {
     if spec.option(OPTION_NO_TOOLS) == "true" || spec.option(OPTION_NO_MCP) == "true" {
         return out;
     }
-    if spec.mode("repo:read") != Mode::Denied {
-        out.extend(EAGER_CODE_VESPER_TOOLS);
-    }
     if code_mode_on(spec) {
         out.extend(CODE_MODE_TOOLS);
     }
@@ -629,7 +617,7 @@ pub fn eager_tools_for_spec(spec: &Resolved) -> Vec<&'static str> {
 }
 
 /// The one line every coding prompt carries about exploring a codebase.
-pub const BATCH_EXPLORATION_GUIDE: &str = "Explore in batches: use code_symbols/code_definition/code_callers for Go/Swift/TS/JS symbols, code_search for concepts, and code_grep (not raw grep) for literals/configs/SQL. Combine independent reads in one turn and stop exploring once you know where the change goes.";
+pub const BATCH_EXPLORATION_GUIDE: &str = "Explore in batches: use your harness's native search tools or `rg` for symbols, literals, configs and SQL. Combine independent reads in one turn and stop exploring once you know where the change goes.";
 
 /// The one line every coding prompt carries about looking at a UI change.
 pub const SCREENSHOT_GUIDE: &str = "After changing something a person looks at (a page, a screen, a component), look at it yourself before calling it done. `screenshot URL -o shot.png` saves a PNG of a web page this VM can reach, such as your dev server (`screenshot --help` lists the viewport and dark-mode options). Open the PNG with your file-reading tool, fix what looks wrong, and say plainly when you couldn't take one.";

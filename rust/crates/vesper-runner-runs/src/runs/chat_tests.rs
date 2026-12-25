@@ -1133,7 +1133,6 @@ fn chat_spec_outside_a_space_drops_code_and_space_work() {
             "use_repository",
             "request_push",
             "run_script",
-            "code_grep",
         ] {
             assert!(!tools.iter().any(|t| t == gone), "{h}: Chat lists {gone}");
         }

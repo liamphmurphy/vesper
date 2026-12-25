@@ -19,7 +19,6 @@ pub mod chat_suggestions;
 pub mod chat_videos;
 pub mod checkpoints;
 pub mod code_review;
-pub mod codegraph_queries;
 pub mod connectors;
 pub mod coordinator;
 pub mod custom_apps;
