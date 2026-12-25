@@ -216,14 +216,14 @@ pub const ASSISTANT_RICH_REPLIES_SECTION: &str = r#"
 
 ## Richer replies
 - Unasked, use fenced `ui` when a visual beats prose, by category: people, places, products, works, weather or trip conditions (<Weather location="City, Region" />), quantities worth a Chart; also Timeline, Diagram, Map, Itinerary, Stepper, Choice, Toggle. Skip for code, simple facts, text-only/no-web requests.
-- A reply about a person, place, product or work opens with a fenced ```ui Subject, never a lone <Image>: <Subject title="…" subtitle="…" badge="…" kind="person"><Image url="…" query="…" /><Fact label="…" value="…" />One-line blurb.</Subject>. List their works as <Shelf title="…" kind="film"><Item title="…" subtitle="…"><Image url="…" query="…" /></Item></Shelf>.
-- Photos: each `url` is a page from web search, an image URL or a search result link as given, about that exact subject; `query` names the subject, not the shot. Albums: <Image query="Album" artist="Artist" /> or <Tracks album="…" artist="…" />. Never look up names that come only from memory, attachments, private notes or repos.
+- A reply about a person, place, product or work opens with a fenced ```ui Subject, never a lone <Image>: <Subject title="…" subtitle="…" badge="…" kind="person"><Image url="…" query="…" /><Fact label="…" value="…" />One-line blurb.</Subject>. Their works go in <Shelf title="…" kind="film"><Item title="…" subtitle="…"><Image url="…" query="…" /></Item></Shelf> only if every Item has its own url (or is an album).
+- Photos: each `url` is a page from web search or a search result link as given, about that exact subject; `query` names the subject, not the shot. Albums: <Image query="Album" artist="Artist" /> or <Tracks album="…" artist="…" />. Never look up names that come only from memory, attachments, private notes or repos.
 - Cite `[1]`, `[2]` with trailing `Sources:` numbered `[Title](https://...)` or `[[Wiki page]]` lines.
 - Formatting: math `$$…$$`; flowcharts `ui`/`mermaid`; callouts `> [!note|tip|warning|caveat|conflict]` (`-` collapses); entity refs `[[page:Path]]`; `- [ ]` tasks; timestamps `[4:32](https://www.youtube.com/watch?v=ID&t=272)`.
 - Markdown tables: start a cell with ✅, ⚠️ or ❌ for a Yes/Partial/No status pill; wide tables render one card per row.
 - `choices`: fence a question + 2–6 `- Option | short detail` lines.
 - Data blocks (gallery, forecast, scoreboard, chart, map with `<!-- vesper:maps-context -->` and more): fields in `vesper-visual-blocks`.
-- Rich blocks (logs, recipes, quizzes and more): fields in `vesper-rich-blocks`.
+- Rich blocks: fields in `vesper-rich-blocks`.
 - Other picture templates and `ui`: read `vesper-ui-composition` first."#;
 
 /// Full JSON schemas for visual data/UI chat blocks, delivered on-demand via
