@@ -346,6 +346,20 @@ pub(super) fn summary(t: &Ticket) -> String {
                 draft["max_wall_clock_sec"]
             ))
         }
+        Learning => parts.extend([
+            field(v, "topic").to_owned(),
+            match field(v, "level") {
+                "new" => "New to it",
+                "some" => "Some background",
+                "experienced" => "Experienced",
+                _ => "",
+            }
+            .to_owned(),
+            v["minutes_budget"]
+                .as_i64()
+                .map(|m| format!("{m} min"))
+                .unwrap_or_default(),
+        ]),
         Push => parts.push(field(v, "title").into()),
         _ => {
             for key in [
@@ -388,6 +402,15 @@ fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
     if warn {
         return (style::RED, "Blocked");
     }
+    if t.kind == Learning {
+        return match field(v, "state") {
+            "outline_ready" => (style::ORANGE, "Needs you"),
+            "ready" => (style::GREEN, "Ready"),
+            "failed" => (style::RED, "Failed"),
+            "stopped" => (MUTED, "Stopped"),
+            _ => (style::BLUE, "Building"),
+        };
+    }
     if t.kind == Push && !inspector::push_allowed(v) {
         return if inspector::push_overridable(v) {
             (style::ORANGE, "Needs override")
@@ -409,10 +432,25 @@ fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
     }
 }
 
+/// Where a module's build is, in the person's terms. A failure's reason
+/// comes from its `error` field instead.
+fn learning_progress(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "scoping" => "Drafting an outline.",
+        "outline_ready" => "The outline is ready. Approve it in Learn and the lessons get written.",
+        "researching" => "Gathering sources.",
+        "authoring" => "Writing the lessons.",
+        "verifying" => "Checking the lessons against their sources.",
+        "ready" => "Ready to start.",
+        "stopped" => "Stopped before it was finished.",
+        _ => return None,
+    })
+}
+
 fn actions(t: &Ticket) -> Vec<Decision> {
     match t.kind {
         Push => vec![Approve, OverridePush, AlwaysPush, Reject],
-        Mining | Video => vec![],
+        Mining | Video | Learning => vec![],
         Audio => vec![Stop],
         Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
         Goal if t.data()["mode"] != "contract" => vec![Approve, Reject, GoalAction("suppress")],
@@ -662,7 +700,7 @@ impl Workspace {
         };
         let locked = p.busy || d.archived || p.failures.contains(&kind);
         let is_wisp = kind == Goal && wisp::is_draft(v);
-        let has_preview = kind != Mining;
+        let has_preview = !matches!(kind, Mining | Learning);
         let expanded = has_preview && p.expanded.contains(&(kind, id.clone()));
         let needs_review = has_preview && !expanded && matches!(kind, Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
@@ -674,6 +712,7 @@ impl Workspace {
             Workflow => "workflow",
             Audio => "audio-render",
             Video => "video-render",
+            Learning => "learning",
             Calendar => "calendar",
             Goal => "next-step",
             Persona | Character => "persona",
@@ -1064,6 +1103,24 @@ impl Workspace {
                     cx.notify()
                 })));
         }
+        if kind == Learning && valid(&id) {
+            let state = field(v, "state");
+            panel = panel.children(learning_progress(state));
+            let href = format!("/learn/{id}");
+            let open = Button::new(format!("{key}-learn"));
+            #[cfg(all(test, feature = "snapshots"))]
+            let open = open.debug_selector(|| "Learning-learn".into());
+            bar = bar.child(
+                open.small()
+                    .when(matches!(state, "outline_ready" | "ready"), |b| b.primary())
+                    .label(if state == "outline_ready" {
+                        "Review outline"
+                    } else {
+                        "Open in Learn"
+                    })
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
+            );
+        }
         if has_preview && !(is_wisp && goal_editor.is_some()) {
             let preview = Button::new(format!("{key}-preview"));
             #[cfg(all(test, feature = "snapshots"))]
@@ -1248,6 +1305,30 @@ fn review_status_is_explicit_even_without_color() {
         };
         assert_eq!(review_status(&ticket, false), expected);
         assert_eq!(review_status(&ticket, true), (style::RED, "Blocked"));
+    }
+}
+
+#[core::prelude::v1::test]
+fn learning_card_says_where_the_build_is() {
+    for (state, badge, progress) in [
+        ("scoping", (style::BLUE, "Building"), true),
+        ("outline_ready", (style::ORANGE, "Needs you"), true),
+        ("authoring", (style::BLUE, "Building"), true),
+        ("ready", (style::GREEN, "Ready"), true),
+        ("stopped", (MUTED, "Stopped"), true),
+        ("failed", (style::RED, "Failed"), false),
+    ] {
+        let t = Ticket {
+            kind: Learning,
+            rows: vec![
+                serde_json::json!({"id":"m","state":state,"topic":"Spaced repetition",
+                "level":"new","minutes_budget":15}),
+            ],
+        };
+        assert_eq!(review_status(&t, false), badge, "{state}");
+        assert_eq!(learning_progress(state).is_some(), progress, "{state}");
+        assert_eq!(summary(&t), "Spaced repetition · New to it · 15 min");
+        assert!(actions(&t).is_empty());
     }
 }
 

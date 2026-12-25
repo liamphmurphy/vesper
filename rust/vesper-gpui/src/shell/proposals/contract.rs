@@ -15,14 +15,15 @@ pub(super) enum Kind {
     Workflow,
     Audio,
     Video,
+    Learning,
     Goal,
     Persona,
     Push,
 }
 use Kind::*;
-pub(super) const ALL: [Kind; 14] = [
-    Audio, Video, Workflow, Vm, Goal, Push, Calendar, Connector, Secret, Character, Gate, Persona,
-    Mining, Skill,
+pub(super) const ALL: [Kind; 15] = [
+    Audio, Video, Learning, Workflow, Vm, Goal, Push, Calendar, Connector, Secret, Character, Gate,
+    Persona, Mining, Skill,
 ];
 
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -45,6 +46,7 @@ impl Kind {
             Workflow => "workflow",
             Audio => "chat_audio",
             Video => "chat_video",
+            Learning => "learning",
             Push => "push",
             Goal => "goal",
         }
@@ -62,6 +64,7 @@ impl Kind {
             Workflow => "Workflow",
             Audio => "Audio",
             Video => "Video",
+            Learning => "Learning module",
             Goal => "Goal",
             Persona => "Persona",
             Push => "Push request",
@@ -84,6 +87,7 @@ impl Kind {
             Workflow => "workflows",
             Audio => "audio",
             Video => "videos",
+            Learning => "learning-modules",
             Goal => "goal",
             Persona => "persona-proposals",
             Push => "push-requests",
@@ -97,6 +101,7 @@ impl Kind {
             Workflow => "runs",
             Audio => "audio",
             Video => "videos",
+            Learning => "modules",
             _ => "proposals",
         };
         let mut rows = std::mem::take(value.get_mut(key)?.as_array_mut()?);
@@ -111,7 +116,7 @@ impl Kind {
                 }
                 Calendar => v["session_id"] == chat && v["status"] == "pending",
                 Character | Gate | Persona => v["chat_id"] == chat && v["state"] == "pending",
-                Vm | Workflow => v["chat_id"] == chat,
+                Vm | Workflow | Learning => v["chat_id"] == chat,
                 Connector | Secret => v["state"].is_null() || v["state"] == "pending",
                 Goal => {
                     v["chat_id"] == chat && matches!(field(v, "status"), "pending" | "proposed")

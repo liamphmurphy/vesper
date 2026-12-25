@@ -158,6 +158,88 @@ fn job_lifecycle_and_missing_parents() {
     assert!(cards.anchors.is_empty() && !cards.rows[&Video].is_empty());
 }
 
+#[test]
+fn learning_module_sits_under_its_turns_reply_and_waits_on_the_outline() {
+    let mut cards = Cards {
+        chat: "c".into(),
+        ..Default::default()
+    };
+    assert_eq!(Learning.list("c"), "/api/v1/chats/c/learning-modules");
+    assert!(cards.receive(
+        Learning,
+        Some(json!({"modules":[
+            {"id":"m","chat_id":"c","state":"scoping","topic":"Spaced repetition"},
+            {"id":"x","chat_id":"other","state":"ready"}
+        ]}))
+    ));
+    assert_eq!(cards.rows[&Learning].len(), 1, "only this chat's modules");
+    assert!(cards.running(), "a module being built keeps its card fresh");
+    assert!(!cards.needs_attention());
+    // The starting turn hasn't replied: the card waits at the end of the chat.
+    cards.place(&[json!({"id":"question"})], false);
+    assert!(cards.anchors.is_empty());
+
+    cards.receive(
+        Learning,
+        Some(json!({"modules":[{"id":"m","chat_id":"c","state":"outline_ready","message_id":"reply"}]})),
+    );
+    cards.place(&[json!({"id":"question"}), json!({"id":"reply"})], false);
+    assert_eq!(cards.anchors["m"], "reply");
+    assert!(!cards.running());
+    assert!(cards.needs_attention(), "the outline waits on the person");
+    let t = ticket(Learning, cards.rows[&Learning][0].clone());
+    assert!(
+        [Approve, Reject, Stop]
+            .into_iter()
+            .all(|a| t.post("c", a, "").is_none()),
+        "the card opens Learn; it decides nothing"
+    );
+
+    cards.receive(Learning, Some(json!({})));
+    assert!(cards.failures.contains(&Learning));
+}
+
+/// The reply in this chat never mentioned the module, which is how the card
+/// went missing: it has to come from the server, not the message text.
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn learning_module_card_shows_without_a_reply_and_opens_learn(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+        let (client, _) = crate::live::review_fixture_with(cx, |path| {
+            if path == "/api/v1/chats/review/learning-modules" {
+                return json!({"modules":[{"id":"module-1","chat_id":"review",
+                    "topic":"Spaced Repetition Basics","level":"new","minutes_budget":15,
+                    "state":"outline_ready","error":""}]});
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            ws.sync_cards(0, w, cx);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("Learning-learn")
+        .expect("learning module card missing");
+    visual.simulate_click(bounds.center(), Default::default());
+    visual.run_until_parked();
+    visual.update(|_, cx| assert_eq!(view.read(cx).selected(hub::Destination::Learn), "module-1"));
+}
+
 #[cfg(feature = "snapshots")]
 #[gpui::test]
 fn chat_without_reply_loads_and_reviews_skill(cx: &mut TestAppContext) {
@@ -179,7 +261,7 @@ fn chat_without_reply_loads_and_reviews_skill(cx: &mut TestAppContext) {
             if path.ends_with("connector-proposals") {
                 return Value::Null;
             }
-            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
         });
         requests = Some(rx);
         let view = cx.new(|cx| {
@@ -240,7 +322,7 @@ fn confirmed_approval_posts_while_the_sheet_holds_focus(cx: &mut TestAppContext)
             if path == "/api/v1/skill-proposals?status=pending" {
                 return json!({"proposals":[sample.rows[&Skill][0].clone()]});
             }
-            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
         });
         requests = Some(rx);
         let view = cx.new(|cx| {
@@ -538,7 +620,7 @@ fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut Test
                 }
                 return json!({"requests":[v]});
             }
-            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
         });
         requests = Some(rx);
         let view = cx.new(|cx| {

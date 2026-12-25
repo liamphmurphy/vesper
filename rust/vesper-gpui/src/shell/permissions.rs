@@ -386,7 +386,7 @@ mod tests {
                         "command_kind":"install"
                     }]});
                 }
-                json!({"approvals":[],"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+                json!({"approvals":[],"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[]})
             });
             requests = Some(rx);
             let view = cx.new(|cx| {
