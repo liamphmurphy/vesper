@@ -616,6 +616,19 @@ fn parse_segments_ref(
                 continue;
             }
 
+            // A composed layout. Validation needs the whole reply (and its
+            // streaming state), so the shell lowers it (`rb_ui_lower`).
+            if tag == "ui" {
+                flush_markdown(&mut md_buffer, &mut segments);
+                segments.push(CsSegment::SpecialFence {
+                    kind: "ui".to_string(),
+                    source: code,
+                    info: info_opt,
+                });
+                i = next_index;
+                continue;
+            }
+
             if tag == "followups" {
                 while md_buffer
                     .last()
@@ -1509,6 +1522,22 @@ Sources:
                 end: 100
             }
         );
+    }
+
+    #[test]
+    fn ui_fences_become_composed_segments_not_code_blocks() {
+        let md = "Here she is.\n\n```ui\n<Subject title=\"Ada\"><Image url=\"https://a.example/ada.jpg\"/></Subject>\n```\n\nMore.";
+        let parsed = cs_parse_transcript_segments(md.into(), vec![], false, false);
+        assert_eq!(parsed.segments.len(), 3, "{:?}", parsed.segments);
+        assert!(matches!(
+            &parsed.segments[1],
+            CsSegment::SpecialFence { kind, source, .. }
+                if kind == "ui" && source.starts_with("<Subject")
+        ));
+        assert!(!matches!(
+            &parsed.segments[2],
+            CsSegment::Markdown { text } if text.contains("```")
+        ));
     }
 
     #[test]
