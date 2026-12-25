@@ -148,15 +148,19 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
             for hint in [
                 "web search",
                 "<Image url=",
-                "query=\"Sony WH-1000XM6\"",
                 "search result link as given",
+                "about that exact subject",
                 "<Tracks",
-                "kind=\"product\"",
                 "picture templates",
-                // When a template applies, not only where to read about one:
-                // models that skip the reference otherwise know only the
-                // lone <Image> shown in the Photos line.
-                "works (a Subject; their works a Shelf)",
+                // The Subject and Shelf syntax itself, not just a pointer to
+                // the reference: Sonnet skips vesper-ui-composition and, with
+                // only the template names, wrote 0 of 8 real person, place
+                // and product replies as a Subject (8 of 8 with the syntax).
+                "fenced ```ui Subject, never a lone <Image>",
+                "<Subject title=",
+                "<Fact label=",
+                "<Shelf title=",
+                "<Item title=",
                 "Itinerary",
                 "no-web",
                 "memory, attachments, private notes or repos",
