@@ -5,6 +5,24 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Refresh Rust bindings"
+               scriptText = "# Refresh the generated Rust bindings the app links; skips in about a second when unchanged.&#10;# env -i: Xcode's build settings (SDKROOT and friends) would break cargo's host builds.&#10;# Xcode ignores a failing pre-action, so the outcome goes to a log.&#10;repo=&quot;$(cd &quot;${PROJECT_DIR}/..&quot; &amp;&amp; pwd)&quot;&#10;mkdir -p &quot;${repo}/macos/staged&quot;&#10;/usr/bin/env -i HOME=&quot;${HOME}&quot; USER=&quot;${USER}&quot; \&#10;  PATH=&quot;${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin&quot; \&#10;  &quot;${repo}/scripts/build-rust-apple.sh&quot; &gt;&quot;${repo}/macos/staged/xcode-rust-ffi.log&quot; 2&gt;&amp;1&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "FF0000010000000000000001"
+                     BuildableName = "VesperCompanion.app"
+                     BlueprintName = "VesperCompanion"
+                     ReferencedContainer = "container:VesperCompanion.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
