@@ -150,6 +150,9 @@ pub enum Update {
     Uploaded(String),
     Posting,
     Rejected,
+    /// The persona answering the message just accepted (the chat's
+    /// `speaker`), sent ahead of [`Update::Accepted`].
+    Speaker(Value),
     Accepted(String, bool, Option<vesper_app_core::ChatMessageItem>),
     Text(vesper_client_store::chat_stream::stream_store::CsDeltaInput),
     GateProgress(
@@ -935,15 +938,18 @@ async fn run(
                     .await
                     .map_err(|_| "Session closed")?;
             }
-            let receipt = network::post_message(
+            let posted = network::post_message(
                 app,
                 &format!("/api/v1/chats/{chat}/{endpoint}"),
                 &data,
                 events,
             )
             .await?;
+            if let Some(speaker) = posted.speaker {
+                events.send(Update::Speaker(speaker)).await.ok();
+            }
             events
-                .send(Update::Accepted(text, edit, receipt))
+                .send(Update::Accepted(text, edit, posted.receipt))
                 .await
                 .ok();
         }
