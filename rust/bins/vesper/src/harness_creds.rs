@@ -116,9 +116,12 @@ impl LoginSaving<'_> {
 }
 
 /// The logins a zero-DB node's VMs rotated, waiting to go back to the
-/// control plane in the next settled turn's `TurnComplete`. A refresh token
+/// control plane: in the next heartbeat's `RefreshedLogins` when the server
+/// takes it, else in the next settled turn's `TurnComplete`. A refresh token
 /// is single-use: without this the control plane keeps the spent one and
-/// hands it to every later turn. The backend only saves a validated, newer
+/// hands it to every later turn. It lives in memory only (a login is a
+/// credential), so sending it promptly is what keeps a node restart from
+/// losing one. The backend only saves a validated, newer
 /// refresh, so the newest per `(scope, harness)` wins. Having a saver also
 /// lets the backend's auth coordinator track rotations, so this node's next
 /// VM boots with the newest login even before the control plane has it.
@@ -138,6 +141,25 @@ impl LoginOutbox {
                 .insert((scope, harness), auth);
             Box::pin(async { Ok(()) })
         })
+    }
+
+    /// Puts back logins [`Self::take`] handed out that never reached the
+    /// control plane, unless a newer rotation for the same harness and scope
+    /// arrived meanwhile.
+    pub(crate) fn give_back(&self, logins: Vec<RefreshedLogin>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for login in logins {
+            let harness = match login.harness.as_str() {
+                HARNESS_CLAUDE_CODE => HARNESS_CLAUDE_CODE,
+                HARNESS_CODEX => HARNESS_CODEX,
+                HARNESS_ANTIGRAVITY => HARNESS_ANTIGRAVITY,
+                _ => continue,
+            };
+            pending.entry((login.scope, harness)).or_insert(login.login);
+        }
     }
 
     /// Takes the logins waiting for workspace `ws` (a turn's
@@ -303,5 +325,17 @@ mod tests {
         assert!(outbox.take(&ws.to_string()).is_empty(), "handed out once");
         assert!(outbox.take("not-a-workspace").is_empty());
         assert_eq!(outbox.take(&other.to_string()).len(), 1);
+
+        // A login handed back after a failed send waits again, unless the
+        // VM rotated a newer one meanwhile.
+        outbox.give_back(got.clone());
+        let newer = claude_login("d", 7_200_000);
+        claude(ws.to_string(), newer.clone()).await.unwrap();
+        outbox.give_back(got);
+        let mut again = outbox.take(&ws.to_string());
+        again.sort_by(|a, b| a.harness.cmp(&b.harness));
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[0].login, newer, "the newer rotation wins");
+        assert_eq!(again[1].harness, HARNESS_CODEX);
     }
 }

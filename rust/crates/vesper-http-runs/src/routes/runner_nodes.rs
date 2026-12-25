@@ -1892,6 +1892,12 @@ async fn handle_node_text_frame(
             }
             true
         }
+        ClientFrame::RefreshedLogins { logins } => {
+            // Rotations from between turns (warm sessions, subagents, usage
+            // checks), sent as soon as the node sees them.
+            save_refreshed_logins(state, session, None, &logins).await;
+            true
+        }
         ClientFrame::WorkloadStatus {
             workload_id,
             kind,
@@ -2802,7 +2808,7 @@ async fn settle_node_turn_complete(
     // Only once the lease proved the turn is this node's. Saved before the
     // settlement so a resend after a failed write saves it again (a no-op
     // once saved).
-    save_refreshed_logins(state, session, &settled.turn_id, refreshed_logins).await;
+    save_refreshed_logins(state, session, Some(&settled.turn_id), refreshed_logins).await;
     if let Err(err) = persist_turn_completion(
         &state.pool,
         &state.runs,
@@ -2845,15 +2851,15 @@ async fn settle_node_turn_complete(
     true
 }
 
-/// Saves the plan logins a zero-DB node's VM rotated during a turn, so the
-/// next turn isn't handed a spent refresh token. A node only ever writes its
-/// own workspace's logins, and only a valid refresh of the stored one
-/// (`save_refreshed_login`): the login was read from a VM an agent could
-/// write to. Failures are logged; the turn still settles.
+/// Saves the plan logins a zero-DB node's VMs rotated, during a turn or
+/// between turns, so the next turn isn't handed a spent refresh token. A node
+/// only ever writes its own workspace's logins, and only a valid refresh of
+/// the stored one (`save_refreshed_login`): the login was read from a VM an
+/// agent could write to. Failures are logged; the turn still settles.
 async fn save_refreshed_logins(
     state: &AppState,
     session: &NodeSession,
-    turn_id: &str,
+    turn_id: Option<&str>,
     logins: &[RefreshedLogin],
 ) {
     for login in logins {
@@ -2863,7 +2869,7 @@ async fn save_refreshed_logins(
         if scope_ws != Some(session.workspace_id) {
             tracing::warn!(
                 node_id = %session.node_id,
-                %turn_id,
+                ?turn_id,
                 harness = %login.harness,
                 "dropping a refreshed login for another workspace"
             );
@@ -2879,7 +2885,7 @@ async fn save_refreshed_logins(
         {
             tracing::warn!(
                 node_id = %session.node_id,
-                %turn_id,
+                ?turn_id,
                 harness = %login.harness,
                 %err,
                 "save refreshed login"
@@ -3512,11 +3518,11 @@ mod tests {
     use tower::ServiceExt as _;
     use vesper_core::blob;
     use vesper_db::testdb::{self, TestDb};
+    use vesper_node_proto::{NODE_FEATURE_REFRESHED_LOGINS, RunnerTurnEvent, RunnerTurnUsage};
     use vesper_node_proto::{
         NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
         TurnEventItem,
     };
-    use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
     use vesper_realtime::companion::mint_device_token;
     use vesper_realtime::hub::Hub;
     use vesper_runner::agents::store::{CreateAgentParams, create_agent};
@@ -6004,6 +6010,94 @@ mod tests {
             ServerFrame::TurnCompleteAck { .. }
         ));
         assert_eq!(current().await, rotated);
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    /// A login a zero-DB node's VM rotated between turns (a warm session, a
+    /// usage check) reaches the control plane without waiting for a settled
+    /// turn: a node restart before then would lose it, and the stored login
+    /// would no longer refresh. Same rules as the settlement path: the
+    /// node's own workspace only, and only a valid refresh.
+    #[tokio::test]
+    async fn refreshed_logins_frame_saves_a_rotation_between_turns() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let secret_box =
+            vesper_core::secrets::SecretBox::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .unwrap()
+                .unwrap();
+        let state = env.state.clone().with_secret_box(Arc::new(secret_box));
+        let app = vesper_http_base::assemble(state.clone(), crate::router(), Vec::new());
+        let env = TestApp { state, app, ..env };
+        let ws_id = env.user.workspace_id;
+        let secrets = &env.state.services.secrets;
+        let name = vesper_runner::chatmodels::key_secret("claude-code");
+        let stored = claude_login("a", 60_000);
+        secrets
+            .set(
+                ws_id,
+                env.user.id,
+                vesper_db::secrets::SetInput {
+                    name: name.into(),
+                    value: stored.clone(),
+                    grants_scope: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let current = || async { secrets.reveal(ws_id, name).await.unwrap() };
+
+        let node = "node-login-2";
+        let token = enrolled_token(&env, node).await;
+        let (addr, server_task) = serve_app(&env).await;
+        let mut ws = connect_node(addr, &token).await.unwrap();
+        let welcome = hello(
+            &mut ws,
+            node,
+            &[NODE_FEATURE_TURN_COMPLETE_ACK],
+            vec![],
+            None,
+        )
+        .await;
+        assert!(
+            matches!(&welcome, ServerFrame::Welcome { features, .. }
+                if features.iter().any(|f| f == NODE_FEATURE_REFRESHED_LOGINS)),
+            "{welcome:?}"
+        );
+        let login = |scope: String, value: &str| RefreshedLogin {
+            harness: "claude-code".into(),
+            scope,
+            login: value.into(),
+        };
+        // The server handles a connection's frames in order, so a heartbeat's
+        // ack means the logins before it were handled.
+        async fn send_and_sync(ws: &mut NodeWs, node: &str, logins: Vec<RefreshedLogin>) {
+            send_frame(ws, &ClientFrame::RefreshedLogins { logins }).await;
+            send_frame(ws, &heartbeat(node, vec![])).await;
+            assert!(matches!(
+                read_ws_frame(ws).await,
+                ServerFrame::HeartbeatAck { .. }
+            ));
+        }
+
+        let rotated = claude_login("b", 3_600_000);
+        let elsewhere = claude_login("c", 7_200_000);
+        send_and_sync(
+            &mut ws,
+            node,
+            vec![
+                login(Uuid::new_v4().to_string(), &elsewhere),
+                login(ws_id.to_string(), &rotated),
+            ],
+        )
+        .await;
+        assert_eq!(current().await, rotated, "the rotation is saved");
+
+        send_and_sync(&mut ws, node, vec![login(ws_id.to_string(), &stored)]).await;
+        assert_eq!(current().await, rotated, "an older login leaves it be");
 
         server_task.abort();
         env.db.close().await;

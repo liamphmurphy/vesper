@@ -54,3 +54,62 @@ fn config_paths_take_the_tag() {
     assert_eq!(config_path("", "mcp.json"), ".vesper-run/mcp.json");
     assert_eq!(config_path("t1", "mcp.json"), ".vesper-run/t1-mcp.json");
 }
+
+/// The CLI's own report of a failed API call (`is_api_error_message`) ends
+/// the turn as one error, never also as the reply. A rejected login
+/// (`authentication_failed`, as an expired plan login whose refresh token is
+/// spent reports it) says how to sign in again; other failures keep the
+/// CLI's words.
+#[test]
+fn a_failed_api_call_is_one_error_and_a_rejected_login_says_how_to_sign_in() {
+    let stream = |error: &str, text: &str| {
+        [
+            json!({"type": "assistant", "session_id": "s", "error": error,
+                "is_api_error_message": true, "parent_tool_use_id": null,
+                "message": {"model": "<synthetic>", "role": "assistant",
+                    "content": [{"type": "text", "text": text}]}}),
+            json!({"type": "result", "subtype": "success", "is_error": true,
+                "session_id": "s", "result": text, "terminal_reason": "api_error"}),
+        ]
+    };
+    let run = |lines: &[Value]| {
+        let mut p = ClaudeParser::new(Usage::default());
+        let events: Vec<Event> = lines
+            .iter()
+            .flat_map(|l| p.line(l.to_string().as_bytes()))
+            .collect();
+        (events, p.result())
+    };
+    let kinds = |events: &[Event]| {
+        events
+            .iter()
+            .filter_map(|e| match e.as_body() {
+                Some(EventBody::AssistantMessage { text, .. }) => Some(format!("reply: {text}")),
+                Some(EventBody::Error { message }) => Some(format!("error: {message}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let expired = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    let (events, res) = run(&stream("authentication_failed", expired));
+    let errors = kinds(&events);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("error: Claude Code is signed out ("),
+        "{errors:?}"
+    );
+    assert!(res.error.contains(expired), "{}", res.error);
+    assert!(res.error.contains("Settings → Credentials & API Secrets"));
+    assert!(res.is_error && res.final_text.is_empty());
+
+    let overloaded = "API Error: 529 Overloaded";
+    let (events, res) = run(&stream("server_error", overloaded));
+    assert_eq!(kinds(&events), vec![format!("error: {overloaded}")]);
+    assert_eq!(res.error, overloaded);
+
+    // With no result line (the CLI died), the error still settles the turn.
+    let (events, res) = run(&stream("authentication_failed", expired)[..1]);
+    assert!(kinds(&events).is_empty());
+    assert!(res.is_error && res.error.starts_with("Claude Code is signed out ("));
+}

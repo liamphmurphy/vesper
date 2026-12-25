@@ -18,9 +18,9 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS,
-    MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
-    NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
-    RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
+    MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_REFRESHED_LOGINS, NODE_FEATURE_TURN_COMPLETE_ACK,
+    NodeAdminState, NodeDiskStats, NodePowerState, NodeResourceStats, NodeSandboxKind,
+    PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
@@ -796,7 +796,10 @@ impl NodeLeaseCoordinator {
             heartbeat_interval_secs: self.heartbeat_interval_secs(),
             lease_ttl_secs: self.lease_ttl_secs(),
             server_time: format_rfc3339(now),
-            features: vec![NODE_FEATURE_TURN_COMPLETE_ACK.to_owned()],
+            features: vec![
+                NODE_FEATURE_TURN_COMPLETE_ACK.to_owned(),
+                NODE_FEATURE_REFRESHED_LOGINS.to_owned(),
+            ],
         };
 
         orphaned_turns.sort_by(|a, b| a.turn_id.cmp(&b.turn_id));
