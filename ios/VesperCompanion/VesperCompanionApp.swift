@@ -15,7 +15,9 @@ struct VesperCompanionApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if connection.state == .unpaired {
+                if let preview = DesignPreview.launchView {
+                    preview
+                } else if connection.state == .unpaired {
                     PairingView(connection: connection)
                 } else {
                     RootTabView(connection: connection, router: router)
