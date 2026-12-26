@@ -543,6 +543,10 @@ mod tests {
         });
         assert!(visual.debug_bounds("work-inspector").is_some());
         assert!(visual.debug_bounds("work-step-0").is_some());
+        assert!(
+            visual.debug_bounds("work-step-pending").is_none(),
+            "it finished"
+        );
         visual.simulate_keystrokes("down");
         visual.run_until_parked();
         assert!(visual.debug_bounds("work-step-1").is_some());
@@ -754,6 +758,8 @@ mod tests {
         assert!(visual.debug_bounds("orbit-portrait").is_some());
         click(&mut visual, "step-5");
         assert!(visual.debug_bounds("work-step-5").is_some());
+        // Its output only comes with its result, and the pane says so.
+        assert!(visual.debug_bounds("work-step-pending").is_some());
         click(&mut visual, "work-follow");
         visual.update(|_, cx| {
             let a = &view.read(cx).pages[0].activity;
