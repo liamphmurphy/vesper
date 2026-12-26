@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
+use vesper_node_proto::gate_caps;
 
 use super::backend::{ExecSpec, shell_quote};
 use super::execution::{Ctx, cancellable, db};
@@ -190,56 +191,11 @@ enum ProbeFailure {
     Failed(String),
 }
 
-/// Exit code the `mac` probes use when `VESPER_MACOS=1` is not set.
-const MAC_DISABLED_EXIT: i32 = 10;
-/// Exit code the `mac` probes use when no `mac` command is on PATH.
-const MAC_MISSING_EXIT: i32 = 11;
-const MAC_DISABLED: &str = "macOS capability (VESPER_MACOS=1) is not enabled for this run";
-const MAC_MISSING: &str = "no `mac` command on PATH in this run's environment";
-/// Shell prelude for the `mac` probes: whether `mac` can be used at all.
-const MAC_AVAILABLE_SCRIPT: &str = r#"if [ "${VESPER_MACOS:-}" != "1" ]; then
-  echo "VESPER_MACOS_DISABLED"
-  exit 10
-fi
-command -v mac >/dev/null 2>&1 || exit 11
-"#;
-
-/// Exit code the `gpui` probe uses when GPUI's native libraries are missing.
-const GPUI_LIBS_MISSING_EXIT: i32 = 12;
-/// Whether GPUI (`rust/vesper-gpui`) can build here: always on macOS; on
-/// Linux when pkg-config finds the font, keyboard and windowing libraries
-/// its `-sys` crates link.
-const GPUI_LIBS_SCRIPT: &str = r#"case "$(uname -s)" in
-Darwin) exit 0 ;;
-Linux)
-  if ! command -v pkg-config >/dev/null 2>&1; then
-    echo "no pkg-config on PATH"
-    exit 12
-  fi
-  missing=""
-  for lib in fontconfig freetype2 xkbcommon xkbcommon-x11 wayland-client xcb x11; do
-    pkg-config --exists "$lib" || missing="$missing $lib"
-  done
-  if [ -n "$missing" ]; then
-    echo "pkg-config can't find:$missing"
-    exit 12
-  fi
-  ;;
-*)
-  echo "GPUI doesn't build on $(uname -s)"
-  exit 12
-  ;;
-esac
-"#;
-
 /// Classifies a failed `mac` probe by its exit code.
 fn mac_probe_failure(code: Option<i32>, out: &str, failed: String) -> ProbeFailure {
-    if code == Some(MAC_DISABLED_EXIT) || out.contains("VESPER_MACOS_DISABLED") {
-        ProbeFailure::Unavailable(MAC_DISABLED.into())
-    } else if code == Some(MAC_MISSING_EXIT) {
-        ProbeFailure::Unavailable(MAC_MISSING.into())
-    } else {
-        ProbeFailure::Failed(failed)
+    match gate_caps::unavailable_reason("mac", code, out) {
+        Some(why) => ProbeFailure::Unavailable(why),
+        None => ProbeFailure::Failed(failed),
     }
 }
 
@@ -280,7 +236,7 @@ impl CapabilityProbes {
         let unavailable = lock(&self.unavailable);
         caps.iter()
             .find_map(|cap| unavailable.get(&cap.trim().to_ascii_lowercase()))
-            .map(|why| format!("{why}; CI job {} runs it", cmd.ci_job.trim()))
+            .and_then(|why| gate_caps::ci_deferral(&cmd.ci_job, why))
     }
 
     /// Whether a probe found `cap` missing from this environment (rather
@@ -339,7 +295,7 @@ impl CapabilityProbes {
                 ctx,
                 run_id,
                 "vesper-preflight-mac",
-                MAC_AVAILABLE_SCRIPT,
+                gate_caps::MAC_AVAILABLE_SCRIPT,
                 env,
                 networks,
                 Duration::from_secs(5),
@@ -455,9 +411,7 @@ fi
                             .get("TEST_DATABASE_URL")
                             .is_none_or(|v| v.trim().is_empty())
                     {
-                        return Err(ProbeFailure::Unavailable(
-                            "TEST_DATABASE_URL is not configured for database tests".into(),
-                        ));
+                        return Err(ProbeFailure::Unavailable(gate_caps::TEST_DB_MISSING.into()));
                     }
                     return Err(ProbeFailure::Failed(format!(
                         "TEST_DATABASE_URL probe failed: {}",
@@ -502,7 +456,8 @@ fi
             }
             "mac" => {
                 let script = format!(
-                    "{MAC_AVAILABLE_SCRIPT}mac /usr/bin/true && mac swift --version >/dev/null\n"
+                    "{}mac /usr/bin/true && mac swift --version >/dev/null\n",
+                    gate_caps::MAC_AVAILABLE_SCRIPT
                 );
                 // Allow up to 180s so a cold Tart macOS VM boot (60-120s) passes,
                 // while HostSandboxMac Seatbelt or missing-binary errors still fail in <1s.
@@ -559,7 +514,7 @@ sys=$(rustc --print sysroot 2>/dev/null) && [ -n "$sys" ] && [ -d "$sys/lib/rust
                         ctx,
                         run_id,
                         "vesper-probe-gpui",
-                        GPUI_LIBS_SCRIPT,
+                        gate_caps::GPUI_LIBS_SCRIPT,
                         env,
                         networks,
                         Duration::from_secs(10),
@@ -567,13 +522,12 @@ sys=$(rustc --print sysroot 2>/dev/null) && [ -n "$sys" ] && [ -d "$sys/lib/rust
                     )
                     .await;
                 if let Some(e) = err {
-                    let why = last_line(&out, Some(&e));
-                    return Err(if code == Some(GPUI_LIBS_MISSING_EXIT) {
-                        ProbeFailure::Unavailable(format!(
-                            "GPUI's native build libraries aren't installed here ({why})"
-                        ))
-                    } else {
-                        ProbeFailure::Failed(format!("GPUI build library probe failed: {why}"))
+                    return Err(match gate_caps::unavailable_reason("gpui", code, &out) {
+                        Some(why) => ProbeFailure::Unavailable(why),
+                        None => ProbeFailure::Failed(format!(
+                            "GPUI build library probe failed: {}",
+                            last_line(&out, Some(&e))
+                        )),
                     });
                 }
                 Ok(())
@@ -1610,7 +1564,7 @@ mod tests {
     async fn only_ci_covered_checks_missing_a_need_are_deferred() {
         let probes = CapabilityProbes::default();
         let ctx = Ctx::new(tokio_util::sync::CancellationToken::new());
-        let unavailable = mac_probe_failure(Some(MAC_DISABLED_EXIT), "", "boom".into());
+        let unavailable = mac_probe_failure(Some(gate_caps::MAC_DISABLED_EXIT), "", "boom".into());
         assert!(
             probes
                 .settle(&ctx, "mac".into(), Err(unavailable))
@@ -1649,51 +1603,6 @@ mod tests {
         );
         assert!(probes.is_unavailable("MAC"));
         assert!(!probes.is_unavailable("test-db"));
-    }
-
-    /// Runs [`GPUI_LIBS_SCRIPT`] with stub `uname` and `pkg-config`
-    /// commands; `missing` lists the libraries pkg-config can't find.
-    fn gpui_probe_with(os: &str, missing: &[&str]) -> (Option<i32>, String) {
-        let bin = tempfile::TempDir::new().unwrap();
-        let stub = |name: &str, body: String| {
-            let path = bin.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-            std::fs::set_permissions(&path, perms).unwrap();
-        };
-        stub("uname", format!("echo {os}"));
-        let cases: String = missing
-            .iter()
-            .map(|lib| format!("{lib}) exit 1 ;; "))
-            .collect();
-        stub(
-            "pkg-config",
-            format!("case \"$2\" in {cases}*) exit 0 ;; esac"),
-        );
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(GPUI_LIBS_SCRIPT)
-            .env("PATH", bin.path())
-            .output()
-            .unwrap();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-        )
-    }
-
-    #[test]
-    fn gpui_probe_reports_the_missing_linux_libraries() {
-        assert_eq!(gpui_probe_with("Darwin", &["xcb"]).0, Some(0));
-        assert_eq!(gpui_probe_with("Linux", &[]).0, Some(0));
-        let (code, out) = gpui_probe_with("Linux", &["xcb", "wayland-client"]);
-        assert_eq!(code, Some(GPUI_LIBS_MISSING_EXIT), "{out}");
-        assert_eq!(out.trim(), "pkg-config can't find: wayland-client xcb");
-        assert_eq!(
-            gpui_probe_with("FreeBSD", &[]).0,
-            Some(GPUI_LIBS_MISSING_EXIT)
-        );
     }
 
     #[test]
