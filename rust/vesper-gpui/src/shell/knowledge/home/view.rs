@@ -437,7 +437,6 @@ impl Workspace {
             ("kind-sw-deck", "Decks", Pane::Decks),
             ("kind-sw-design", "Designs", Pane::Designs),
             ("kind-sw-canvas", "Canvases", Pane::Canvases),
-            ("kind-sw-sheet", "Sheets", Pane::Sheets),
         ] {
             let active = *current == pane;
             let btn = action(id, label, cx, move |ws, w, cx| {
@@ -647,66 +646,17 @@ impl Workspace {
             )
     }
 
-    fn home_sheet_starter(&self, cx: &mut Cx) -> Div {
-        let h = &self.knowledge.home;
-        stack()
-            .gap(px(10.))
-            .child(muted(
-                "Spreadsheets with live formulas, agent edit proposals, CSV import/export, and inline Knowledge sheet embeds.",
-            ))
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(input(&h.sheet_title, h.writing).min_w(px(180.)))
-                    .child(input(&h.sheet_desc, h.writing).min_w(px(180.)))
-                    .child(
-                        action(
-                            "home-new-sheet",
-                            "New sheet",
-                            cx,
-                            Self::home_submit_sheet_blank,
-                        )
-                        .primary()
-                        .disabled(h.writing)
-                        .debug_selector(|| "kn-start-new-sheet".into()),
-                    ),
-            )
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(
-                        action("sheet-starter-blank", "Blank workbook", cx, |ws, w, cx| {
-                            ws.home_create_sheet("blank", w, cx)
-                        })
-                        .disabled(h.writing),
-                    )
-                    .child(
-                        action("sheet-starter-budget", "Budget tracker", cx, |ws, w, cx| {
-                            ws.home_create_sheet("budget", w, cx)
-                        })
-                        .disabled(h.writing),
-                    )
-                    .child(
-                        action("sheet-starter-project", "Project tracker", cx, |ws, w, cx| {
-                            ws.home_create_sheet("tracker", w, cx)
-                        })
-                        .disabled(h.writing),
-                    ),
-            )
-    }
-
     fn home_browser(&self, cx: &mut Cx) -> Div {
         let h = &self.knowledge.home;
         let is_kind_start = matches!(
             h.pane,
-            Pane::Documents | Pane::Decks | Pane::Designs | Pane::Canvases | Pane::Sheets
+            Pane::Documents | Pane::Decks | Pane::Designs | Pane::Canvases
         );
         let title = match &h.pane {
             Pane::Documents => "Documents".to_owned(),
             Pane::Decks => "Decks".into(),
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
-            Pane::Sheets => "Sheets".into(),
             Pane::Review => "Suggestions to review".into(),
             Pane::Proposals => "Agent pattern proposals".into(),
             Pane::Inbox => "Inbox".into(),
@@ -739,7 +689,6 @@ impl Workspace {
             Pane::Decks => page = page.child(self.home_deck_starter(cx)),
             Pane::Designs => page = page.child(self.home_design_starter(cx)),
             Pane::Canvases => page = page.child(self.home_canvas_starter(cx)),
-            Pane::Sheets => page = page.child(self.home_sheet_starter(cx)),
             _ => {}
         }
         let now = Zoned::now();
@@ -865,60 +814,6 @@ impl Workspace {
                 v.child(extra)
             },
         )
-        .when(
-            h.pane == Pane::Sheets && !h.workbooks_list.is_empty(),
-            |v| {
-                let q = h.filter.read(cx).value().trim().to_ascii_lowercase();
-                let items: Vec<&Value> = h
-                    .workbooks_list
-                    .iter()
-                    .filter(|wb| {
-                        q.is_empty()
-                            || wb["title"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_ascii_lowercase()
-                                .contains(&q)
-                    })
-                    .collect();
-                let mut extra = stack()
-                    .gap_1()
-                    .child(section(format!("WORKBOOKS ({})", items.len())));
-                for (i, wb) in items.into_iter().take(30).enumerate() {
-                    let wid = wb["id"].as_str().unwrap_or("").to_owned();
-                    let wtitle = wb["title"]
-                        .as_str()
-                        .unwrap_or("Untitled workbook")
-                        .to_owned();
-                    extra = extra.child(
-                        card()
-                            .id(("home-wb-row", i))
-                            .p_2()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(HOVER)))
-                            .child(
-                                row()
-                                    .child(
-                                        Icon::new(Glyph::Table).size(px(14.)).text_color(rgb(DIM)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(wtitle),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                if valid(&wid) {
-                                    ws.hub_open(&format!("/sheets/{wid}"), w, cx);
-                                }
-                            })),
-                    );
-                }
-                v.child(extra)
-            },
-        )
         .when(results.len() > h.visible, |v| {
             v.child(action("home-more", "Show more", cx, |ws, _, _| {
                 ws.knowledge.home.visible += 50
@@ -931,7 +826,6 @@ impl Workspace {
         let icon = match p.kind.as_str() {
             "deck" => Glyph::Presentation,
             "design" => Glyph::PenTool,
-            "sheet" => Glyph::Table,
             _ => Glyph::FileText,
         };
         let title = kn::display_title(p);

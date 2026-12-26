@@ -229,12 +229,6 @@ impl Vault {
                         || (p.kind == "document"
                             && p.canvas_id.as_deref().is_some_and(|s| !s.is_empty()))
                 }
-                Pane::Sheets => {
-                    p.kind == "sheet"
-                        || p.sheet_workbook_id
-                            .as_deref()
-                            .is_some_and(|s| !s.is_empty())
-                }
                 Pane::Tag(tag) => kn::tags_of(&p.properties).contains(tag),
                 Pane::Unresolved => self
                     .links

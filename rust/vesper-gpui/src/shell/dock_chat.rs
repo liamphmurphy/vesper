@@ -1,5 +1,5 @@
 //! Reusable Docked Companion Chat (`KnowledgeChatInspectorView`, `EditorChatPanelView`,
-//! `DesignsChatPanelView`, and `SheetsChatPanelView` parity) built on GPUI's live
+//! and `DesignsChatPanelView` parity) built on GPUI's live
 //! `Client::conversation` stream and `/api/v1/dock-chats`.
 use super::*;
 use crate::live::{Choices, Intent, Update};
@@ -163,8 +163,7 @@ impl Workspace {
         let Some(Route::Page(
             kind @ (hub::Destination::Slides
             | hub::Destination::Designs
-            | hub::Destination::Canvases
-            | hub::Destination::Sheets),
+            | hub::Destination::Canvases),
         )) = self.route()
         else {
             return None;
@@ -177,7 +176,6 @@ impl Workspace {
         // document ID with a cached title or conversation from another document.
         let metadata = match kind {
             hub::Destination::Designs => self.hub.data("Design"),
-            hub::Destination::Sheets => &self.hub.data("Workbook")["workbook"],
             _ => self.hub.data("Canvas"),
         };
         if metadata["id"] != id {
@@ -193,10 +191,6 @@ impl Workspace {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
                 )
-            }
-            hub::Destination::Sheets => {
-                let wb = &self.hub.data("Workbook")["workbook"];
-                (wb["title"].as_str().unwrap_or("Workbook").to_owned(), None)
             }
             _ => {
                 let meta = self.hub.data("Canvas");
@@ -257,7 +251,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(DockHost::Document {
-            kind,
             doc_id,
             linked_chat_id,
             ..
@@ -265,11 +258,7 @@ impl Workspace {
         else {
             return;
         };
-        let scope = if kind == hub::Destination::Sheets {
-            format!("sheet:{doc_id}")
-        } else {
-            format!("canvas:{doc_id}")
-        };
+        let scope = format!("canvas:{doc_id}");
         let dc = &mut self.doc_chat;
         if dc.scope != scope
             || (!dc.creating && dc.active_chat_id.is_none() && linked_chat_id.is_some())
@@ -411,13 +400,8 @@ impl Workspace {
                         .as_ref()
                         .filter(|id| !id.is_empty())
                         .map_or_else(|| "app:knowledge".into(), |id| format!("page:{id}"))
-        } else if let Some(DockHost::Document { kind, doc_id, .. }) = self.document_dock_host() {
-            let prefix = if kind == hub::Destination::Sheets {
-                "sheet"
-            } else {
-                "canvas"
-            };
-            self.doc_chat.scope == format!("{prefix}:{doc_id}")
+        } else if let Some(DockHost::Document { doc_id, .. }) = self.document_dock_host() {
+            self.doc_chat.scope == format!("canvas:{doc_id}")
         } else {
             false
         }
@@ -902,10 +886,6 @@ impl Workspace {
                     ));
                 }
             }
-            hub::Destination::Sheets => {
-                let sheet_ctx = self.sheets_companion_context(&doc_id, &title);
-                prepared.push_str(&sheet_ctx);
-            }
             _ => {}
         }
 
@@ -1154,18 +1134,6 @@ impl Workspace {
                             icon: "sparkles".into(),
                             title: "Tighten slide copy".into(),
                             prompt: "Tighten the headlines and bullets on this slide so every point lands clearly.".into(),
-                        },
-                    ],
-                },
-                hub::Destination::Sheets => CcChatDockedWelcome {
-                    where_text: format!("on \u{201C}{title}\u{201D}"),
-                    intro: "Ask a persona to write formulas, propose cell edits, or add charts.".into(),
-                    starters: vec![
-                        CcChatDockedStarter {
-                            id: "formulas".into(),
-                            icon: "table".into(),
-                            title: "Add summary formulas".into(),
-                            prompt: "Propose summary totals and key ratios for the active sheet.".into(),
                         },
                     ],
                 },

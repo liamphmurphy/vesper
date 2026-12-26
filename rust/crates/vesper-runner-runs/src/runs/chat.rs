@@ -785,7 +785,7 @@ pub struct EvalTurnHandle {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatContextRef {
     /// artifact, section, ticket, page, canvas, recording, mail, calendar,
-    /// annotation or sheet
+    /// or annotation
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid>,

@@ -33,9 +33,7 @@ pub fn cc_chat_character_state_for_activity(
         "reading-code" | "searching-code" | "wiki" | "ticket-lookup" | "chat-history"
         | "repo-search" | "web" | "web-page" | "saved-links" | "research" | "library"
         | "projects" | "image-view" | "design-view" | "repo-history" | "finance" | "runs"
-        | "schedule" | "mail" | "sheets" | "calendar" | "meeting" | "reader" => {
-            CcChatCharacterState::Reading
-        }
+        | "schedule" | "mail" | "calendar" | "meeting" | "reader" => CcChatCharacterState::Reading,
         "writing-code" | "tests" | "build" | "install" | "terminal" | "github" | "commit"
         | "push" | "pull-request" | "repo-attach" | "playground" | "custom-app" | "database"
         | "http" | "workflow" | "script" | "copilot" | "eval" | "machine" => {
@@ -43,7 +41,7 @@ pub fn cc_chat_character_state_for_activity(
         }
         "writing-reply" | "canvas" | "canvas-comment" | "design" | "image" | "video"
         | "video-render" | "audio-render" | "chart" | "diagram" | "app" | "pdf" | "persona"
-        | "space" | "tickets" | "finance-sort" => CcChatCharacterState::Creating,
+        | "space" | "tickets" => CcChatCharacterState::Creating,
         "connector" | "secret" => CcChatCharacterState::NeedsYou,
         _ => CcChatCharacterState::Thinking,
     }

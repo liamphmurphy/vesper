@@ -18,7 +18,7 @@ const ICONS: &[&str] = &[
     "dice",
 ];
 
-const RESERVED_SLUGS: &[&str] = &["new", "api", "slides", "designs", "docs", "sheets"];
+const RESERVED_SLUGS: &[&str] = &["new", "api", "slides", "designs", "docs"];
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsToolEntry {

@@ -5,7 +5,7 @@
 //! The services an action calls join as narrow
 //! port traits on [`WorkflowSeams`](super::workflow::WorkflowSeams):
 //! [`WorkflowCalendar`], [`WorkflowMail`]
-//! (`mail.Service`), [`WorkflowSheets`] (`sheets.Service`),
+//! (`mail.Service`),
 //! [`WorkflowCustomApps`] (`customapps.Service.QuerySQL`) and
 //! [`WebhookSender`] (a client that refuses private addresses). The
 //! wiki write is [`WorkflowWiki`](super::workflow::WorkflowWiki). Without an
@@ -14,7 +14,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
@@ -123,60 +122,6 @@ pub trait WorkflowMail: Send + Sync {
         causation: &'a EffectCausation,
         input: DraftInput,
     ) -> BoxFuture<'a, Result<CreatedItem, AppError>>;
-}
-
-/// The part of a sheet an append reads: its name and the
-/// references (like `B7`) of its cells.
-#[derive(Clone, Debug, Default)]
-pub struct WorkflowSheet {
-    pub name: String,
-    pub cell_refs: Vec<String>,
-}
-
-/// The part of a workbook's detail an append reads.
-#[derive(Clone, Debug, Default)]
-pub struct WorkflowWorkbook {
-    pub title: String,
-    pub version: i64,
-    pub sheets: Vec<WorkflowSheet>,
-}
-
-/// A sheet operation (always `set_cell` here).
-#[derive(Clone, Debug)]
-pub struct SheetOp {
-    pub op: String,
-    pub sheet: String,
-    pub cell: String,
-    pub raw: String,
-}
-
-/// The sheets operations a workflow action calls (listing, reading and
-/// mutating workbooks). The sheets service exists (`vesper-knowledge::sheets`), but no
-/// production adapter implements this port yet.
-pub trait WorkflowSheets: Send + Sync {
-    /// The workspace's workbooks as (id, title).
-    fn list_workbooks<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-    ) -> BoxFuture<'a, Result<Vec<(Uuid, String)>, AppError>>;
-
-    fn get_workbook<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-        id: Uuid,
-    ) -> BoxFuture<'a, Result<WorkflowWorkbook, AppError>>;
-
-    fn mutate_workbook<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-        causation: &'a EffectCausation,
-        id: Uuid,
-        base_version: i64,
-        ops: Vec<SheetOp>,
-    ) -> BoxFuture<'a, Result<(), AppError>>;
 }
 
 /// What a Custom App SQL statement returned:
@@ -422,51 +367,12 @@ fn go_json_marshal(v: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// The display string of a decoded JSON value.
-fn go_sprint(v: &Value) -> String {
-    match v {
-        Value::Null => "<nil>".to_owned(),
-        Value::Bool(b) => b.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), go_float_v),
-        Value::Array(a) => {
-            let parts: Vec<String> = a.iter().map(go_sprint).collect();
-            format!("[{}]", parts.join(" "))
-        }
-        Value::Object(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys
-                .into_iter()
-                .map(|k| format!("{k}:{}", go_sprint(&m[k])))
-                .collect();
-            format!("map[{}]", parts.join(" "))
-        }
-    }
-}
-
-/// Formats a float (`%g` with the shortest representation, switching
-/// to an exponent below 1e-4 and from 1e21).
-fn go_float_v(f: f64) -> String {
-    if f == 0.0 {
-        return "0".to_owned();
-    }
-    let sci = format!("{f:e}");
-    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if !(-4..21).contains(&exp) {
-        let sign = if exp < 0 { '-' } else { '+' };
-        return format!("{mant}e{sign}{:02}", exp.abs());
-    }
-    format!("{f}")
-}
-
 /// Whether a deterministic action mutates workspace data directly or sends
 /// data to an external endpoint without its own approval-staging mechanism.
 pub(super) fn is_dangerous_action_kind(kind: &str) -> bool {
     matches!(
         kind.trim(),
-        "export_knowledge" | "custom_app_sql" | "append_sheet_row" | "http_webhook"
+        "export_knowledge" | "custom_app_sql" | "http_webhook"
     )
 }
 
@@ -503,12 +409,6 @@ pub(super) fn effect_failure(what: &str, err: AppError) -> Result<(String, Strin
 fn fail(reason: impl Into<String>) -> Result<(String, String), AppError> {
     Ok((String::new(), reason.into()))
 }
-
-static CELL_ROW_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // The pattern is a literal that compiles.
-    #[allow(clippy::expect_used)]
-    Regex::new(r"^[A-Za-z]+(\d+)$").expect("cell row pattern")
-});
 
 impl WorkflowEngine {
     /// Runs a deterministic non-LLM cross-app action node. Returns
@@ -606,79 +506,6 @@ impl WorkflowEngine {
                     )),
                     Err(e) => effect_failure("the reminder", e),
                 }
-            }
-
-            "append_sheet_row" => {
-                let Some(sheets) = &self.seams.sheets else {
-                    return fail("Sheets aren't available to this process.");
-                };
-                let raw_title = param("workbook_title");
-                let wb_id = match resolve_action_workbook_id(
-                    sheets.as_ref(),
-                    ws,
-                    user,
-                    &param("workbook_id"),
-                    &raw_title,
-                )
-                .await?
-                {
-                    Ok(id) => id,
-                    Err(reason) => return fail(reason),
-                };
-                let detail = match sheets.get_workbook(ws, user, wb_id).await {
-                    Ok(d) => d,
-                    Err(e) => return effect_failure("the sheet workbook", e),
-                };
-                let mut sheet_name = param("sheet_name");
-                if sheet_name.is_empty()
-                    && let Some(first) = detail.sheets.first()
-                {
-                    sheet_name = first.name.clone();
-                }
-                if sheet_name.is_empty() {
-                    return fail("The workbook has no sheets to append to.");
-                }
-                let Some(target) = detail
-                    .sheets
-                    .iter()
-                    .find(|s| equal_fold(&s.name, &sheet_name))
-                else {
-                    return fail(format!(
-                        "Sheet {} wasn't found in workbook {}.",
-                        go_quote(&sheet_name),
-                        go_quote(&detail.title)
-                    ));
-                };
-                let sheet_name = target.name.clone();
-                let vals = parse_action_row_values(&param("values"), &parent_text);
-                if vals.is_empty() {
-                    return fail("No row values were provided to append.");
-                }
-                let next_row = next_empty_sheet_row(target);
-                let ops: Vec<SheetOp> = vals
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| SheetOp {
-                        op: "set_cell".to_owned(),
-                        sheet: sheet_name.clone(),
-                        cell: format!("{}{next_row}", sheet_col_name(i)),
-                        raw: v.clone(),
-                    })
-                    .collect();
-                if let Err(e) = sheets
-                    .mutate_workbook(ws, user, &causation, wb_id, detail.version, ops)
-                    .await
-                {
-                    return effect_failure("the sheet row", e);
-                }
-                Ok((
-                    format!(
-                        "Appended row {next_row} to {} / {sheet_name} ({} cells)",
-                        detail.title,
-                        vals.len()
-                    ),
-                    String::new(),
-                ))
             }
 
             "propose_mail_draft" => {
@@ -938,83 +765,6 @@ impl WorkflowEngine {
             )),
         }
     }
-}
-
-/// Resolves a workbook by id, else by title. The inner `Err` is a reason that
-/// fails the step.
-async fn resolve_action_workbook_id(
-    svc: &dyn WorkflowSheets,
-    ws: Uuid,
-    user: Uuid,
-    raw_id: &str,
-    raw_title: &str,
-) -> Result<Result<Uuid, String>, AppError> {
-    if !raw_id.is_empty() {
-        return Ok(match Uuid::parse_str(raw_id) {
-            Ok(id) => Ok(id),
-            Err(_) => Err(format!("Invalid workbook_id {}.", go_quote(raw_id))),
-        });
-    }
-    let list = svc.list_workbooks(ws, user).await?;
-    for (id, title) in list {
-        if equal_fold(title.trim(), raw_title.trim()) {
-            return Ok(Ok(id));
-        }
-    }
-    Ok(Err(format!(
-        "No sheet workbook named {} was found.",
-        go_quote(raw_title)
-    )))
-}
-
-fn parse_action_row_values(raw_values: &str, fallback: &str) -> Vec<String> {
-    let mut s = raw_values.trim();
-    if s.is_empty() {
-        s = fallback.trim();
-    }
-    if s.is_empty() {
-        return Vec::new();
-    }
-    if s.starts_with('[')
-        && let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(s)
-    {
-        return arr
-            .iter()
-            .map(|v| {
-                if v.is_null() {
-                    String::new()
-                } else {
-                    go_sprint(v)
-                }
-            })
-            .collect();
-    }
-    let sep = if s.contains('|') { '|' } else { ',' };
-    s.split(sep).map(|p| p.trim().to_owned()).collect()
-}
-
-fn next_empty_sheet_row(sh: &WorkflowSheet) -> i64 {
-    let mut max_row = 0;
-    for r in &sh.cell_refs {
-        if let Some(m) = CELL_ROW_RE.captures(r)
-            && let Ok(row) = m[1].parse::<i64>()
-            && row > max_row
-        {
-            max_row = row;
-        }
-    }
-    max_row + 1
-}
-
-fn sheet_col_name(idx: usize) -> String {
-    let mut idx = idx + 1;
-    let mut out: Vec<u8> = Vec::new();
-    while idx > 0 {
-        idx -= 1;
-        out.insert(0, b'A' + (idx % 26) as u8);
-        idx /= 26;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn split_addresses(raw: &str) -> Vec<String> {

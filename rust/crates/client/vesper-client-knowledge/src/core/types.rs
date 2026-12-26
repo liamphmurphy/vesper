@@ -179,8 +179,6 @@ pub struct KnowledgePageRowDto {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sheet_workbook_id: Option<String>,
 }
 
 fn default_private() -> String {

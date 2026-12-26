@@ -145,10 +145,6 @@ pub(super) fn resolve_knowledge_target(
         .as_str()
         .filter(|s| valid(s))
         .map(str::to_owned);
-    let sheet_workbook_id = page["sheet_workbook_id"]
-        .as_str()
-        .filter(|s| valid(s))
-        .map(str::to_owned);
     let body_md = page["body_md"].as_str().map(str::to_owned);
     let embeds: Vec<KnowledgeEmbedWire> = page
         .get("embeds")
@@ -161,15 +157,13 @@ pub(super) fn resolve_knowledge_target(
         kind: kind.clone(),
         title: title.clone(),
         canvas_id: canvas_id.clone(),
-        sheet_workbook_id: sheet_workbook_id.clone(),
         body_md,
         embeds,
         query: query.clone(),
     };
     match editor_target(&input) {
         KnowledgePageContentTargetWire::Deck { hosted_path, .. }
-        | KnowledgePageContentTargetWire::Design { hosted_path, .. }
-        | KnowledgePageContentTargetWire::Sheet { hosted_path, .. } => {
+        | KnowledgePageContentTargetWire::Design { hosted_path, .. } => {
             return ResolvedKnowledgeTarget::Redirect(hosted_path);
         }
         KnowledgePageContentTargetWire::Pdf { source_path, title } => {
@@ -200,12 +194,6 @@ pub(super) fn resolve_knowledge_target(
         return ResolvedKnowledgeTarget::Redirect(match canvas_id {
             Some(cid) => format!("/apps/designs/{cid}"),
             None => "/knowledge?kind=design".into(),
-        });
-    }
-    if kind == "sheet" || sheet_workbook_id.is_some() {
-        return ResolvedKnowledgeTarget::Redirect(match sheet_workbook_id {
-            Some(wid) => format!("/sheets/{wid}"),
-            None => "/sheets".into(),
         });
     }
     if kind == "pdf" && valid(&id) {
@@ -1003,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_targets_route_decks_designs_canvases_sheets_and_pdfs_without_readonly_stub() {
+    fn knowledge_targets_route_decks_designs_canvases_and_pdfs_without_readonly_stub() {
         let mut q = HashMap::new();
         q.insert("brief".into(), "Launch plan".into());
         assert_eq!(
@@ -1016,13 +1004,6 @@ mod tests {
                 &HashMap::new()
             ),
             ResolvedKnowledgeTarget::Redirect("/apps/designs/des-3".into())
-        );
-        assert_eq!(
-            resolve_knowledge_target(
-                &json!({"id":"p3","kind":"sheet","sheet_workbook_id":"wb-7"}),
-                &HashMap::new()
-            ),
-            ResolvedKnowledgeTarget::Redirect("/sheets/wb-7".into())
         );
         assert_eq!(
             resolve_knowledge_target(

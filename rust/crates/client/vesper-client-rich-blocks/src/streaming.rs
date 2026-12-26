@@ -51,8 +51,6 @@ const RICH_FENCE_LANGUAGES: &[&str] = &[
     "mockup",
     "math",
     "base",
-    "sheet-range",
-    "sheet-chart",
     // ChatRichBlockKind (all 24 tags + hero alias)
     "run",
     "stacktrace",
@@ -717,8 +715,6 @@ pub fn rb_streaming_badge_label(kind: String) -> String {
         "workflow-run" => "WORKFLOW".to_string(),
         "space-move" => "SPACE".to_string(),
         "research-plan" => "PLAN".to_string(),
-        "sheet-range" => "SHEET".to_string(),
-        "sheet-chart" => "CHART".to_string(),
         _ => kind.to_uppercase(),
     }
 }
@@ -726,7 +722,7 @@ pub fn rb_streaming_badge_label(kind: String) -> String {
 #[uniffi::export]
 pub fn rb_streaming_placeholder_label(kind: String) -> String {
     match canonical_kind_str(&kind).as_str() {
-        "chart" | "sheet-chart" => "Rendering chart…".to_string(),
+        "chart" => "Rendering chart…".to_string(),
         "stats" => "Building metrics…".to_string(),
         "diff" => "Preparing diff…".to_string(),
         "compare" => "Building comparison…".to_string(),
@@ -735,7 +731,7 @@ pub fn rb_streaming_placeholder_label(kind: String) -> String {
         "graph" | "mermaid" => "Drawing diagram…".to_string(),
         "plot" => "Plotting function…".to_string(),
         "map" => "Preparing map…".to_string(),
-        "datatable" | "sheet-range" | "base" => "Formatting table…".to_string(),
+        "datatable" | "base" => "Formatting table…".to_string(),
         "code-group" => "Preparing code tabs…".to_string(),
         "kv" | "json-tree" | "http" => "Formatting inspector block…".to_string(),
         "app" => "Building interactive app…".to_string(),
@@ -842,12 +838,12 @@ fn canonical_kind_str(kind: &str) -> String {
 
 fn visual_category_str(kind: &str) -> RbStreamingVisualCategory {
     match canonical_kind_str(kind).as_str() {
-        "chart" | "plot" | "sheet-chart" | "flame" | "gauge" => RbStreamingVisualCategory::Chart,
+        "chart" | "plot" | "flame" | "gauge" => RbStreamingVisualCategory::Chart,
         "graph" | "mermaid" | "tree" | "svg-image" | "svg-steps" => {
             RbStreamingVisualCategory::Diagram
         }
-        "datatable" | "compare" | "kv" | "json-tree" | "http" | "base" | "sheet-range"
-        | "positions" | "decision" | "initiative" | "statblock" => RbStreamingVisualCategory::Table,
+        "datatable" | "compare" | "kv" | "json-tree" | "http" | "base" | "positions"
+        | "decision" | "initiative" | "statblock" => RbStreamingVisualCategory::Table,
         "stats" | "estimate" => RbStreamingVisualCategory::Stats,
         "timeline" | "cron" | "week" | "itinerary" => RbStreamingVisualCategory::Timeline,
         "map" => RbStreamingVisualCategory::Map,
@@ -1532,7 +1528,7 @@ mod tests {
     #[test]
     fn rich_fence_languages_includes_all_24_rich_block_kinds_and_aliases() {
         let langs = rb_streaming_rich_fence_languages();
-        assert_eq!(langs.len(), 66);
+        assert_eq!(langs.len(), 64);
         assert!(langs.iter().any(|s| s == "forecast"));
         assert!(langs.iter().any(|s| s == "scoreboard"));
         for kind in [
@@ -1567,8 +1563,6 @@ mod tests {
             "mockup",
             "math",
             "base",
-            "sheet-range",
-            "sheet-chart",
         ] {
             assert!(
                 langs.iter().any(|l| l == kind),
@@ -1672,15 +1666,12 @@ mod tests {
         assert_eq!(rb_streaming_badge_label("workflow-run".into()), "WORKFLOW");
         assert_eq!(rb_streaming_badge_label("space-move".into()), "SPACE");
         assert_eq!(rb_streaming_badge_label("research-plan".into()), "PLAN");
-        assert_eq!(rb_streaming_badge_label("sheet-range".into()), "SHEET");
-        assert_eq!(rb_streaming_badge_label("sheet-chart".into()), "CHART");
         assert_eq!(rb_streaming_badge_label("waterfall".into()), "WATERFALL");
         assert_eq!(rb_streaming_badge_label("html-app".into()), "HTML-APP");
 
         // All 23 ChatRichBlockKind placeholder labels + core labels + fallback.
         let expected_labels = [
             ("chart", "Rendering chart…"),
-            ("sheet-chart", "Rendering chart…"),
             ("stats", "Building metrics…"),
             ("diff", "Preparing diff…"),
             ("compare", "Building comparison…"),

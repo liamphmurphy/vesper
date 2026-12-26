@@ -10,9 +10,8 @@ use vesper_db::testdb;
 use super::*;
 use crate::runs::chat::ChatInput;
 use crate::runs::workflow_actions::{
-    CreateProposalInput, CreateReminderInput, CreatedItem, CustomAppSqlResult, DraftInput, SheetOp,
+    CreateProposalInput, CreateReminderInput, CreatedItem, CustomAppSqlResult, DraftInput,
     WebhookResponse, WebhookSender, WorkflowCalendar, WorkflowCustomApps, WorkflowMail,
-    WorkflowSheet, WorkflowSheets, WorkflowWorkbook,
 };
 use crate::runs::workflow_graph::{WorkflowConfig, WorkflowEdge};
 use crate::runs::workflow_images::workflow_step_input_images;
@@ -1534,53 +1533,6 @@ impl WorkflowMail for Mail {
     }
 }
 
-struct Sheets(Arc<Calls>);
-
-impl WorkflowSheets for Sheets {
-    fn list_workbooks<'a>(
-        &'a self,
-        _ws: Uuid,
-        _user: Uuid,
-    ) -> BoxFuture<'a, Result<Vec<(Uuid, String)>, AppError>> {
-        Box::pin(async { Ok(vec![(Uuid::from_u128(1), "Budget".to_owned())]) })
-    }
-
-    fn get_workbook<'a>(
-        &'a self,
-        _ws: Uuid,
-        _user: Uuid,
-        _id: Uuid,
-    ) -> BoxFuture<'a, Result<WorkflowWorkbook, AppError>> {
-        Box::pin(async {
-            Ok(WorkflowWorkbook {
-                title: "Budget".into(),
-                version: 9,
-                sheets: vec![WorkflowSheet {
-                    name: "Sheet1".into(),
-                    cell_refs: vec!["A1".into(), "B4".into()],
-                }],
-            })
-        })
-    }
-
-    fn mutate_workbook<'a>(
-        &'a self,
-        _ws: Uuid,
-        _user: Uuid,
-        _c: &'a EffectCausation,
-        id: Uuid,
-        base_version: i64,
-        ops: Vec<SheetOp>,
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        let cells: Vec<String> = ops
-            .iter()
-            .map(|o| format!("{}!{}={}", o.sheet, o.cell, o.raw))
-            .collect();
-        self.0.note(format!("sheet {id} v{base_version} {cells:?}"));
-        Box::pin(async { Ok(()) })
-    }
-}
-
 struct Apps(Arc<Calls>);
 
 impl WorkflowCustomApps for Apps {
@@ -1648,7 +1600,6 @@ async fn action_nodes_call_their_services() {
     e.svc.workflow_seams = Some(WorkflowSeams {
         calendar: Some(Arc::new(Calendar(calls.clone(), Mutex::new(None)))),
         mail: Some(Arc::new(Mail(calls.clone()))),
-        sheets: Some(Arc::new(Sheets(calls.clone()))),
         custom_apps: Some(Arc::new(Apps(calls.clone()))),
         webhook: Some(Arc::new(Hook(calls.clone(), 201))),
         wiki: Some(Arc::new(Wiki::default())),
@@ -1687,12 +1638,6 @@ async fn action_nodes_call_their_services() {
                 ("end_at", "2026-06-01 11:00"),
                 ("location", "Room 1"),
             ],
-            cfg(),
-        ),
-        action(
-            "sheet",
-            "append_sheet_row",
-            &[("workbook_title", " budget "), ("values", "a | b | 3")],
             cfg(),
         ),
         action(
@@ -1748,7 +1693,6 @@ async fn action_nodes_call_their_services() {
         "{}",
         out("cal")
     );
-    assert_eq!(out("sheet"), "Appended row 5 to Budget / Sheet1 (3 cells)");
     assert_eq!(out("kb"), "Exported Knowledge page Inbox/the request");
     assert_eq!(
         out("sql"),
@@ -1781,10 +1725,6 @@ async fn action_nodes_call_their_services() {
             && proposal.contains(r#""end_at":"2026-06-01T11:00:00Z""#)
             && proposal.contains(r#""location":"Room 1""#),
         "{proposal}"
-    );
-    assert_eq!(
-        find("sheet"),
-        "sheet 00000000-0000-0000-0000-000000000001 v9 [\"Sheet1!A5=a\", \"Sheet1!B5=b\", \"Sheet1!C5=3\"]"
     );
     assert_eq!(find("sql"), "sql crm DELETE FROM t WHERE x = 'the request'");
     assert!(

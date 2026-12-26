@@ -2,7 +2,7 @@ import Foundation
 import VesperClient
 
 /// Pure logic shared by Custom Apps and Home's tool list: starter templates, slugs, icons,
-/// tool tiers, legacy route redirects (`/apps`, `/apps/docs|slides|designs`, `/sheets`),
+/// tool tiers, legacy route redirects (`/apps`, `/apps/docs|slides|designs`),
 /// `/` landing resolution, and `/setup` onboarding checks.
 /// Backed by Rust core (`shell/workspace/apps_and_setup.rs`).
 public enum AppsHomeLogic {
@@ -21,7 +21,7 @@ public enum AppsHomeLogic {
         "briefcase", "server", "clock", "tickets", "gamepad", "dice",
     ]
 
-    public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs", "sheets"]
+    public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs"]
 
     public static let starters: [StarterSpec] = [
         StarterSpec(

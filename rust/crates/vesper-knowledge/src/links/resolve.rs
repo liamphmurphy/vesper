@@ -54,7 +54,7 @@ static ADR_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^ADR-([0-9]+)$").expect("adr id pattern"));
 
 /// `artifacts` columns in the order of `store.Artifact`.
-pub const ARTIFACT_COLUMNS: &str = "id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
+pub const ARTIFACT_COLUMNS: &str = "id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id";
 
 /// The wiki URL for a note path, one escaped segment per folder.
 pub fn note_href(path: &str) -> String {
@@ -260,7 +260,7 @@ pub async fn find_note_by_alias(
         "SELECT ar.id, ar.workspace_id, ar.type, ar.title, ar.number, ar.summary, ar.author_type, \
          ar.author_id, ar.current_version_id, ar.search_text, ar.search, ar.created_at, ar.updated_at, \
          ar.path, ar.audience, ar.owner_user_id, ar.persona_direct, ar.persona_paused, \
-         ar.chat_session_id, ar.canvas_id, ar.sheet_workbook_id \
+         ar.chat_session_id, ar.canvas_id \
          FROM artifact_aliases al JOIN artifacts ar ON ar.id = al.artifact_id \
          WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND al.workspace_id = $1 \
          AND lower(al.path) = lower($3) \

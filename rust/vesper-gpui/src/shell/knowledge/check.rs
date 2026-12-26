@@ -413,9 +413,9 @@ impl Workspace {
 impl Workspace {
     pub(in crate::shell) fn linked_check(&self, w: &Window, cx: &mut Context<Self>) {
         let ids: Vec<_> = std::env::args().skip(4).collect();
-        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.len(), 1);
         cx.spawn_in(w, async move |this, cx| {
-            for (id, kind) in ids.into_iter().zip(["range", "chart", "base"]) {
+            for (id, kind) in ids.into_iter().zip(["base"]) {
                 this.update_in(cx, |ws, w, cx| ws.open_note(id.clone(), w, cx))
                     .unwrap();
                 let mut preview = false;

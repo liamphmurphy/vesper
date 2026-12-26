@@ -44,7 +44,6 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
     case videoRender = "video-render"
     case audioRender = "audio-render"
     case finance
-    case financeSort = "finance-sort"
     case persona
     case schedule
     case learning
@@ -67,7 +66,6 @@ public enum ActivitySceneKind: String, CaseIterable, Sendable, Hashable, Codable
     case script
     /// Person-facing features that arrived after the web port (`rust/vesper-client/src/scenes/catalog/features.rs`).
     case mail
-    case sheets
     case calendar
     case meeting
     case copilot

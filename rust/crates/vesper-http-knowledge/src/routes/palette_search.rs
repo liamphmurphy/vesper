@@ -494,7 +494,7 @@ async fn semantic_matches(
 ) -> Vec<SemanticMatches> {
     use futures_util::future::{BoxFuture, FutureExt, join_all};
     use vesper_knowledge::semantic::fabric::{
-        KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET,
+        KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING,
     };
     type Search<'a> = BoxFuture<'a, Option<SemanticMatches>>;
 
@@ -562,7 +562,6 @@ async fn semantic_matches(
         (KIND_MAIL, "/mail?log=", "Mail"),
         (KIND_CALENDAR, "/calendar?event=", "Calendar"),
         (KIND_ANNOTATION, "/library?annotation=", "Highlight"),
-        (KIND_SHEET, "/sheets/", "Sheet"),
     ] {
         if !want(fk) {
             continue;

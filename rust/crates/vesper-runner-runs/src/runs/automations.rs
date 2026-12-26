@@ -1335,8 +1335,8 @@ pub fn automation_templates() -> Vec<AutomationTemplate> {
         AutomationTemplate {
             slug: "receipt-and-travel-intake".to_owned(),
             name: "Receipt & Travel Intake".to_owned(),
-            tagline: "Receipt/travel mail → extract JSON → branch to Sheet row or Calendar proposal".to_owned(),
-            description: "Watches triaged mail in your Receipts or Travel folders, extracts structured fields as JSON with untrusted-input isolation, and routes travel itineraries to an approval-gated Calendar event proposal or expenses to a reminder/log.".to_owned(),
+            tagline: "Receipt/travel mail → extract JSON → branch to Calendar proposal or expense note".to_owned(),
+            description: "Watches triaged mail in your Receipts or Travel folders, extracts structured fields as JSON with untrusted-input isolation, and routes travel itineraries to an approval-gated Calendar event proposal or expenses to an approval-gated Knowledge note.".to_owned(),
             trigger_kind: TRIGGER_MAIL_MATCHED.to_owned(),
             trigger_filter: filter_of(&[("folder", "Receipts")]),
             category: "Mail & Finance".to_owned(),

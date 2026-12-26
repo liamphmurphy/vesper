@@ -666,7 +666,6 @@ fn classify(tool: &str, input: &Value) -> TaStatusInfo {
         ("codegraph", "searching-code", "exploring code"),
         ("calendar", "calendar", "checking the calendar"),
         ("mail", "mail", "checking mail"),
-        ("sheet", "sheets", "working with a spreadsheet"),
     ] {
         if lower.contains(key) {
             return TaStatusInfo::new(kind, phrase);

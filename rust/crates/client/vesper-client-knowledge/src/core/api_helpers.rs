@@ -17,7 +17,6 @@ pub fn normalize_audience(raw: &str) -> &'static str {
 
 pub fn normalize_page_kind(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "sheet" => "sheet",
         "deck" => "deck",
         "design" => "design",
         _ => "document",
@@ -667,7 +666,7 @@ mod tests {
         assert_eq!(normalize_audience("unknown"), "private");
 
         assert_eq!(normalize_page_kind("DECK"), "deck");
-        assert_eq!(normalize_page_kind(" sheet "), "sheet");
+        assert_eq!(normalize_page_kind(" sheet "), "document");
         assert_eq!(normalize_page_kind("design"), "design");
         assert_eq!(normalize_page_kind("other"), "document");
     }

@@ -13,8 +13,6 @@ pub const RICH_REPLY_BLOCKS: &[&str] = &[
     "pdf",
     "math",
     "base",
-    "sheet-range",
-    "sheet-chart",
     "waterfall",
     "data-table",
     "svg-image",

@@ -8,7 +8,6 @@ pub fn screen_label(kind: &str, start_kind: Option<&str>, folder: Option<&str>) 
         "connect" => "Connect".to_string(),
         "search" => "Search".to_string(),
         "start" => match start_kind.unwrap_or("document") {
-            "sheet" => "Sheets".to_string(),
             "deck" => "Decks".to_string(),
             "design" => "Designs".to_string(),
             _ => "Documents".to_string(),

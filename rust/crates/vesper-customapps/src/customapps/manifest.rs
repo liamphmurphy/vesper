@@ -71,7 +71,7 @@ pub(crate) static TOOL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.:-]{1,128}$").expect("static regex"));
 
 /// Protects built-in workbench routes; `"finance"` is explicitly allowed.
-const RESERVED_SLUGS: &[&str] = &["docs", "slides", "designs", "sheets", "new"];
+const RESERVED_SLUGS: &[&str] = &["docs", "slides", "designs", "new"];
 
 const ALLOWED_EXTS: &[&str] = &[
     ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".css", ".sql", ".json", ".py", ".go", ".rs",

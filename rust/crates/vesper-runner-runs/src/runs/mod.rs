@@ -138,9 +138,9 @@ pub struct Service {
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
     /// The services workflow steps write to (wiki,
-    /// custom apps, blobs, calendar, mail, sheets, webhook and image-engine
+    /// custom apps, blobs, calendar, mail, webhook and image-engine
     /// fields). Only `wiki` and `blobs` are installed in production
-    /// (`vesper_http_base::runs_seams`); `custom_apps`, `calendar`, `mail`, `sheets`
+    /// (`vesper_http_base::runs_seams`); `custom_apps`, `calendar`, `mail`
     /// and `webhook` have no adapter yet. Without one the
     /// step that needs it fails as "isn't available to this process".
     pub workflow_seams: Option<workflow::WorkflowSeams>,

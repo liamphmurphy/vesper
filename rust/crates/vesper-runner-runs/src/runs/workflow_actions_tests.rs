@@ -228,12 +228,7 @@ fn json_dot_paths() {
 
 #[test]
 fn dangerous_actions_and_approved_gates() {
-    for k in [
-        "export_knowledge",
-        "custom_app_sql",
-        "append_sheet_row",
-        " http_webhook ",
-    ] {
+    for k in ["export_knowledge", "custom_app_sql", " http_webhook "] {
         assert!(is_dangerous_action_kind(k), "{k}");
     }
     for k in [
@@ -273,51 +268,6 @@ fn dangerous_actions_and_approved_gates() {
     ));
     approved.decision = "rejected".to_owned();
     assert!(!has_approved_ancestor_gate(&g, "hook", &[approved]));
-}
-
-#[test]
-fn row_values_and_sheet_cells() {
-    assert_eq!(
-        parse_action_row_values(r#"["a", null, 3, 2.5, true]"#, ""),
-        ["a", "", "3", "2.5", "true"]
-    );
-    assert_eq!(
-        parse_action_row_values("", " a | b,c |d "),
-        ["a", "b,c", "d"]
-    );
-    assert_eq!(
-        parse_action_row_values("a, b ,c", "ignored"),
-        ["a", "b", "c"]
-    );
-    assert!(parse_action_row_values("  ", " ").is_empty());
-    // A bad JSON array falls back to the delimited form.
-    assert_eq!(parse_action_row_values("[a, b]", ""), ["[a", "b]"]);
-    assert_eq!(
-        parse_action_row_values("[[1,2],{\"k\":1}]", ""),
-        ["[1 2]", "map[k:1]"]
-    );
-    assert_eq!(
-        parse_action_row_values("[1e21, 0.00001]", ""),
-        ["1e+21", "1e-05"]
-    );
-
-    let cols: Vec<String> = [0, 1, 25, 26, 27, 51, 52, 701, 702]
-        .iter()
-        .map(|i| sheet_col_name(*i))
-        .collect();
-    assert_eq!(cols, ["A", "B", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"]);
-    let sh = WorkflowSheet {
-        name: "S".into(),
-        cell_refs: vec![
-            "A1".into(),
-            "B7".into(),
-            "c3".into(),
-            "bad".into(),
-            "A".into(),
-        ],
-    };
-    assert_eq!(next_empty_sheet_row(&sh), 8);
-    assert_eq!(next_empty_sheet_row(&WorkflowSheet::default()), 1);
 }
 
 #[test]
@@ -441,14 +391,7 @@ fn blocked_webhook_ips() {
 }
 
 #[test]
-fn go_formatting_helpers() {
-    assert_eq!(go_float_v(5.0), "5");
-    assert_eq!(go_float_v(2.5), "2.5");
-    assert_eq!(go_float_v(1e20), "100000000000000000000");
-    assert_eq!(go_float_v(1e21), "1e+21");
-    assert_eq!(go_float_v(0.0001), "0.0001");
-    assert_eq!(go_float_v(0.00001), "1e-05");
-    assert_eq!(go_float_v(0.0), "0");
+fn go_duration_parsing() {
     assert_eq!(
         parse_go_duration("1h2m3s").unwrap(),
         TimeDelta::seconds(3723)

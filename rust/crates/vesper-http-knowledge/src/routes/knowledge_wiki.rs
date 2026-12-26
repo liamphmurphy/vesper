@@ -286,9 +286,7 @@ AND state = 'published' AND label <> 'suggestion' ORDER BY seq DESC",
         }
     }
 
-    let kind = if a.sheet_workbook_id.is_some() {
-        "sheet".to_owned()
-    } else if let Some(canvas) = a.canvas_id {
+    let kind = if let Some(canvas) = a.canvas_id {
         let ck: String = sqlx::query_scalar("SELECT kind FROM chat_canvases WHERE id = $1")
             .bind(canvas)
             .fetch_one(&mut *conn)
@@ -306,7 +304,6 @@ AND state = 'published' AND label <> 'suggestion' ORDER BY seq DESC",
         "audience": a.audience,
         "kind": kind,
         "canvas_id": a.canvas_id,
-        "sheet_workbook_id": a.sheet_workbook_id,
         "body_md": v.body_md,
         "word_count": v.word_count,
         "version_id": v.id,

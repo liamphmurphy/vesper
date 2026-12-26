@@ -32,7 +32,6 @@ use vesper_knowledge::retention::service::{
 };
 use vesper_knowledge::retention::{Rating, Service as RetentionService};
 use vesper_knowledge::semantic::{RelatedQuery, Service as SemanticService};
-use vesper_knowledge::sheets::Service as SheetsService;
 use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::pages::PageQuery;
 use vesper_knowledge::wiki::reviews::ReviewDecision;
@@ -374,25 +373,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/slides/{canvasId}/assets/{assetId}",
             get(get_slide_asset),
         )
-        // Sheets
-        .route("/api/v1/sheets", get(list_sheets).post(create_sheet))
-        .route(
-            "/api/v1/sheets/{id}",
-            get(get_sheet).patch(patch_sheet).delete(delete_sheet),
-        )
-        .route("/api/v1/sheets/{id}/mutate", post(mutate_sheet))
-        .route("/api/v1/sheets/{id}/import-csv", post(import_sheet_csv))
-        .route("/api/v1/sheets/{id}/export-csv", get(export_sheet_csv))
-        .route("/api/v1/sheets/{id}/proposals", get(list_sheet_proposals))
-        .route(
-            "/api/v1/sheets/{id}/proposals/{pid}/apply",
-            post(apply_sheet_proposal),
-        )
-        .route(
-            "/api/v1/sheets/{id}/proposals/{pid}/reject",
-            post(reject_sheet_proposal),
-        )
-        .route("/api/v1/sheets/{id}/evaluate", post(evaluate_sheet_formula))
         // Memories (OpenAPI) + Memory insights
         .route(
             "/api/v1/memories",
@@ -489,10 +469,6 @@ fn designs_service(state: &AppState) -> DesignsService {
 
 fn slides_service(state: &AppState) -> SlidesService {
     crate::chat_ports::slides_service(state)
-}
-
-pub(crate) fn sheets_service(state: &AppState) -> Arc<SheetsService> {
-    Arc::clone(&state.services.sheets)
 }
 
 fn memory_service(state: &AppState) -> Arc<MemoryService> {
@@ -868,10 +844,7 @@ async fn artifact_detail(
     if let Some(p) = &a.path {
         out["path"] = json!(p);
     }
-    if let Some(w) = a.sheet_workbook_id {
-        out["kind"] = json!("sheet");
-        out["sheet_workbook_id"] = json!(w);
-    } else if let Some(c) = a.canvas_id {
+    if let Some(c) = a.canvas_id {
         let ck: String = sqlx::query_scalar("SELECT kind FROM chat_canvases WHERE id = $1")
             .bind(c)
             .fetch_one(&state.pool)
@@ -1115,7 +1088,6 @@ fn artifact_json(a: &vesper_db::models::Artifact) -> Value {
         "persona_paused": a.persona_paused,
         "chat_session_id": a.chat_session_id,
         "canvas_id": a.canvas_id,
-        "sheet_workbook_id": a.sheet_workbook_id,
         "created_at": a.created_at,
         "updated_at": a.updated_at,
     })
@@ -4179,228 +4151,6 @@ async fn get_slide_asset(
     path: Path<(String, String)>,
 ) -> Handled {
     get_design_asset(State(state), ext, path).await
-}
-
-// ---------------------------------------------------------------------------
-// 8. Sheets
-// ---------------------------------------------------------------------------
-
-async fn list_sheets(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = sheets_service(&state);
-    let rows = svc
-        .list_workbooks(
-            user.workspace_id,
-            user.id,
-            &vesper_knowledge::sheets::ListWorkbooksFilter::default(),
-        )
-        .await
-        .map_err(|e| map_err("list sheets", e))?;
-    Ok(json_response(StatusCode::OK, &json!({ "workbooks": rows })))
-}
-
-async fn create_sheet(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    let user = acting_user(&ext)?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let created = svc
-        .create_workbook(user.workspace_id, user.id, input)
-        .await
-        .map_err(|e| map_err("create sheet", e))?;
-    Ok(json_response(StatusCode::CREATED, &created))
-}
-
-async fn get_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let svc = sheets_service(&state);
-    let wb = svc
-        .get_workbook(user.workspace_id, user.id, wid)
-        .await
-        .map_err(|e| map_err("get sheet", e))?;
-    Ok(json_response(StatusCode::OK, &wb))
-}
-
-async fn patch_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let wb = svc
-        .update_workbook_meta(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("patch sheet", e))?;
-    Ok(json_response(StatusCode::OK, &wb))
-}
-
-async fn delete_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let svc = sheets_service(&state);
-    svc.delete_workbook(user.workspace_id, user.id, wid)
-        .await
-        .map_err(|e| map_err("delete sheet", e))?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn mutate_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .mutate_workbook(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("mutate sheet", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn import_sheet_csv(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .import_csv_into_workbook(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("import sheet csv", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn export_sheet_csv(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let sheet_name = q.get("sheet").map(String::as_str).unwrap_or("");
-    let svc = sheets_service(&state);
-    let (csv, _) = svc
-        .export_sheet_csv(user.workspace_id, user.id, wid, sheet_name)
-        .await
-        .map_err(|e| map_err("export sheet csv", e))?;
-    Ok((
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/csv; charset=utf-8"),
-        )],
-        csv,
-    )
-        .into_response())
-}
-
-async fn list_sheet_proposals(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let status = q.get("status").map(String::as_str).unwrap_or("");
-    let svc = sheets_service(&state);
-    let proposals = svc
-        .list_proposals(user.workspace_id, user.id, wid, status)
-        .await
-        .map_err(|e| map_err("list sheet proposals", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "proposals": proposals }),
-    ))
-}
-
-#[derive(serde::Deserialize)]
-struct SheetReview {
-    reviewed_version: Option<i32>,
-}
-
-async fn apply_sheet_proposal(
-    Query(review): Query<SheetReview>,
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path((id, pid)): Path<(String, String)>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let proposal_id = parse_uuid(&pid, "pid")?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .apply_proposal(
-            user.workspace_id,
-            user.id,
-            wid,
-            proposal_id,
-            review.reviewed_version,
-        )
-        .await
-        .map_err(|e| map_err("apply sheet proposal", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn reject_sheet_proposal(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path((id, pid)): Path<(String, String)>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let proposal_id = parse_uuid(&pid, "pid")?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .reject_proposal(user.workspace_id, user.id, wid, proposal_id)
-        .await
-        .map_err(|e| map_err("reject sheet proposal", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-#[derive(Deserialize)]
-struct EvaluateFormulaReq {
-    #[serde(default)]
-    sheet: String,
-    formula: String,
-}
-
-async fn evaluate_sheet_formula(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let req: EvaluateFormulaReq = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .evaluate_formula(user.workspace_id, user.id, wid, &req.sheet, &req.formula)
-        .await
-        .map_err(|e| map_err("evaluate sheet formula", e))?;
-    Ok(json_response(StatusCode::OK, &out))
 }
 
 // ---------------------------------------------------------------------------

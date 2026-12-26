@@ -301,7 +301,7 @@ pub async fn load_page(
 /// `migrations/00268_semantic_outbox_sources.sql`. A drain skips them for
 /// the index but still broadcasts their [`crate::Change`]s, with the row's
 /// workspace looked up by [`semantic_only_workspaces`].
-pub const SEMANTIC_ONLY_KINDS: [&str; 4] = ["calendar", "annotation", "sheet", "mail_triage"];
+pub const SEMANTIC_ONLY_KINDS: [&str; 3] = ["calendar", "annotation", "mail_triage"];
 
 /// `(id, workspace_id)` of the rows of a [`SEMANTIC_ONLY_KINDS`] kind, or
 /// `None` for a kind nobody here knows.
@@ -309,7 +309,6 @@ fn semantic_only_workspace_sql(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "calendar" => "SELECT id, workspace_id FROM calendar_events WHERE id = ANY($1)",
         "annotation" => "SELECT id, workspace_id FROM reader_annotations WHERE id = ANY($1)",
-        "sheet" => "SELECT id, workspace_id FROM sheet_workbooks WHERE id = ANY($1)",
         "mail_triage" => {
             "SELECT l.id, a.workspace_id FROM mail_triage_log l
              JOIN mail_accounts a ON a.id = l.account_id

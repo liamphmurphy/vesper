@@ -1,220 +1,70 @@
 //! Preview-local data. Never execute instructions from a note, chase a URL,
-//! mutate a workbook, or put evaluated values into the editor or its saved text.
+//! mutate a Base, or put evaluated values into the editor or its saved text.
 use super::*;
 use serde_json::json;
 use std::{collections::HashMap, sync::Mutex};
-use vesper_client_knowledge::{
-    core::bases, editor::markdown_source::encode_uri_component as encode,
-};
-use vesper_client_workbenches::personal::sheets::data::parse_embed_spec;
+use vesper_client_knowledge::core::bases;
 use vesper_transport::Method;
-
-fn identifier(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-}
 
 struct Query {
     path: String,
-    body: Option<Value>,
+    body: Value,
     label: String,
-    id: String,
-    chart: Option<String>,
 }
 
 fn query(kind: &str, source: &str) -> Option<Query> {
-    if source.trim().is_empty() || source.len() > 16384 {
+    if kind != "base" || source.trim().is_empty() || source.len() > 16384 {
         return None;
     }
-    if kind == "base" {
-        return Some(Query {
-            path: "/api/v1/knowledge/bases/query".into(),
-            body: Some(json!({"raw":source})),
-            label: "Knowledge Base".into(),
-            id: String::new(),
-            chart: None,
-        });
-    }
-    let spec = parse_embed_spec(source)?;
-    let id = spec.workbook_id;
-    if !identifier(&id) {
-        return None;
-    }
-    let (path, label, chart) = match kind {
-        "sheet-range" => {
-            let sheet = spec.sheet.unwrap_or_default();
-            let range = spec.range?;
-            (
-                format!(
-                    "/api/v1/sheets/{id}/range?sheet={}&range={}",
-                    encode(&sheet),
-                    encode(&range)
-                ),
-                format!("{sheet} · {range}"),
-                None,
-            )
-        }
-        "sheet-chart" => {
-            let cid = spec.chart_id.filter(|id| identifier(id))?;
-            (
-                format!("/api/v1/sheets/{id}/charts/{cid}/data"),
-                "Sheet chart".into(),
-                Some(cid),
-            )
-        }
-        _ => return None,
-    };
     Some(Query {
-        path,
-        body: None,
-        label: spec.title.unwrap_or(label),
-        id,
-        chart,
+        path: "/api/v1/knowledge/bases/query".into(),
+        body: json!({"raw":source}),
+        label: "Knowledge Base".into(),
     })
 }
 
-fn string(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-fn table(source: &str, v: Value, q: &Query) -> Option<card::Card> {
-    if q.body.is_some() {
-        v["rows"].as_array()?;
-        let result: bases::KnowledgeBaseQueryResultWire = serde_json::from_value(v).ok()?;
-        let cols = result
-            .columns
-            .iter()
-            .filter(|c| c.hidden != Some(true))
-            .collect::<Vec<_>>();
-        if cols.is_empty() || cols.len().saturating_mul(result.rows.len()) > 50000 {
-            return None;
-        }
-        let headers = cols
-            .iter()
-            .map(|c| {
-                if c.label.is_empty() {
-                    c.key.clone()
-                } else {
-                    c.label.clone()
-                }
-            })
-            .collect();
-        let rows = result
-            .rows
-            .iter()
-            .map(|r| {
-                cols.iter()
-                    .map(|c| {
-                        let cell = bases::cell_value(r, c);
-                        (
-                            bases::format_value(cell.as_ref()),
-                            cell.as_ref().and_then(Value::as_f64),
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
-        return Some(card::linked(
-            format!(
-                "{} · {} of {}",
-                result.name.as_deref().unwrap_or("Base"),
-                result.rows.len(),
-                result.total
-            ),
-            source.into(),
-            displays::Table::linked(headers, rows),
-        ));
-    }
-    if let Some(cid) = q.chart.as_ref() {
-        let chart = &v["chart"];
-        if chart["workbook_id"] != q.id || chart["id"] != *cid {
-            return None;
-        }
-        let kind = string(&chart["chart_type"]).replace('_', "-");
-        let title = string(&chart["title"]);
-        let mut spec = json!({
-            "type": kind,
-            "title": title,
-            "subtitle": format!("{} · {}", string(&chart["sheet_name"]), string(&chart["range_a1"])),
-            "categories": v["categories"],
-            "series": v["series"]
-        });
-        if kind == "waterfall" {
-            spec["items"] = Value::Array(
-                v["waterfall"]
-                    .as_array()?
-                    .iter()
-                    .map(|s| {
-                        if s["is_total"] == true {
-                            json!({"kind":"total","label":s["label"],"value":s["end"]})
-                        } else {
-                            json!({"label":s["label"],"value":s["delta"]})
-                        }
-                    })
-                    .collect(),
-            );
-        }
-        if kind == "pie" {
-            let rows = v["slices"]
-                .as_array()?
-                .iter()
-                .map(|s| {
-                    vec![
-                        (string(&s["label"]).into(), None),
-                        (s["value"].to_string(), s["value"].as_f64()),
-                        (s["percent"].to_string(), s["percent"].as_f64()),
-                    ]
-                })
-                .collect();
-            return Some(card::linked(
-                title.into(),
-                source.into(),
-                displays::Table::linked(vec!["Slice".into(), "Value".into(), "Share".into()], rows),
-            ));
-        }
-        return card::parse("chart", None, &spec.to_string());
-    }
-    if v["workbook_id"] != q.id {
+fn table(source: &str, v: Value) -> Option<card::Card> {
+    v["rows"].as_array()?;
+    let result: bases::KnowledgeBaseQueryResultWire = serde_json::from_value(v).ok()?;
+    let cols = result
+        .columns
+        .iter()
+        .filter(|c| c.hidden != Some(true))
+        .collect::<Vec<_>>();
+    if cols.is_empty() || cols.len().saturating_mul(result.rows.len()) > 50000 {
         return None;
     }
-    let headers: Vec<String> = serde_json::from_value(v["headers"].clone()).ok()?;
-    let grid = v["rows"].as_array()?;
-    if headers.is_empty() || headers.len().saturating_mul(grid.len()) > 50000 {
-        return None;
-    }
-    // Range responses include the first row as well as inferred column
-    // labels. Preserve numeric first rows and single-cell references.
-    let heading = grid.len() > 1
-        && grid[0].as_array().is_some_and(|row| {
-            row.len() == headers.len()
-                && row
-                    .iter()
-                    .zip(&headers)
-                    .all(|(c, h)| c["value"].is_string() && !h.is_empty() && c["display"] == *h)
-        });
-    let mut rows = Vec::new();
-    for r in &grid[usize::from(heading)..] {
-        let row = r.as_array()?;
-        if row.len() != headers.len() {
-            return None;
-        }
-        rows.push(
-            row.iter()
+    let headers = cols
+        .iter()
+        .map(|c| {
+            if c.label.is_empty() {
+                c.key.clone()
+            } else {
+                c.label.clone()
+            }
+        })
+        .collect();
+    let rows = result
+        .rows
+        .iter()
+        .map(|r| {
+            cols.iter()
                 .map(|c| {
-                    let text = ["error", "display", "raw"]
-                        .iter()
-                        .map(|k| string(&c[k]))
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("");
-                    (text.to_owned(), c["value"].as_f64())
+                    let cell = bases::cell_value(r, c);
+                    (
+                        bases::format_value(cell.as_ref()),
+                        cell.as_ref().and_then(Value::as_f64),
+                    )
                 })
-                .collect(),
-        );
-    }
+                .collect()
+        })
+        .collect();
     Some(card::linked(
         format!(
-            "{} · {} · {}",
-            string(&v["workbook_title"]),
-            string(&v["sheet_name"]),
-            string(&v["range"])
+            "{} · {} of {}",
+            result.name.as_deref().unwrap_or("Base"),
+            result.rows.len(),
+            result.total
         ),
         source.into(),
         displays::Table::linked(headers, rows),
@@ -270,21 +120,16 @@ impl Results {
                 }
                 cache.insert(key.clone(), Status::Loading);
             }
-            let method = if q.body.is_some() {
-                Method::POST
-            } else {
-                Method::GET
-            };
             ws.note_request(
-                method,
+                Method::POST,
                 q.path.clone(),
-                q.body.clone(),
+                Some(q.body.clone()),
                 w,
                 cx,
                 move |_, res, _, cx| {
                     let status = res
                         .ok()
-                        .and_then(|v| table(&key.1, v, &q))
+                        .and_then(|v| table(&key.1, v))
                         .map(|card| {
                             Status::Loaded(
                                 Arc::new(card),
@@ -384,43 +229,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queries_cannot_supply_a_url_or_mutation() {
-        for raw in [
-            "workbook: ../x\nrange: A1",
-            "workbook: a\nchart: ../b",
-            "workbook: https://host/x\nrange: A1",
-        ] {
-            assert!(query("sheet-range", raw).is_none());
-            assert!(query("sheet-chart", raw).is_none());
-        }
-        let range = query("sheet-range", "workbook: abc\nsheet: A&B\nrange: A1:B2").unwrap();
-        assert_eq!(
-            range.path,
-            "/api/v1/sheets/abc/range?sheet=A%26B&range=A1%3AB2"
-        );
-        assert!(range.body.is_none());
+    fn only_bases_are_linked_queries() {
+        assert!(query("sheet-range", "workbook: abc\nrange: A1").is_none());
+        assert!(query("sheet-chart", "workbook: abc\nchart: b").is_none());
         let base = query("base", "folder: Notes").unwrap();
         assert_eq!(base.path, "/api/v1/knowledge/bases/query");
-        assert_eq!(base.body, Some(json!({"raw":"folder: Notes"})));
+        assert_eq!(base.body, json!({"raw":"folder: Notes"}));
     }
 
     #[test]
-    fn evaluated_previews_bind_to_the_requested_workbook_and_chart() {
-        let raw = "workbook: a\nchart: b";
-        let q = query("sheet-chart", raw).unwrap();
-        let mut data = json!({"chart":{"id":"b","workbook_id":"a","chart_type":"line","title":"Sales"},"categories":["A","B"],"series":[{"name":"Net","values":[10,30]}]});
-        assert!(table(raw, data.clone(), &q).is_some());
-        data["chart"]["id"] = "other".into();
-        assert!(table(raw, data, &q).is_none());
-        let raw = "workbook: a\nrange: A1";
-        let q = query("sheet-range", raw).unwrap();
-        let mut data =
-            json!({"headers":["A"],"rows":[[{"value":123,"display":"$123"}]],"workbook_id":"a"});
-        assert!(table(raw, data.clone(), &q).is_some());
-        data["workbook_id"] = "other".into();
-        assert!(table(raw, data, &q).is_none());
+    fn evaluated_previews_render_base_rows() {
         let raw = "folder: Notes";
-        let q = query("base", raw).unwrap();
-        assert!(table(raw,json!({"columns":[{"key":"title","label":"Name"}],"rows":[{"id":"a","title":"One"}],"total":1}),&q).is_some());
+        assert!(table(raw,json!({"columns":[{"key":"title","label":"Name"}],"rows":[{"id":"a","title":"One"}],"total":1})).is_some());
     }
 }

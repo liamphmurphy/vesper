@@ -1140,7 +1140,6 @@ mod sidebar_tests {
                         | Destination::Canvases
                         | Destination::Slides
                         | Destination::Designs
-                        | Destination::Sheets
                 )
             )),
             "fixed Home links and Knowledge shortcuts must not appear again as pins"

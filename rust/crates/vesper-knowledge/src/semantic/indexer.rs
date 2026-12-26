@@ -42,7 +42,7 @@ use super::service::Service;
 /// cached mail messages…) don't change what this index embeds. Mail here is
 /// the Mail Butler's triage log (`mail_triage`), not the keyword index's
 /// `mail`.
-const SEMANTIC_KINDS: [&str; 10] = [
+const SEMANTIC_KINDS: [&str; 9] = [
     "artifact",
     "memory",
     "chat",
@@ -51,7 +51,6 @@ const SEMANTIC_KINDS: [&str; 10] = [
     "recording",
     "calendar",
     "annotation",
-    "sheet",
     "mail_triage",
 ];
 

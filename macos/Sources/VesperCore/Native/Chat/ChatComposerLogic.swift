@@ -98,7 +98,6 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         case mail
         case calendar
         case annotation
-        case sheet
         case knowledgePage
         case knowledgeFolder
     }

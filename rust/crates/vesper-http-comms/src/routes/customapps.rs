@@ -177,10 +177,6 @@ pub fn router() -> Router<AppState> {
             post(db_studio_explain_query),
         )
         .route(
-            "/api/v1/db-studio/connections/{id}/export-sheet",
-            post(db_studio_export_sheet),
-        )
-        .route(
             "/api/v1/db-studio/queries",
             get(db_studio_list_queries).post(db_studio_save_query),
         )
@@ -2556,94 +2552,6 @@ async fn db_studio_explain_query(
     .await
     .map_err(ApiError::from)?;
     Ok(no_store_json(StatusCode::OK, &res))
-}
-
-#[derive(Debug, Deserialize)]
-struct ExportSheetBody {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    sql: String,
-    #[serde(default)]
-    columns: Vec<String>,
-    #[serde(default)]
-    rows: Vec<Vec<Value>>,
-}
-
-async fn db_studio_export_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: axum::Json<ExportSheetBody>,
-) -> Handled {
-    let u = acting_user(&ext)?;
-    let b = body.0;
-    let conn_id = id.trim();
-    let (cols, rows) = if b.columns.is_empty() && !b.sql.trim().is_empty() {
-        let state_c = state.clone();
-        let ws = u.workspace_id;
-        let uid = u.id;
-        let conn_id_owned = conn_id.to_owned();
-        let sql_owned = b.sql;
-        let res = run_local(move || async move {
-            db_studio_service(&state_c)
-                .run_query(
-                    ws,
-                    uid,
-                    &conn_id_owned,
-                    QueryRequest {
-                        sql: sql_owned,
-                        read_only: true,
-                        max_rows: 1000,
-                        timeout_ms: 0,
-                        force_read_only: true,
-                    },
-                )
-                .await
-        })
-        .await
-        .map_err(ApiError::from)?;
-        (res.columns, res.rows)
-    } else {
-        (b.columns, b.rows)
-    };
-    if cols.is_empty() {
-        return Err(ApiError::with_field(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Invalid,
-            "provide sql or non-empty columns/rows to export",
-            "sql",
-        ));
-    }
-    let title = if b.title.trim().is_empty() {
-        format!("SQL Export ({conn_id})")
-    } else {
-        b.title.trim().to_owned()
-    };
-    let wb_id = Uuid::new_v4();
-    let description = format!("Exported from Native Database Studio ({conn_id})");
-    sqlx::query(
-        "INSERT INTO sheet_workbooks (id, workspace_id, user_id, title, description, version) \
-         VALUES ($1, $2, $3, $4, $5, 1)",
-    )
-    .bind(wb_id)
-    .bind(u.workspace_id)
-    .bind(u.id)
-    .bind(&title)
-    .bind(&description)
-    .execute(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("create exported workbook", e))?;
-
-    Ok(no_store_json(
-        StatusCode::CREATED,
-        &json!({
-            "workbook_id": wb_id,
-            "title": title,
-            "row_count": rows.len(),
-            "href": format!("/sheets/{wb_id}"),
-        }),
-    ))
 }
 
 #[derive(Debug, Deserialize)]

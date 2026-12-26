@@ -756,13 +756,6 @@ impl Workspace {
         if key == "Clusters" {
             self.reload_cluster_releases(w, cx);
         }
-        if key == "Workbook" {
-            self.ensure_spreadsheet_editor(w, cx);
-            if self.doc_inspector_open && self.document_dock_host().is_some() {
-                let brief = self.hub.tools.pages.pending_brief.take();
-                self.sync_document_dock_chat(brief, w, cx);
-            }
-        }
         if matches!(key, "Design" | "Canvas" | "Document version") {
             self.document_loaded(key, w, cx);
             if self.doc_inspector_open && self.document_dock_host().is_some() {

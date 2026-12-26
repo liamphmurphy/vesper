@@ -1,6 +1,6 @@
 //! Resolving the context refs a
 //! person attached to a chat message (canvases, documents, pages, sections,
-//! recordings, mail, calendar events, reader highlights and sheets) into the
+//! recordings, mail, calendar events, reader highlights) into the
 //! text the turn is given for each.
 //!
 //! The canvas documents come through the [`CanvasRefs`] port, implemented by
@@ -21,7 +21,7 @@ use crate::store::artifacts::{get_artifact, get_artifact_version, get_section_by
 use crate::store::chat::get_chat_session;
 use crate::store::semantic::{
     get_calendar_event_for_context, get_mail_log_for_context, get_reader_annotation_for_context,
-    get_recording_for_context, get_sheet_workbook_for_context,
+    get_recording_for_context,
 };
 use crate::store::wiki::get_note_by_path;
 
@@ -384,42 +384,8 @@ async fn resolve_chat_ref(
             d.body = body;
             Ok(d)
         }
-        "sheet" => {
-            let (true, Some(id)) = (id_only(&r), r.id) else {
-                return Err(bad("a sheet ref needs an id and nothing else"));
-            };
-            let Some(sw) = get_sheet_workbook_for_context(&mut *conn, id, ws)
-                .await
-                .map_err(db)?
-            else {
-                return Err(unknown());
-            };
-            if viewer.is_some_and(|v| sw.user_id != v) {
-                return Err(unknown());
-            }
-            let mut body = format!("# Sheet: {}\n\n", sw.title);
-            if !sw.description.trim().is_empty() {
-                body.push_str(&format!("{}\n\n", sw.description.trim()));
-            }
-            let mut raw = sw.sheets_json.to_string().trim().to_owned();
-            if raw.len() > 12000 {
-                // Cut at the character boundary at or before the byte limit.
-                let mut cut = 12000;
-                while !raw.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                raw.truncate(cut);
-                raw.push_str("\n…(truncated)");
-            }
-            if !raw.is_empty() {
-                body.push_str(&format!("```json\n{raw}\n```\n"));
-            }
-            d.title = sw.title;
-            d.body = body;
-            Ok(d)
-        }
         _ => Err(bad(
-            "kind must be artifact, section, ticket, page, canvas, recording, mail, calendar, annotation or sheet",
+            "kind must be artifact, section, ticket, page, canvas, recording, mail, calendar or annotation",
         )),
     }
 }

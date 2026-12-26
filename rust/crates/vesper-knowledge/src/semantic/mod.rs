@@ -1,6 +1,6 @@
 //! Local private semantic search over the person's Knowledge pages, Memories, Chats, Library items
-//! and the rest of the Universal Context Fabric (recordings, mail, calendar, reader annotations,
-//! sheets), plus Auto-RAG recall and the Living Memory engine.
+//! and the rest of the Universal Context Fabric (recordings, mail, calendar, reader annotations),
+//! plus Auto-RAG recall and the Living Memory engine.
 //!
 //! Modules: `f16` (vector packing), `rrf` (rank fusion and
 //! chunkers), `embedder` (local embedders), `model_manager` (pinned neural
@@ -50,9 +50,9 @@ pub use f16::{
     decode_vector, dot_f16, encode_vector, float16_to_float32, float32_to_float16, normalize,
 };
 pub use fabric::{
-    ALL_SOURCE_KINDS, DEFAULT_RECORDING_MAX_CHUNKS, DEFAULT_SHEET_MAX_CHUNKS, KIND_ANNOTATION,
-    KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET, KIND_SPACE, SourceSettingInput,
-    SourceSettingView, WorkspaceSearchQuery, valid_related_anchor_kind, valid_source_kind,
+    ALL_SOURCE_KINDS, DEFAULT_RECORDING_MAX_CHUNKS, KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL,
+    KIND_RECORDING, KIND_SPACE, SourceSettingInput, SourceSettingView, WorkspaceSearchQuery,
+    valid_related_anchor_kind, valid_source_kind,
 };
 pub use indexer::IndexerConfig;
 pub use living::{

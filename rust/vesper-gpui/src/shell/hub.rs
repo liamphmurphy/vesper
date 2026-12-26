@@ -733,7 +733,7 @@ impl Workspace {
                         }
                     }
                     Err(e) => {
-                        if action.starts_with("workflows/") || (action.starts_with("sheets/") && action.contains("/apply?reviewed_version=")) {
+                        if action.starts_with("workflows/") {
                             ws.refresh_hub(w,cx);
                         }
                         ws.hub.notice = Some(e.into());
@@ -861,9 +861,7 @@ impl Workspace {
                     self.doc_inspector_open = true;
                 }
             }
-            ("apps", Some(kind @ ("slides" | "designs" | "sheets")))
-                if parts.clone().next().is_none() =>
-            {
+            ("apps", Some(kind @ ("slides" | "designs"))) if parts.clone().next().is_none() => {
                 self.open_knowledge_kind(kind, w, cx)
             }
             ("" | "home", _) | ("apps", None) if parts.clone().next().is_none() => {
@@ -883,13 +881,6 @@ impl Workspace {
                     self.tool_link(&format!("/canvases/{cid}"), w, cx);
                 } else {
                     self.open_knowledge_kind("canvas", w, cx);
-                }
-            }
-            ("apps", Some("sheets")) => {
-                if let Some(wid) = parts.next().filter(|s| valid(s)) {
-                    self.tool_link(&format!("/sheets/{wid}"), w, cx);
-                } else {
-                    self.open_knowledge_kind("sheet", w, cx);
                 }
             }
             ("chat" | "chats", None)

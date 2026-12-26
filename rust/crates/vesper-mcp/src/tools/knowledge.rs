@@ -5,7 +5,6 @@
 //!   versions, reviews, controls, folder sync
 //! - Artifacts & Mockups
 //! - Canvases & Designs
-//! - Native Sheets
 //! - Memory
 //! - Semantic recall
 //! - Home feed
@@ -40,7 +39,6 @@ use vesper_knowledge::links;
 use vesper_knowledge::memory;
 use vesper_knowledge::retention::{self, fsrs::Rating};
 use vesper_knowledge::semantic::{self, rrf};
-use vesper_knowledge::sheets;
 use vesper_knowledge::webparse::{self, WebParseError};
 use vesper_knowledge::wiki::{self, bases, folder_sync};
 use vesper_runner::agents::service as agent_service;
@@ -1571,320 +1569,6 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
 
     // -----------------------------------------------------------------------
-    // Native Sheets
-    // -----------------------------------------------------------------------
-    reg.register(ToolDef::new(
-        "sheet_list",
-        "List the person's Native Sheets workbooks (titles, descriptions, tab names, and versions).",
-        json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Optional substring filter on workbook title or description"
-                },
-                "space_id": {
-                    "type": "string",
-                    "description": "Optional Space UUID to filter workbooks"
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "Up to 200, default 50"
-                }
-            }
-        }),
-        true,
-        sheet_list,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_read",
-        "Read a Native Sheets workbook's raw formulas, evaluated cell display values, errors, and pending proposals.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID from sheet_list or sheet_create"
-                },
-                "sheet": {
-                    "type": "string",
-                    "description": "Optional sheet tab name to focus on; omits other tabs when set"
-                }
-            },
-            "required": ["workbook_id"]
-        }),
-        true,
-        sheet_read,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_create",
-        "Create a new Native Sheets workbook with optional initial tabs, cells, and formulas.",
-        json!({
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Workbook title, e.g. '2026 FI Model' or 'Umbra Encounter Loot'"
-                },
-                "description": {
-                    "type": "string",
-                    "description": "Optional description of the spreadsheet"
-                },
-                "space_id": {
-                    "type": "string",
-                    "description": "Optional Space UUID; defaults to the current chat's Space when available"
-                },
-                "sheets": {
-                    "type": "array",
-                    "items": { "type": "object" },
-                    "description": "Optional initial sheet tabs with cells and formulas; defaults to a blank Sheet1"
-                }
-            },
-            "required": ["title"]
-        }),
-        false,
-        sheet_create,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_propose_edits",
-        "Propose cell, formula, formatting, row, or sheet edits on an existing Native Sheets workbook as a reviewable diff proposal (never overwrites live data without approval).",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID to propose edits against"
-                },
-                "summary": {
-                    "type": "string",
-                    "description": "Short human-readable explanation of what these edits change and why"
-                },
-                "ops": {
-                    "type": "array",
-                    "items": { "type": "object" },
-                    "description": "Ordered cell/formula/format/sheet mutations (set_cell, clear_cell, set_format, add_sheet, rename_sheet, delete_sheet, insert_rows, delete_rows, set_column_width, import_csv)"
-                }
-            },
-            "required": ["workbook_id", "summary", "ops"]
-        }),
-        false,
-        sheet_propose_edits,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_evaluate_formula",
-        "Evaluate a spreadsheet formula against a workbook's live cells without mutating the sheet.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID whose live cell values provide formula context"
-                },
-                "sheet": {
-                    "type": "string",
-                    "description": "Sheet tab name to evaluate against; defaults to the first sheet"
-                },
-                "formula": {
-                    "type": "string",
-                    "description": "Formula string (e.g. '=SUM(B2:B13)' or '=NPV(0.07, C2:C6)')"
-                }
-            },
-            "required": ["workbook_id", "formula"]
-        }),
-        true,
-        sheet_evaluate_formula,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_bind_base",
-        "Bind a Native Sheets worksheet tab live to a Knowledge Base (=BASE(...)) with optional two-way frontmatter writeback under page controls.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID to attach the live Knowledge Base binding to"
-                },
-                "sheet_name": {
-                    "type": "string",
-                    "description": "Target worksheet tab name; defaults to the Base name"
-                },
-                "base_id": {
-                    "type": "string",
-                    "description": "Optional Knowledge Base UUID"
-                },
-                "base_name": {
-                    "type": "string",
-                    "description": "Knowledge Base name or =BASE(\"Name\") expression"
-                },
-                "query_json": {
-                    "type": "string",
-                    "description": "Optional inline Knowledge Base JSON/YAML spec override"
-                },
-                "columns": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional ordered list of column keys to include"
-                },
-                "two_way": {
-                    "type": "boolean",
-                    "description": "Enable two-way frontmatter writeback (default true)"
-                }
-            },
-            "required": ["workbook_id"]
-        }),
-        false,
-        sheet_bind_base,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_import_file",
-        "Import CSV, OFX/QFX, QIF, or PDF bank/card statement text into a Native Sheets tab with deterministic deduplication and categorization rules.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID to import rows into"
-                },
-                "sheet_name": {
-                    "type": "string",
-                    "description": "Target worksheet tab name; defaults to Transactions"
-                },
-                "kind": {
-                    "type": "string",
-                    "description": "File format: csv, ofx, qif, or pdf_statement"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Raw text content (CSV, OFX, QIF, or extracted statement text)"
-                },
-                "content_base64": {
-                    "type": "string",
-                    "description": "Optional base64-encoded binary content (e.g. PDF bank statement)"
-                },
-                "dedup_columns": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional column names for deterministic deduplication"
-                },
-                "category_rules": {
-                    "type": "array",
-                    "items": { "type": "object" },
-                    "description": "Optional deterministic categorization rules (contains, regex, exact)"
-                },
-                "auto_categorize_local": {
-                    "type": "boolean",
-                    "description": "If true, classify remaining uncategorized rows using a local-only model"
-                }
-            },
-            "required": ["workbook_id", "kind"]
-        }),
-        false,
-        sheet_import_file,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_add_chart",
-        "Add a native chart (line, bar, stacked_bar, area, waterfall, or pie) bound to a cell range in a Native Sheets workbook.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID to add the chart to"
-                },
-                "sheet_name": {
-                    "type": "string",
-                    "description": "Worksheet tab name; defaults to the first sheet"
-                },
-                "title": {
-                    "type": "string",
-                    "description": "Chart title"
-                },
-                "chart_type": {
-                    "type": "string",
-                    "description": "Chart type: line, bar, stacked_bar, area, waterfall, or pie"
-                },
-                "range_a1": {
-                    "type": "string",
-                    "description": "Optional A1 range (e.g. A1:D13); defaults to full used range"
-                },
-                "category_col": {
-                    "type": "string",
-                    "description": "Optional category column letter or header name"
-                },
-                "value_cols": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional value column letters or header names"
-                },
-                "position": {
-                    "type": "integer",
-                    "description": "Optional display order position"
-                }
-            },
-            "required": ["workbook_id", "title", "chart_type"]
-        }),
-        false,
-        sheet_add_chart,
-    ));
-
-    reg.register(ToolDef::new(
-        "sheet_query_pivot",
-        "Run a read-only pivot table aggregation (sum, avg, count, min, max) over a Native Sheets worksheet tab.",
-        json!({
-            "type": "object",
-            "properties": {
-                "workbook_id": {
-                    "type": "string",
-                    "description": "Workbook UUID to pivot"
-                },
-                "sheet_name": {
-                    "type": "string",
-                    "description": "Worksheet tab name; defaults to the first sheet"
-                },
-                "row_field": {
-                    "type": "string",
-                    "description": "Column header or letter to group rows by"
-                },
-                "col_field": {
-                    "type": "string",
-                    "description": "Optional column header or letter for cross-tab columns"
-                },
-                "value_field": {
-                    "type": "string",
-                    "description": "Column header or letter to aggregate (required unless agg is count)"
-                },
-                "agg": {
-                    "type": "string",
-                    "description": "Aggregation function: sum, avg, count, min, or max (default sum)"
-                },
-                "filters": {
-                    "type": "array",
-                    "items": { "type": "object" },
-                    "description": "Optional row filters"
-                },
-                "sort_by": {
-                    "type": "string",
-                    "description": "Sort rows by label or total (default label)"
-                },
-                "sort_dir": {
-                    "type": "string",
-                    "description": "Sort direction: asc or desc (default asc)"
-                }
-            },
-            "required": ["workbook_id", "row_field"]
-        }),
-        true,
-        sheet_query_pivot,
-    ));
-
-    // -----------------------------------------------------------------------
     // Memory
     // -----------------------------------------------------------------------
     reg.register(ToolDef::new(
@@ -2033,7 +1717,7 @@ pub fn register(reg: &mut ToolRegistry) {
     // -----------------------------------------------------------------------
     reg.register(ToolDef::new(
         "search_workspace",
-        "Unified local semantic + lexical search across Knowledge pages, Memories, Chats, Library, Recordings, Mail, Calendar, Reader Highlights, and Native Sheets, respecting per-source privacy controls.",
+        "Unified local semantic + lexical search across Knowledge pages, Memories, Chats, Library, Recordings, Mail, Calendar, and Reader Highlights, respecting per-source privacy controls.",
         json!({
             "type": "object",
             "properties": {
@@ -2044,7 +1728,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 "kinds": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Optional source kinds filter: page, memory, chat, library, recording, mail, calendar, annotation, sheet (default: all enabled)"
+                    "description": "Optional source kinds filter: page, memory, chat, library, recording, mail, calendar, annotation (default: all enabled)"
                 },
                 "limit": {
                     "type": "integer",
@@ -2059,13 +1743,13 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "recall_context",
-        "Find semantically related cross-app context for an anchor (page, chat, space, recording, mail, calendar, annotation, sheet) or a free-text topic.",
+        "Find semantically related cross-app context for an anchor (page, chat, space, recording, mail, calendar, annotation) or a free-text topic.",
         json!({
             "type": "object",
             "properties": {
                 "anchor_kind": {
                     "type": "string",
-                    "description": "Optional anchor kind: page, chat, space, recording, mail, calendar, annotation, or sheet"
+                    "description": "Optional anchor kind: page, chat, space, recording, mail, calendar, or annotation"
                 },
                 "anchor_id": {
                     "type": "string",
@@ -2678,10 +2362,6 @@ fn wiki_service(deps: &Deps) -> Arc<wiki::Service> {
     Arc::clone(&deps.services.wiki)
 }
 
-fn sheets_service(deps: &Deps) -> Arc<sheets::Service> {
-    Arc::clone(&deps.services.sheets)
-}
-
 fn designs_service(deps: &Deps) -> Arc<designs::Service> {
     Arc::clone(&deps.services.designs)
 }
@@ -2785,7 +2465,7 @@ async fn is_local_caller_run(deps: &Deps, caller: &Caller) -> bool {
 
 const ARTIFACT_COLS: &str = "id, workspace_id, type, title, number, summary, author_type, \
     author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, \
-    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
+    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id";
 
 const ARTIFACT_VERSION_COLS: &str = "id, artifact_id, seq, label, body_md, blob_key, filename, \
     content_type, size_bytes, note, created_by_type, created_by_id, created_at, state, \
@@ -2901,16 +2581,6 @@ async fn fetch_page_reviews(
 }
 
 async fn check_canvas_page_body(pool: &sqlx::PgPool, a: &Artifact) -> Result<(), McpError> {
-    if let Some(wb_id) = a.sheet_workbook_id {
-        return Err(AppError::invalid(
-            "ref",
-            format!(
-                "{} is a spreadsheet, not text: it is workbook {wb_id}, which sheet_read and sheet_propose_edits open",
-                a.title
-            ),
-        )
-        .into());
-    }
     let Some(cid) = a.canvas_id else {
         return Ok(());
     };
@@ -6380,409 +6050,6 @@ async fn design_inspect(ctx: ToolContext, args: Value) -> Result<Value, McpError
 }
 
 // ---------------------------------------------------------------------------
-// Native Sheets
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct SheetListIn {
-    #[serde(default)]
-    query: String,
-    #[serde(default)]
-    space_id: String,
-    #[serde(default)]
-    limit: i64,
-}
-
-async fn sheet_list(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetListIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_list").await?;
-    let space_id = if !input.space_id.trim().is_empty() {
-        Some(parse_uuid("space_id", &input.space_id)?)
-    } else {
-        None
-    };
-    let svc = sheets_service(&ctx.deps);
-    let items = svc
-        .list_workbooks(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            &sheets::ListWorkbooksFilter {
-                space_id,
-                query: input.query,
-                limit: input.limit,
-            },
-        )
-        .await?;
-    let count = items.len();
-    Ok(json!({ "workbooks": items, "count": count }))
-}
-
-#[derive(Deserialize)]
-struct SheetReadIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet: String,
-}
-
-async fn sheet_read(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetReadIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_read").await?;
-    let id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let mut detail = svc
-        .get_workbook(ctx.caller.agent.workspace_id, scope.user_id, id)
-        .await?;
-    let name = input.sheet.trim();
-    if !name.is_empty() {
-        let raw_sheets: Vec<_> = detail
-            .workbook
-            .sheets
-            .into_iter()
-            .filter(|sh| sh.name.eq_ignore_ascii_case(name))
-            .collect();
-        let eval_sheets: Vec<_> = detail
-            .evaluated
-            .sheets
-            .into_iter()
-            .filter(|es| es.name.eq_ignore_ascii_case(name))
-            .collect();
-        if raw_sheets.is_empty() {
-            return Err(AppError::invalid(
-                "sheet",
-                format!("sheet {name:?} not found in workbook"),
-            )
-            .into());
-        }
-        detail.workbook.sheets = raw_sheets;
-        detail.evaluated.sheets = eval_sheets;
-    }
-    Ok(serde_json::to_value(detail)?)
-}
-
-#[derive(Deserialize)]
-struct SheetCreateIn {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    space_id: String,
-    #[serde(default)]
-    sheets: Vec<sheets::Sheet>,
-}
-
-async fn sheet_create(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetCreateIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_create").await?;
-    let space_id = if !input.space_id.trim().is_empty() {
-        Some(parse_uuid("space_id", &input.space_id)?)
-    } else {
-        scope.space_id
-    };
-    let svc = sheets_service(&ctx.deps);
-    let detail = svc
-        .create_workbook(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            sheets::CreateWorkbookInput {
-                title: input.title,
-                description: input.description,
-                space_id,
-                sheets: input.sheets,
-            },
-        )
-        .await?;
-    let id = detail.workbook.id;
-    Ok(json!({
-        "id": id,
-        "url": format!("/sheets/{id}"),
-        "workbook": detail,
-    }))
-}
-
-#[derive(Deserialize)]
-struct SheetProposeEditsIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    ops: Vec<sheets::SheetOp>,
-}
-
-async fn sheet_propose_edits(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetProposeEditsIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_propose_edits").await?;
-    let id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let prop = svc
-        .create_proposal(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            id,
-            sheets::CreateProposalInput {
-                summary: input.summary,
-                ops: input.ops,
-                session_id: Some(scope.chat_id),
-                persona_id: scope.persona_id,
-            },
-        )
-        .await?;
-    let diff_count = prop.diff.len();
-    Ok(json!({
-        "proposal_id": prop.id,
-        "status": prop.status,
-        "url": format!("/sheets/{id}"),
-        "diff_count": diff_count,
-        "proposal": prop,
-        "note": "Edits are staged as a pending proposal for the person to review and apply in Sheets.",
-    }))
-}
-
-#[derive(Deserialize)]
-struct SheetEvaluateFormulaIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet: String,
-    #[serde(default)]
-    formula: String,
-}
-
-async fn sheet_evaluate_formula(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetEvaluateFormulaIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_evaluate_formula").await?;
-    let id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let cell = svc
-        .evaluate_formula(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            id,
-            &input.sheet,
-            &input.formula,
-        )
-        .await?;
-    Ok(serde_json::to_value(cell)?)
-}
-
-#[derive(Deserialize)]
-struct SheetBindBaseIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet_name: String,
-    #[serde(default)]
-    base_id: String,
-    #[serde(default)]
-    base_name: String,
-    #[serde(default)]
-    query_json: String,
-    #[serde(default)]
-    columns: Vec<String>,
-    #[serde(default)]
-    two_way: Option<bool>,
-}
-
-async fn sheet_bind_base(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetBindBaseIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_bind_base").await?;
-    let wb_id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let base_id = if !input.base_id.trim().is_empty() {
-        Some(parse_uuid("base_id", &input.base_id)?)
-    } else {
-        None
-    };
-    let query_json = if !input.query_json.trim().is_empty() {
-        Some(
-            serde_json::from_str::<Value>(input.query_json.trim())
-                .unwrap_or_else(|_| Value::String(input.query_json.trim().to_owned())),
-        )
-    } else {
-        None
-    };
-    let svc = sheets_service(&ctx.deps);
-    let res = svc
-        .bind_base(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            wb_id,
-            sheets::BindBaseInput {
-                sheet_name: input.sheet_name,
-                base_id,
-                base_name: input.base_name,
-                query_json,
-                columns: input.columns,
-                two_way: input.two_way,
-            },
-        )
-        .await?;
-    Ok(json!({
-        "binding": res.binding,
-        "rows_synced": res.rows_synced,
-        "url": format!("/sheets/{wb_id}"),
-        "workbook": res.workbook,
-    }))
-}
-
-#[derive(Deserialize)]
-struct SheetImportFileIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet_name: String,
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    content_base64: String,
-    #[serde(default)]
-    dedup_columns: Vec<String>,
-    #[serde(default)]
-    category_rules: Vec<sheets::CategoryRule>,
-    #[serde(default)]
-    auto_categorize_local: bool,
-}
-
-async fn sheet_import_file(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetImportFileIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_import_file").await?;
-    let wb_id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let res = svc
-        .import_smart_file(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            wb_id,
-            sheets::ImportSmartFileInput {
-                sheet_name: input.sheet_name,
-                kind: input.kind,
-                content: input.content,
-                content_base64: input.content_base64,
-                dedup_columns: input.dedup_columns,
-                category_rules: input.category_rules,
-                auto_categorize_local: input.auto_categorize_local,
-            },
-        )
-        .await?;
-    Ok(json!({
-        "sheet_name": res.sheet_name,
-        "rows_parsed": res.rows_parsed,
-        "rows_imported": res.rows_imported,
-        "rows_skipped_dup": res.rows_skipped_dup,
-        "rows_categorized_rule": res.rows_categorized_rule,
-        "rows_categorized_local": res.rows_categorized_local,
-        "url": format!("/sheets/{wb_id}"),
-    }))
-}
-
-#[derive(Deserialize)]
-struct SheetAddChartIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet_name: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    chart_type: String,
-    #[serde(default)]
-    range_a1: String,
-    #[serde(default)]
-    category_col: String,
-    #[serde(default)]
-    value_cols: Vec<String>,
-    #[serde(default)]
-    position: i32,
-}
-
-async fn sheet_add_chart(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetAddChartIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_add_chart").await?;
-    let wb_id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let chart = svc
-        .create_chart(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            wb_id,
-            sheets::CreateChartInput {
-                sheet_name: input.sheet_name,
-                title: input.title,
-                chart_type: input.chart_type,
-                range_a1: input.range_a1,
-                category_col: input.category_col,
-                value_cols: input.value_cols,
-                position: input.position,
-                options: None,
-            },
-        )
-        .await?;
-    let eval = svc
-        .evaluate_chart(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            wb_id,
-            chart.id,
-        )
-        .await?;
-    Ok(json!({
-        "chart": chart,
-        "evaluated": eval,
-        "url": format!("/sheets/{wb_id}"),
-    }))
-}
-
-#[derive(Deserialize)]
-struct SheetQueryPivotIn {
-    #[serde(default)]
-    workbook_id: String,
-    #[serde(default)]
-    sheet_name: String,
-    #[serde(default)]
-    row_field: String,
-    #[serde(default)]
-    col_field: String,
-    #[serde(default)]
-    value_field: String,
-    #[serde(default)]
-    agg: String,
-    #[serde(default)]
-    filters: Vec<sheets::PivotFilter>,
-    #[serde(default)]
-    sort_by: String,
-    #[serde(default)]
-    sort_dir: String,
-}
-
-async fn sheet_query_pivot(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let input: SheetQueryPivotIn = parse_args(args)?;
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "sheet_query_pivot").await?;
-    let wb_id = parse_uuid("workbook_id", &input.workbook_id)?;
-    let svc = sheets_service(&ctx.deps);
-    let res = svc
-        .query_pivot(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            wb_id,
-            sheets::PivotQueryInput {
-                sheet_name: input.sheet_name,
-                row_field: input.row_field,
-                col_field: input.col_field,
-                value_field: input.value_field,
-                agg: input.agg,
-                filters: input.filters,
-                sort_by: input.sort_by,
-                sort_dir: input.sort_dir,
-            },
-        )
-        .await?;
-    Ok(serde_json::to_value(res)?)
-}
-
-// ---------------------------------------------------------------------------
 // Memory
 // ---------------------------------------------------------------------------
 
@@ -7216,7 +6483,6 @@ fn workspace_href_for(kind: &str, id: Uuid) -> String {
         semantic::KIND_MAIL => format!("/mail?thread={id}"),
         semantic::KIND_CALENDAR => format!("/calendar?event={id}"),
         semantic::KIND_ANNOTATION => format!("/learn?annotation={id}"),
-        semantic::KIND_SHEET => format!("/sheets/{id}"),
         _ => format!("/{kind}/{id}"),
     }
 }
@@ -8813,16 +8079,6 @@ mod tests {
         "design_components",
         "design_tokens",
         "design_inspect",
-        // Native Sheets
-        "sheet_list",
-        "sheet_read",
-        "sheet_create",
-        "sheet_propose_edits",
-        "sheet_evaluate_formula",
-        "sheet_bind_base",
-        "sheet_import_file",
-        "sheet_add_chart",
-        "sheet_query_pivot",
         // Memory
         "search_memory",
         "read_memory",
@@ -8956,7 +8212,6 @@ mod tests {
             "forget_memory",
             "canvas_create",
             "design_patch",
-            "sheet_propose_edits",
             "post_home_card",
             "create_retention_cards",
             "save_link",
@@ -8982,7 +8237,6 @@ mod tests {
         assert!(fence.contains("\"title\":\"Login\""));
 
         assert_eq!(workspace_href_for("page", id), format!("/knowledge/{id}"));
-        assert_eq!(workspace_href_for("sheet", id), format!("/sheets/{id}"));
         assert_eq!(normalize_web_domain("https://Go.Dev/").unwrap(), "go.dev");
         assert!(normalize_web_domain("not a host").is_err());
     }

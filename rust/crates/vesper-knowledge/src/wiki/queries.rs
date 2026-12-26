@@ -272,8 +272,8 @@ pub(crate) async fn delete_links_from_source(
 
 /// `ListNotesRow`.
 ///
-/// `id`, `canvas_kind` and `sheet_workbook_id` are only read by the visibility
-/// and sheet tests; the proposed-patterns list uses the rest.
+/// `id` and `canvas_kind` are only read by the visibility tests; the
+/// proposed-patterns list uses the rest.
 #[derive(Debug, Clone, sqlx::FromRow)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ListNotesRow {
@@ -285,7 +285,6 @@ pub(crate) struct ListNotesRow {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub published: bool,
     pub canvas_kind: String,
-    pub sheet_workbook_id: Option<Uuid>,
 }
 
 /// `ListNotes`: every note the viewer can see, by path.
@@ -299,8 +298,7 @@ pub(crate) async fn list_notes(
     sqlx::query_as::<_, ListNotesRow>(
         "SELECT ar.id, ar.path, ar.title, ar.author_type, ar.author_id, ar.updated_at,
   (ar.current_version_id IS NOT NULL)::bool AS published,
-  coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind,
-  ar.sheet_workbook_id
+  coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = ar.canvas_id), '')::text AS canvas_kind
 FROM artifacts ar
 WHERE artifact_visible(ar.audience, ar.owner_user_id, $2::uuid) AND ($3::boolean OR ar.audience <> 'agent') AND ar.workspace_id = $1 AND ar.type = 'note'
   AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM page_tags pt WHERE pt.artifact_id = ar.id AND pt.tag = lower($4)))

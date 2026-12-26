@@ -279,7 +279,7 @@ copying, saving a separate page or an explicit choice of version.
 The inspector contains links, properties, queries, version history and
 persona reviews. History compares the first 5,000 characters and restores
 the full version. The graph and Connections use the server network. Bases
-support tables and scalar edits. Dedicated canvas, slide and sheet editors,
+support tables and scalar edits. Dedicated canvas and slide editors,
 folder synchronization and printing are outside this build.
 
 ## Reproduce the checks

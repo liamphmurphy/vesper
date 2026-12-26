@@ -1,4 +1,4 @@
-//! vesper-http-knowledge: Knowledge, wiki, library/spaces, palette and memory search, and sheets routes
+//! vesper-http-knowledge: Knowledge, wiki, library/spaces, palette and memory search routes
 //! of the axum HTTP surface, merged into the full API by `vesper-http`.
 //!
 //! Re-exports `vesper-http-base` so the route modules' `crate::` paths
@@ -17,7 +17,6 @@ pub fn router() -> Router<AppState> {
         .merge(routes::learning_chat::router())
         .merge(routes::knowledge::router())
         .merge(routes::knowledge_wiki::router())
-        .merge(routes::sheets_ext::router())
         .merge(routes::memory_search::router())
 }
 

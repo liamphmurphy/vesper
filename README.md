@@ -64,7 +64,7 @@ Turn a chat result into a **Knowledge** page that you can edit and link to later
 
 Open a second tab with **⌘T** or split the workspace with **⌘D** on Mac. Use **⌘K** to search across the workspace.
 
-- **Slides, Designs, Sheets, and Canvas** let you work on a presentation, a mockup, a spreadsheet, or a draft alongside a conversation.
+- **Slides, Designs, and Canvas** let you work on a presentation, a mockup, or a draft alongside a conversation.
 - **Library** collects files, saved links, and generated media. Open a PDF, highlight a passage, or return to the chat that produced a file.
 - **Mission Control** gathers requests that need your attention, including proposed Knowledge edits and GitHub pushes. Open it with **⌘0** on Mac.
 

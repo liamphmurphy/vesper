@@ -163,17 +163,6 @@ pub(crate) struct SourceAnnotation {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-pub(crate) struct SourceSheet {
-    pub id: Uuid,
-    pub user_id: Uuid,
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub description: String,
-    pub sheets_json: serde_json::Value,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// A workspace's live memory, as the Living Memory engine reads it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct LiveMemory {
@@ -350,10 +339,6 @@ pub(crate) async fn delete_orphan_semantic_embeddings(
            OR (e.source_kind = 'annotation' AND NOT EXISTS (
              SELECT 1 FROM reader_annotations ra
              WHERE ra.id = e.source_id AND ra.workspace_id = e.workspace_id
-           ))
-           OR (e.source_kind = 'sheet' AND NOT EXISTS (
-             SELECT 1 FROM sheet_workbooks sw
-             WHERE sw.id = e.source_id AND sw.workspace_id = e.workspace_id
            ))
          )",
     )
@@ -564,23 +549,6 @@ pub(crate) async fn list_semantic_source_annotations(
          WHERE workspace_id = $1
          ORDER BY updated_at DESC, id DESC
          LIMIT 600",
-    )
-    .bind(ws)
-    .fetch_all(pool)
-    .await
-    .map_err(db)
-}
-
-pub(crate) async fn list_semantic_source_sheets(
-    pool: &PgPool,
-    ws: Uuid,
-) -> Result<Vec<SourceSheet>, AppError> {
-    sqlx::query_as::<_, SourceSheet>(
-        "SELECT id, user_id, space_id, title, description, sheets_json, version, updated_at
-         FROM sheet_workbooks
-         WHERE workspace_id = $1
-         ORDER BY updated_at DESC, id DESC
-         LIMIT 300",
     )
     .bind(ws)
     .fetch_all(pool)

@@ -25,7 +25,6 @@ pub fn cc_chat_context_chip_symbol(kind: String) -> String {
         "mail" => "envelope",
         "calendar" => "calendar",
         "annotation" => "highlighter",
-        "sheet" => "tablecells",
         "canvas" => "rectangle.on.rectangle",
         "section" => "number",
         _ => "doc.richtext",

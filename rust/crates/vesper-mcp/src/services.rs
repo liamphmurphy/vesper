@@ -49,7 +49,6 @@ use vesper_knowledge::semantic::{
     Embedder, HttpEmbedder, LocalConceptEmbedder, Service as SemanticService, SwappableEmbedder,
     default_embedder_for_data_dir,
 };
-use vesper_knowledge::sheets::Service as SheetsService;
 use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::Service as WikiService;
 use vesper_knowledge::wiki::folder_sync::FolderSyncService;
@@ -133,7 +132,6 @@ pub struct ApplicationServices {
     pub docs: Arc<DocsService>,
     pub designs: Arc<DesignsService>,
     pub slides: Arc<SlidesService>,
-    pub sheets: Arc<SheetsService>,
     pub memory: Arc<MemoryService>,
     pub semantic: Arc<SemanticService>,
     pub home: Arc<HomeService>,
@@ -209,10 +207,6 @@ impl ApplicationServices {
         let docs = Arc::new(DocsService::new(pool.clone(), None));
         let designs = Arc::new(DesignsService::new(pool.clone(), None));
         let slides = Arc::new(SlidesService::new(pool.clone(), None));
-
-        let mut sheets_val = SheetsService::new(pool.clone());
-        sheets_val.wiki = Some(wiki_val.clone());
-        let sheets = Arc::new(sheets_val);
 
         let memory = Arc::new(MemoryService::new(pool.clone()));
         let semantic = Arc::new(SemanticService::new(pool.clone(), Some(embedder)));
@@ -306,7 +300,6 @@ impl ApplicationServices {
             docs,
             designs,
             slides,
-            sheets,
             memory,
             semantic,
             home,

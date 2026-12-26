@@ -152,7 +152,7 @@ pub static SKILL_KNOWLEDGE: LazyLock<Skill> = LazyLock::new(|| {
 pub static SKILL_WORKSPACE_TOOLS: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
         "vesper-workspace-tools",
-        "Read before using Browser Co-Pilot, Deep Reader/FSRS flashcards, Native Sheets, Calendar/Reminders/Places, Meeting Recordings, Mail Client, Agent Eval Lab, Event Triggers, GitHub PR Review Workbench, War Room, CodeGraph/Database Studio, or Skill Curator tools.",
+        "Read before using Browser Co-Pilot, Deep Reader/FSRS flashcards, Calendar/Reminders/Places, Meeting Recordings, Mail Client, Agent Eval Lab, Event Triggers, GitHub PR Review Workbench, War Room, CodeGraph/Database Studio, or Skill Curator tools.",
         ASSISTANT_WORKSPACE_TOOLS_SECTION,
     )
 });

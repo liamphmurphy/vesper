@@ -233,7 +233,6 @@ impl Workspace {
                 summary: n.summary.clone(),
                 kind: match n.kind.as_str() {
                     "deck" => KnowledgePageKind::Deck,
-                    "sheet" => KnowledgePageKind::Sheet,
                     "design" => KnowledgePageKind::Design,
                     _ => KnowledgePageKind::Document,
                 },

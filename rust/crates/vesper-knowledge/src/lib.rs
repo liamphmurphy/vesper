@@ -1,4 +1,4 @@
-//! Layer 2: knowledge wiki, docs, artifacts, links, linkpreview, webparse, canvas, design/designs, deck, slides, sheets, memory, retention, semantic, and home.
+//! Layer 2: knowledge wiki, docs, artifacts, links, linkpreview, webparse, canvas, design/designs, deck, slides, memory, retention, semantic, and home.
 
 pub mod artifacts;
 pub mod canvas;
@@ -14,7 +14,6 @@ pub mod memory;
 pub mod photos;
 pub mod retention;
 pub mod semantic;
-pub mod sheets;
 pub mod slides;
 pub mod webparse;
 pub mod wiki;

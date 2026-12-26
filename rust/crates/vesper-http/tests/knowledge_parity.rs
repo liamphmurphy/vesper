@@ -192,14 +192,13 @@ async fn call(
 }
 
 /// The keys the Mac app's `KnowledgePage` decodes.
-const PAGE_KEYS: [&str; 19] = [
+const PAGE_KEYS: [&str; 18] = [
     "id",
     "title",
     "path",
     "audience",
     "kind",
     "canvas_id",
-    "sheet_workbook_id",
     "body_md",
     "word_count",
     "version_id",

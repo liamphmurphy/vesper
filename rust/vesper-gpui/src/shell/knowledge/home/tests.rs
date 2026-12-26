@@ -133,14 +133,12 @@ fn bad_feeds_cannot_spin_or_classify_every_page_as_an_orphan() {
 fn previews_and_rows_cover_each_page_once_across_width_sort_and_type_changes() {
     use recent::{Kind, Recent};
     let notes: Vec<Note> = serde_json::from_value(json!([
-        {"id":"s","kind":"document","sheet_workbook_id":"one"},
         {"id":"c","canvas_id":"canvas"},
         {"id":"d","kind":"deck","canvas_id":"presentation"},
         {"id":"n"},{"id":"d2","kind":"deck"}
     ]))
     .unwrap();
-    assert_eq!(Kind::of(&notes[0]), Kind::Sheet);
-    assert_eq!(Kind::of(&notes[1]), Kind::Canvas);
+    assert_eq!(Kind::of(&notes[0]), Kind::Canvas);
     let mut recent = Recent::default();
     for (width, hide, count) in [
         (940., false, 3),
@@ -156,7 +154,7 @@ fn previews_and_rows_cover_each_page_once_across_width_sort_and_type_changes() {
     recent.oldest_first = true;
     let (previews, rows) = recent.pages(&notes, 950., false);
     assert!(previews.is_empty());
-    assert_eq!(rows, [&notes[4], &notes[2]]);
+    assert_eq!(rows, [&notes[3], &notes[1]]);
 }
 
 #[cfg(feature = "snapshots")]

@@ -29,7 +29,7 @@ use super::chat_personas::chat_speaker_id;
 use super::research::{RESEARCH_PARALLEL, assistant_spec};
 use super::workflow_actions::{
     EffectCausation, WebhookSender, WorkflowCalendar, WorkflowCustomApps, WorkflowMail,
-    WorkflowSheets, automation_causation_for_run, effect_failure, evaluate_branch_node,
+    automation_causation_for_run, effect_failure, evaluate_branch_node,
 };
 use super::workflow_graph::{
     NODE_ACTION, NODE_AGENT, NODE_BRANCH, NODE_CHAT, NODE_ENRICH, NODE_GATE, NODE_LIBRARY,
@@ -139,7 +139,6 @@ pub struct WorkflowSeams {
     pub blob_bucket: String,
     pub calendar: Option<Arc<dyn WorkflowCalendar>>,
     pub mail: Option<Arc<dyn WorkflowMail>>,
-    pub sheets: Option<Arc<dyn WorkflowSheets>>,
     /// The webhook transport (refuses private addresses at dial time).
     pub webhook: Option<Arc<dyn WebhookSender>>,
     /// The Gemini image status check.

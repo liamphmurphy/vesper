@@ -3,7 +3,7 @@ name = "vesper-client-workbenches"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Portable engineering (PR, CodeGraph, HTTP, DB, Browser, Dev) and personal (Mail, Calendar, Maps, Sheets, Library) domain logic."
+description = "Portable engineering (PR, CodeGraph, HTTP, DB, Browser, Dev) and personal (Mail, Calendar, Maps, Library) domain logic."
 
 [dependencies]
 flate2.workspace = true

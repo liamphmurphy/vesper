@@ -151,21 +151,8 @@ def server(**harness):
 
 
 def seed_previews(demo):
-    sheet = demo.api("sheets", {"title": "Performance", "sheets": [{
-        "name": "Launch", "cells": {key: {"raw": value} for key, value in [
-            ("A1", "Day"), ("B1", "Seconds"), ("A2", "Mon"), ("B2", "1.9"),
-            ("A3", "Tue"), ("B3", "1.6"), ("A4", "Wed"), ("B4", "=B3-0.4")
-        ]}
-    }]})
-    book = sheet["workbook"]["id"]
-    chart = demo.api(f"sheets/{book}/charts", {
-        "title": "Cold launch", "sheet_name": "Launch", "chart_type": "line",
-        "range_a1": "A1:B4", "category_col": "A", "value_cols": ["B"]
-    })
     ids = []
     for name, body in [
-        ("sheet-range", f"workbook: {book}\nsheet: Launch\nrange: A1:B4"),
-        ("sheet-chart", f"workbook: {book}\nchart: {chart['id']}"),
         ("base", "view: table\nlimit: 4"),
     ]:
         title = f"Review {name}"
@@ -189,7 +176,7 @@ if __name__ == "__main__":
     mode.add_argument("--engineering", action="store_true", help="check engineering and settings against an isolated server")
     mode.add_argument("--pages", action="store_true", help="Home send, Mission sources and Library uploads")
     mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")
-    mode.add_argument("--linked-data", action="store_true", help="read Sheet, chart and Base embeds in Knowledge")
+    mode.add_argument("--linked-data", action="store_true", help="read Base embeds in Knowledge")
     mode.add_argument("--knowledge", action="store_true", help="check Knowledge and an encrypted two-launch session")
     if os.uname().sysname == "Darwin":
         mode.add_argument("--saved-preview", action="store_true", help="verify a saved app in Chat and after relaunch")

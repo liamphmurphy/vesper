@@ -49,7 +49,6 @@
     "video-render",
     "audio-render",
     "finance",
-    "finance-sort",
     "persona",
     "schedule",
     "learning",
@@ -70,7 +69,6 @@
     "choices",
     "script",
     "mail",
-    "sheets",
     "calendar",
     "meeting",
     "copilot",
@@ -119,7 +117,6 @@
     "video-render",
     "audio-render",
     "finance",
-    "finance-sort",
     "persona",
     "schedule",
     "learning",
@@ -140,7 +137,6 @@
     "subagent",
     "script",
     "mail",
-    "sheets",
     "calendar",
     "meeting",
     "copilot",
@@ -1180,21 +1176,6 @@
       "stops": [
         0,
         70,
-        100
-      ]
-    },
-    "scene-fs-chip": {
-      "duration": 4.8,
-      "easing": "ease-in-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        8,
-        30,
-        52,
-        72,
-        82,
         100
       ]
     },
@@ -3153,88 +3134,6 @@
         35,
         55,
         75,
-        100
-      ]
-    },
-    "scene-sh-fx": {
-      "duration": 4.8,
-      "easing": "ease-in-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        50,
-        60,
-        88,
-        100
-      ]
-    },
-    "scene-sh-r0": {
-      "duration": 4.8,
-      "easing": "ease-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        4,
-        12,
-        88,
-        100
-      ]
-    },
-    "scene-sh-r1": {
-      "duration": 4.8,
-      "easing": "ease-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        12,
-        20,
-        88,
-        100
-      ]
-    },
-    "scene-sh-r2": {
-      "duration": 4.8,
-      "easing": "ease-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        20,
-        28,
-        88,
-        100
-      ]
-    },
-    "scene-sh-sel": {
-      "duration": 4.8,
-      "easing": "ease-in-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        24,
-        28,
-        36,
-        44,
-        52,
-        88,
-        100
-      ]
-    },
-    "scene-sh-sum": {
-      "duration": 4.8,
-      "easing": "ease-out",
-      "direction": "normal",
-      "fillMode": "both",
-      "stops": [
-        0,
-        58,
-        63,
-        66,
-        88,
         100
       ]
     },

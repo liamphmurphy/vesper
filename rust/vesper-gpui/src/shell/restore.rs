@@ -80,8 +80,6 @@ struct Snapshot {
     #[serde(default)]
     creative: Vec<Value>,
     #[serde(default)]
-    cells: Vec<Value>,
-    #[serde(default)]
     quiz_receipts: Vec<((String, u64), String)>,
 }
 #[derive(Serialize, Deserialize)]
@@ -275,7 +273,6 @@ impl Workspace {
             destinations: self.hub.preferences(),
             reader_offsets: self.hub.reading_positions(),
             creative: self.creative_drafts(),
-            cells: self.sheet_drafts(cx),
             quiz_receipts: self
                 .hub
                 .quiz_receipts
@@ -299,12 +296,6 @@ impl Workspace {
             self.desktop.last_frame = Some(frame);
         }
         let (Some(store), Some(scope)) = (&self.desktop.store, &self.desktop.scope) else {
-            if !self.sheet_drafts(cx).is_empty() {
-                self.desktop.warning = Some(
-                    "Save or resolve your Sheets edits before closing. Encrypted recovery is unavailable.",
-                );
-                return false;
-            }
             return true;
         };
         let snapshot = self.snapshot(cx);
@@ -494,7 +485,6 @@ impl Workspace {
         self.hub.restore_preferences(saved.destinations);
         self.hub.restore_reading_positions(saved.reader_offsets);
         self.restore_creative(saved.creative);
-        self.restore_sheet_drafts(saved.cells);
         self.hub.quiz_receipts = saved.quiz_receipts.into_iter().collect();
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
@@ -1599,21 +1589,21 @@ fn restored_tabs_keep_detail_ids_and_chat_links_open_the_inspector(cx: &mut Test
     cx.open_window(size(px(1200.),px(800.)), |w,cx| {
         let ws=cx.new(|cx|Workspace::new(w,cx));
         ws.update(cx,|s,cx|{
-            s.desktop.legacy=Some(serde_json::json!({"paths":["/chat/not-loaded","/spaces/work","/apps/slides/deck-a","/apps/designs/plan-b","/workflows/flow","/sheets/book-a"],"active":1}));
+            s.desktop.legacy=Some(serde_json::json!({"paths":["/chat/not-loaded","/spaces/work","/apps/slides/deck-a","/apps/designs/plan-b","/workflows/flow"],"active":1}));
             s.import_tabs(w,cx);
             s.focus_document(w,cx);
-            assert_eq!(s.nav.len(),6);
+            assert_eq!(s.nav.len(),5);
             assert_eq!(s.pages[s.nav.page(0)].existing.as_deref(),Some("not-loaded"));
             assert_eq!(s.space_view.id.as_deref(),Some("work"));
-            for (tab,kind,id) in [(2,hub::Destination::Slides,"deck-a"),(3,hub::Destination::Designs,"plan-b"),(5,hub::Destination::Sheets,"book-a")]{
+            for (tab,kind,id) in [(2,hub::Destination::Slides,"deck-a"),(3,hub::Destination::Designs,"plan-b")]{
                 s.nav.select(tab);s.focus_document(w,cx);
                 assert_eq!(s.selected(kind),id);
             }
             s.nav.open(s.nav.current());s.focus_document(w,cx);
-            s.hub_open("/apps/sheets/two",w,cx);
-            assert_eq!(s.selected(hub::Destination::Sheets),"two");
-            s.nav.select(5);s.focus_document(w,cx);
-            assert_eq!(s.selected(hub::Destination::Sheets),"book-a");
+            s.hub_open("/apps/designs/two",w,cx);
+            assert_eq!(s.selected(hub::Destination::Designs),"two");
+            s.nav.select(3);s.focus_document(w,cx);
+            assert_eq!(s.selected(hub::Destination::Designs),"plan-b");
             s.hub_open("/chat/not-loaded?message=earlier&panel=outline",w,cx);
             assert!(s.inspector);
             assert_eq!(s.pages[s.nav.current()].jump.as_deref(),Some("earlier"));

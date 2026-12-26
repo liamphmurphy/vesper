@@ -225,10 +225,6 @@ pub struct KnowledgeHomeSummaryWire {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KnowledgePageContentTargetWire {
-    Sheet {
-        workbook_id: String,
-        hosted_path: String,
-    },
     Deck {
         canvas_id: String,
         hosted_path: String,
@@ -308,7 +304,7 @@ pub fn destination(
             }
             if let Some(raw_kind) = query.get("kind") {
                 let lowered = raw_kind.trim().to_ascii_lowercase();
-                if matches!(lowered.as_str(), "document" | "sheet" | "deck" | "design") {
+                if matches!(lowered.as_str(), "document" | "deck" | "design") {
                     return KnowledgeDestinationWire::Start { kind: lowered };
                 }
             }
@@ -1238,7 +1234,6 @@ pub fn folder_display(path: &str) -> String {
 
 pub fn page_symbol(kind: &str, has_query: bool) -> &'static str {
     match kind {
-        "sheet" => "tablecells",
         "deck" => "play.rectangle",
         "design" => "pencil.and.ruler",
         _ => {
@@ -1260,7 +1255,7 @@ pub fn is_default_kind_title(title: &str) -> bool {
     if words.len() < 2 || words[0] != "untitled" {
         return false;
     }
-    if !matches!(words[1].as_str(), "sheet" | "deck" | "design") {
+    if !matches!(words[1].as_str(), "deck" | "design") {
         return false;
     }
     words.len() == 2 || (words.len() == 3 && words[2].chars().all(|c| c.is_numeric()))
@@ -1300,7 +1295,7 @@ pub fn home_summary(
         .collect();
 
     let mut kind_counts = BTreeMap::new();
-    for k in ["document", "sheet", "deck", "design"] {
+    for k in ["document", "deck", "design"] {
         kind_counts.insert(k.to_string(), 0);
     }
     for row in all_pages {
@@ -1526,7 +1521,6 @@ pub struct EditorTargetInput {
     pub title: String,
     pub kind: String,
     pub canvas_id: Option<String>,
-    pub sheet_workbook_id: Option<String>,
     pub body_md: Option<String>,
     #[serde(default)]
     pub embeds: Vec<KnowledgeEmbedWire>,
@@ -1545,20 +1539,6 @@ pub fn editor_target(input: &EditorTargetInput) -> KnowledgePageContentTargetWir
     }
     let encoded_forward = encode_query_items(&forwarded);
 
-    if input.kind == "sheet"
-        && let Some(wid) = input.sheet_workbook_id.as_deref()
-        && !wid.is_empty()
-    {
-        let path = if encoded_forward.is_empty() {
-            format!("/sheets/{wid}")
-        } else {
-            format!("/sheets/{wid}?{encoded_forward}")
-        };
-        return KnowledgePageContentTargetWire::Sheet {
-            workbook_id: wid.to_string(),
-            hosted_path: path,
-        };
-    }
     if input.kind == "deck"
         && let Some(cid) = input.canvas_id.as_deref()
         && !cid.is_empty()
@@ -1766,7 +1746,6 @@ mod tests {
             word_count: 0,
             kind: "document".to_string(),
             canvas_id: None,
-            sheet_workbook_id: None,
         }
     }
 
@@ -1895,7 +1874,6 @@ mod tests {
             title: "Deck".into(),
             kind: "deck".into(),
             canvas_id: Some("c1".into()),
-            sheet_workbook_id: None,
             body_md: None,
             embeds: vec![],
             query: HashMap::from([

@@ -288,7 +288,7 @@ pub(super) fn note_extensions() -> MarkdownExtensions {
         .block_parser(|node, ctx| {
             let Node::Code(code) = node else { return None };
             let language = code.lang.as_deref()?;
-            if matches!(language, "sheet-range" | "sheet-chart" | "base") {
+            if language == "base" {
                 return Some(
                     MarkdownNode::new("note-data", (language.to_owned(), code.value.clone()))
                         .text(code.value.clone())

@@ -8,31 +8,16 @@ pub(super) enum Kind {
     Deck,
     Design,
     Canvas,
-    Sheet,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
-        Self::Document,
-        Self::Deck,
-        Self::Design,
-        Self::Canvas,
-        Self::Sheet,
-    ];
+    pub const ALL: [Self; 4] = [Self::Document, Self::Deck, Self::Design, Self::Canvas];
 
     pub fn of(p: &Note) -> Self {
         match p.kind.as_str() {
             "deck" => Self::Deck,
             "design" => Self::Design,
-            "sheet" => Self::Sheet,
             "canvas" => Self::Canvas,
-            _ if p
-                .sheet_workbook_id
-                .as_deref()
-                .is_some_and(|id| !id.is_empty()) =>
-            {
-                Self::Sheet
-            }
             _ if p.canvas_id.as_deref().is_some_and(|id| !id.is_empty()) => Self::Canvas,
             _ => Self::Document,
         }
@@ -44,7 +29,6 @@ impl Kind {
             Self::Deck => "Deck",
             Self::Design => "Design",
             Self::Canvas => "Canvas",
-            Self::Sheet => "Sheet",
         }
     }
 
@@ -54,7 +38,6 @@ impl Kind {
             Self::Deck => "Decks",
             Self::Design => "Designs",
             Self::Canvas => "Canvases",
-            Self::Sheet => "Sheets",
         }
     }
 
@@ -64,7 +47,6 @@ impl Kind {
             Self::Deck => Pane::Decks,
             Self::Design => Pane::Designs,
             Self::Canvas => Pane::Canvases,
-            Self::Sheet => Pane::Sheets,
         }
     }
 }

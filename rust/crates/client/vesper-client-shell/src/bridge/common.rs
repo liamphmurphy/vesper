@@ -47,9 +47,8 @@ pub(crate) fn is_uuid(s: &str) -> bool {
     true
 }
 
-/// Reserved slugs in `AppsHomeLogic` (includes `"sheets"`).
-pub(crate) const APPS_HOME_RESERVED_SLUGS: &[&str] =
-    &["new", "api", "slides", "designs", "docs", "sheets"];
+/// Reserved slugs in `AppsHomeLogic`.
+pub(crate) const APPS_HOME_RESERVED_SLUGS: &[&str] = &["new", "api", "slides", "designs", "docs"];
 
 /// Reserved slugs in `CustomAppBridgeLogic`.
 pub(crate) const BRIDGE_RESERVED_SLUGS: &[&str] = &["new", "api", "slides", "designs", "docs"];

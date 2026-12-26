@@ -43,7 +43,7 @@ fn catalog() -> Vec<Profile> {
                 "find_free_slots", "whoami", "recall_context", "playground_status",
                 "browser_snapshot", "browser_observe", "desktop_observe", "desktop_screenshot",
                 "mail_list_", "mail_read_",
-                "mail_search", "sheet_list", "sheet_read", "sheet_evaluate_",
+                "mail_search",
                 "design_list", "design_read", "design_outline", "design_inspect",
                 "canvas_list", "canvas_read", "http_list_", "http_get_",
             ]

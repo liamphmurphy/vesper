@@ -7,7 +7,6 @@ pub use vesper_http_dev::routes::{
 };
 pub use vesper_http_knowledge::routes::{
     knowledge, knowledge_wiki, library_spaces, memory_search, multipart_form, palette_search,
-    sheets_ext,
 };
 pub use vesper_http_platform::routes::{
     auth_profiles, companion_auth, instance_migrate, mux_extras, secrets_backup,

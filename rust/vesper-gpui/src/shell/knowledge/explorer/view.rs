@@ -401,7 +401,6 @@ impl Workspace {
                 ("Decks", Pane::Decks),
                 ("Designs", Pane::Designs),
                 ("Canvases", Pane::Canvases),
-                ("Sheets", Pane::Sheets),
             ] {
                 let owner = owner.clone();
                 m = m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
@@ -497,7 +496,6 @@ impl Workspace {
                         tail = tail.child(div().size(px(6.)).rounded_full().bg(rgb(hig::ORANGE)));
                     }
                     let icon = match n.kind.as_str() {
-                        "sheet" => Some(Glyph::Table),
                         "deck" => Some(Glyph::Presentation),
                         "design" => Some(Glyph::PenTool),
                         _ => None,

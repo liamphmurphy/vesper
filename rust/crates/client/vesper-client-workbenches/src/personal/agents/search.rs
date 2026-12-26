@@ -10,7 +10,6 @@ const ORDERED_SECTION_KINDS: &[(&str, &str, &str)] = &[
     ("mail", "Mail Threads", "envelope"),
     ("calendar", "Calendar Events", "calendar"),
     ("annotation", "Reader Highlights", "highlighter"),
-    ("sheet", "Native Sheets", "tablecells"),
     ("memory", "Memories", "bookmark"),
     ("chat", "Related Chats", "bubble.left"),
     ("library", "Library Files", "doc.richtext"),
@@ -69,7 +68,6 @@ pub fn kind_display_name(kind: &str) -> String {
         "mail" => "Mail".to_string(),
         "calendar" => "Calendar".to_string(),
         "annotation" => "Highlight".to_string(),
-        "sheet" => "Sheet".to_string(),
         "space" => "Space".to_string(),
         other => capitalize_words(other),
     }
@@ -85,7 +83,6 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "mail" => "envelope",
         "calendar" => "calendar",
         "annotation" => "highlighter",
-        "sheet" => "tablecells",
         "space" => "square.grid.2x2",
         _ => "sparkles",
     }
@@ -364,7 +361,6 @@ mod tests {
         assert_eq!(model_display_name("apple-nl-en-v1"), "Apple On-Device NL");
         assert_eq!(model_display_name(""), "Local Index");
         assert_eq!(kind_display_name("recording"), "Recording");
-        assert_eq!(kind_icon("sheet"), "tablecells");
     }
 
     #[test]

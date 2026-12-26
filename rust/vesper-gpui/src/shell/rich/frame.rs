@@ -85,11 +85,10 @@ pub(super) fn presentation(kind: &str) -> Option<Presentation> {
         | "briefing" | "svg-image" | "math" | "gauge" | "palette" | "kv" | "estimate"
         | "positions" | "decision" | "cron" | "recipe" | "itinerary" | "week" | "workout"
         | "handout" | "scene" => Integrated,
-        "chart" | "plot" | "graph" | "map" | "sheet-chart" | "mermaid" | "svg-steps"
-        | "compare" | "compare-images" | "product" | "datatable" | "sheet-range" | "base"
-        | "tree" | "json-tree" | "http" | "code-group" | "tabs" | "details" | "diff"
-        | "changeset" | "stacktrace" | "flame" | "logs" | "run" | "code-tour" | "annotate"
-        | "statblock" => Lightweight,
+        "chart" | "plot" | "graph" | "map" | "mermaid" | "svg-steps" | "compare"
+        | "compare-images" | "product" | "datatable" | "base" | "tree" | "json-tree" | "http"
+        | "code-group" | "tabs" | "details" | "diff" | "changeset" | "stacktrace" | "flame"
+        | "logs" | "run" | "code-tour" | "annotate" | "statblock" => Lightweight,
         "choices" | "ask" | "quiz" | "initiative" | "workflow-run" | "space-move"
         | "research-plan" | "mockup" | "app" | "canvas" | "pdf" => Contained,
         _ => return None,
@@ -166,7 +165,7 @@ mod tests {
             assert!(presentation(&kind).is_some(), "{kind}");
             kinds.insert(kind);
         }
-        assert_eq!(kinds.len(), 62);
+        assert_eq!(kinds.len(), 60);
         for kind in ["forecast", "scoreboard"] {
             assert_eq!(presentation(kind), Some(Presentation::Integrated));
         }

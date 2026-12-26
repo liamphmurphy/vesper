@@ -2,7 +2,6 @@ pub mod automations_skills;
 pub mod calendar_reader;
 pub mod http_client;
 pub mod knowledge;
-pub mod knowledge_bases_sheets;
 pub mod misc;
 pub mod pr_recordings;
 pub mod remote_auth;

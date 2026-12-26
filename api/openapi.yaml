@@ -9260,7 +9260,6 @@ components:
         path: { type: string, description: "Notes: Payments/Ledger/Rollback runbook" }
         kind: { $ref: "#/components/schemas/PageKind" }
         canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
-        sheet_workbook_id: { type: string, format: uuid, description: The sheet workbook this page is (kind sheet) }
         suggestions: { type: integer, description: Pending agent suggestions (notes) }
         author: { $ref: "#/components/schemas/Actor" }
         current_version: { $ref: "#/components/schemas/ArtifactVersion" }
@@ -9874,11 +9873,10 @@ components:
         suggestions: { type: integer }
         kind: { $ref: "#/components/schemas/PageKind" }
         canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
-        sheet_workbook_id: { type: string, format: uuid, description: The sheet workbook this page is (kind sheet) }
     PageKind:
       type: string
-      enum: [document, sheet, deck, design]
-      description: What the page holds. A sheet page's body is its workbook, and a deck or design page's body is its canvas, edited in their editors inside Knowledge.
+      enum: [document, deck, design]
+      description: What the page holds. A deck or design page's body is its canvas, edited in their editors inside Knowledge.
     CanvasPageRef:
       type: object
       required: [id, path, title]
@@ -10188,8 +10186,8 @@ components:
       required: [kind]
       description: Something attached to a message for the assistant to read. Exactly one of id or key; anything in the workspace, whichever project the chat has attached (a canvas must be this chat's).
       properties:
-        kind: { type: string, enum: [artifact, section, ticket, page, canvas, recording, mail, calendar, annotation, sheet] }
-        id: { type: string, format: uuid, description: "Artifact, wiki page, canvas, recording, mail log, calendar event, annotation, or sheet workbook id" }
+        kind: { type: string, enum: [artifact, section, ticket, page, canvas, recording, mail, calendar, annotation] }
+        id: { type: string, format: uuid, description: "Artifact, wiki page, canvas, recording, mail log, calendar event, or annotation id" }
         key: { type: string, description: Ticket key, e.g. PAY-214 }
         anchor: { type: string, description: Section anchor when kind is section }
         selection: { $ref: "#/components/schemas/ChatDesignSelection" }
@@ -10604,7 +10602,7 @@ components:
             condition_field: { type: string, description: "branch: optional JSON dot-path or node id to inspect" }
             condition_value: { type: string, description: "branch: value or regex pattern to match against" }
             case_sensitive: { type: boolean, description: "branch: match case-sensitively when true" }
-            action_kind: { type: string, description: "action: create_reminder, append_sheet_row, propose_mail_draft, propose_calendar_event, export_knowledge, custom_app_sql, or http_webhook" }
+            action_kind: { type: string, description: "action: create_reminder, propose_mail_draft, propose_calendar_event, export_knowledge, custom_app_sql, or http_webhook" }
             action_params:
               type: object
               additionalProperties: { type: string }
@@ -10612,7 +10610,7 @@ components:
             tool_scopes:
               type: array
               items: { type: string }
-              description: "agent: opt-in cross-app tool scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, sheets, custom_apps, connectors)"
+              description: "agent: opt-in cross-app tool scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, custom_apps, connectors)"
             harness_override: { type: string, description: "agent: optional harness override (e.g. local, claude, codex, antigravity)" }
             model_override: { type: string, description: "agent: optional model override (including local provider/model ids)" }
     WorkflowEdge:

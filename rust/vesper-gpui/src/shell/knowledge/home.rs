@@ -35,7 +35,6 @@ pub(in crate::shell) enum Pane {
     Decks,
     Designs,
     Canvases,
-    Sheets,
     Inbox,
     Review,
     Proposals,
@@ -68,9 +67,6 @@ pub(in crate::shell) struct Home {
     pub(super) design_prompt: Entity<InputState>,
     canvas_prompt: Entity<InputState>,
     canvases_list: Vec<Value>,
-    sheet_title: Entity<InputState>,
-    sheet_desc: Entity<InputState>,
-    workbooks_list: Vec<Value>,
     capture: Entity<TextareaState>,
     capturing: bool,
     creating: bool,
@@ -164,19 +160,6 @@ impl Home {
                 Some(Workspace::home_submit_canvas),
             ),
             canvases_list: vec![],
-            sheet_title: field(
-                "Workbook title…",
-                w,
-                cx,
-                Some(Workspace::home_submit_sheet_blank),
-            ),
-            sheet_desc: field(
-                "Description (optional)",
-                w,
-                cx,
-                Some(Workspace::home_submit_sheet_blank),
-            ),
-            workbooks_list: vec![],
             capture,
             capturing: false,
             creating: false,
@@ -218,7 +201,6 @@ impl Home {
             Pane::Decks => "Decks".into(),
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
-            Pane::Sheets => "Sheets".into(),
             Pane::Inbox => "Inbox".into(),
             Pane::Review => "Reviews".into(),
             Pane::Proposals => "Proposals".into(),
@@ -315,7 +297,6 @@ impl Workspace {
             "deck" | "decks" | "slides" => Pane::Decks,
             "design" | "designs" => Pane::Designs,
             "canvas" | "canvases" | "doc" | "docs" => Pane::Canvases,
-            "sheet" | "sheets" => Pane::Sheets,
             "base" | "bases" => Pane::Bases,
             _ => Pane::Documents,
         };
@@ -330,7 +311,6 @@ impl Workspace {
     ) {
         let is_decks = pane == Pane::Decks;
         let is_canvases = pane == Pane::Canvases;
-        let is_sheets = pane == Pane::Sheets;
         let is_bases = pane == Pane::Bases;
         self.knowledge.home.navigate(pane, w, cx);
         if is_bases {
@@ -339,8 +319,6 @@ impl Workspace {
             self.load_home_slide_starters(w, cx);
         } else if is_canvases {
             self.load_home_canvases(w, cx);
-        } else if is_sheets {
-            self.load_home_workbooks(w, cx);
         }
     }
 
@@ -397,27 +375,6 @@ impl Workspace {
                         .filter(|c| !matches!(c["kind"].as_str(), Some("deck" | "design")))
                         .cloned()
                         .collect();
-                    cx.notify();
-                }
-            },
-        );
-    }
-
-    fn load_home_workbooks(&self, w: &mut Window, cx: &mut Cx) {
-        if self.client.is_none() {
-            return;
-        }
-        self.note_request(
-            Method::GET,
-            "/api/v1/sheets".into(),
-            None,
-            w,
-            cx,
-            |ws, res, _, cx| {
-                if let Ok(val) = res
-                    && let Some(arr) = val["workbooks"].as_array()
-                {
-                    ws.knowledge.home.workbooks_list = arr.clone();
                     cx.notify();
                 }
             },
@@ -642,99 +599,6 @@ impl Workspace {
             );
             s.focus(w, cx);
         });
-        cx.notify();
-    }
-
-    pub(super) fn home_submit_sheet_blank(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.home_create_sheet("blank", w, cx);
-    }
-
-    pub(super) fn home_create_sheet(&mut self, starter: &str, w: &mut Window, cx: &mut Cx) {
-        let h = &mut self.knowledge.home;
-        if h.writing {
-            return;
-        }
-        let raw_title = h.sheet_title.read(cx).value().trim().to_owned();
-        let desc = h.sheet_desc.read(cx).value().trim().to_owned();
-        let default_title = match starter {
-            "budget" => "Monthly Budget",
-            "tracker" => "Project Tracker",
-            _ => "Untitled Sheet",
-        };
-        let title = if raw_title.is_empty() {
-            default_title.to_owned()
-        } else {
-            raw_title
-        };
-        let sheets = match starter {
-            "budget" => json!([{
-                "name": "Budget",
-                "cells": {
-                    "A1": {"raw": "Category", "format": {"bold": true}},
-                    "B1": {"raw": "Planned", "format": {"bold": true}},
-                    "C1": {"raw": "Actual", "format": {"bold": true}},
-                    "D1": {"raw": "Delta", "format": {"bold": true}},
-                    "A2": {"raw": "Infrastructure"},
-                    "B2": {"raw": "450"},
-                    "C2": {"raw": "410"},
-                    "D2": {"raw": "=B2-C2"}
-                }
-            }]),
-            "tracker" => json!([{
-                "name": "Tasks",
-                "cells": {
-                    "A1": {"raw": "Milestone", "format": {"bold": true}},
-                    "B1": {"raw": "Owner", "format": {"bold": true}},
-                    "C1": {"raw": "Status", "format": {"bold": true}},
-                    "A2": {"raw": "Launch"},
-                    "B2": {"raw": "Judy"},
-                    "C2": {"raw": "Active"}
-                }
-            }]),
-            _ => json!([]),
-        };
-        h.writing = true;
-        h.error = None;
-        self.note_request(
-            Method::POST,
-            "/api/v1/sheets".into(),
-            Some(json!({
-                "title": title,
-                "description": desc,
-                "sheets": sheets,
-            })),
-            w,
-            cx,
-            move |ws, res, w, cx| {
-                ws.knowledge.home.writing = false;
-                match res {
-                    Ok(val) => {
-                        let wid = val["workbook"]["id"]
-                            .as_str()
-                            .or_else(|| val["id"].as_str())
-                            .unwrap_or("")
-                            .to_owned();
-                        if valid(&wid) {
-                            ws.knowledge
-                                .home
-                                .sheet_title
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            ws.knowledge
-                                .home
-                                .sheet_desc
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            ws.refresh_explorer(w, cx);
-                            ws.hub_open(&format!("/sheets/{wid}"), w, cx);
-                        } else {
-                            ws.knowledge.home.error =
-                                Some("Server returned an invalid workbook ID.".into());
-                        }
-                    }
-                    Err(e) => ws.knowledge.home.error = Some(e.into()),
-                }
-                cx.notify();
-            },
-        );
         cx.notify();
     }
 

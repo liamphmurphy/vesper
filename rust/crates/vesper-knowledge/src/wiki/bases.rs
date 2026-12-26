@@ -1602,9 +1602,7 @@ pub async fn bulk_update_base_properties_as_user(
             let mut conn = svc.pool.acquire().await.map_err(db)?;
             let (a, latest) = open_page(&mut conn, ws, &res.note.id.to_string()).await?;
             let mut kind = "document".to_owned();
-            if a.sheet_workbook_id.is_some() {
-                kind = "sheet".to_owned();
-            } else if let Some(cid) = a.canvas_id
+            if let Some(cid) = a.canvas_id
                 && let Ok(Some(ck)) =
                     sqlx::query_scalar::<_, String>("SELECT kind FROM chat_canvases WHERE id = $1")
                         .bind(cid)
@@ -1627,7 +1625,6 @@ pub async fn bulk_update_base_properties_as_user(
                 word_count: latest.word_count,
                 kind,
                 canvas_id: a.canvas_id,
-                sheet_workbook_id: a.sheet_workbook_id,
             };
             out.push(build_base_row(&pr, &BaseSpec::default(), now));
         }

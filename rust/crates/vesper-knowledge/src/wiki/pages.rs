@@ -47,7 +47,7 @@ pub struct PageQuery {
     pub unresolved: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub include_agent: bool,
-    /// document, sheet, deck or design (see [`page_kind_for`]); empty keeps every kind.
+    /// document, deck or design (see [`page_kind`]); empty keeps every kind.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
     #[serde(skip_serializing_if = "is_zero")]
@@ -71,13 +71,10 @@ pub struct PageRow {
     pub pending: i32,
     pub unresolved: i32,
     pub word_count: i32,
-    /// What the page holds: document, a sheet whose body is `sheet_workbook_id`,
-    /// or a deck or design whose body is `canvas_id`.
+    /// What the page holds: document, or a deck or design whose body is `canvas_id`.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canvas_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sheet_workbook_id: Option<Uuid>,
 }
 
 /// What a page linked to a canvas of `canvas_kind` holds: a deck, a design,
@@ -87,14 +84,6 @@ pub fn page_kind(canvas_kind: &str) -> &str {
         "deck" | "design" => canvas_kind,
         _ => "document",
     }
-}
-
-/// What a Knowledge page holds given its linked canvas kind and workbook id.
-pub fn page_kind_for(canvas_kind: &str, sheet_workbook_id: Option<Uuid>) -> &str {
-    if sheet_workbook_id.is_some() {
-        return "sheet";
-    }
-    page_kind(canvas_kind)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -130,11 +119,11 @@ pub async fn query_pages(
     input.limit = input.limit.min(200);
     input.offset = input.offset.max(0);
     match input.kind.as_str() {
-        "" | "document" | "sheet" | "deck" | "design" => {}
+        "" | "document" | "deck" | "design" => {}
         _ => {
             return Err(AppError::invalid(
                 "kind",
-                "kind is document, sheet, deck or design",
+                "kind is document, deck or design",
             ));
         }
     }
@@ -172,11 +161,10 @@ pub async fn query_pages(
         Some(res.hits.into_iter().map(|h| h.id).collect())
     };
     let rows = sqlx::query_as::<_, QueryPagesRow>(
-        "SELECT a.id, a.workspace_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, a.sheet_workbook_id, v.properties, v.word_count,
+        "SELECT a.id, a.workspace_id, a.type, a.title, a.number, a.summary, a.author_type, a.author_id, a.current_version_id, a.search_text, a.search, a.created_at, a.updated_at, a.path, a.audience, a.owner_user_id, a.persona_direct, a.persona_paused, a.chat_session_id, a.canvas_id, v.properties, v.word_count,
   coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '')::text AS canvas_kind,
   (SELECT count(*) FROM knowledge_links l WHERE l.source_kind = 'artifact' AND l.source_id = a.id AND l.target_kind = 'unresolved')::int AS unresolved,
-  ((SELECT count(*) FROM artifact_versions s WHERE s.artifact_id = a.id AND (s.state = 'suggested' OR (s.created_by_type = 'agent' AND s.review_state = 'pending')))
-   + CASE WHEN a.sheet_workbook_id IS NOT NULL THEN (SELECT count(*) FROM sheet_proposals sp WHERE sp.workbook_id = a.sheet_workbook_id AND sp.status = 'pending') ELSE 0 END)::int AS pending
+  (SELECT count(*) FROM artifact_versions s WHERE s.artifact_id = a.id AND (s.state = 'suggested' OR (s.created_by_type = 'agent' AND s.review_state = 'pending')))::int AS pending
 FROM artifacts a JOIN artifact_versions v ON v.id = a.current_version_id
 WHERE a.workspace_id = $1 AND a.type = 'note'
 AND artifact_visible(a.audience, a.owner_user_id, $2::uuid)
@@ -193,7 +181,7 @@ AND (NOT $12::boolean OR NOT EXISTS (
  SELECT 1 FROM knowledge_links l WHERE (l.source_kind = 'artifact' AND l.source_id = a.id)
  OR (l.target_id = a.id AND (l.source_kind <> 'artifact' OR EXISTS (SELECT 1 FROM artifacts src WHERE src.id = l.source_id AND artifact_visible(src.audience,src.owner_user_id,$2::uuid))))))
 AND (NOT $13::boolean OR EXISTS (SELECT 1 FROM knowledge_links l WHERE l.source_kind = 'artifact' AND l.source_id = a.id AND l.target_kind = 'unresolved'))
-AND ($14::text = '' OR $14::text = CASE WHEN a.sheet_workbook_id IS NOT NULL THEN 'sheet' ELSE CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'deck' THEN 'deck' WHEN 'design' THEN 'design' ELSE 'document' END END)
+AND ($14::text = '' OR $14::text = CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'deck' THEN 'deck' WHEN 'design' THEN 'design' ELSE 'document' END)
 ORDER BY a.updated_at DESC, a.id
 LIMIT $16 OFFSET $15"
     )
@@ -243,9 +231,8 @@ LIMIT $16 OFFSET $15"
             pending: r.pending,
             unresolved: r.unresolved,
             word_count: r.word_count,
-            kind: page_kind_for(&r.canvas_kind, a.sheet_workbook_id).to_owned(),
+            kind: page_kind(&r.canvas_kind).to_owned(),
             canvas_id: a.canvas_id,
-            sheet_workbook_id: a.sheet_workbook_id,
         });
     }
     Ok(out)

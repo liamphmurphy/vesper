@@ -28,7 +28,7 @@ private enum KnowledgeAPIRust {
             updatedAt: r.updatedAt, versionId: r.versionId,
             pending: Int(r.pending), unresolved: Int(r.unresolved), wordCount: Int(r.wordCount),
             kind: KnowledgePageKind(rawValue: knApiNormalizePageKind(raw: r.kind)) ?? .document,
-            canvasId: r.canvasId, sheetWorkbookId: r.sheetWorkbookId
+            canvasId: r.canvasId
         )
     }
 }
@@ -220,7 +220,6 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
     public var audience: KnowledgeAudience
     public var kind: KnowledgePageKind
     public var canvasId: String?
-    public var sheetWorkbookId: String?
     public var bodyMd: String?
     public var wordCount: Int
     public var versionId: String
@@ -236,20 +235,20 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, path, audience, kind, seq, properties, direct, paused, url, embeds, reviews, versions
-        case canvasId = "canvas_id", sheetWorkbookId = "sheet_workbook_id"
+        case canvasId = "canvas_id"
         case bodyMd = "body_md", wordCount = "word_count", versionId = "version_id", chatId = "chat_id"
     }
 
     public init(
         id: String, title: String, path: String? = nil, audience: KnowledgeAudience = .private,
-        kind: KnowledgePageKind = .document, canvasId: String? = nil, sheetWorkbookId: String? = nil,
+        kind: KnowledgePageKind = .document, canvasId: String? = nil,
         bodyMd: String? = nil, wordCount: Int = 0, versionId: String = "", seq: Int = 1,
         properties: [String: JSONValue] = [:], direct: Bool = false, paused: Bool = false,
         chatId: String? = nil, url: String = "", embeds: [KnowledgeEmbed] = [],
         reviews: [KnowledgeReview] = [], versions: [KnowledgeVersion] = []
     ) {
         self.id = id; self.title = title; self.path = path; self.audience = audience; self.kind = kind
-        self.canvasId = canvasId; self.sheetWorkbookId = sheetWorkbookId; self.bodyMd = bodyMd
+        self.canvasId = canvasId; self.bodyMd = bodyMd
         self.wordCount = wordCount; self.versionId = versionId; self.seq = seq
         self.properties = properties; self.direct = direct; self.paused = paused; self.chatId = chatId
         self.url = url; self.embeds = embeds; self.reviews = reviews; self.versions = versions
@@ -261,7 +260,6 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
         path = try c.decodeIfPresent(String.self, forKey: .path)
         audience = try c.opt(.audience, .private); kind = try c.opt(.kind, .document)
         canvasId = try c.decodeIfPresent(String.self, forKey: .canvasId)
-        sheetWorkbookId = try c.decodeIfPresent(String.self, forKey: .sheetWorkbookId)
         bodyMd = try c.decodeIfPresent(String.self, forKey: .bodyMd)
         wordCount = try c.opt(.wordCount, 0); versionId = try c.opt(.versionId, "")
         seq = try c.opt(.seq, 0); properties = try c.opt(.properties, [:])

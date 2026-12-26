@@ -15,7 +15,7 @@ fn minimal_two_page_pdf() -> Vec<u8> {
 }
 
 #[gpui::test]
-fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors(
+fn knowledge_opens_decks_designs_canvases_and_pdfs_in_native_gpui_editors(
     cx: &mut gpui::TestAppContext,
 ) {
     use gpui::{AppContext, VisualTestContext};
@@ -49,14 +49,6 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                     "canvas_id": "canvas-1",
                     "title": "Architecture Draft",
                     "path": "Canvases/Architecture Draft",
-                    "version_id": "v1"
-                }),
-                (Method::GET, "/api/v1/knowledge/pages/page-sheet") => json!({
-                    "id": "page-sheet",
-                    "kind": "sheet",
-                    "sheet_workbook_id": "wb-1",
-                    "title": "Q4 Forecast",
-                    "path": "Sheets/Q4 Forecast",
                     "version_id": "v1"
                 }),
                 (Method::GET, "/api/v1/knowledge/pages/page-pdf") => json!({
@@ -133,26 +125,6 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                     "seq": 1,
                     "body": "# Architecture Draft\n\nLive canvas content."
                 }),
-                (Method::GET, "/api/v1/sheets") => json!({
-                    "workbooks": [{"id": "wb-1", "title": "Q4 Forecast", "version": 1}]
-                }),
-                (Method::POST,"/api/v1/sheets/wb-1/mutate")=>json!({"workbook":{"id":"wb-1","title":"Q4 Forecast","version":2,"sheets":[{"id":"sh-1","name":"Forecast","cells":{"A1":{"raw":"Changed"},"B1":{"raw":"=40+2"}}}]}}),
-                (Method::GET, "/api/v1/sheets/wb-1") => json!({
-                    "workbook": {
-                        "id": "wb-1",
-                        "title": "Q4 Forecast",
-                        "version": 1,
-                        "sheets": [{
-                            "id": "sh-1",
-                            "name": "Forecast",
-                            "cells": {
-                                "A1": {"raw": "Revenue", "display": "Revenue"},
-                                "B1": {"raw": "=40+2", "display": "42"}
-                            }
-                        }]
-                    }
-                }),
-                (Method::GET, "/api/v1/sheets/wb-1/proposals") => json!({ "proposals": [] }),
                 _ => json!({}),
             },
             move |_asset_id| pdf_bytes.clone(),
@@ -208,21 +180,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
         assert_eq!(s.selected(HubDest::Canvases), "canvas-1");
     });
 
-    // 4. Knowledge Sheet page -> native GPUI Sheets workbook editor (with formula bar).
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-sheet", w, cx)));
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Sheets)));
-        assert_eq!(s.selected(HubDest::Sheets), "wb-1");
-    });
-    assert!(ui.debug_bounds("native-sheets-editor").is_some());
-
-    let formula = ui.update(|w, cx| view.update(cx, |ws, cx| ws.exercise_sheet_drafts(w, cx)));
-    ui.run_until_parked();
-    ui.read(|cx| assert_eq!(formula.read(cx).value().as_ref(), "B1 in progress"));
-
-    // 5. Knowledge standalone PDF page -> native inline PDF viewer inside Knowledge.
+    // 4. Knowledge standalone PDF page -> native inline PDF viewer inside Knowledge.
     ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-pdf", w, cx)));
     ui.run_until_parked();
     ui.read(|cx| {
@@ -240,7 +198,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
     });
     assert!(ui.debug_bounds("native-pdf-viewer").is_some());
 
-    // 6. Direct /pdf?src=...&page=2 -> in-tab native PDF viewer opened at page 2.
+    // 5. Direct /pdf?src=...&page=2 -> in-tab native PDF viewer opened at page 2.
     ui.update(|w, cx| {
         view.update(cx, |ws, cx| {
             ws.hub_open(
@@ -299,7 +257,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
 }
 
 #[gpui::test]
-fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
+fn start_pages_switch_kinds_and_create_decks_designs_canvases_and_docs(
     cx: &mut gpui::TestAppContext,
 ) {
     use gpui::{AppContext, VisualTestContext};
@@ -324,9 +282,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
                     (Method::GET, "/api/v1/canvases") => json!({
                         "canvases": [{"id": "cv-existing", "title": "Existing Canvas", "kind": "markdown"}]
                     }),
-                    (Method::GET, "/api/v1/sheets") => json!({
-                        "workbooks": [{"id": "wb-existing", "title": "Existing Sheet", "version": 1}]
-                    }),
                     (Method::POST, "/api/v1/slides") => json!({
                         "id": "deck-created",
                         "canvas_id": "deck-created",
@@ -340,20 +295,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
                     (Method::POST, "/api/v1/canvases") => json!({
                         "canvas": {"id": "canvas-created", "title": "RFC Draft"}
                     }),
-                    (Method::POST, "/api/v1/sheets") => json!({
-                        "workbook": {"id": "wb-created", "title": "Team Budget", "version": 1}
-                    }),
-                    (Method::GET, "/api/v1/sheets/wb-created") => json!({
-                        "workbook": {
-                            "id": "wb-created",
-                            "title": "Team Budget",
-                            "version": 1,
-                            "sheets": [{"id": "s1", "name": "Budget", "cells": {}}]
-                        }
-                    }),
-                    (Method::GET, "/api/v1/sheets/wb-created/proposals") => {
-                        json!({ "proposals": [] })
-                    }
                     _ => json!({"rows": [], "has_more": false, "nodes": [], "links": []}),
                 }
             },
@@ -463,21 +404,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
         );
     });
 
-    // Open Sheets Start Page and create a workbook -> lands in Native Sheets editor.
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge?kind=sheet", w, cx)));
-    ui.run_until_parked();
-    let new_sheet_btn = ui
-        .debug_bounds("kn-start-new-sheet")
-        .expect("New sheet button");
-    ui.simulate_click(new_sheet_btn.center(), Default::default());
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Sheets)));
-        assert_eq!(s.selected(HubDest::Sheets), "wb-created");
-    });
-    assert!(ui.debug_bounds("native-sheets-editor").is_some());
-
     let writes = recorded.borrow();
     assert!(
         writes
@@ -488,11 +414,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
         writes
             .iter()
             .any(|(m, p, _)| *m == Method::POST && p == "/api/v1/designs")
-    );
-    assert!(
-        writes
-            .iter()
-            .any(|(m, p, _)| *m == Method::POST && p == "/api/v1/sheets")
     );
 }
 
