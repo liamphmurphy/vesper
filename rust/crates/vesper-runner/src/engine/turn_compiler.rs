@@ -635,11 +635,16 @@ pub fn runner_summary_line(
         .filter(|n| n.revoked_at.is_none() && !is_pinned(&n.id))
         .map(|n| RunnerChoice::from_node(n, now))
         .collect();
-    items.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.id.cmp(&b.id)));
+    items.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then_with(|| b.connected.cmp(&a.connected))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     let summary: Vec<String> = items
         .iter()
         .map(|r| {
-            let status = if r.online { "online" } else { "offline" };
+            let status = r.status_label();
             let kind = if r.sandbox_kind.is_empty() || r.sandbox_kind == "unknown" {
                 r.isolation.as_str()
             } else {
@@ -2816,7 +2821,8 @@ mod execution_tests {
         );
         assert_eq!(runner_summary_line(&[vm_a.clone(), host_a], now, &[]), None);
 
-        let line = runner_summary_line(&[vm_a, vm_b], now, &[]).expect("two microvm runners");
+        let line =
+            runner_summary_line(&[vm_a.clone(), vm_b], now, &[]).expect("two microvm runners");
         assert!(line.contains("`list_runners`"));
         assert!(line.contains(
             "mac-m5 (microvm, vm, linux, os=linux, arch=x86_64, sandbox=vm, online, 1/2 free)"
@@ -2824,5 +2830,14 @@ mod execution_tests {
         assert!(line.contains(
             "gke-0 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, online, 1/2 free)"
         ));
+
+        let mut draining = make("gke-1", "microvm", "bwrap");
+        draining.state = "draining".into();
+        let mut cordoned = make("gke-2", "microvm", "bwrap");
+        cordoned.state = "cordoned".into();
+        let states_line =
+            runner_summary_line(&[vm_a, draining, cordoned], now, &[]).expect("multi runners");
+        assert!(states_line.contains("gke-1 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, draining, 1/2 free)"));
+        assert!(states_line.contains("gke-2 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, cordoned, 1/2 free)"));
     }
 }
