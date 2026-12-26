@@ -433,16 +433,7 @@ fn apply_text() {
 }
 
 #[test]
-fn deck_and_design_ops_route_to_their_modules() {
-    let body = crate::deck::new_deck("Hi", "light").encode().expect("deck");
-    let o = Op {
-        op: "insert_slide".into(),
-        value: serde_json::from_str(r#"{"layout":"blank"}"#).expect("json"),
-        ..Op::default()
-    };
-    let out = apply(KIND_DECK, &body, std::slice::from_ref(&o)).expect("deck apply");
-    assert_eq!(crate::deck::parse(&out).expect("parse").slides.len(), 2);
-    assert!(normalize(KIND_DECK, &body).is_ok());
+fn design_ops_route_to_their_module() {
     let d = design_ops(&[Op {
         op: "set".into(),
         id: "n_1".into(),
@@ -804,42 +795,6 @@ async fn svg_comments_and_context() {
     let (_, doc) = context_doc(&mut conn, env.chat, c.id).await.expect("doc");
     drop(conn);
     assert!(doc.contains("no longer in this version"), "{doc}");
-    env.db.close().await;
-}
-
-#[tokio::test]
-async fn deck_canvas_takes_no_comments() {
-    let Some(env) = setup().await else { return };
-    let s = svc(&env.db.pool);
-    let body = crate::deck::new_deck("Hi", "light").encode().expect("deck");
-    let (c, _) = s
-        .create(
-            env.chat,
-            NewCanvas {
-                kind: KIND_DECK.into(),
-                title: "Deck".into(),
-                body,
-                note: String::new(),
-            },
-            &env.user,
-        )
-        .await
-        .expect("create");
-    let e = s
-        .add_comment(
-            env.chat,
-            c.id,
-            NewComment {
-                seq: 1,
-                start: Some(0),
-                end: Some(1),
-                body: "x".into(),
-                ..NewComment::default()
-            },
-            &env.user,
-        )
-        .await;
-    assert!(matches!(e, Err(AppError::Invalid { field, .. }) if field == "canvas_id"));
     env.db.close().await;
 }
 

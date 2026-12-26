@@ -831,23 +831,10 @@ impl Workspace {
     pub(super) fn tool_link(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         let t = &mut self.hub.tools;
         let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
-        if let [
-            mode @ ("apps" | "present"),
-            kind @ ("designs" | "slides"),
-            id,
-        ] = segments.as_slice()
+        if let [mode @ ("apps" | "present"), "designs", id] = segments.as_slice()
             && valid(id)
         {
-            self.open_page(
-                if *kind == "slides" {
-                    Destination::Slides
-                } else {
-                    Destination::Designs
-                },
-                id,
-                w,
-                cx,
-            );
+            self.open_page(Destination::Designs, id, w, cx);
             self.hub.tools.pages.present = *mode == "present";
             return;
         }

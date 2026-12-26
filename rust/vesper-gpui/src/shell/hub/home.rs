@@ -1136,10 +1136,7 @@ mod sidebar_tests {
             !HOME_TOOLS.iter().any(|t| matches!(
                 t,
                 HomeTool::Page(
-                    Destination::Artifacts
-                        | Destination::Canvases
-                        | Destination::Slides
-                        | Destination::Designs
+                    Destination::Artifacts | Destination::Canvases | Destination::Designs
                 )
             )),
             "fixed Home links and Knowledge shortcuts must not appear again as pins"

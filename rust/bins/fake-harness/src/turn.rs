@@ -1534,12 +1534,6 @@ fn scripted(
             result(false, &answer);
             return;
         }
-        if let (_, outline, true) = cut(prompt, "Draft slides from this outline") {
-            let answer = crate::scripts::fake_outline_draft(c, outline);
-            text(&answer);
-            result(false, &answer);
-            return;
-        }
         let f = fields(prompt);
         if f.len() >= 2 && f[0] == "read" {
             let mut args = obj([("artifact", f[1].clone().into())]);

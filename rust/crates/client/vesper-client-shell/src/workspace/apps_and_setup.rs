@@ -18,7 +18,7 @@ const ICONS: &[&str] = &[
     "dice",
 ];
 
-const RESERVED_SLUGS: &[&str] = &["new", "api", "slides", "designs", "docs"];
+const RESERVED_SLUGS: &[&str] = &["new", "api", "designs", "docs"];
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsToolEntry {
@@ -214,8 +214,8 @@ mod tests {
         assert!(sh_ws_apps_validate_slug("-bad".into()).is_some());
         assert!(sh_ws_apps_validate_slug("UpperCase".into()).is_some());
         assert_eq!(
-            sh_ws_apps_validate_slug("slides".into()).as_deref(),
-            Some("\"slides\" is a reserved Vesper route.")
+            sh_ws_apps_validate_slug("designs".into()).as_deref(),
+            Some("\"designs\" is a reserved Vesper route.")
         );
         assert_eq!(sh_ws_apps_resolve_icon(Some("bolt".into())), "bolt");
         assert_eq!(sh_ws_apps_resolve_icon(Some("unknown".into())), "dashboard");

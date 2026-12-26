@@ -229,7 +229,6 @@ impl Review {
                 );
             if valid(id) {
                 let route = match kind {
-                    "deck" => "apps/slides",
                     "design" => "apps/designs",
                     _ => "canvases",
                 };
@@ -369,25 +368,13 @@ mod tests {
     #[test]
     fn scene_previews_use_local_data_and_fall_back_to_bounded_source() {
         use preview::Line::{Heading, Source, Text};
-        use vesper_client_scenes::slides::schema;
-        let mut slide = schema::new_slide(schema::SlLayoutKind::Title);
-        slide.notes = Some("Presenter".into());
-        let deck = schema::SlideDeck {
-            schema: 1,
-            size: schema::SlideDeckSize { w: 1280., h: 720. },
-            theme: schema::built_in_themes().remove("light").unwrap(),
-            assets: Default::default(),
-            slides: vec![slide],
-        };
-        let lines = preview::parse("deck", &schema::encode_deck(&deck).unwrap());
-        assert!(lines.contains(&Text("Title".into())));
         assert_eq!(
             preview::parse("design", r#"{"pages":[{"id":"a","name":"Overview"}]}"#),
             [Heading("Overview".into())]
         );
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="5" y="20">Hello</text></svg>"#;
         assert!(preview::parse("svg", svg).contains(&Text("Hello".into())));
-        for kind in ["deck", "design", "svg", "html"] {
+        for kind in ["design", "svg", "html"] {
             let lines = preview::parse(kind, &"λ".repeat(7000));
             assert!(matches!(&lines[1],Source(s) if s.chars().count()==6001));
         }

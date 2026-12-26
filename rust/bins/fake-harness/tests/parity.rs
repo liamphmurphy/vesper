@@ -156,7 +156,6 @@ cases! {
     claude_chat_log => Case::claude("chat", "Request: draw a fox\nline two").env("FAKE_HARNESS_LOG", "{ROOT}/work/log.jsonl").env("PWD", "/nonexistent").mcp(None);
     claude_chat_read => Case::claude("chat-read", "read art-1 intro").env("FAKE_HARNESS_OPENING", "Let me look.");
     claude_chat_read_plain => Case::claude("chat-read", "just chatting");
-    claude_chat_read_outline => Case::claude("chat-read", "Draft slides from this outline:\n\n- Intro\n  - one\n  * two\n- Close\n\n(Vesper: notes)");
     claude_chat_read_setup => Case::claude("chat-read", "x\nNew message from the user (answer this one):\n(Vesper setup) Change the draft").env("FAKE_PERSONA_NAME", "Ada");
     claude_design_review_first => Case::claude("design-review", "Look at my design");
     claude_design_review_feedback => Case::claude("design-review", "Review of your design suggestion\n- too loud\n- `code`\n  - fine");

@@ -861,13 +861,13 @@ impl Workspace {
                     self.doc_inspector_open = true;
                 }
             }
-            ("apps", Some(kind @ ("slides" | "designs"))) if parts.clone().next().is_none() => {
+            ("apps", Some(kind @ "designs")) if parts.clone().next().is_none() => {
                 self.open_knowledge_kind(kind, w, cx)
             }
             ("" | "home", _) | ("apps", None) if parts.clone().next().is_none() => {
                 self.show_route(Route::Home, w, cx)
             }
-            ("apps" | "present", Some("slides" | "designs")) => {
+            ("apps" | "present", Some("designs")) => {
                 self.tool_link(path, w, cx);
                 if let Some(brief) = brief_or_outline
                     && self.has_doc_inspector()
@@ -1041,7 +1041,7 @@ impl Workspace {
         } else {
             Route::Home
         };
-        if matches!(r, Route::Page(Destination::Slides | Destination::Designs))
+        if matches!(r, Route::Page(Destination::Designs))
             && let Some(studio_nav) = self.studio_sidebar(cx)
         {
             return stack()

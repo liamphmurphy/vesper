@@ -849,9 +849,7 @@ impl Render for Workspace {
                 matches!(
                     route,
                     Some(Route::Page(
-                        hub::Destination::Slides
-                            | hub::Destination::Designs
-                            | hub::Destination::Canvases
+                        hub::Destination::Designs | hub::Destination::Canvases
                     ))
                 ),
                 |v| v.on_key_down(cx.listener(Self::presentation_key)),

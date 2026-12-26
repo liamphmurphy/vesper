@@ -10,7 +10,6 @@ impl Kind {
     fn glyph(self) -> Glyph {
         match self {
             Self::Document => Glyph::FileText,
-            Self::Deck => Glyph::Presentation,
             Self::Design => Glyph::PenTool,
             Self::Canvas => Glyph::LayoutGrid,
         }
@@ -18,7 +17,6 @@ impl Kind {
     fn icon(self) -> Icon {
         let color = match self {
             Self::Document => hig::BLUE,
-            Self::Deck => hig::ORANGE,
             Self::Design => hig::VIOLET,
             Self::Canvas => hig::PINK,
         };
@@ -43,7 +41,6 @@ impl Kind {
         }
         match self {
             Self::Document => cover!("document"),
-            Self::Deck => cover!("deck"),
             Self::Design => cover!("design"),
             Self::Canvas => cover!("canvas"),
         }

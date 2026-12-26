@@ -114,7 +114,7 @@ pub(super) enum Work {
         reply: Sender<Result<Vec<u8>>>,
     },
     AssetUpload(PathBuf, Sender<Result<Value>>),
-    Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
+    Artwork(String, Vec<String>, Sender<Result<Artwork>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
     Preview(String, media::PreviewKind, Sender<Result<media::Preview>>),
@@ -399,9 +399,9 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                 )
                                 .await;
                         }
-                        Work::Artwork(slides, id, assets, reply) => {
+                        Work::Artwork(id, assets, reply) => {
                             let result =
-                                timeout(Duration::from_secs(90), artwork(&app, slides, id, assets))
+                                timeout(Duration::from_secs(90), artwork(&app, id, assets))
                                     .await
                                     .unwrap_or(Err("Loading images timed out"));
                             let _ = reply.send(result).await;
@@ -936,7 +936,7 @@ async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Resul
     download_asset(app, url).await
 }
 
-fn image_path(slides: bool, id: &str, key: &str) -> Result<String> {
+fn image_path(id: &str, key: &str) -> Result<String> {
     let Some(suffix) = key.strip_prefix("a_") else {
         return Err("Invalid image reference");
     };
@@ -949,23 +949,17 @@ fn image_path(slides: bool, id: &str, key: &str) -> Result<String> {
     {
         return Err("Invalid image reference");
     }
-    let kind = if slides { "slides" } else { "designs" };
-    Ok(format!("/api/v1/{kind}/{id}/assets/{key}"))
+    Ok(format!("/api/v1/designs/{id}/assets/{key}"))
 }
 
-async fn artwork(
-    app: &VesperAppRuntime,
-    slides: bool,
-    id: String,
-    keys: Vec<String>,
-) -> Result<Artwork> {
+async fn artwork(app: &VesperAppRuntime, id: String, keys: Vec<String>) -> Result<Artwork> {
     if keys.len() > 128 {
         return Err("Too many embedded images");
     }
     let mut result = Artwork::new();
     let mut budget = MAX_ASSET as usize;
     for key in keys {
-        let path = image_path(slides, &id, &key)?;
+        let path = image_path(&id, &key)?;
         let url = format!("{}{}", app.http().base_url().trim_end_matches('/'), path);
         let bytes = download_asset(app, url).await?;
         budget = budget
@@ -1032,12 +1026,12 @@ mod tests {
     #[test]
     fn artwork_keys_are_confined_to_the_canvas() {
         assert_eq!(
-            image_path(true, "c-1", "a_1_f").unwrap(),
-            "/api/v1/slides/c-1/assets/a_1_f"
+            image_path("c-1", "a_1_f").unwrap(),
+            "/api/v1/designs/c-1/assets/a_1_f"
         );
-        assert!(image_path(false, "../x", "a_1").is_err());
+        assert!(image_path("../x", "a_1").is_err());
         for k in ["", "x", "a_", "a_%2F", "a_../", "https://example.org"] {
-            assert!(image_path(false, "c", k).is_err())
+            assert!(image_path("c", k).is_err())
         }
     }
     #[test]

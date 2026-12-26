@@ -281,25 +281,24 @@ or ticket side panel) has one header row: the persona as avatar ▾, the title, 
 the host's actions (Designs' "Suggests ▾"); its repository picker moves to the composer's + menu.
 
 **Docks continue the top bar.** An app's dock (`Dock` in `components/shell/editor-layout.tsx`:
-Designs, Docs, Slides, Finance, Knowledge) is a full-height column beside the page's 44px top bar,
+Designs, Docs, Finance, Knowledge) is a full-height column beside the page's 44px top bar,
 and its own first row, the same height, continues it. That row is the active tab's header: for Chat,
 the chat's header itself (`useDockHeaderSlot`, so the conversation renders it there rather than
 under another row); for other tabs, the tab's name. The tabs show as icons in that row only when
 there is more than one (Designs: Chat, Design, Review), then ⇥. Nothing stacks between the row and
 the messages: the docked header doesn't name the app around it, what waits on the document sits
-on the editor's bar (Designs' "Review N" pill beside the save state), and a deck in chat is a
-one-line card that opens the deck, never a second copy of it beside it.
+on the editor's bar (Designs' "Review N" pill beside the save state), and a design in chat is a
+one-line card that opens the design, never a second copy of it beside it.
 
-**Decks and designs are Knowledge pages.** Knowledge is the one document store (LAZYAGENTS-212):
-every deck and design has a private page (`Slides/<title>`, `Designs/<title>` until moved), made with
+**Designs are Knowledge pages.** Knowledge is the one document store (LAZYAGENTS-212):
+every design has a private page (`Designs/<title>` until moved), made with
 it, in the explorer with its own icon and in Knowledge's tabs. The page links to the canvas, which
 stays the body, so versions, review and the persona's canvas and design tools are unchanged. Opening
 one shows its editor inside Knowledge: its controls join Knowledge's one bar beside the tabs
 (`EditorEmbedContext`), its structure replaces the explorer in the left column under "‹ Knowledge",
-and its dock is the companion. Knowledge's New page (+) offers a Document, a Deck (blank or a
-starter) or a Design (by starter); there is no Slides or Designs index. Old `/apps/slides/<id>` and
+and its dock is the companion. Knowledge's New page (+) offers a Document or a Design (by starter); there is no Designs index. Old
 `/apps/designs/<id>` links find the page and open it there, keeping their query. Renaming either side
-renames the other; deleting the page deletes the deck or design.
+renames the other; deleting the page deletes the design.
 
 **One container: spaces.** A space groups chats around a topic, work or not (LAZYAGENTS-213):
 every space has chats, instructions, sources, memory and new-chat defaults, and a space that

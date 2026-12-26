@@ -1,10 +1,7 @@
 //! Only literal strings reach GPUI. No link handlers, image loaders or rich block plugins.
 use super::*;
 use vesper_client_markdown::{MdBlock, MdInline, parse_markdown};
-use vesper_client_scenes::{
-    designs, mockup_svg,
-    slides::schema::{SlideElement, parse_deck},
-};
+use vesper_client_scenes::{designs, mockup_svg};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Line {
@@ -109,19 +106,6 @@ fn blocks(nodes: &[MdBlock], out: &mut Vec<Line>) {
     }
 }
 
-fn elements(nodes: &[SlideElement], out: &mut Vec<Line>) {
-    for node in nodes {
-        if let SlideElement::Group(group) = node {
-            elements(&group.elements, out);
-        } else {
-            let s = node.plain_text();
-            if !s.trim().is_empty() {
-                out.push(Text(s));
-            }
-        }
-    }
-}
-
 fn layers(nodes: &[designs::schema::DesignNode], out: &mut Vec<Line>) {
     for node in nodes {
         let label = node.name.as_deref().unwrap_or(&node.id);
@@ -163,22 +147,6 @@ pub(super) fn parse(kind: &str, body: &str) -> Vec<Line> {
             for footnote in doc.footnotes {
                 out.push(Note(format!("[{}]", footnote.number)));
                 blocks(&footnote.blocks, &mut out);
-            }
-        }
-        "deck" => {
-            let Ok(deck) = parse_deck(body) else {
-                return literal(body);
-            };
-            for (i, slide) in deck.slides.iter().enumerate() {
-                out.push(Heading(format!(
-                    "Slide {} · {} elements",
-                    i + 1,
-                    slide.elements.len()
-                )));
-                elements(&slide.elements, &mut out);
-                if let Some(notes) = &slide.notes {
-                    out.push(Note(notes.clone()));
-                }
             }
         }
         "design" => {

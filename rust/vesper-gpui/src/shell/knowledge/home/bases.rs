@@ -896,7 +896,7 @@ mod tests {
         }
         let col = serde_json::from_value(json!({"key":"status"})).unwrap();
         assert!(editable(&record, &col));
-        record.kind = "deck".into();
+        record.kind = "design".into();
         assert!(!editable(&record, &col));
         record.kind = "document".into();
         record.version_id = None;

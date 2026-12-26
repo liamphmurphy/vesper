@@ -1589,13 +1589,13 @@ fn restored_tabs_keep_detail_ids_and_chat_links_open_the_inspector(cx: &mut Test
     cx.open_window(size(px(1200.),px(800.)), |w,cx| {
         let ws=cx.new(|cx|Workspace::new(w,cx));
         ws.update(cx,|s,cx|{
-            s.desktop.legacy=Some(serde_json::json!({"paths":["/chat/not-loaded","/spaces/work","/apps/slides/deck-a","/apps/designs/plan-b","/workflows/flow"],"active":1}));
+            s.desktop.legacy=Some(serde_json::json!({"paths":["/chat/not-loaded","/spaces/work","/apps/designs/plan-a","/apps/designs/plan-b","/workflows/flow"],"active":1}));
             s.import_tabs(w,cx);
             s.focus_document(w,cx);
             assert_eq!(s.nav.len(),5);
             assert_eq!(s.pages[s.nav.page(0)].existing.as_deref(),Some("not-loaded"));
             assert_eq!(s.space_view.id.as_deref(),Some("work"));
-            for (tab,kind,id) in [(2,hub::Destination::Slides,"deck-a"),(3,hub::Destination::Designs,"plan-b")]{
+            for (tab,kind,id) in [(2,hub::Destination::Designs,"plan-a"),(3,hub::Destination::Designs,"plan-b")]{
                 s.nav.select(tab);s.focus_document(w,cx);
                 assert_eq!(s.selected(kind),id);
             }

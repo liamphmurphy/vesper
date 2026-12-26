@@ -1198,39 +1198,11 @@ pub struct DbStudioSavedQuery {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A `deck_assets` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DeckAsset {
-    pub canvas_id: Uuid,
-    pub id: String,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub blob_key: String,
-    pub mime: String,
-    pub width: i32,
-    pub height: i32,
-    pub size_bytes: i64,
-    pub created_at: DateTime<Utc>,
-}
-
 /// A `deck_blob_sweep` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct DeckBlobSweep {
     pub blob_key: String,
     pub queued_at: DateTime<Utc>,
-}
-
-/// A `deck_themes` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DeckTheme {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub name: String,
-    pub fonts: serde_json::Value,
-    pub colors: serde_json::Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
 }
 
 /// A `design_assets` row.
@@ -3949,9 +3921,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("custom_apps", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("slug", "text", false), ("name", "text", false), ("description", "text", false), ("icon", "text", false), ("space_id", "uuid", true), ("current_seq", "int4", false), ("manifest", "jsonb", false), ("capabilities", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("mounts", "jsonb", false)]),
     ("db_studio_connections", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("driver", "text", false), ("host_label", "text", false), ("database_name", "text", false), ("read_only_default", "bool", false), ("dsn_nonce", "bytea", true), ("dsn_ciphertext", "bytea", true), ("sqlite_path", "text", false), ("color", "text", false), ("last_connected_at", "timestamptz", true), ("last_error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("db_studio_saved_queries", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("connection_key", "text", false), ("title", "text", false), ("description", "text", false), ("sql_text", "text", false), ("last_run_ms", "int4", false), ("last_row_count", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("deck_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("deck_blob_sweep", &[("blob_key", "text", false), ("queued_at", "timestamptz", false)]),
-    ("deck_themes", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("fonts", "jsonb", false), ("colors", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("design_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("design_proposals", &[("id", "uuid", false), ("canvas_id", "uuid", false), ("chat_id", "uuid", true), ("run_id", "uuid", true), ("agent_id", "uuid", false), ("base_seq", "int4", false), ("summary", "text", false), ("ops", "jsonb", false), ("status", "text", false), ("decisions", "jsonb", false), ("result_seq", "int4", true), ("created_at", "timestamptz", false), ("resolved_at", "timestamptz", true), ("turn_id", "uuid", true)]),
     ("design_settings", &[("canvas_id", "uuid", false), ("direct_edit", "bool", false), ("persona_paused", "bool", false), ("updated_at", "timestamptz", false)]),

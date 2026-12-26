@@ -6,7 +6,7 @@ import VesperClient
 /// proxy WebSockets, proxy Images, and native WebKit AirPlay/HLS/YouTube/Twitch player),
 /// bridge message parsing, video embed resolution, and validation helpers.
 public enum CustomAppBridgeLogic: Sendable {
-    public static let reservedSlugs: Set<String> = ["new", "api", "slides", "designs", "docs"]
+    public static let reservedSlugs: Set<String> = ["new", "api", "designs", "docs"]
 
     public typealias NavSpec = ShBrCustomAppNavSpec
 

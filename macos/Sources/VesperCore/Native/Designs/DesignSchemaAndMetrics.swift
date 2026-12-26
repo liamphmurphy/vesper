@@ -159,6 +159,33 @@ public struct DesignTextBox: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Image crop fractions (0..1 per edge); an absent edge decodes as 0.
+public struct DesignCrop: Codable, Sendable, Equatable, Hashable {
+    public var l: Double
+    public var t: Double
+    public var r: Double
+    public var b: Double
+
+    public init(l: Double = 0, t: Double = 0, r: Double = 0, b: Double = 0) {
+        self.l = l
+        self.t = t
+        self.r = r
+        self.b = b
+    }
+
+    private enum CodingKeys: String, CodingKey { case l, t, r, b }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            l: try c.decodeIfPresent(Double.self, forKey: .l) ?? 0,
+            t: try c.decodeIfPresent(Double.self, forKey: .t) ?? 0,
+            r: try c.decodeIfPresent(Double.self, forKey: .r) ?? 0,
+            b: try c.decodeIfPresent(Double.self, forKey: .b) ?? 0
+        )
+    }
+}
+
 public struct DesignOverride: Codable, Sendable, Equatable, Hashable {
     public var text: String?
     public var fill: DesignPaint?
@@ -214,7 +241,7 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
     // Image fields
     public var asset: String?
     public var fit: String?
-    public var crop: SlideCrop?
+    public var crop: DesignCrop?
     public var alt: String?
     // Instance fields
     public var component: String?
@@ -268,7 +295,7 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
         valign: String? = nil,
         asset: String? = nil,
         fit: String? = nil,
-        crop: SlideCrop? = nil,
+        crop: DesignCrop? = nil,
         alt: String? = nil,
         component: String? = nil,
         overrides: [String: DesignOverride]? = nil,
@@ -392,7 +419,7 @@ public struct DesignNode: Codable, Sendable, Equatable, Hashable, Identifiable {
         valign = try c.decodeIfPresent(String.self, forKey: .valign)
         asset = try c.decodeIfPresent(String.self, forKey: .asset)
         fit = try c.decodeIfPresent(String.self, forKey: .fit)
-        crop = try c.decodeIfPresent(SlideCrop.self, forKey: .crop)
+        crop = try c.decodeIfPresent(DesignCrop.self, forKey: .crop)
         alt = try c.decodeIfPresent(String.self, forKey: .alt)
         component = try c.decodeIfPresent(String.self, forKey: .component)
         overrides = try c.decodeIfPresent([String: DesignOverride].self, forKey: .overrides)

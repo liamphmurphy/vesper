@@ -1,6 +1,5 @@
-//! Doc, design, slide and canvas-comment actions plus slide themes/starters.
+//! Doc, design and canvas-comment actions.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -8,27 +7,25 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_knowledge::artifacts::{Service as ArtifactService, valid_note_path};
 use vesper_knowledge::canvas::{Actor as CanvasActor, Service as CanvasService};
-use vesper_knowledge::deck;
 use vesper_knowledge::design;
+use vesper_knowledge::design_images::{MyCanvas, get_my_canvas};
 use vesper_knowledge::designs::Decision as DesignDecision;
 use vesper_knowledge::designs::worker::WorkerError;
 use vesper_knowledge::docs;
-use vesper_knowledge::slides::{MyCanvas, get_my_canvas};
 use vesper_knowledge::wiki::{MODE_CREATE, MODE_REPLACE, Save as WikiSave, Service as WikiService};
 use vesper_proto::error::ErrorCode;
 use vesper_runner::runs::Service as RunsService;
 use vesper_runner::runs::attachments::{MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_name};
 use vesper_runner::runs::chat::{ChatContextRef, ChatMessageInput};
-use vesper_runner::runs::files::{count_of, count_words, export_key};
+use vesper_runner::runs::files::{count_words, export_key};
 use vesper_runner::runs::library::{MAX_LIBRARY_TITLE_RUNES, is_svg_document};
 use vesper_runner::store::chat as q_chat;
 
@@ -41,7 +38,6 @@ const ARTIFACT_BUCKET: &str = "artifacts";
 const MAX_JSON_BODY: usize = 4 << 20;
 /// An uploaded export is at most 25 MB.
 const MAX_FILE_BYTES: usize = 25 << 20;
-const MAX_SLIDE_THEMES: i64 = 100;
 const LIBRARY_DIAGRAM_TYPE: &str = "image/svg+xml";
 
 pub fn router() -> Router<AppState> {
@@ -67,20 +63,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/docs/{canvasId}/library", post(save_doc_to_library))
         .route("/api/v1/docs/{canvasId}/reviewed", post(mark_doc_reviewed))
         .route("/api/v1/docs/{canvasId}/wiki", post(promote_doc_to_wiki))
-        .route("/api/v1/slide-starters", get(list_slide_starters))
-        .route(
-            "/api/v1/slide-themes",
-            get(list_slide_themes).post(create_slide_theme),
-        )
-        .route(
-            "/api/v1/slide-themes/{themeId}",
-            patch(update_slide_theme).delete(delete_slide_theme),
-        )
-        .route("/api/v1/slides/{canvasId}/duplicate", post(duplicate_deck))
-        .route(
-            "/api/v1/slides/{canvasId}/library",
-            post(save_deck_export_to_library),
-        )
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +79,7 @@ fn canvas_runs(state: &AppState) -> RunsService {
     runs
 }
 
-use crate::chat_ports::{designs_renderer, designs_service, slides_service};
+use crate::chat_ports::{designs_renderer, designs_service};
 
 fn canvas_service(state: &AppState) -> CanvasService {
     CanvasService::new(state.pool.clone())
@@ -590,7 +572,6 @@ const EXPORT_COLUMNS: &str = "id, kind, title, filename, content_type, size_byte
 /// The app that owns a canvas kind.
 fn export_app(canvas_kind: &str) -> &'static str {
     match canvas_kind {
-        "deck" => "slides",
         "design" => "designs",
         _ => "docs",
     }
@@ -891,118 +872,6 @@ async fn save_design_export_to_library(
     Ok(json_response(StatusCode::CREATED, &item))
 }
 
-/// Whether `data` is a zip holding `ppt/presentation.xml`. Reads
-/// the zip's central directory, which is all the entry names need.
-fn is_pptx(data: &[u8]) -> bool {
-    const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    const CENTRAL: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
-    let u16_at = |b: &[u8], i: usize| {
-        b.get(i..i + 2)
-            .map(|s| usize::from(u16::from_le_bytes([s[0], s[1]])))
-    };
-    let u32_at = |b: &[u8], i: usize| {
-        b.get(i..i + 4)
-            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
-    };
-    let lo = data.len().saturating_sub(22 + 65535);
-    let Some(eocd) = data
-        .windows(4)
-        .rposition(|w| w == EOCD)
-        .filter(|&i| i >= lo && i + 22 <= data.len())
-    else {
-        return false;
-    };
-    let (Some(count), Some(offset)) = (u16_at(data, eocd + 10), u32_at(data, eocd + 16)) else {
-        return false;
-    };
-    let mut at = offset;
-    for _ in 0..count {
-        if data.get(at..at + 4) != Some(&CENTRAL) {
-            return false;
-        }
-        let (Some(n), Some(m), Some(k)) = (
-            u16_at(data, at + 28),
-            u16_at(data, at + 30),
-            u16_at(data, at + 32),
-        ) else {
-            return false;
-        };
-        let Some(name) = data.get(at + 46..at + 46 + n) else {
-            return false;
-        };
-        if name == b"ppt/presentation.xml" {
-            return true;
-        }
-        at += 46 + n + m + k;
-    }
-    false
-}
-
-/// Keeps a finished PDF or PowerPoint export of one of the caller's decks.
-async fn save_deck_export_to_library(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-    headers: HeaderMap,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let cv = my_canvas(
-        &state,
-        user,
-        parse_uuid(&canvas_id, "canvasId")?,
-        Some("deck"),
-    )
-    .await?;
-    let (raw_name, data) = read_export_upload(&headers, body).await?;
-    let (content_type, ext_out) = if data.starts_with(b"%PDF-") {
-        ("application/pdf", ".pdf")
-    } else if is_pptx(&data) {
-        (
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            ".pptx",
-        )
-    } else {
-        return Err(invalid(
-            "file",
-            "only a PDF or PowerPoint export can be saved",
-        ));
-    };
-    let (_, mut title) = export_title(&raw_name);
-    if title.is_empty() {
-        title = cv.title.clone();
-    }
-    let cur: Option<String> = sqlx::query_scalar(
-        "SELECT v.body FROM chat_canvases cv JOIN chat_sessions c ON c.id = cv.session_id \
-         JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true \
-         WHERE cv.id = $1 AND c.workspace_id = $2 AND c.created_by = $3",
-    )
-    .bind(cv.id)
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| db_err("get user canvas", e))?;
-    let detail = cur
-        .and_then(|b| deck::parse(&b).ok())
-        .map(|d| count_of(d.slides.len(), "slide"))
-        .unwrap_or_default();
-    let item = keep_export(
-        &state,
-        user,
-        &cv,
-        ExportFile {
-            data,
-            content_type,
-            filename: format!("{title}{ext_out}"),
-            title,
-            detail,
-        },
-    )
-    .await?;
-    Ok(json_response(StatusCode::CREATED, &item))
-}
-
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
@@ -1185,326 +1054,4 @@ async fn promote_doc_to_wiki(
         StatusCode::CREATED,
         &json!({ "path": res.note.path.unwrap_or_default(), "created": res.created }),
     ))
-}
-
-// ---------------------------------------------------------------------------
-// Slide starters, duplicate and themes
-// ---------------------------------------------------------------------------
-
-/// The deck cut down to its first shown slide and the images
-/// that slide uses, with the deck's slide count.
-fn deck_cover(body: &str) -> (String, usize) {
-    let Ok(mut d) = deck::parse(body) else {
-        return (String::new(), 0);
-    };
-    if d.slides.is_empty() {
-        return (String::new(), 0);
-    }
-    let n = d.slides.len();
-    let first = d.slides.iter().position(|s| !s.hidden).unwrap_or(0);
-    let first = d.slides.swap_remove(first);
-    let mut assets = BTreeMap::new();
-    for e in &first.elements {
-        for x in std::iter::once(e).chain(e.elements.iter()) {
-            if let Some(a) = d.assets.get(&x.asset) {
-                assets.insert(x.asset.clone(), a.clone());
-            }
-        }
-    }
-    d.slides = vec![first];
-    d.assets = assets;
-    match d.encode() {
-        Ok(out) => (out, n),
-        Err(_) => (String::new(), n),
-    }
-}
-
-/// The New deck chooser's catalogue. The decks are embedded fixtures.
-async fn list_slide_starters() -> Handled {
-    let mut out = Vec::with_capacity(deck::STARTERS.len());
-    for st in deck::STARTERS {
-        let d = deck::starter_deck(st.key).map_err(ApiError::from)?;
-        let body = d.encode().map_err(ApiError::from)?;
-        let (cover, n) = deck_cover(&body);
-        out.push(json!({
-            "key": st.key,
-            "name": st.name,
-            "description": st.description,
-            "slide_count": n,
-            "cover": cover,
-        }));
-    }
-    Ok(json_response(StatusCode::OK, &json!({ "starters": out })))
-}
-
-async fn duplicate_deck(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let src = my_canvas(
-        &state,
-        user,
-        parse_uuid(&canvas_id, "canvasId")?,
-        Some("deck"),
-    )
-    .await?;
-    let (cv, chat) = slides_service(&state)
-        .duplicate(user.workspace_id, user.id, &src)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &my_canvas_out(&cv, &chat),
-    ))
-}
-
-#[derive(Deserialize, Clone)]
-struct ThemeFonts {
-    heading: String,
-    body: String,
-}
-
-#[derive(Deserialize, Clone)]
-struct ThemeColors {
-    background: String,
-    text: String,
-    heading: String,
-    accent: String,
-    accent2: String,
-    muted: String,
-    surface: String,
-}
-
-#[derive(Deserialize)]
-struct CreateThemeReq {
-    name: String,
-    fonts: ThemeFonts,
-    colors: ThemeColors,
-}
-
-#[derive(Deserialize)]
-struct UpdateThemeReq {
-    name: Option<String>,
-    fonts: Option<ThemeFonts>,
-    colors: Option<ThemeColors>,
-}
-
-fn slide_theme_err(e: sqlx::Error) -> ApiError {
-    if e.as_database_error()
-        .and_then(|d| d.code())
-        .is_some_and(|c| c == "23505")
-    {
-        return ApiError::from(AppError::conflict_field(
-            "name",
-            "You already have a theme with that name",
-        ));
-    }
-    if matches!(e, sqlx::Error::RowNotFound) {
-        return not_found("not found");
-    }
-    db_err("slide theme", e)
-}
-
-fn slide_theme_out(r: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
-    let name: String = r.get("name");
-    let fonts: Value = r.get("fonts");
-    let colors: Value = r.get("colors");
-    let th = deck::templates::saved_theme(
-        &name,
-        fonts.to_string().as_bytes(),
-        colors.to_string().as_bytes(),
-    )
-    .map_err(ApiError::from)?;
-    let font = |k: &str| th.fonts.get(k).cloned().unwrap_or_default();
-    let color = |k: &str| th.colors.get(k).cloned().unwrap_or_default();
-    Ok(json!({
-        "id": r.get::<Uuid, _>("id"),
-        "name": name,
-        "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-        "fonts": { "heading": font("heading"), "body": font("body") },
-        "colors": {
-            "background": color("background"),
-            "text": color("text"),
-            "heading": color("heading"),
-            "accent": color("accent"),
-            "accent2": color("accent2"),
-            "muted": color("muted"),
-            "surface": color("surface"),
-        },
-    }))
-}
-
-/// Validates a theme and encodes its fonts and colours for
-/// storage.
-fn slide_theme_in(
-    name: &str,
-    f: &ThemeFonts,
-    c: &ThemeColors,
-) -> Result<(String, Value, Value), ApiError> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(invalid("name", "give the theme a name"));
-    }
-    if deck::templates::theme_preset(&name.to_lowercase()).is_some() {
-        return Err(ApiError::from(AppError::conflict_field(
-            "name",
-            format!("{name} is a built-in theme; pick another name"),
-        )));
-    }
-    let mut t = deck::Theme {
-        name: name.to_owned(),
-        fonts: BTreeMap::from([
-            ("heading".to_owned(), f.heading.clone()),
-            ("body".to_owned(), f.body.clone()),
-        ]),
-        colors: BTreeMap::from([
-            ("background".to_owned(), c.background.clone()),
-            ("text".to_owned(), c.text.clone()),
-            ("heading".to_owned(), c.heading.clone()),
-            ("accent".to_owned(), c.accent.clone()),
-            ("accent2".to_owned(), c.accent2.clone()),
-            ("muted".to_owned(), c.muted.clone()),
-            ("surface".to_owned(), c.surface.clone()),
-        ]),
-    };
-    if let Err(e) = t.validate() {
-        return Err(match e {
-            AppError::Invalid { message, .. } => invalid("theme", message),
-            other => ApiError::from(other),
-        });
-    }
-    let fonts = serde_json::to_value(&t.fonts).map_err(|e| ApiError::internal("theme fonts", e))?;
-    let colors =
-        serde_json::to_value(&t.colors).map_err(|e| ApiError::internal("theme colors", e))?;
-    Ok((t.name, fonts, colors))
-}
-
-async fn list_slide_themes(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let rows = sqlx::query(
-        "SELECT id, name, fonts, colors, updated_at FROM deck_themes \
-         WHERE workspace_id = $1 AND user_id = $2 ORDER BY lower(name), id",
-    )
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| db_err("list deck themes", e))?;
-    let themes = rows
-        .iter()
-        .map(slide_theme_out)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json_response(StatusCode::OK, &json!({ "themes": themes })))
-}
-
-async fn create_slide_theme(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    let user = acting_user(&ext)?;
-    let req: CreateThemeReq = decode_json(body).await?;
-    let (name, fonts, colors) = slide_theme_in(&req.name, &req.fonts, &req.colors)?;
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM deck_themes WHERE workspace_id = $1 AND user_id = $2",
-    )
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| db_err("count deck themes", e))?;
-    if n >= MAX_SLIDE_THEMES {
-        return Err(invalid(
-            "name",
-            format!("you can keep at most {MAX_SLIDE_THEMES} themes; delete one first"),
-        ));
-    }
-    let row = sqlx::query(
-        "INSERT INTO deck_themes (workspace_id, user_id, name, fonts, colors) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id, name, fonts, colors, updated_at",
-    )
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .bind(&name)
-    .bind(&fonts)
-    .bind(&colors)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(slide_theme_err)?;
-    Ok(json_response(StatusCode::CREATED, &slide_theme_out(&row)?))
-}
-
-async fn update_slide_theme(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(theme_id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let tid = parse_uuid(&theme_id, "themeId")?;
-    let req: UpdateThemeReq = decode_json(body).await?;
-    let cur = sqlx::query(
-        "SELECT id, name, fonts, colors, updated_at FROM deck_themes \
-         WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
-    )
-    .bind(tid)
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(slide_theme_err)?;
-    let was = slide_theme_out(&cur)?;
-    let from_was = |k: &str, f: &str| was[k][f].as_str().unwrap_or_default().to_owned();
-    let fonts = req.fonts.unwrap_or_else(|| ThemeFonts {
-        heading: from_was("fonts", "heading"),
-        body: from_was("fonts", "body"),
-    });
-    let colors = req.colors.unwrap_or_else(|| ThemeColors {
-        background: from_was("colors", "background"),
-        text: from_was("colors", "text"),
-        heading: from_was("colors", "heading"),
-        accent: from_was("colors", "accent"),
-        accent2: from_was("colors", "accent2"),
-        muted: from_was("colors", "muted"),
-        surface: from_was("colors", "surface"),
-    });
-    let name = req
-        .name
-        .unwrap_or_else(|| was["name"].as_str().unwrap_or_default().to_owned());
-    let (name, fonts, colors) = slide_theme_in(&name, &fonts, &colors)?;
-    let row = sqlx::query(
-        "UPDATE deck_themes SET name = $4, fonts = $5, colors = $6, updated_at = now() \
-         WHERE id = $1 AND workspace_id = $2 AND user_id = $3 \
-         RETURNING id, name, fonts, colors, updated_at",
-    )
-    .bind(tid)
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .bind(&name)
-    .bind(&fonts)
-    .bind(&colors)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(slide_theme_err)?;
-    Ok(json_response(StatusCode::OK, &slide_theme_out(&row)?))
-}
-
-async fn delete_slide_theme(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(theme_id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let tid = parse_uuid(&theme_id, "themeId")?;
-    let n =
-        sqlx::query("DELETE FROM deck_themes WHERE id = $1 AND workspace_id = $2 AND user_id = $3")
-            .bind(tid)
-            .bind(user.workspace_id)
-            .bind(user.id)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| db_err("delete deck theme", e))?
-            .rows_affected();
-    if n == 0 {
-        return Err(not_found("not found"));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
 }

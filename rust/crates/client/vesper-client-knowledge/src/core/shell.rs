@@ -225,10 +225,6 @@ pub struct KnowledgeHomeSummaryWire {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KnowledgePageContentTargetWire {
-    Deck {
-        canvas_id: String,
-        hosted_path: String,
-    },
     Design {
         canvas_id: String,
         hosted_path: String,
@@ -304,7 +300,7 @@ pub fn destination(
             }
             if let Some(raw_kind) = query.get("kind") {
                 let lowered = raw_kind.trim().to_ascii_lowercase();
-                if matches!(lowered.as_str(), "document" | "deck" | "design") {
+                if matches!(lowered.as_str(), "document" | "design") {
                     return KnowledgeDestinationWire::Start { kind: lowered };
                 }
             }
@@ -1234,7 +1230,6 @@ pub fn folder_display(path: &str) -> String {
 
 pub fn page_symbol(kind: &str, has_query: bool) -> &'static str {
     match kind {
-        "deck" => "play.rectangle",
         "design" => "pencil.and.ruler",
         _ => {
             if has_query {
@@ -1255,7 +1250,7 @@ pub fn is_default_kind_title(title: &str) -> bool {
     if words.len() < 2 || words[0] != "untitled" {
         return false;
     }
-    if !matches!(words[1].as_str(), "deck" | "design") {
+    if words[1] != "design" {
         return false;
     }
     words.len() == 2 || (words.len() == 3 && words[2].chars().all(|c| c.is_numeric()))
@@ -1295,7 +1290,7 @@ pub fn home_summary(
         .collect();
 
     let mut kind_counts = BTreeMap::new();
-    for k in ["document", "deck", "design"] {
+    for k in ["document", "design"] {
         kind_counts.insert(k.to_string(), 0);
     }
     for row in all_pages {
@@ -1383,36 +1378,12 @@ fn ticket_key_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,7}\b").expect("valid regex"))
 }
 
-fn deck_lead_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)^(make|create|draft|build|write|turn|a deck|slides)\b")
-            .expect("valid regex")
-    })
-}
-
 fn design_lead_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"(?i)^(make|create|draft|design|build|turn|sketch|map|diagram)\b")
             .expect("valid regex")
     })
-}
-
-fn bullet_prefix_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^([-*\u{2022}]|\d+[.)])\s+").expect("valid regex"))
-}
-
-pub fn is_deck_brief(s: &str) -> bool {
-    let t = s.trim();
-    if t.is_empty() {
-        return false;
-    }
-    if t.split_whitespace().count() > 8 {
-        return true;
-    }
-    deck_lead_regex().is_match(t)
 }
 
 pub fn is_design_brief(s: &str) -> bool {
@@ -1435,44 +1406,6 @@ pub fn design_brief_title(s: &str) -> String {
         .find(t)
         .map(|m| m.as_str().to_string())
         .unwrap_or_default()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SplitOutlineOutput {
-    pub title: String,
-    pub slides: String,
-}
-
-pub fn split_outline(outline: &str, title: &str) -> SplitOutlineOutput {
-    let trimmed_title = title.trim();
-    if !trimmed_title.is_empty() {
-        return SplitOutlineOutput {
-            title: trimmed_title.to_string(),
-            slides: outline.trim().to_string(),
-        };
-    }
-    let lines: Vec<&str> = outline
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r'))
-        .collect();
-    let Some(first_idx) = lines.iter().position(|l| !l.trim().is_empty()) else {
-        return SplitOutlineOutput {
-            title: String::new(),
-            slides: String::new(),
-        };
-    };
-    let first_line = lines[first_idx].trim();
-    let stripped = if let Some(m) = bullet_prefix_regex().find(first_line) {
-        &first_line[m.end()..]
-    } else {
-        first_line
-    };
-    let rest = lines[first_idx + 1..].join("\n").trim().to_string();
-    let title_trunc: String = stripped.chars().take(200).collect();
-    SplitOutlineOutput {
-        title: title_trunc,
-        slides: rest,
-    }
 }
 
 pub fn named_templates(templates: &HashMap<String, String>) -> Vec<String> {
@@ -1539,20 +1472,6 @@ pub fn editor_target(input: &EditorTargetInput) -> KnowledgePageContentTargetWir
     }
     let encoded_forward = encode_query_items(&forwarded);
 
-    if input.kind == "deck"
-        && let Some(cid) = input.canvas_id.as_deref()
-        && !cid.is_empty()
-    {
-        let path = if encoded_forward.is_empty() {
-            format!("/apps/slides/{cid}")
-        } else {
-            format!("/apps/slides/{cid}?{encoded_forward}")
-        };
-        return KnowledgePageContentTargetWire::Deck {
-            canvas_id: cid.to_string(),
-            hosted_path: path,
-        };
-    }
     if input.kind == "design"
         && let Some(cid) = input.canvas_id.as_deref()
         && !cid.is_empty()
@@ -1756,11 +1675,11 @@ mod tests {
             destination("knowledge", "/knowledge", &empty, &empty),
             KnowledgeDestinationWire::Home
         );
-        let q_deck = HashMap::from([("kind".into(), "DECK".into())]);
+        let q_design = HashMap::from([("kind".into(), "DESIGN".into())]);
         assert_eq!(
-            destination("knowledge", "/knowledge", &empty, &q_deck),
+            destination("knowledge", "/knowledge", &empty, &q_design),
             KnowledgeDestinationWire::Start {
-                kind: "deck".into()
+                kind: "design".into()
             }
         );
         let q_folder = HashMap::from([("folder".into(), "/Projects//Vesper/".into())]);
@@ -1853,17 +1772,11 @@ mod tests {
 
     #[test]
     fn test_start_capture_editor_target_and_import() {
-        assert!(is_deck_brief("make a deck about quarterly planning"));
-        assert!(!is_deck_brief("Q4 Roadmap"));
         assert!(is_design_brief("LAZYAGENTS-284 layout"));
         assert_eq!(
             design_brief_title("Wireframes for LAZYAGENTS-284"),
             "LAZYAGENTS-284"
         );
-
-        let split = split_outline("\n1. Intro Deck\nSlide A\nSlide B", "");
-        assert_eq!(split.title, "Intro Deck");
-        assert_eq!(split.slides, "Slide A\nSlide B");
 
         let cap = capture_input("Idea title\nLine 2\nLine 3").unwrap();
         assert_eq!(cap.title.as_deref(), Some("Idea title"));
@@ -1871,8 +1784,8 @@ mod tests {
 
         let target = editor_target(&EditorTargetInput {
             id: "1".into(),
-            title: "Deck".into(),
-            kind: "deck".into(),
+            title: "Design".into(),
+            kind: "design".into(),
             canvas_id: Some("c1".into()),
             body_md: None,
             embeds: vec![],
@@ -1884,9 +1797,9 @@ mod tests {
         });
         assert_eq!(
             target,
-            KnowledgePageContentTargetWire::Deck {
+            KnowledgePageContentTargetWire::Design {
                 canvas_id: "c1".into(),
-                hosted_path: "/apps/slides/c1?brief=hi&review=1".into(),
+                hosted_path: "/apps/designs/c1?brief=hi&review=1".into(),
             }
         );
 

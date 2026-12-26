@@ -1,5 +1,5 @@
 //! DB-backed HTTP tests for the Knowledge page, import, chat-ref,
-//! create doc/design/deck and GitHub review-request routes.
+//! create doc/design and GitHub review-request routes.
 //!
 //! Process-env setup (a fake GitHub API and `SECRETS_KEY`) lives here only.
 
@@ -527,7 +527,7 @@ async fn chat_message_with_a_canvas_ref_is_accepted() {
 }
 
 #[tokio::test]
-async fn create_doc_design_and_deck_start_a_chat_and_answer_my_canvas() {
+async fn create_doc_and_design_start_a_chat_and_answer_my_canvas() {
     let Some(f) = fixture().await else { return };
     let app = router(f.state.clone());
     let cookie = sign_in(&app, &f).await;
@@ -535,7 +535,6 @@ async fn create_doc_design_and_deck_start_a_chat_and_answer_my_canvas() {
     for (path, body, kind) in [
         ("/api/v1/docs", json!({"title": "Notes"}), "text"),
         ("/api/v1/designs", json!({"title": "Poster"}), "design"),
-        ("/api/v1/slides", json!({"title": "Pitch"}), "deck"),
     ] {
         let (st, out) = call(&app, Method::POST, path, &cookie, Some(body)).await;
         assert_eq!(st, StatusCode::CREATED, "{path}: {out}");

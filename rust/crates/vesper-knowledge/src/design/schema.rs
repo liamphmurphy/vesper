@@ -80,7 +80,7 @@ pub fn is_container(node_type: &str) -> bool {
     matches!(node_type, "frame" | "component" | "group" | "section")
 }
 
-/// Shape presets (rect, roundRect, ellipse, and Slides presets).
+/// Shape presets (rect, roundRect, ellipse, and the usual presets).
 pub const SHAPE_PRESETS: &[&str] = &[
     "rect",
     "roundRect",

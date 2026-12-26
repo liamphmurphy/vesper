@@ -90,13 +90,10 @@ public struct NativeRouteRegistry: Sendable {
         NativeRoute("/spaces", .spacesHome),
         NativeRoute("/spaces/new", .spaceNew),
         NativeRoute("/spaces/:id", .spaceDetail),
-        // Root landing, onboarding setup, and legacy /apps (now Home) and /apps/slides|designs redirects.
+        // Root landing, onboarding setup, and legacy /apps (now Home) and /apps/designs redirects.
         NativeRoute("/", .rootLanding),
         NativeRoute("/setup", .setup),
         NativeRoute("/apps", .appsRedirect),
-        NativeRoute("/apps/slides", .appsRedirect),
-        NativeRoute("/apps/slides/:id", .slidesEditor),
-        NativeRoute("/present/slides/:id", .slidesPresent),
         NativeRoute("/apps/designs", .appsRedirect),
         NativeRoute("/apps/designs/:id", .designEditor),
         NativeRoute("/present/designs/:id", .designPresent),

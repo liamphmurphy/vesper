@@ -171,109 +171,6 @@ impl Workspace {
         self.show_sheet(sh, w, cx)
     }
 
-    pub(in crate::shell::hub::tools) fn slide_format(&mut self, w: &mut Window, cx: &mut Cx) {
-        use sl::SlLayoutKind::*;
-        let Some(d) = &self.hub.tools.pages.document else {
-            return;
-        };
-        let stamp = (d.id.clone(), d.seq, d.index);
-        let original = d.json.clone();
-        let slide = &original["slides"][d.index];
-        let layouts = [
-            Title,
-            TitleBody,
-            TwoColumn,
-            ImageRight,
-            Section,
-            Blank,
-            Quote,
-            BigNumber,
-            ThreeColumn,
-            Comparison,
-            ImageFull,
-            ImageLeft,
-            Agenda,
-            Closing,
-        ];
-        let themes = sl::sl_built_in_themes();
-        let mut opts = vec![("current".into(), "Keep existing".into())];
-        opts.extend(
-            sl::sl_theme_order()
-                .into_iter()
-                .filter_map(|k| themes.get(&k).map(|t| (k.clone(), t.name.clone()))),
-        );
-        let sh = Sheet::new(
-            "Slide & theme",
-            "Speaker notes are private during presentation. Theme changes apply to the deck.",
-        )
-        .area("Speaker notes", field(slide, "notes"), w, cx)
-        .choices(
-            "Layout",
-            layouts
-                .iter()
-                .map(|l| (json!(l).as_str().unwrap().into(), l.label().into()))
-                .collect(),
-            vec![string(slide, "layout")],
-            false,
-        )
-        .choices("Deck theme", opts, vec!["current".into()], false)
-        .swatches(
-            themes
-                .iter()
-                .map(|(k, t)| {
-                    let c = &t.colors;
-                    (
-                        k.clone(),
-                        [&c.background, &c.heading, &c.accent, &c.accent2]
-                            .into_iter()
-                            .filter_map(|v| u32::from_str_radix(v.trim_start_matches('#'), 16).ok())
-                            .collect(),
-                    )
-                })
-                .collect(),
-        )
-        .line("Accent override · #RRGGBB", "", w, cx)
-        .pick(
-            "Presentation",
-            &["Show", "Hide"],
-            if slide["hidden"] == true {
-                "Hide"
-            } else {
-                "Show"
-            },
-        );
-        self.show_sheet(
-            sh.action("Preview", move |s, f, _, cx| {
-                let mut doc = original.clone();
-                let page = &mut doc["slides"][stamp.2];
-                if f[1] != field(page, "layout") {
-                    let slide = serde_json::from_value(page.clone())
-                        .map_err(|_| "Cannot read this layout.")?;
-                    let layout =
-                        serde_json::from_value(json!(f[1])).map_err(|_| "Select a layout.")?;
-                    *page = json!(sl::schema::relayout(&slide, layout));
-                }
-                page["notes"] = json!(f[0]);
-                page["hidden"] = json!(f[4] == "Hide");
-                if let Some(theme) = themes.get(&f[2]) {
-                    doc["theme"] = json!(theme)
-                }
-                if !f[3].is_empty() {
-                    if f[3].len() != 7
-                        || !f[3].starts_with('#')
-                        || !f[3][1..].bytes().all(|b| b.is_ascii_hexdigit())
-                    {
-                        return Err("Use #RRGGBB.".into());
-                    }
-                    doc["theme"]["colors"]["accent"] = json!(f[3])
-                }
-                s.stage_edit(&stamp, doc, cx)
-            }),
-            w,
-            cx,
-        )
-    }
-
     pub(in crate::shell::hub::tools) fn export_studio(
         &mut self,
         name: String,
@@ -287,11 +184,7 @@ impl Workspace {
         let doc = d.json.clone();
         let index = d.index;
         let images = d.images.clone();
-        let formats = if p == Slides {
-            vec!["PPTX", "PDF", "SVG", "PNG 1×", "PNG 2×"]
-        } else {
-            vec!["SVG", "PNG 1×", "PNG 2×", "PDF"]
-        };
+        let formats = ["SVG", "PNG 1×", "PNG 2×", "PDF"];
         let sh = Sheet::new("Export", name.clone())
             .pick("Format", &formats, formats[0])
             .pick("Destination", &["Save as…", "Library"], "Save as…");
@@ -407,13 +300,6 @@ fn encode(
                 .ok_or("Cannot render SVG")?
                 .into_bytes(),
         )),
-        "PPTX" => Ok((
-            "pptx",
-            export_pptx(
-                sl::sl_parse_deck(doc.to_string()).map_err(|_| "Invalid deck")?,
-                images,
-            ),
-        )),
         "PNG 1×" | "PNG 2×" => Ok((
             "png",
             png(
@@ -430,20 +316,17 @@ fn encode(
 }
 
 /// Pure-Rust cross-platform multi-page PDF exporter using `/DCTDecode` JPEG streams.
-/// Automatically skips `hidden == true` slides on Slides decks and preserves exact page aspect ratios.
+/// Preserves exact page aspect ratios.
 pub(super) fn encode_pdf(
     p: Destination,
     doc: &Value,
     images: &Artwork,
 ) -> Result<Vec<u8>, &'static str> {
     use image::codecs::jpeg::JpegEncoder;
-    let pages = array(doc, page_key(p));
+    let pages = array(doc, "pages");
     let mut rendered: Vec<(u32, u32, Vec<u8>)> = Vec::new();
     let mut total_bytes = 0usize;
-    for (i, page) in pages.iter().enumerate() {
-        if p == Slides && page["hidden"] == true {
-            continue;
-        }
+    for i in 0..pages.len() {
         let scene = artwork::scene(p, doc, i, images).ok_or("Unable to render page for PDF.")?;
         let w = (scene.size().width().ceil() as u32).clamp(1, 3840);
         let h = (scene.size().height().ceil() as u32).clamp(1, 3840);
@@ -514,7 +397,7 @@ pub(super) fn encode_pdf(
         let page_id = 3 + k * 3;
         let img_id = 4 + k * 3;
         let content_id = 5 + k * 3;
-        // Scale to 72pt-per-inch friendly dimensions (max 792pt wide for standard deck aspect).
+        // Scale to 72pt-per-inch friendly dimensions (max 792pt wide).
         let pt_w = (*w as f32).min(960.0);
         let pt_h = pt_w * (*h as f32) / (*w as f32).max(1.0);
 
@@ -560,42 +443,36 @@ pub(super) fn encode_pdf(
 
 #[cfg(all(test, feature = "snapshots"))]
 #[core::prelude::v1::test]
-fn studio_exports_svg_png_pdf_skipping_hidden_slides_and_pptx() {
-    let mut deck = sample(Slides);
-    let mut hidden_slide = deck["slides"][0].clone();
-    hidden_slide["id"] = json!("s_hidden");
-    hidden_slide["hidden"] = json!(true);
-    let mut visible_slide_2 = deck["slides"][0].clone();
-    visible_slide_2["id"] = json!("s_vis_2");
-    deck["slides"].as_array_mut().unwrap().push(hidden_slide);
-    deck["slides"].as_array_mut().unwrap().push(visible_slide_2);
+fn studio_exports_svg_png_and_pdf() {
+    let mut design = sample();
+    append_page(&mut design).unwrap();
+    // The new page is empty, so give it something to paint.
+    design["pages"][1]["children"] = design["pages"][0]["children"].clone();
 
     let images = Artwork::new();
-    let (ext_svg, svg_bytes) = encode(Slides, &deck, 0, &images, "SVG").unwrap();
+    let (ext_svg, svg_bytes) = encode(Designs, &design, 0, &images, "SVG").unwrap();
     assert_eq!(ext_svg, "svg");
     assert!(std::str::from_utf8(&svg_bytes).unwrap().contains("<svg"));
 
-    let (ext_png1, png1) = encode(Slides, &deck, 0, &images, "PNG 1×").unwrap();
-    let (ext_png2, png2) = encode(Slides, &deck, 0, &images, "PNG 2×").unwrap();
+    let (ext_png1, png1) = encode(Designs, &design, 0, &images, "PNG 1×").unwrap();
+    let (ext_png2, png2) = encode(Designs, &design, 0, &images, "PNG 2×").unwrap();
     assert_eq!((ext_png1, ext_png2), ("png", "png"));
     assert!(png2.len() > png1.len());
 
-    let (ext_pdf, pdf_bytes) = encode(Slides, &deck, 0, &images, "PDF").unwrap();
+    let (ext_pdf, pdf_bytes) = encode(Designs, &design, 0, &images, "PDF").unwrap();
     assert_eq!(ext_pdf, "pdf");
     assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
-    // 3 slides total, 1 hidden -> PDF must contain exactly `/Count 2`.
+    // Two pages -> PDF must contain exactly `/Count 2`.
     let pdf_latin = String::from_utf8_lossy(&pdf_bytes);
     assert!(pdf_latin.contains("/Count 2"));
 
-    let (ext_pptx, pptx_bytes) = encode(Slides, &deck, 0, &images, "PPTX").unwrap();
-    assert_eq!(ext_pptx, "pptx");
-    assert!(pptx_bytes.starts_with(b"PK"));
+    assert!(encode(Designs, &design, 0, &images, "PPTX").is_err());
 }
 
 #[cfg(all(test, feature = "snapshots"))]
 #[core::prelude::v1::test]
 fn studio_png_scales_both_axes_and_layer_picker_excludes_locked_children() {
-    let doc = sample(Designs);
+    let doc = sample();
     let size = |scale| {
         let bytes = png(Designs, &doc, 0, &Artwork::new(), scale).unwrap();
         let buf = resvg::tiny_skia::Pixmap::decode_png(&bytes).unwrap();

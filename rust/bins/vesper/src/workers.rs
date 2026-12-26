@@ -1306,23 +1306,23 @@ async fn sweep_chat_and_blobs_once(
         }
     }
 
-    // 5. Slides and design images no deck uses any more. Deleting a deck (or
-    // its chat) queues its blob keys in `deck_blob_sweep`; this reaps the ones
+    // 5. Design images no design uses any more. Deleting a design (or its
+    // chat) queues its blob keys in `deck_blob_sweep`; this reaps the ones
     // released over an hour ago that no copy still references.
     let stop = std::sync::atomic::AtomicBool::new(false);
     let cutoff = Utc::now()
-        - chrono::Duration::from_std(vesper_knowledge::slides::BLOB_SWEEP_DELAY)
+        - chrono::Duration::from_std(vesper_knowledge::design_images::BLOB_SWEEP_DELAY)
             .unwrap_or_else(|_| chrono::Duration::hours(1));
     tokio::select! {
         () = cancel.cancelled() => {}
-        res = vesper_knowledge::slides::sweep_blobs(pool, blobs, artifact_bucket, cutoff, 100, &stop) => {
+        res = vesper_knowledge::design_images::sweep_blobs(pool, blobs, artifact_bucket, cutoff, 100, &stop) => {
             match res {
                 Ok(out) => {
                     for err in out.errors {
-                        tracing::warn!(err = %err, "delete deck image object");
+                        tracing::warn!(err = %err, "delete design image object");
                     }
                 }
-                Err(err) => tracing::warn!(err = %err, "sweep deck images"),
+                Err(err) => tracing::warn!(err = %err, "sweep design images"),
             }
         }
     }
@@ -4710,11 +4710,11 @@ mod tests {
         }
     }
 
-    /// A deck image released over an hour ago that no deck uses is deleted
-    /// by the server's blob GC, along with its sweep row; one a deck still
-    /// uses is dequeued and kept.
+    /// A design image released over an hour ago that no design uses is deleted
+    /// by the server's blob GC, along with its sweep row; one released within
+    /// the hour is kept queued.
     #[tokio::test]
-    async fn blob_gc_reaps_released_deck_images() {
+    async fn blob_gc_reaps_released_design_images() {
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
 
@@ -4734,12 +4734,12 @@ mod tests {
         blobs.ensure_buckets().await.expect("ensure buckets");
         let runs = vesper_http::runs_service(pool.clone(), Arc::clone(&blobs), |_| {});
 
-        let (released, recent) = ("deck-assets/released.png", "deck-assets/recent.png");
+        let (released, recent) = ("designs/released.png", "designs/recent.png");
         for key in [released, recent] {
             blobs
                 .put(&bucket, key, b"png".as_slice(), 3, "image/png")
                 .await
-                .expect("put deck image");
+                .expect("put design image");
         }
         sqlx::query(
             "INSERT INTO deck_blob_sweep (blob_key, queued_at)
@@ -4749,7 +4749,7 @@ mod tests {
         .bind(recent)
         .execute(&pool)
         .await
-        .expect("queue deck images");
+        .expect("queue design images");
 
         sweep_chat_and_blobs_once(&pool, &runs, &blobs, &bucket, &CancellationToken::new()).await;
 

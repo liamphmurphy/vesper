@@ -232,7 +232,6 @@ impl Workspace {
                 tags: kn::tags_of(&n.properties),
                 summary: n.summary.clone(),
                 kind: match n.kind.as_str() {
-                    "deck" => KnowledgePageKind::Deck,
                     "design" => KnowledgePageKind::Design,
                     _ => KnowledgePageKind::Document,
                 },

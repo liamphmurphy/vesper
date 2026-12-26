@@ -183,7 +183,6 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
             subtitle_parts.extend(hash_tags.iter().take(3).cloned());
             let subtitle = subtitle_parts.join(" \u{00B7} ");
             let badge = match page.kind {
-                KnowledgePageKind::Deck => Some("Deck".to_string()),
                 KnowledgePageKind::Design => Some("Design".to_string()),
                 KnowledgePageKind::Document => {
                     if input.current_page_id.as_deref() == Some(page.id.as_str()) {

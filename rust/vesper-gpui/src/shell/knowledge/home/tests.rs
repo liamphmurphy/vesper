@@ -39,7 +39,7 @@ fn pages_drive_inbox_resume_and_reviews_across_batches() {
             json!({"rows":[
         {"id":"report","title":"Café"},
         {"id":"capture","path":"Inbox/New","pending":1},
-        {"id":"deck","kind":"deck"}
+        {"id":"design","kind":"design"}
     ],"has_more":false}),
         )
         .unwrap();
@@ -134,8 +134,8 @@ fn previews_and_rows_cover_each_page_once_across_width_sort_and_type_changes() {
     use recent::{Kind, Recent};
     let notes: Vec<Note> = serde_json::from_value(json!([
         {"id":"c","canvas_id":"canvas"},
-        {"id":"d","kind":"deck","canvas_id":"presentation"},
-        {"id":"n"},{"id":"d2","kind":"deck"}
+        {"id":"d","kind":"design","canvas_id":"presentation"},
+        {"id":"n"},{"id":"d2","kind":"design"}
     ]))
     .unwrap();
     assert_eq!(Kind::of(&notes[0]), Kind::Canvas);
@@ -150,7 +150,7 @@ fn previews_and_rows_cover_each_page_once_across_width_sort_and_type_changes() {
         assert_eq!(previews.len(), count);
         assert!(previews.iter().chain(rows).eq(notes.iter()));
     }
-    recent.filter = Some(Kind::Deck);
+    recent.filter = Some(Kind::Design);
     recent.oldest_first = true;
     let (previews, rows) = recent.pages(&notes, 950., false);
     assert!(previews.is_empty());

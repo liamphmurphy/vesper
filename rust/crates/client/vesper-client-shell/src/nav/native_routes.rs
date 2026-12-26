@@ -28,9 +28,7 @@ pub fn sh_nav_native_screen_area(screen: String) -> Option<String> {
         | "desktops" | "desktopDetail" => "home",
         "chat" | "chatDetail" | "rootLanding" => "chat",
         "spacesHome" | "spaceNew" | "spaceDetail" => "spaces",
-        "knowledge" | "knowledgeGraph" | "knowledgePage" | "slidesEditor" | "designEditor" => {
-            "knowledge"
-        }
+        "knowledge" | "knowledgeGraph" | "knowledgePage" | "designEditor" => "knowledge",
         "library" | "artifactDetail" | "artifactReview" => "library",
         _ => return None,
     };
@@ -164,7 +162,7 @@ mod tests {
             Some("home".into())
         );
         assert_eq!(
-            sh_nav_native_screen_area("slidesEditor".into()),
+            sh_nav_native_screen_area("designEditor".into()),
             Some("knowledge".into())
         );
         assert_eq!(sh_nav_native_screen_area("browser".into()), None);

@@ -13,7 +13,6 @@ use vesper_knowledge::canvas::{
 use vesper_knowledge::designs::worker::Worker as DesignWorker;
 use vesper_knowledge::designs::{ChatDeleter, Service as DesignsService};
 use vesper_knowledge::docs::{ChatStarter, Service as DocsService, StartChatInput};
-use vesper_knowledge::slides::Service as SlidesService;
 use vesper_runner::runs::Service as RunsService;
 use vesper_runner::runs::chat::ChatInput;
 use vesper_runner::runs::chatrefs::{CanvasRefs, ChatRefs};
@@ -22,7 +21,7 @@ use crate::AppState;
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
-/// `runs.Service.StartChat` / `DeleteChat` for the Docs, Designs and Slides
+/// `runs.Service.StartChat` / `DeleteChat` for the Docs and Designs
 /// services, which can't depend on the runner.
 pub struct RunsChats {
     runs: Arc<RunsService>,
@@ -142,11 +141,6 @@ pub fn designs_service(state: &AppState) -> DesignsService {
     let mut svc = DesignsService::new(state.pool.clone(), Some(chats.clone()));
     svc.chat_deleter = Some(chats);
     svc
-}
-
-/// A Slides service that can start a deck's chat.
-pub fn slides_service(state: &AppState) -> SlidesService {
-    SlidesService::new(state.pool.clone(), Some(chats(state)))
 }
 
 /// A Designs service wired to the in-process Rust design engine (or an

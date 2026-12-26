@@ -47,7 +47,7 @@ pub struct PageQuery {
     pub unresolved: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub include_agent: bool,
-    /// document, deck or design (see [`page_kind`]); empty keeps every kind.
+    /// document or design (see [`page_kind`]); empty keeps every kind.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
     #[serde(skip_serializing_if = "is_zero")]
@@ -71,17 +71,17 @@ pub struct PageRow {
     pub pending: i32,
     pub unresolved: i32,
     pub word_count: i32,
-    /// What the page holds: document, or a deck or design whose body is `canvas_id`.
+    /// What the page holds: document, or a design whose body is `canvas_id`.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canvas_id: Option<Uuid>,
 }
 
-/// What a page linked to a canvas of `canvas_kind` holds: a deck, a design,
-/// else a document.
+/// What a page linked to a canvas of `canvas_kind` holds: a design, else a
+/// document.
 pub fn page_kind(canvas_kind: &str) -> &str {
     match canvas_kind {
-        "deck" | "design" => canvas_kind,
+        "design" => canvas_kind,
         _ => "document",
     }
 }
@@ -119,12 +119,9 @@ pub async fn query_pages(
     input.limit = input.limit.min(200);
     input.offset = input.offset.max(0);
     match input.kind.as_str() {
-        "" | "document" | "deck" | "design" => {}
+        "" | "document" | "design" => {}
         _ => {
-            return Err(AppError::invalid(
-                "kind",
-                "kind is document, deck or design",
-            ));
+            return Err(AppError::invalid("kind", "kind is document or design"));
         }
     }
     let viewer = pageview::from();
@@ -181,7 +178,7 @@ AND (NOT $12::boolean OR NOT EXISTS (
  SELECT 1 FROM knowledge_links l WHERE (l.source_kind = 'artifact' AND l.source_id = a.id)
  OR (l.target_id = a.id AND (l.source_kind <> 'artifact' OR EXISTS (SELECT 1 FROM artifacts src WHERE src.id = l.source_id AND artifact_visible(src.audience,src.owner_user_id,$2::uuid))))))
 AND (NOT $13::boolean OR EXISTS (SELECT 1 FROM knowledge_links l WHERE l.source_kind = 'artifact' AND l.source_id = a.id AND l.target_kind = 'unresolved'))
-AND ($14::text = '' OR $14::text = CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'deck' THEN 'deck' WHEN 'design' THEN 'design' ELSE 'document' END)
+AND ($14::text = '' OR $14::text = CASE coalesce((SELECT cv.kind FROM chat_canvases cv WHERE cv.id = a.canvas_id), '') WHEN 'design' THEN 'design' ELSE 'document' END)
 ORDER BY a.updated_at DESC, a.id
 LIMIT $16 OFFSET $15"
     )

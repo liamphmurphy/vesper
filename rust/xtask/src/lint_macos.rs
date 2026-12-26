@@ -118,7 +118,6 @@ const VESPER_CORE_CODABLE_ALLOWLIST: &[&str] = &[
     "Native/NodeGraph/ELKLayoutEngine.swift",
     "Native/NodeGraph/WorkflowsLogic.swift",
     "Native/Print/PrintDocumentBuilder.swift",
-    "Native/Slides/SlideSchemaAndGeometry.swift",
     "Native/SpeechFallback.swift",
     "Settings/NativeSettings.swift",
     "Settings/PaletteTokens.swift",

@@ -2,7 +2,7 @@ use super::*;
 use crate::live::Artwork;
 use crate::shell::style as hig;
 use std::sync::Arc;
-use vesper_client_scenes::{designs as ds, slides as sl};
+use vesper_client_scenes::{arrange as ar, designs as ds};
 mod artwork;
 mod author;
 mod canvas;
@@ -26,13 +26,7 @@ pub(in crate::shell) struct DocumentView {
     pub(in crate::shell) index: usize,
     images: Artwork,
     image: Option<Arc<RenderImage>>,
-    thumbs: Vec<Option<Arc<RenderImage>>>,
     pub(in crate::shell) presenting: bool,
-    presenter_notes: bool,
-    presenter_hud: bool,
-    presenter_started: Option<std::time::Instant>,
-    jump: String,
-    shortcuts: bool,
     pub(in crate::shell) canvas: manipulation::CanvasState,
 }
 impl DocumentView {
@@ -89,21 +83,6 @@ impl Workspace {
             self.schedule_document_autosave(w, cx);
         }
     }
-}
-fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
-    let assets = images
-        .iter()
-        .map(|(id, img)| {
-            if let Some(meta) = deck.assets.get_mut(id) {
-                meta.mime = if img.jpeg { "image/jpeg" } else { "image/png" }.into();
-            }
-            sl::SlAssetBytes {
-                asset_id: id.clone(),
-                bytes: img.bytes.as_ref().clone(),
-            }
-        })
-        .collect();
-    sl::sl_export_pptx_zip(deck, assets)
 }
 // The plain-text field cannot express run boundaries. Keep every existing
 // paragraph and run, including unknown attributes. Refuse ambiguous edits.
@@ -184,9 +163,6 @@ fn mixed_text_preserves_attributes_and_rejects_ambiguous_changes() {
     assert_eq!(before, ps);
 }
 
-fn page_key(p: Destination) -> &'static str {
-    if p == Slides { "slides" } else { "pages" }
-}
 fn version_path(p: Destination, v: &Value) -> Option<String> {
     let id = field(v, "id");
     if !valid(id) {
@@ -209,10 +185,6 @@ fn editable_body(p: Destination, body: &str) -> Result<String, String> {
     match p {
         Designs => ds::ds_canonicalize_document(body.into())
             .map_err(|_| "Check the design structure.".into()),
-        Slides => {
-            sl::sl_parse_deck(body.into()).map_err(|_| "Check the slide deck structure.")?;
-            Ok(body.into())
-        }
         _ => Ok(body.into()),
     }
 }
@@ -227,77 +199,25 @@ fn version_payload(seq: i64, body: String) -> Value {
     // ChatCanvasSave schema read base_seq. Neither save can omit the base.
     json!({"base_seq":seq,"base_version":seq,"body":body,"note":"Edited in Vesper GPUI"})
 }
-fn append_page(p: Destination, doc: &mut Value) -> Result<usize, String> {
-    let page = if p == Slides {
-        serde_json::to_value(sl::schema::new_slide(sl::SlLayoutKind::TitleBody))
-            .map_err(|e| e.to_string())?
-    } else {
-        json!({"id":ds::ds_new_id("p".into()),"name":format!("Page {}",array(doc,"pages").len()+1),"children":[]})
-    };
-    let pages = doc[page_key(p)]
+fn append_page(doc: &mut Value) -> Result<usize, String> {
+    let page = json!({"id":ds::ds_new_id("p".into()),"name":format!("Page {}",array(doc,"pages").len()+1),"children":[]});
+    let pages = doc["pages"]
         .as_array_mut()
         .ok_or("Expected a document with pages.")?;
     pages.push(page);
     Ok(pages.len() - 1)
 }
-fn visible_slide(body: &Value, index: usize, reverse: bool) -> Option<usize> {
-    let slides = array(body, "slides");
-    let visible = |i: &usize| slides[*i]["hidden"] != true;
-    if reverse {
-        (0..slides.len().min(index.saturating_add(1)))
-            .rev()
-            .find(visible)
-    } else {
-        (index..slides.len()).find(visible)
-    }
-}
 impl DocumentView {
     fn show(&mut self, p: Destination, index: usize) {
-        let index = if p == Slides && self.presenting {
-            let reverse = index == usize::MAX || (index > 0 && index < self.index);
-            let next = visible_slide(&self.json, index, reverse);
-            let Some(i) = next
-                .or_else(|| visible_slide(&self.json, self.index, true))
-                .or_else(|| visible_slide(&self.json, 0, false))
-            else {
-                self.image = None;
-                return;
-            };
-            i
-        } else {
-            index
-        };
         if index != self.index {
             self.canvas.clear_selection();
             self.canvas.inline_edit = None;
         }
-        self.index = index.min(array(&self.json, page_key(p)).len().saturating_sub(1));
+        self.index = index.min(array(&self.json, "pages").len().saturating_sub(1));
         self.canvas.bounds = self.canvas_bounds();
         self.refresh_world_boxes();
         self.image = artwork::preview(p, &self.json, self.index, &self.images)
             .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
-        if p == Slides && !self.presenting {
-            self.refresh_thumbnails();
-        }
-    }
-
-    fn refresh_thumbnails(&mut self) {
-        let count = array(&self.json, "slides").len();
-        if count == 0 {
-            self.thumbs.clear();
-            return;
-        }
-        let mut next = Vec::with_capacity(count);
-        for i in 0..count {
-            if i < 24 {
-                let thumb = artwork::preview_max(Slides, &self.json, i, &self.images, 260.)
-                    .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
-                next.push(thumb);
-            } else {
-                next.push(None);
-            }
-        }
-        self.thumbs = next;
     }
 }
 impl Workspace {
@@ -307,7 +227,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let Some(Route::Page(p @ (Slides | Designs | Canvases))) = self.route() else {
+        let Some(Route::Page(p @ (Designs | Canvases))) = self.route() else {
             return;
         };
         if self.palette.is_some()
@@ -380,17 +300,17 @@ impl Workspace {
                     }
                     return;
                 }
-                ("d", false) if matches!(p, Slides | Designs) => {
+                ("d", false) if p == Designs => {
                     self.duplicate_selected_layers(w, cx);
                     cx.stop_propagation();
                     return;
                 }
-                ("g", shift) if matches!(p, Slides | Designs) => {
+                ("g", shift) if p == Designs => {
                     self.group_selected_layers(shift, w, cx);
                     cx.stop_propagation();
                     return;
                 }
-                ("=" | "+", _) if matches!(p, Slides | Designs) => {
+                ("=" | "+", _) if p == Designs => {
                     if let Some(doc) = self.hub.tools.pages.document.as_mut() {
                         let cur = doc.canvas.zoom.unwrap_or(1.0);
                         doc.canvas.zoom = Some((cur * 1.25).clamp(0.15, 4.0));
@@ -399,7 +319,7 @@ impl Workspace {
                     }
                     return;
                 }
-                ("-", false) if matches!(p, Slides | Designs) => {
+                ("-", false) if p == Designs => {
                     if let Some(doc) = self.hub.tools.pages.document.as_mut() {
                         let cur = doc.canvas.zoom.unwrap_or(1.0);
                         doc.canvas.zoom = Some((cur / 1.25).clamp(0.15, 4.0));
@@ -408,7 +328,7 @@ impl Workspace {
                     }
                     return;
                 }
-                ("0", false) if matches!(p, Slides | Designs) => {
+                ("0", false) if p == Designs => {
                     if let Some(doc) = self.hub.tools.pages.document.as_mut() {
                         doc.canvas.zoom = Some(1.0);
                         doc.canvas.pan = (0., 0.);
@@ -461,7 +381,7 @@ impl Workspace {
                     return;
                 }
             }
-            let ids = doc.canvas.effective_selected_ids(&doc.json, p, doc.index);
+            let ids = doc.canvas.effective_selected_ids(&doc.json, doc.index);
             if ids.is_empty() {
                 return;
             }
@@ -493,13 +413,12 @@ impl Workspace {
                     };
                     if ids.len() == 1
                         && let Some(i) = doc.canvas.selected
-                        && manipulation::top_level_index(&doc.json, p, doc.index, &ids[0])
-                            == Some(i)
+                        && manipulation::top_level_index(&doc.json, doc.index, &ids[0]) == Some(i)
                     {
                         manipulation::move_layer(doc, i, false, dx, dy);
                     } else {
                         let mut next = doc.json.clone();
-                        manipulation::apply_delta_to_ids(p, &mut next, doc.index, &ids, dx, dy);
+                        manipulation::apply_delta_to_ids(&mut next, doc.index, &ids, dx, dy);
                         doc.stage_structure(next);
                     }
                     self.schedule_document_autosave(w, cx);
@@ -522,48 +441,7 @@ impl Workspace {
             }
             cx.stop_propagation();
             cx.notify();
-            return;
         }
-        match e.keystroke.key.as_str() {
-            "left" | "up" | "pageup" => doc.show(p, doc.index.saturating_sub(1)),
-            "space" | "right" | "down" | "pagedown" => doc.show(p, doc.index + 1),
-            "home" => {
-                if let Some(first) = visible_slide(&doc.json, 0, false) {
-                    doc.show(p, first)
-                }
-            }
-            "n" => doc.presenter_notes = !doc.presenter_notes,
-            "?" | "/" => doc.shortcuts = !doc.shortcuts,
-            "escape" if doc.shortcuts => doc.shortcuts = false,
-            "backspace" if !doc.jump.is_empty() => {
-                doc.jump.pop();
-            }
-            key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
-                if doc.jump.len() < 4 {
-                    doc.jump.push_str(key)
-                }
-            }
-            "enter" | "return" if !doc.jump.is_empty() => {
-                let target = std::mem::take(&mut doc.jump)
-                    .parse::<usize>()
-                    .unwrap_or(1)
-                    .saturating_sub(1);
-                let next = array(&doc.json, "slides")
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| v["hidden"] != true)
-                    .nth(target)
-                    .map(|(i, _)| i);
-                if let Some(i) = next {
-                    doc.show(p, i)
-                }
-            }
-            "end" => doc.show(p, usize::MAX),
-            "escape" => doc.presenting = false,
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify()
     }
     fn meta(&self, p: Destination) -> &Value {
         self.hub
@@ -575,7 +453,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let Some(Route::Page(p @ (Slides | Designs | Canvases))) = self.route() else {
+        let Some(Route::Page(p @ (Designs | Canvases))) = self.route() else {
             return;
         };
         let meta = self.meta(p);
@@ -624,13 +502,7 @@ impl Workspace {
             index,
             images: Artwork::new(),
             image: None,
-            thumbs: Vec::new(),
             canvas: manipulation::CanvasState::default(),
-            jump: String::new(),
-            shortcuts: false,
-            presenter_notes: false,
-            presenter_hud: true,
-            presenter_started: None,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         d.canvas.saved = Some(d.json.clone());
@@ -701,7 +573,7 @@ impl Workspace {
             return;
         }
         let Some(client) = &self.client else { return };
-        let rx = client.artwork(p == Slides, id.clone(), keys);
+        let rx = client.artwork(id.clone(), keys);
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
             let result = rx.recv().await.unwrap_or(Err("Image download interrupted"));
@@ -756,7 +628,7 @@ impl Workspace {
         if self.hub.busy {
             return Err("Wait for the previous save to finish.".into());
         }
-        if matches!(p, Slides | Designs) {
+        if p == Designs {
             let next = read_json(&body)?;
             if let Some(doc) = self.hub.tools.pages.document.as_mut()
                 && doc.json != next
@@ -837,7 +709,7 @@ impl Workspace {
         };
         let mut data = doc.json.clone();
         let seq = doc.seq;
-        match append_page(p, &mut data) {
+        match append_page(&mut data) {
             Ok(index) => {
                 doc.index = index;
                 if let Err(e) = self.save_version(p, seq, data.to_string(), w, cx) {
@@ -1110,7 +982,6 @@ impl Workspace {
         let p = doc.kind;
         let key = (p, doc.id.clone());
         let filename = match p {
-            Slides => "Slides draft.json",
             Designs => "Design draft.json",
             _ if self.meta(p)["kind"] == "svg" => "Canvas draft.svg",
             _ => "Canvas draft.md",
@@ -1197,18 +1068,11 @@ impl Workspace {
         let id = self.selected(p);
         if id.is_empty() {
             let mut top = row().flex_wrap().child(self.page_heading(p, cx));
-            if matches!(p, Slides | Designs) {
+            if p == Designs {
                 top = top.child(
-                    link(
-                        "new",
-                        if p == Slides {
-                            "+ New deck"
-                        } else {
-                            "+ New design"
-                        },
-                        cx,
-                        move |s, w, cx| s.new_scene(p, w, cx),
-                    )
+                    link("new", "+ New design", cx, move |s, w, cx| {
+                        s.new_scene(w, cx)
+                    })
                     .primary(),
                 )
             }
@@ -1265,12 +1129,11 @@ impl Workspace {
                 .child(actions)
                 .child(self.document_conflict(doc, remote, cx));
         }
-        if p == Canvases && matches!(field(v, "kind"), "deck" | "design") {
-            let kind = if v["kind"] == "deck" { Slides } else { Designs };
+        if p == Canvases && field(v, "kind") == "design" {
             let key = id.to_owned();
             return d.child(actions).child(
                 link("edit", "Open visual editor", cx, move |s, w, cx| {
-                    s.open_page(kind, &key, w, cx)
+                    s.open_page(Designs, &key, w, cx)
                 })
                 .primary(),
             );
@@ -1278,231 +1141,34 @@ impl Workspace {
         if p == Canvases {
             return d.child(self.canvas_content(doc, v, actions, cx));
         }
-        if p == Slides || p == Designs {
-            if doc.presenting {
-                if let Some(play) = &doc.canvas.playback {
-                    return stack()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_2()
-                        .child(
-                            row()
-                                .px_4()
-                                .py_2()
-                                .bg(rgb(SURFACE))
-                                .border_b_1()
-                                .border_color(rgb(hig::LINE))
-                                .child(label(title(v)).flex_1())
-                                .child(link("exit-proto", "Exit prototype", cx, |s, _, cx| {
-                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                        d.canvas.playback = None;
-                                        d.presenting = false;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(play.view(width, cx));
-                }
-                let pages = array(&doc.json, page_key(p));
-                let visible_indices: Vec<usize> = pages
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !(p == Slides && s["hidden"] == true))
-                    .map(|(i, _)| i)
-                    .collect();
-                let pos_in_visible = visible_indices
-                    .iter()
-                    .position(|&i| i == doc.index)
-                    .map_or(1, |i| i + 1);
-                let total_visible = visible_indices.len();
-                let elapsed = doc
-                    .presenter_started
-                    .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
-                let timer_txt = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
-                let current_notes = pages
-                    .get(doc.index)
-                    .map(|s| field(s, "notes").to_owned())
-                    .unwrap_or_default();
-                let next_slide_label = visible_indices
-                    .get(pos_in_visible)
-                    .map(|&ni| format!("Next: Slide {}", ni + 1))
-                    .unwrap_or_else(|| "End of deck".into());
-
-                let mut pres = div()
-                    .debug_selector(|| "studio-presenter".into())
-                    .flex()
-                    .flex_col()
+        if p == Designs {
+            if doc.presenting
+                && let Some(play) = &doc.canvas.playback
+            {
+                return stack()
                     .flex_1()
                     .min_h_0()
-                    .bg(rgb(hig::SUNKEN));
-
-                if p == Slides && visible_indices.is_empty() {
-                    return pres
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(muted(
-                            "Every slide is hidden. Exit presentation to show a slide.",
-                        ))
-                        .child(link(
-                            "exit-pres-empty",
-                            "Exit presentation",
-                            cx,
-                            |s, _, cx| {
-                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                    d.presenting = false;
-                                }
-                                cx.notify();
-                            },
-                        ));
-                }
-
-                let stage_h = (self.pane_height - 96.).clamp(260., 760.);
-                let mut stage_row = div().flex().flex_1().min_h_0();
-                let mut main_stage = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
                     .gap_2()
-                    .when(!doc.jump.is_empty(), |v| {
-                        v.child(
-                            div()
-                                .debug_selector(|| "presenter-jump-badge".into())
-                                .px_3()
-                                .py_1()
-                                .rounded_full()
-                                .bg(rgb(SURFACE))
-                                .border_1()
-                                .border_color(rgb(BLUE))
-                                .child(label(format!("Go to slide {} ↵", doc.jump))),
-                        )
-                    })
-                    .when(doc.shortcuts, |v| {
-                        v.child(
-                            div()
-                                .debug_selector(|| "presenter-shortcuts-overlay".into())
-                                .p_3()
-                                .rounded(px(10.))
-                                .bg(rgb(SURFACE))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .child(muted(
-                                    "Click / → / Space: Next  ·  ←: Previous  ·  Home / End: First / Last  ·  N: Speaker Notes  ·  Digits + Return: Jump  ·  ?: Shortcuts  ·  Esc: Exit",
-                                )),
-                        )
-                    });
-
-                if let Some(img) = &doc.image {
-                    main_stage = main_stage.child(
-                        div()
-                            .id("advance-slide")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.focus(&s.focus, cx);
-                                if let Some(d) = &mut s.hub.tools.pages.document {
-                                    d.show(Slides, d.index + 1);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(hig::preview(img.clone(), stage_h)),
-                    );
-                }
-                stage_row = stage_row.child(main_stage);
-
-                if p == Slides && doc.presenter_notes {
-                    stage_row = stage_row.child(
-                        div()
-                            .id("presenter-notes-drawer")
-                            .debug_selector(|| "presenter-notes-drawer".into())
-                            .flex()
-                            .flex_col()
-                            .w(px(300.))
-                            .flex_shrink_0()
-                            .p_4()
-                            .gap_3()
+                    .child(
+                        row()
+                            .px_4()
+                            .py_2()
                             .bg(rgb(SURFACE))
-                            .border_l_1()
+                            .border_b_1()
                             .border_color(rgb(hig::LINE))
-                            .child(label("Speaker Notes"))
-                            .child(div().flex_1().text_size(px(13.)).child(
-                                if current_notes.trim().is_empty() {
-                                    "No speaker notes on this slide.".to_owned()
-                                } else {
-                                    current_notes
-                                },
-                            ))
-                            .child(muted(next_slide_label)),
-                    );
-                }
-
-                let hud = div()
-                    .debug_selector(|| "presenter-hud".into())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(SURFACE))
-                    .border_t_1()
-                    .border_color(rgb(hig::LINE))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(label(format!("Slide {pos_in_visible} / {total_visible}")))
-                            .child(muted(timer_txt)),
-                    )
-                    .child(
-                        row()
-                            .gap_1()
-                            .child(link("pres-prev", "‹ Prev", cx, |s, _, cx| {
+                            .child(label(title(v)).flex_1())
+                            .child(link("exit-proto", "Exit prototype", cx, |s, _, cx| {
                                 if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                    d.show(Slides, d.index.saturating_sub(1));
-                                }
-                                cx.notify();
-                            }))
-                            .child(link("pres-next", "Next ›", cx, |s, _, cx| {
-                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                    d.show(Slides, d.index + 1);
-                                }
-                                cx.notify();
-                            }))
-                            .when(p == Slides, |r| {
-                                r.child(
-                                    link("pres-notes", "Notes (N)", cx, |s, _, cx| {
-                                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                            d.presenter_notes ^= true;
-                                        }
-                                        cx.notify();
-                                    })
-                                    .when(doc.presenter_notes, |b| b.primary()),
-                                )
-                            })
-                            .child(
-                                link("pres-help", "Shortcuts (?)", cx, |s, _, cx| {
-                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                        d.shortcuts ^= true;
-                                    }
-                                    cx.notify();
-                                })
-                                .when(doc.shortcuts, |b| b.primary()),
-                            )
-                            .child(link("pres-exit", "Exit (Esc)", cx, |s, _, cx| {
-                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                    d.canvas.playback = None;
                                     d.presenting = false;
                                 }
                                 cx.notify();
                             })),
-                    );
-
-                pres = pres.child(stage_row).child(hud);
-                return pres;
+                    )
+                    .child(play.view(width, cx));
             }
 
-            // Full-bleed Studio (Main Left Sidebar owns Slides/Layers | Center Pan/Zoom Canvas | Right Inspector).
+            // Full-bleed Studio (Main Left Sidebar owns Layers | Center Pan/Zoom Canvas | Right Inspector).
             let show_inspector =
                 !compact || self.doc_inspector_open || doc.canvas.compact_inspector;
             let canvas_w = (width
@@ -1512,13 +1178,7 @@ impl Workspace {
                     0.
                 })
             .max(220.);
-            let toolbar_h = if compact {
-                120.
-            } else if p == Slides && doc.canvas.show_shapes_menu {
-                122.
-            } else {
-                80.
-            };
+            let toolbar_h = if compact { 120. } else { 80. };
             let canvas_h = (self.pane_height - toolbar_h).max(240.);
             return div()
                 .debug_selector(|| "studio-3pane".into())
@@ -1559,13 +1219,12 @@ impl Workspace {
         };
         let seq = doc.seq;
         let original = doc.json.clone();
-        let key = if p == Slides { "elements" } else { "children" };
-        let existing = layer.and_then(|i| array(&original[page_key(p)][index], key).get(i));
+        let key = "children";
+        let existing = layer.and_then(|i| array(&original["pages"][index], key).get(i));
         if existing.is_some_and(|v| v["locked"] == true) {
             return;
         }
         let v = existing.unwrap_or(&Value::Null);
-        let frame = if p == Slides { &v["frame"] } else { v };
         let is_text = existing.is_none() || v["type"] == "text";
         let mut fields = vec![];
         if is_text {
@@ -1578,15 +1237,15 @@ impl Workspace {
             ("Height", "h", 120.),
         ];
         for (name, k, default) in geometry {
-            fields.push(item(name, frame[k].as_f64().unwrap_or(default).to_string()))
+            fields.push(item(name, v[k].as_f64().unwrap_or(default).to_string()))
         }
         self.form("Edit layer", "Save version", fields, w, cx, move |s, f, w, cx| {
             let mut doc = original.clone();
-            let items = doc[page_key(p)][index][key].as_array_mut().ok_or("Page has no layers")?;
+            let items = doc["pages"][index][key].as_array_mut().ok_or("Page has no layers")?;
             let el = if let Some(i) = layer {
                 items.get_mut(i).ok_or("Layer not found")?
             } else {
-                items.push(json!({"type":"text","id":if p==Slides{sl::sl_new_id("e".into())}else{ds::ds_new_id("n".into())},"paragraphs":[{"runs":[{"text":"","size":36,"color":if p==Slides{"text"}else{"#242629"}}]}]}));
+                items.push(json!({"type":"text","id":ds::ds_new_id("n".into()),"paragraphs":[{"runs":[{"text":"","size":36,"color":"#242629"}]}]}));
                 items.last_mut().unwrap()
             };
             if is_text && ds::ds_plain_text(el["paragraphs"].to_string()) != f["Text"] {
@@ -1598,7 +1257,7 @@ impl Workspace {
                     .ok()
                     .filter(|v| v.is_finite() && v.abs() <= 100000. && (!matches!(k, "w" | "h") || *v > 0.))
                     .ok_or("Use finite coordinates and positive dimensions.")?;
-                if p == Slides { el["frame"][k] = json!(value) } else { el[k] = json!(value) }
+                el[k] = json!(value);
             }
             s.save_version(p, seq, doc.to_string(), w, cx)
         })
@@ -1606,17 +1265,10 @@ impl Workspace {
 }
 
 #[cfg(any(test, feature = "snapshots"))]
-fn sample(p: Destination) -> Value {
+fn sample() -> Value {
     let layer = json!({"id":"n_5pv1zgeem9","type":"text","x":80,"y":100,"w":850,"h":160,
  "paragraphs":[{"runs":[{"text":"Release planning","color":"#235389","bold":true,"size":64}]}]});
-    if p == Designs {
-        return json!({"schema":1,"assets":{},"mode":"light","links":[],"token_sets":{},"pages":[{"id":"p_2ckb6tb667","name":"Design","children":[layer]}]});
-    }
-    let mut page = serde_json::to_value(sl::schema::new_slide(sl::SlLayoutKind::Title)).unwrap();
-    page["elements"][0]["paragraphs"] = layer["paragraphs"].clone();
-    page["elements"][1]["paragraphs"] =
-        json!([{"runs":[{"text":"December   /   Studio review","size":44,"color":"muted"}]}]);
-    json!({"schema":1,"size":{"w":1920,"h":1080},"theme":{"name":"Light","fonts":{"body":"sans","heading":"sans"},"colors":{"accent":"#3B6FE0","accent2":"#E8A33D","background":"#F4F7FF","heading":"#111418","muted":"#5F6673","surface":"#F3F5F9","text":"#1F2328"}},"assets":{},"slides":[page]})
+    json!({"schema":1,"assets":{},"mode":"light","links":[],"token_sets":{},"pages":[{"id":"p_2ckb6tb667","name":"Design","children":[layer]}]})
 }
 #[cfg(feature = "snapshots")]
 impl Workspace {
@@ -1632,9 +1284,7 @@ impl Workspace {
         let v = json!({"id":"fixture","title":"Release planning","seq":1});
         let (key, _, list) = p.index();
         self.hub.data.insert(key, json!({(list):[v]}));
-        self.hub
-            .data
-            .insert(if p == Slides { "Canvas" } else { "Design" }, v);
+        self.hub.data.insert("Design", v);
         self.set_page_id(p, "fixture");
         let data = if p == Designs
             && std::env::var("VESPER_GPUI_DETAIL").as_deref() == Ok("mockups")
@@ -1714,7 +1364,7 @@ impl Workspace {
             )
             .unwrap()
         } else {
-            sample(p)
+            sample()
         };
         let mut doc = DocumentView {
             kind: p,
@@ -1723,25 +1373,19 @@ impl Workspace {
             source: data.to_string(),
             json: data,
             index: 0,
-            jump: String::new(),
-            shortcuts: false,
             presenting: false,
-            presenter_notes: false,
-            presenter_hud: true,
-            presenter_started: None,
             canvas: Default::default(),
             images: Artwork::new(),
             image: None,
-            thumbs: Vec::new(),
         };
         doc.show(p, 0);
         if std::env::var_os("VESPER_GPUI_DETAIL").is_some()
-            && let Some(first_id) = array(&doc.json[page_key(p)][0], manipulation::elements(p))
+            && let Some(first_id) = array(&doc.json["pages"][0], "children")
                 .first()
                 .and_then(|el| el["id"].as_str())
                 .map(str::to_owned)
         {
-            doc.canvas.select_single(first_id, &doc.json, p, 0);
+            doc.canvas.select_single(first_id, &doc.json, 0);
         }
         self.hub.tools.pages.document = Some(doc)
     }
@@ -1750,54 +1394,25 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
-    fn slide_media_survives_preview_svg_and_powerpoint_export() {
-        let mut doc = sample(Slides);
-        doc["assets"] = json!({"a_test":{"mime":"image/png","w":4,"h":4}});
-        doc["slides"][0]["elements"] = json!([{"type":"image","id":"img","asset":"a_test","frame":{"x":0,"y":0,"w":400,"h":400}}]);
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let bytes = Arc::new(png.into_inner());
-        let images = Artwork::from([(
-            "a_test".to_owned(),
-            crate::live::Raster {
-                bytes: bytes.clone(),
-                jpeg: false,
-                width: 4,
-                height: 4,
-            },
-        )]);
-        let svg = artwork::render(Slides, &doc, 0, &images).unwrap();
-        assert!(svg.contains("data:image/png"));
-        let pixels = artwork::preview(Slides, &doc, 0, &images).unwrap();
-        assert_eq!(pixels.get_pixel(100, 100).0, [0, 0, 255, 255]);
-        assert_ne!(pixels.get_pixel(500, 500).0, [0, 0, 255, 255]);
-        let pptx = export_pptx(sl::sl_parse_deck(doc.to_string()).unwrap(), &images);
-        assert!(pptx.windows(bytes.len()).any(|b| b == bytes.as_slice()));
-    }
-    #[test]
     fn scenes_render_and_round_trip() {
-        for p in [Slides, Designs] {
-            let mut doc = sample(p);
-            assert!(
-                artwork::render(p, &doc, 0, &Artwork::new())
-                    .unwrap()
-                    .contains("<path")
-            );
-            let pixels = artwork::preview(p, &doc, 0, &Artwork::new()).unwrap();
-            assert!(pixels.pixels().filter(|v| v[2] < 150 && v[3] > 0).count() > 1000);
-            assert!(artwork::render(p, &doc, 7, &Artwork::new()).is_none());
-            assert_eq!(append_page(p, &mut doc).unwrap(), 1);
-            assert!(editable_body(p, &doc.to_string()).is_ok());
-            assert!(editable_body(p, "{").is_err());
-        }
+        let mut doc = sample();
+        assert!(
+            artwork::render(Designs, &doc, 0, &Artwork::new())
+                .unwrap()
+                .contains("<path")
+        );
+        let pixels = artwork::preview(Designs, &doc, 0, &Artwork::new()).unwrap();
+        assert!(pixels.pixels().filter(|v| v[2] < 150 && v[3] > 0).count() > 1000);
+        assert!(artwork::render(Designs, &doc, 7, &Artwork::new()).is_none());
+        assert_eq!(append_page(&mut doc).unwrap(), 1);
+        assert!(editable_body(Designs, &doc.to_string()).is_ok());
+        assert!(editable_body(Designs, "{").is_err());
     }
     #[test]
     fn versioned_writes_require_valid_document_keys() {
         let v = json!({"chat_id":"chat","id":"abc"});
         assert_eq!(
-            save_path(Slides, &v).unwrap(),
+            save_path(Canvases, &v).unwrap(),
             "chats/chat/canvases/abc/versions"
         );
         assert_eq!(save_path(Designs, &v).unwrap(), "designs/abc/versions");
@@ -1808,69 +1423,10 @@ mod tests {
     }
 
     #[test]
-    fn three_way_merge_and_redo_round_trip_slides_designs_and_canvases() {
-        // Slides: non-overlapping edits across slides 0 and 1 auto-merge; redo restores undone edit.
-        let mut base_deck = sample(Slides);
-        append_page(Slides, &mut base_deck).unwrap();
-        let mut mine_deck = base_deck.clone();
-        mine_deck["slides"][0]["notes"] = json!("Speaker notes from local draft");
-        let mut theirs_deck = base_deck.clone();
-        theirs_deck["slides"][1]["notes"] = json!("Speaker notes from server");
-        let merged_deck_str = try_three_way_merge_document(
-            Slides,
-            &base_deck.to_string(),
-            &mine_deck.to_string(),
-            &theirs_deck.to_string(),
-        )
-        .expect("non-overlapping slide edits should 3-way merge cleanly");
-        let merged_deck: Value = serde_json::from_str(&merged_deck_str).unwrap();
-        assert_eq!(
-            merged_deck["slides"][0]["notes"],
-            "Speaker notes from local draft"
-        );
-        assert_eq!(
-            merged_deck["slides"][1]["notes"],
-            "Speaker notes from server"
-        );
-
-        let mut doc_view = DocumentView {
-            kind: Slides,
-            id: "deck-1".into(),
-            seq: 1,
-            source: base_deck.to_string(),
-            json: base_deck.clone(),
-            index: 0,
-            images: Artwork::new(),
-            image: None,
-            thumbs: Vec::new(),
-            presenting: false,
-            presenter_notes: false,
-            presenter_hud: true,
-            presenter_started: None,
-            jump: String::new(),
-            shortcuts: false,
-            canvas: Default::default(),
-        };
-        doc_view.stage_structure(mine_deck.clone());
-        assert_eq!(
-            doc_view.json["slides"][0]["notes"],
-            "Speaker notes from local draft"
-        );
-        doc_view.undo_layer();
-        assert_eq!(
-            doc_view.json["slides"][0]["notes"],
-            base_deck["slides"][0]["notes"]
-        );
-        assert_eq!(doc_view.canvas.redo.len(), 1);
-        doc_view.redo_layer();
-        assert_eq!(
-            doc_view.json["slides"][0]["notes"],
-            "Speaker notes from local draft"
-        );
-
+    fn three_way_merge_and_redo_round_trip_designs_and_canvases() {
         // Designs: non-overlapping node additions across pages auto-merge via ds_merge_designs.
-        let mut base_design = sample(Designs);
-        append_page(Designs, &mut base_design).unwrap();
+        let mut base_design = sample();
+        append_page(&mut base_design).unwrap();
         let mut mine_design = base_design.clone();
         mine_design["pages"][0]["name"] = json!("Local Page 1");
         let mut theirs_design = base_design.clone();
@@ -1885,6 +1441,30 @@ mod tests {
         let merged_design: Value = serde_json::from_str(&merged_design_str).unwrap();
         assert_eq!(merged_design["pages"][0]["name"], "Local Page 1");
         assert_eq!(merged_design["pages"][1]["name"], "Remote Page 2");
+
+        // Redo restores an undone edit.
+        let mut doc_view = DocumentView {
+            kind: Designs,
+            id: "design-1".into(),
+            seq: 1,
+            source: base_design.to_string(),
+            json: base_design.clone(),
+            index: 0,
+            images: Artwork::new(),
+            image: None,
+            presenting: false,
+            canvas: Default::default(),
+        };
+        doc_view.stage_structure(mine_design.clone());
+        assert_eq!(doc_view.json["pages"][0]["name"], "Local Page 1");
+        doc_view.undo_layer();
+        assert_eq!(
+            doc_view.json["pages"][0]["name"],
+            base_design["pages"][0]["name"]
+        );
+        assert_eq!(doc_view.canvas.redo.len(), 1);
+        doc_view.redo_layer();
+        assert_eq!(doc_view.json["pages"][0]["name"], "Local Page 1");
 
         // Canvases: non-overlapping Markdown sections merge cleanly; same-line conflict returns None.
         let base_md = "# Roadmap\n\nIntro line\n\n## Goals\n\nShip v1";
@@ -1912,13 +1492,6 @@ fn try_three_way_merge_document(
         return None;
     }
     match p {
-        Slides => {
-            let base = sl::sl_parse_deck(base_str.to_owned()).ok()?;
-            let mine = sl::sl_parse_deck(mine_str.to_owned()).ok()?;
-            let theirs = sl::sl_parse_deck(theirs_str.to_owned()).ok()?;
-            let merged = sl::sl_merge_decks(base, mine, theirs)?;
-            sl::sl_encode_deck(merged).ok()
-        }
         Designs => ds::ds_merge_designs(
             base_str.to_owned(),
             mine_str.to_owned(),
@@ -1966,7 +1539,7 @@ impl Workspace {
     }
     pub(in crate::shell) fn restore_creative(&mut self, values: Vec<Value>) {
         for v in values {
-            if let Ok(kind @ (Slides | Designs | Canvases)) =
+            if let Ok(kind @ (Designs | Canvases)) =
                 serde_json::from_value::<Destination>(v["kind"].clone())
                 && valid(field(&v, "id"))
                 && (kind == Canvases || editable_body(kind, &v["body"].to_string()).is_ok())
@@ -1979,38 +1552,4 @@ impl Workspace {
             }
         }
     }
-}
-#[core::prelude::v1::test]
-fn presentation_skips_private_slides() {
-    let v = json!({"slides":[{"hidden":true},{},{"hidden":true},{},{"hidden":true}]});
-    assert_eq!(visible_slide(&v, 0, false), Some(1));
-    assert_eq!(visible_slide(&v, 2, false), Some(3));
-    assert_eq!(visible_slide(&v, 2, true), Some(1));
-    assert_eq!(visible_slide(&v, usize::MAX, true), Some(3));
-    assert_eq!(
-        visible_slide(&json!({"slides":[{"hidden":true}]}), 0, false),
-        None
-    );
-    // Audit #07 regression: pressing Home (index 0) from slide 3 when slide 0 is hidden
-    // must jump forward to slide 1, not stay stuck on slide 3.
-    let mut doc = DocumentView {
-        kind: Slides,
-        id: "deck-hidden".into(),
-        seq: 1,
-        source: v.to_string(),
-        json: v,
-        index: 3,
-        images: Artwork::new(),
-        image: None,
-        thumbs: Vec::new(),
-        presenting: true,
-        presenter_notes: false,
-        presenter_hud: true,
-        presenter_started: None,
-        jump: String::new(),
-        shortcuts: false,
-        canvas: Default::default(),
-    };
-    doc.show(Slides, 0);
-    assert_eq!(doc.index, 1);
 }

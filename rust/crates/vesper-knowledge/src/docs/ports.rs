@@ -3,7 +3,7 @@
 //! other way round). Without an implementation the feature that needs one is
 //! off and says so; nothing is faked.
 //!
-//! Public so `slides` and `designs`, which start chats the same way, reuse it.
+//! Public so `designs`, which starts chats the same way, reuses it.
 
 use futures_util::future::BoxFuture;
 use uuid::Uuid;

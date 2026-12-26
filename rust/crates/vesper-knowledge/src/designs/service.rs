@@ -17,8 +17,8 @@ use super::queries::{self, NewProposal};
 use super::worker::Worker;
 use crate::canvas::{self, Actor, NewCanvas};
 use crate::design;
+use crate::design_images::{self, MyCanvas, NewAsset};
 use crate::docs::ports::{ChatStarter, StartChatInput};
-use crate::slides::{self, MyCanvas, NewAsset};
 
 /// Marks the Designs app's space in `chat_spaces.app`.
 pub const APP_NAME: &str = "designs";
@@ -40,9 +40,6 @@ Keep replies short."#;
 
 /// Names a design started without a title.
 pub const UNTITLED_TITLE: &str = "Untitled design";
-
-/// Caps a design image's longest side (ADR §3.6).
-pub const MAX_ASSET_EDGE: u32 = 4096;
 
 pub(super) const MAX_SUMMARY: usize = 500;
 const MAX_REASON: usize = 500;
@@ -86,25 +83,6 @@ pub fn clean_title(title: &str) -> Result<String, AppError> {
         return Err(AppError::invalid("title", "must be at most 200 characters"));
     }
     Ok(title)
-}
-
-/// Checks an uploaded image (PNG or JPEG, 10 MB, 4096 px on a side) and keys
-/// it under `designs/{workspace}/{user}/{sha256}`.
-pub fn read_asset(
-    r: &mut dyn std::io::Read,
-    ws: Uuid,
-    user: Uuid,
-) -> Result<slides::Asset, AppError> {
-    let mut a = slides::read_asset(r, ws, user)?;
-    if a.width > MAX_ASSET_EDGE || a.height > MAX_ASSET_EDGE {
-        return Err(AppError::invalid(
-            "file",
-            format!("images are at most {MAX_ASSET_EDGE} pixels on a side"),
-        ));
-    }
-    let rest = a.key.strip_prefix("slides/").unwrap_or(&a.key).to_owned();
-    a.key = format!("designs/{rest}");
-    Ok(a)
 }
 
 fn is_starter(starter: &str) -> bool {
@@ -363,11 +341,10 @@ RETURNING {SPACE_COLUMNS}"
         Ok(cur)
     }
 
-    /// Lists an image under a design, holding the blob's sweep lock (see
-    /// [`slides::Service::add_asset`]).
+    /// Lists an image under a design, holding the blob's sweep lock.
     pub async fn add_asset(&self, p: NewAsset) -> Result<DesignAsset, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        slides::service::lock_deck_blob(&mut tx, &p.blob_key)
+        design_images::lock_image_blob(&mut tx, &p.blob_key)
             .await
             .map_err(db)?;
         let row = queries::create_design_asset(&mut tx, &p)

@@ -226,7 +226,7 @@ struct ChatResearchPlanCardView: View {
 // MARK: - Canvas Card
 
 /// A ```canvas card: a document or diagram the persona drafted beside the chat. Text and SVG
-/// canvases open in a reader; decks and designs need the Mac's editors.
+/// canvases open in a reader; designs need the Mac's editors.
 struct ChatCanvasRefCardView: View {
     let chatId: String
     let canvasId: String
@@ -335,7 +335,7 @@ private struct ChatCanvasSheet: View {
             ContentUnavailableView(
                 ChatCardDisplay.canvasKindLabel(canvas.kind.rawValue),
                 systemImage: "macbook",
-                description: Text("Slides and designs open in their editors in Vesper on desktop.")
+                description: Text("Designs open in their editor in Vesper on desktop.")
             )
         }
     }

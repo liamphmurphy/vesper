@@ -398,7 +398,6 @@ impl Workspace {
             m = m.separator();
             for (title, pane) in [
                 ("Documents", Pane::Documents),
-                ("Decks", Pane::Decks),
                 ("Designs", Pane::Designs),
                 ("Canvases", Pane::Canvases),
             ] {
@@ -496,7 +495,6 @@ impl Workspace {
                         tail = tail.child(div().size(px(6.)).rounded_full().bg(rgb(hig::ORANGE)));
                     }
                     let icon = match n.kind.as_str() {
-                        "deck" => Some(Glyph::Presentation),
                         "design" => Some(Glyph::PenTool),
                         _ => None,
                     };

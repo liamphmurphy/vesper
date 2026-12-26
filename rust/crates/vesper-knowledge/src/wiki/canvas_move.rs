@@ -203,7 +203,7 @@ mod tests {
     use crate::wiki::queries::list_notes;
     use crate::wiki::test_support::{Env, setup};
 
-    // LAZYAGENTS-212: every deck and design is a Knowledge page. The page links
+    // LAZYAGENTS-212: every design is a Knowledge page. The page links
     // to the canvas, which stays the body (and keeps its versions, reviews and
     // the persona's tools); these tests hold the database to that, since the
     // link is kept by triggers rather than by each place a canvas is made.
@@ -250,20 +250,20 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
     }
 
     #[tokio::test]
-    async fn decks_and_designs_are_private_pages_in_their_folders() {
+    async fn designs_are_private_pages_in_their_folders() {
         let Some(e) = setup().await else { return };
         let chat = chat(&e).await;
-        let deck = canvas(&e, chat, "deck", "Q4/Q1 review").await;
+        let slashed = canvas(&e, chat, "design", "Q4/Q1 review").await;
         let design = canvas(&e, chat, "design", "Checkout flow").await;
-        let again = canvas(&e, chat, "deck", "Q4/Q1 review").await;
+        let again = canvas(&e, chat, "design", "Q4/Q1 review").await;
         let text = canvas(&e, chat, "text", "Notes").await;
 
         for (cv, path) in [
             // A slash in the title can't make folders.
-            (deck, "Slides/Q4-Q1 review"),
+            (slashed, "Designs/Q4-Q1 review"),
             (design, "Designs/Checkout flow"),
             // The same title again gets the next free path.
-            (again, "Slides/Q4-Q1 review (2)"),
+            (again, "Designs/Q4-Q1 review (2)"),
         ] {
             let (id, p, _) = canvas_page(&e, cv, e.me).await.expect(path);
             assert_eq!(p.as_deref(), Some(path));
@@ -285,7 +285,7 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
         assert!(canvas_page(&e, text, e.me).await.is_none());
         // Private: nobody else finds it, and the tree lists it with its kind
         // for its owner.
-        assert!(canvas_page(&e, deck, Uuid::new_v4()).await.is_none());
+        assert!(canvas_page(&e, design, Uuid::new_v4()).await.is_none());
         let mut conn = e.pool().acquire().await.expect("conn");
         let rows = list_notes(&mut conn, e.ws, Some(e.me), false, None)
             .await
@@ -294,50 +294,50 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
             .into_iter()
             .map(|r| (r.path.unwrap_or_default(), r.canvas_kind))
             .collect();
-        assert_eq!(kinds["Slides/Q4-Q1 review"], "deck");
+        assert_eq!(kinds["Designs/Q4-Q1 review"], "design");
         assert_eq!(kinds["Designs/Checkout flow"], "design");
     }
 
     #[tokio::test]
-    async fn renaming_a_deck_renames_its_page_and_deleting_the_page_deletes_the_deck() {
+    async fn renaming_a_design_renames_its_page_and_deleting_the_page_deletes_the_design() {
         let Some(e) = setup().await else { return };
         let chat = chat(&e).await;
-        let deck = canvas(&e, chat, "deck", "Draft").await;
-        let (page_id, path, _) = canvas_page(&e, deck, e.me).await.expect("page");
+        let design = canvas(&e, chat, "design", "Draft").await;
+        let (page_id, path, _) = canvas_page(&e, design, e.me).await.expect("page");
         sqlx::query("UPDATE chat_canvases SET title = 'Board update' WHERE id = $1")
-            .bind(deck)
+            .bind(design)
             .execute(e.pool())
             .await
             .expect("retitle");
-        let (_, renamed_path, renamed_title) = canvas_page(&e, deck, e.me).await.expect("page");
-        // The title follows the deck; the path stays where the person put it.
+        let (_, renamed_path, renamed_title) = canvas_page(&e, design, e.me).await.expect("page");
+        // The title follows the design; the path stays where the person put it.
         assert_eq!(renamed_title, "Board update");
         assert_eq!(renamed_path, path);
 
-        // Retitling the page in Knowledge retitles the deck, so neither undoes
+        // Retitling the page in Knowledge retitles the design, so neither undoes
         // the other later.
         sqlx::query("UPDATE artifacts SET title = 'Q4 board update' WHERE id = $1")
             .bind(page_id)
             .execute(e.pool())
             .await
             .expect("retitle page");
-        let deck_title: String =
+        let design_title: String =
             sqlx::query_scalar("SELECT title FROM chat_canvases WHERE id = $1")
-                .bind(deck)
+                .bind(design)
                 .fetch_one(e.pool())
                 .await
                 .expect("title");
-        assert_eq!(deck_title, "Q4 board update");
+        assert_eq!(design_title, "Q4 board update");
 
         // Ensuring a page twice (the backfill, then a later insert) still
         // leaves one.
         sqlx::query("SELECT ensure_canvas_page($1)")
-            .bind(deck)
+            .bind(design)
             .execute(e.pool())
             .await
             .expect("ensure");
         let pages: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts WHERE canvas_id = $1")
-            .bind(deck)
+            .bind(design)
             .fetch_one(e.pool())
             .await
             .expect("count");
@@ -348,11 +348,11 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
             .await
             .expect("delete");
         let canvases: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_canvases WHERE id = $1")
-            .bind(deck)
+            .bind(design)
             .fetch_one(e.pool())
             .await
             .expect("count");
-        assert_eq!(canvases, 0, "the deck outlived its page");
+        assert_eq!(canvases, 0, "the design outlived its page");
     }
 
     #[tokio::test]
@@ -394,7 +394,6 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
     async fn knowledge_queries_narrow_to_one_kind() {
         let Some(e) = setup().await else { return };
         let chat = chat(&e).await;
-        canvas(&e, chat, "deck", "Q4 review").await;
         canvas(&e, chat, "design", "Checkout flow").await;
         let note = e
             .save("Product/Onboarding brief", "Calm first five minutes.")
@@ -402,7 +401,6 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
         let note_path = note.note.path.clone().unwrap_or_default();
         let mut conn = e.pool().acquire().await.expect("conn");
         for (kind, want) in [
-            ("deck", "Slides/Q4 review"),
             ("design", "Designs/Checkout flow"),
             ("document", note_path.as_str()),
         ] {
@@ -432,7 +430,7 @@ WHERE ar.canvas_id = $1 AND ar.workspace_id = $2 AND artifact_visible(ar.audienc
                 &mut conn,
                 e.ws,
                 PageQuery {
-                    kind: "slides".into(),
+                    kind: "deck".into(),
                     ..PageQuery::default()
                 },
             ),

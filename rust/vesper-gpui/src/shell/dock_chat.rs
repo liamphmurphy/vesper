@@ -160,11 +160,8 @@ impl Workspace {
     }
 
     pub(in crate::shell) fn document_dock_host(&self) -> Option<DockHost> {
-        let Some(Route::Page(
-            kind @ (hub::Destination::Slides
-            | hub::Destination::Designs
-            | hub::Destination::Canvases),
-        )) = self.route()
+        let Some(Route::Page(kind @ (hub::Destination::Designs | hub::Destination::Canvases))) =
+            self.route()
         else {
             return None;
         };
@@ -810,17 +807,11 @@ impl Workspace {
         if from_editor && self.dock_intervention(false, &raw, w, cx) {
             return;
         }
-        let Some(DockHost::Document {
-            kind,
-            doc_id,
-            title,
-            ..
-        }) = self.document_dock_host()
-        else {
+        let Some(DockHost::Document { kind, doc_id, .. }) = self.document_dock_host() else {
             return;
         };
 
-        let mut prepared = trimmed.to_owned();
+        let prepared = trimmed.to_owned();
         let mut refs = Vec::new();
         match kind {
             hub::Destination::Designs => {
@@ -868,23 +859,8 @@ impl Workspace {
                 }
                 refs.push(ctx);
             }
-            hub::Destination::Slides | hub::Destination::Canvases => {
+            hub::Destination::Canvases => {
                 refs.push(json!({ "id": doc_id, "kind": "canvas" }));
-                if kind == hub::Destination::Slides
-                    && let Some(doc) = self
-                        .hub
-                        .tools
-                        .pages
-                        .document
-                        .as_ref()
-                        .filter(|d| d.kind == hub::Destination::Slides && d.id == doc_id)
-                {
-                    prepared.push_str(&format!(
-                        "\n\n<!-- vesper:slides-context -->\nViewing deck \"{}\" (slide {}).",
-                        title,
-                        doc.index + 1
-                    ));
-                }
             }
             _ => {}
         }
@@ -1116,24 +1092,6 @@ impl Workspace {
                             icon: "link".into(),
                             title: "Add prototype flow".into(),
                             prompt: "Wire interactive prototype transitions between the frames on this page.".into(),
-                        },
-                    ],
-                },
-                hub::Destination::Slides => CcChatDockedWelcome {
-                    where_text: format!("on \u{201C}{title}\u{201D}"),
-                    intro: "Ask for slide edits, speaker notes, tighter copy, or new layouts.".into(),
-                    starters: vec![
-                        CcChatDockedStarter {
-                            id: "notes".into(),
-                            icon: "doc".into(),
-                            title: "Draft speaker notes".into(),
-                            prompt: "Write concise, natural speaker notes for each slide in this deck.".into(),
-                        },
-                        CcChatDockedStarter {
-                            id: "tighten".into(),
-                            icon: "sparkles".into(),
-                            title: "Tighten slide copy".into(),
-                            prompt: "Tighten the headlines and bullets on this slide so every point lands clearly.".into(),
                         },
                     ],
                 },

@@ -528,8 +528,8 @@ components:
         audience: { $ref: "#/components/schemas/Audience" }
         kind:
           type: string
-          enum: [document, deck, design]
-          description: What the page holds. A deck or design page's body is its canvas (canvas_id), edited in their editors inside Knowledge; query rows carry the same fields.
+          enum: [document, design]
+          description: What the page holds. A design page's body is its canvas (canvas_id), edited in its editor inside Knowledge; query rows carry the same fields.
         canvas_id: { type: string, format: uuid, nullable: true }
         body_md: { type: string }
         word_count: { type: integer, description: "Prose word count of the current version" }

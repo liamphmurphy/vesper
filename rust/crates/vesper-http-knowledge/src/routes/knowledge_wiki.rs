@@ -1037,7 +1037,7 @@ WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND state IN('queued','preview') 
 // Wiki (OpenAPI): canvas-pages, export, import, citations
 // ---------------------------------------------------------------------------
 
-/// `{"id", "path", "title"}` of the page a deck or design is.
+/// `{"id", "path", "title"}` of the page a design is.
 async fn get_wiki_canvas_page(
     State(state): State<AppState>,
     ext: Extensions,

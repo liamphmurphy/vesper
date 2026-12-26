@@ -1,6 +1,6 @@
 [package]
 name = "vesper-knowledge"
-description = "Layer 2: knowledge wiki, docs, artifacts, links, linkpreview, webparse, canvas, design/designs, deck, slides, memory, retention, semantic, and home."
+description = "Layer 2: knowledge wiki, docs, artifacts, links, linkpreview, webparse, canvas, design/designs, design images, memory, retention, semantic, and home."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

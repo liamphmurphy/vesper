@@ -437,7 +437,7 @@ async fn attention_targets<'e>(
  SELECT 'scheduled',st.id,st.name,coalesce('/chat/'||st.chat_id,'/scheduled'),'',st.frequency,st.updated_at
  FROM scheduled_tasks st WHERE st.workspace_id=$1 AND st.user_id=$2 AND st.id=ANY($3)
  UNION ALL
- -- Text and SVG canvases live in their chat; decks and designs are pages already.
+ -- Text and SVG canvases live in their chat; designs are pages already.
  SELECT 'canvas',cv.id,cv.title,'/chat/'||cv.session_id||'?canvas='||cv.id||'&canvas_view=full','',coalesce(nullif(c.title,''),'Untitled chat'),cv.updated_at
  FROM chat_canvases cv JOIN chat_sessions c ON c.id=cv.session_id
  WHERE c.workspace_id=$1 AND c.created_by=$2 AND NOT c.archived AND NOT c.hidden AND cv.kind IN ('text','svg') AND cv.id=ANY($3)

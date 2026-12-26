@@ -42,8 +42,6 @@ tags:
   - name: spaces
   - name: docs
   - name: custom-apps
-  - name: slides
-    description: Slide decks in the Slides app
   - name: designs
     description: Flows, diagrams and wireframes in the Designs app
 paths:
@@ -1467,8 +1465,8 @@ paths:
   /wiki/canvas-pages/{canvas_id}:
     get:
       operationId: getCanvasPage
-      summary: The Knowledge page a deck or design is
-      description: Every deck and design is a page (LAZYAGENTS-212); this finds it from the deck's or design's canvas id, for links made before they moved into Knowledge.
+      summary: The Knowledge page a design is
+      description: Every design is a page (LAZYAGENTS-212); this finds it from the design's canvas id, for links made before they moved into Knowledge.
       tags: [wiki]
       parameters:
         - name: canvas_id
@@ -5273,184 +5271,11 @@ paths:
               schema: { $ref: "#/components/schemas/MyCanvas" }
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
-  /slides:
-    get:
-      operationId: listDecks
-      summary: The signed-in person's slide decks, most recently changed first
-      tags: [slides]
-      responses:
-        "200":
-          description: Up to 200 decks
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [decks]
-                properties:
-                  decks: { type: array, items: { $ref: "#/components/schemas/DeckSummary" } }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createDeck
-      summary: Start a deck in the Slides app
-      description: |
-        Makes a deck canvas with one title slide (the title, unless it is
-        empty) in a new chat in the person's Slides space. theme is a built-in
-        theme (light by default). With starter, the deck is a copy of that
-        starter deck (see listSlideStarters) in the theme, with fresh ids; an
-        empty title then takes the starter's name, and a title replaces the
-        first slide's title.
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title: { type: string, maxLength: 200, description: "Empty starts an untitled deck" }
-                theme: { type: string, enum: [light, dark, paper, contrast, dusk, ocean, forest, sunset, mono, blueprint] }
-                starter: { type: string, enum: [project-update, pitch, retro, teaching, research-findings], description: "Start from this starter deck instead of one blank title slide" }
-      responses:
-        "201":
-          description: The deck
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MyCanvas" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slides/{canvasId}:
-    parameters:
-      - { name: canvasId, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: renameDeck
-      summary: Rename a deck (and its chat)
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [title]
-              properties:
-                title: { type: string, maxLength: 200 }
-      responses:
-        "200":
-          description: The deck
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MyCanvas" }
-        "404": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteDeck
-      summary: Delete a deck with its chat, versions and images
-      description: 404 for anyone else's deck or a canvas that isn't a deck.
-      tags: [slides]
-      responses:
-        "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slides/{canvasId}/library:
-    parameters:
-      - { name: canvasId, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      operationId: saveDeckExportToLibrary
-      summary: Save an export of a deck (PDF or PowerPoint) to the Library
-      description: |
-        Stores one finished export file, built by the Export menu, as an
-        export linked to its deck. The file's content decides its type: a PDF,
-        or a .pptx (a zip holding ppt/presentation.xml). It counts against the
-        Library's 1 GB storage cap. 404 for anyone else's deck; 422 for another
-        type, an empty file, one over 25 MB or a full Library.
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-      responses:
-        "201":
-          description: Saved
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/LibraryItem" }
-        "404": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slides/{canvasId}/duplicate:
-    parameters:
-      - { name: canvasId, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      operationId: duplicateDeck
-      summary: Copy a deck's current version and images into a new deck
-      tags: [slides]
-      responses:
-        "201":
-          description: The copy
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/MyCanvas" }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slides/{canvasId}/assets:
-    parameters:
-      - { name: canvasId, in: path, required: true, schema: { type: string, format: uuid } }
-    post:
-      operationId: uploadDeckAsset
-      summary: Add an image to a deck
-      description: |
-        PNG or JPEG (sniffed by the server), at most 10 MB and 8192 pixels on
-        a side. Returns the asset to put in the deck's assets map; uploading
-        doesn't change the deck. Counts toward the 1 GB Library quota.
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-      responses:
-        "201":
-          description: The stored image
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/DeckAsset" }
-        "404": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slides/{canvasId}/assets/{assetId}:
-    parameters:
-      - { name: canvasId, in: path, required: true, schema: { type: string, format: uuid } }
-      - { name: assetId, in: path, required: true, schema: { type: string, pattern: "^a_[a-z0-9_]{1,40}$" } }
-    get:
-      operationId: getDeckAsset
-      summary: One of a deck's images (owner only)
-      tags: [slides]
-      responses:
-        "200":
-          description: The image
-          headers:
-            X-Content-Type-Options: { schema: { type: string, enum: [nosniff] } }
-            Cache-Control: { schema: { type: string } }
-          content:
-            image/*:
-              schema: { type: string, format: binary }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
   /designs:
     get:
@@ -5805,99 +5630,8 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
-  /slide-starters:
-    get:
-      operationId: listSlideStarters
-      summary: The starter decks a new deck can start from, in chooser order
-      tags: [slides]
-      responses:
-        "200":
-          description: The starter decks
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [starters]
-                properties:
-                  starters: { type: array, items: { $ref: "#/components/schemas/SlideStarter" } }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slide-themes:
-    get:
-      operationId: listSlideThemes
-      summary: The signed-in person's saved Slides themes, by name
-      tags: [slides]
-      responses:
-        "200":
-          description: Their saved themes
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [themes]
-                properties:
-                  themes: { type: array, items: { $ref: "#/components/schemas/SlideTheme" } }
-        default: { $ref: "#/components/responses/Error" }
-    post:
-      operationId: createSlideTheme
-      summary: Save a theme for use in any of the person's decks
-      description: |
-        Names are unique per person, ignoring case (409 otherwise); a person
-        keeps at most 100 themes. Decks embed a copy of their theme, so a saved
-        theme is applied by copying it into the deck.
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/SlideThemeInput" }
-      responses:
-        "201":
-          description: The saved theme
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SlideTheme" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
-  /slide-themes/{themeId}:
-    parameters:
-      - { name: themeId, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: updateSlideTheme
-      summary: Rename or change a saved theme
-      description: Only the fields given change. Decks already using the theme keep their copy. 404 for anyone else's theme.
-      tags: [slides]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: { type: string, minLength: 1, maxLength: 60 }
-                fonts: { $ref: "#/components/schemas/SlideThemeFonts" }
-                colors: { $ref: "#/components/schemas/SlideThemeColors" }
-      responses:
-        "200":
-          description: The theme
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/SlideTheme" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
-    delete:
-      operationId: deleteSlideTheme
-      summary: Delete a saved theme (decks using it keep their copy)
-      description: 404 for anyone else's theme.
-      tags: [slides]
-      responses:
-        "204": { description: Deleted }
-        "404": { $ref: "#/components/responses/Error" }
-        default: { $ref: "#/components/responses/Error" }
 
   /docs:
     post:
@@ -8748,60 +8482,6 @@ components:
         url: { type: string, maxLength: 2000 }
         item_id: { type: string, format: uuid }
         canvas_id: { type: string, format: uuid }
-    DeckSummary:
-      type: object
-      required: [id, title, chat_id, updated_at, slide_count, cover]
-      properties:
-        id: { type: string, format: uuid }
-        title: { type: string }
-        chat_id: { type: string, format: uuid }
-        updated_at: { type: string, format: date-time }
-        slide_count: { type: integer }
-        cover: { type: string, description: "The deck JSON cut down to its first slide, for the list's thumbnail" }
-    SlideThemeFonts:
-      type: object
-      required: [heading, body]
-      additionalProperties: false
-      properties:
-        heading: { type: string, enum: [sans, serif, mono], x-enum-varnames: [SlideFontSans, SlideFontSerif, SlideFontMono] }
-        body: { type: string, enum: [sans, serif, mono], x-enum-varnames: [SlideBodyFontSans, SlideBodyFontSerif, SlideBodyFontMono] }
-    SlideThemeColors:
-      type: object
-      required: [background, text, heading, accent, accent2, muted, surface]
-      additionalProperties: false
-      properties:
-        background: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        text: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        heading: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        accent: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        accent2: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        muted: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-        surface: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
-    SlideThemeInput:
-      type: object
-      required: [name, fonts, colors]
-      properties:
-        name: { type: string, minLength: 1, maxLength: 60 }
-        fonts: { $ref: "#/components/schemas/SlideThemeFonts" }
-        colors: { $ref: "#/components/schemas/SlideThemeColors" }
-    SlideStarter:
-      type: object
-      required: [key, name, description, slide_count, cover]
-      properties:
-        key: { type: string, description: "Pass as createDeck's starter" }
-        name: { type: string }
-        description: { type: string }
-        slide_count: { type: integer }
-        cover: { type: string, description: "The starter deck JSON cut down to its first slide, in the light theme, for the chooser's preview" }
-    SlideTheme:
-      type: object
-      required: [id, name, fonts, colors, updated_at]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        fonts: { $ref: "#/components/schemas/SlideThemeFonts" }
-        colors: { $ref: "#/components/schemas/SlideThemeColors" }
-        updated_at: { type: string, format: date-time }
     DeckAsset:
       type: object
       required: [id, mime, w, h]
@@ -8880,7 +8560,7 @@ components:
       required: [id, kind, title, chat_id, chat_title, updated_at]
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [text, svg, deck, design], x-enum-varnames: [MyCanvasText, MyCanvasSvg, MyCanvasDeck, MyCanvasDesign] }
+        kind: { type: string, enum: [text, svg, design], x-enum-varnames: [MyCanvasText, MyCanvasSvg, MyCanvasDesign] }
         title: { type: string }
         chat_id: { type: string, format: uuid }
         chat_title: { type: string }
@@ -9075,7 +8755,7 @@ components:
       required: [id, kind, title, seq, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [text, svg, deck, design], x-enum-varnames: [CanvasKindText, CanvasKindSvg, CanvasKindDeck, CanvasKindDesign] }
+        kind: { type: string, enum: [text, svg, design], x-enum-varnames: [CanvasKindText, CanvasKindSvg, CanvasKindDesign] }
         title: { type: string }
         seq: { type: integer, format: int32, description: The current version number }
         created_at: { type: string, format: date-time }
@@ -9259,7 +8939,7 @@ components:
         summary: { type: string }
         path: { type: string, description: "Notes: Payments/Ledger/Rollback runbook" }
         kind: { $ref: "#/components/schemas/PageKind" }
-        canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
+        canvas_id: { type: string, format: uuid, description: The design this page is (kind design) }
         suggestions: { type: integer, description: Pending agent suggestions (notes) }
         author: { $ref: "#/components/schemas/Actor" }
         current_version: { $ref: "#/components/schemas/ArtifactVersion" }
@@ -9872,11 +9552,11 @@ components:
         published: { type: boolean, description: False while the page only exists as an agent's suggestion }
         suggestions: { type: integer }
         kind: { $ref: "#/components/schemas/PageKind" }
-        canvas_id: { type: string, format: uuid, description: The deck or design this page is (kind deck or design) }
+        canvas_id: { type: string, format: uuid, description: The design this page is (kind design) }
     PageKind:
       type: string
-      enum: [document, deck, design]
-      description: What the page holds. A deck or design page's body is its canvas, edited in their editors inside Knowledge.
+      enum: [document, design]
+      description: What the page holds. A design page's body is its canvas, edited in its editor inside Knowledge.
     CanvasPageRef:
       type: object
       required: [id, path, title]
@@ -11211,9 +10891,9 @@ components:
     LibraryExportSource:
       type: object
       required: [kind, id, status]
-      description: "For an export: the Slides deck, Design or Doc it was made from, and whether that has changed since"
+      description: "For an export: the Design or Doc it was made from, and whether that has changed since"
       properties:
-        kind: { type: string, enum: [slides, designs, docs] }
+        kind: { type: string, enum: [designs, docs] }
         id: { type: string, format: uuid }
         title: { type: string, description: "The source's current title; absent once it is deleted" }
         status: { type: string, enum: [current, changed, deleted], description: "current: not edited since the export; changed: edited since; deleted: gone" }

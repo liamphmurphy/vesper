@@ -222,7 +222,6 @@ impl Vault {
         rows.iter()
             .filter(|p| match pane {
                 Pane::Documents => p.kind == "document",
-                Pane::Decks => p.kind == "deck",
                 Pane::Designs => p.kind == "design",
                 Pane::Canvases => {
                     p.kind == "canvas"

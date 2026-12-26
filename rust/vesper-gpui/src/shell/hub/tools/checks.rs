@@ -182,47 +182,21 @@ impl Workspace {
                                 16 => s.fill_form(&[("Name", "Example suite")], w, cx),
                                 17 => {
                                     assert_eq!(h.data("Suite")["name"], "Example suite");
-                                    s.hub_open("/slides", w, cx)
-                                }
-                                18 => s.hub_write(
-                                    Method::POST,
-                                    "slides".into(),
-                                    Some(json!({"title":"Desktop deck"})),
-                                    w,
-                                    cx,
-                                ),
-                                19 => {
-                                    assert_eq!(h.data("Canvas")["title"], "Desktop deck");
-                                    assert_eq!(h.data("Document version")["seq"], 1);
-                                    s.add_doc_page(Destination::Slides, w, cx)
-                                }
-                                20 => {
-                                    assert_eq!(h.data("Document version")["seq"], 2);
-                                    s.layer_form(Destination::Slides, 1, Some(0), w, cx)
-                                }
-                                21 => s.fill_form(&[("Text", "Review day")], w, cx),
-                                22 => {
-                                    assert!(
-                                        h.data("Document version")["body"]
-                                            .as_str()
-                                            .unwrap()
-                                            .contains("Review day")
-                                    );
                                     s.hub_open("/designs", w, cx)
                                 }
-                                23 => s.hub_write(
+                                18 => s.hub_write(
                                     Method::POST,
                                     "designs".into(),
                                     Some(json!({"title":"Desktop design"})),
                                     w,
                                     cx,
                                 ),
-                                24 => {
+                                19 => {
                                     assert_eq!(h.data("Design")["title"], "Desktop design");
                                     s.layer_form(Destination::Designs, 0, None, w, cx)
                                 }
-                                25 => s.fill_form(&[("Text", "Design day")], w, cx),
-                                26 => {
+                                20 => s.fill_form(&[("Text", "Design day")], w, cx),
+                                21 => {
                                     assert_eq!(h.data("Document version")["seq"], 2);
                                     assert!(
                                         h.data("Document version")["body"]
@@ -236,12 +210,12 @@ impl Workspace {
                                     );
                                     s.hub_open(&path, w, cx)
                                 }
-                                27 => {
+                                22 => {
                                     assert!(s.presentation_open());
                                     s.hub_open("/recorder", w, cx)
                                 }
-                                28 => s.save_test_audio(w, cx),
-                                29 => {
+                                23 => s.save_test_audio(w, cx),
+                                24 => {
                                     assert_eq!(h.data("Recording")["status"], "ready");
                                     assert!(n(h.data("Recording"), "audio_size") > 0);
                                     assert!(
@@ -256,7 +230,7 @@ impl Workspace {
                                     );
                                     s.fill_form(&[("Assertion", "contains")], w, cx)
                                 }
-                                30 => {
+                                25 => {
                                     let cases = array(h.data("Suite"), "cases");
                                     assert_eq!(cases.len(), 1);
                                     assert_eq!(cases[0]["prompt"], "Only this prompt");

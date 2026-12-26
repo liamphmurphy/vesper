@@ -32,7 +32,6 @@ use vesper_knowledge::retention::service::{
 };
 use vesper_knowledge::retention::{Rating, Service as RetentionService};
 use vesper_knowledge::semantic::{RelatedQuery, Service as SemanticService};
-use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::pages::PageQuery;
 use vesper_knowledge::wiki::reviews::ReviewDecision;
 use vesper_knowledge::wiki::{
@@ -131,20 +130,6 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
         "POST",
         "/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide",
     ),
-    // Slides & slide themes
-    ("GET", "/slide-starters"),
-    ("GET", "/slide-themes"),
-    ("POST", "/slide-themes"),
-    ("PATCH", "/slide-themes/{themeId}"),
-    ("DELETE", "/slide-themes/{themeId}"),
-    ("GET", "/slides"),
-    ("POST", "/slides"),
-    ("PATCH", "/slides/{canvasId}"),
-    ("DELETE", "/slides/{canvasId}"),
-    ("POST", "/slides/{canvasId}/assets"),
-    ("GET", "/slides/{canvasId}/assets/{assetId}"),
-    ("POST", "/slides/{canvasId}/duplicate"),
-    ("POST", "/slides/{canvasId}/library"),
     // Wiki
     ("GET", "/wiki/adrs"),
     ("GET", "/wiki/canvas-pages/{canvas_id}"),
@@ -362,17 +347,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/wiki/suggestions/{versionId}/{decision}",
             post(decide_wiki_suggestion),
         )
-        // Slides & slide themes (OpenAPI)
-        .route("/api/v1/slides", get(list_slides).post(create_slides))
-        .route(
-            "/api/v1/slides/{canvasId}",
-            patch(patch_slides).delete(delete_slides),
-        )
-        .route("/api/v1/slides/{canvasId}/assets", post(upload_slide_asset))
-        .route(
-            "/api/v1/slides/{canvasId}/assets/{assetId}",
-            get(get_slide_asset),
-        )
         // Memories (OpenAPI) + Memory insights
         .route(
             "/api/v1/memories",
@@ -465,10 +439,6 @@ fn docs_service(state: &AppState) -> DocsService {
 
 fn designs_service(state: &AppState) -> DesignsService {
     crate::chat_ports::designs_service(state)
-}
-
-fn slides_service(state: &AppState) -> SlidesService {
-    crate::chat_ports::slides_service(state)
 }
 
 fn memory_service(state: &AppState) -> Arc<MemoryService> {
@@ -851,7 +821,6 @@ async fn artifact_detail(
             .await
             .map_err(db("canvas kind"))?;
         out["kind"] = json!(match ck.as_str() {
-            "deck" => "deck",
             "design" => "design",
             _ => "document",
         });
@@ -1514,10 +1483,11 @@ async fn my_canvas(
     user: &vesper_db::identity::User,
     id: Uuid,
     kind: Option<&str>,
-) -> Result<vesper_knowledge::slides::MyCanvas, ApiError> {
-    let cv = vesper_knowledge::slides::get_my_canvas(&state.pool, id, user.workspace_id, user.id)
-        .await
-        .map_err(ApiError::from)?;
+) -> Result<vesper_knowledge::design_images::MyCanvas, ApiError> {
+    let cv =
+        vesper_knowledge::design_images::get_my_canvas(&state.pool, id, user.workspace_id, user.id)
+            .await
+            .map_err(ApiError::from)?;
     match cv {
         Some(cv) if kind.is_none_or(|k| cv.kind == k) => Ok(cv),
         _ => Err(ApiError::new(
@@ -1528,7 +1498,7 @@ async fn my_canvas(
     }
 }
 
-/// What creating a doc, design or deck answers.
+/// What creating a doc or design answers.
 fn created_canvas_json(
     cv: &vesper_db::models::ChatCanvase,
     chat: &vesper_db::models::ChatSession,
@@ -1544,7 +1514,7 @@ fn created_canvas_json(
 }
 
 /// The `MyCanvas` schema.
-fn my_canvas_json(cv: &vesper_knowledge::slides::MyCanvas) -> Value {
+fn my_canvas_json(cv: &vesper_knowledge::design_images::MyCanvas) -> Value {
     json!({
         "id": cv.id,
         "kind": cv.kind,
@@ -2115,31 +2085,22 @@ struct RenameCanvasReq {
     title: String,
 }
 
-/// Renames one of the person's canvases of
-/// `kind` and returns it as `MyCanvas`.
+/// Renames one of the person's designs and returns it as `MyCanvas`.
 async fn rename_my_canvas(
     state: &AppState,
     ext: &Extensions,
     canvas_id: &str,
     body: Body,
-    kind: &str,
 ) -> Handled {
     let user = acting_user(ext)?;
     let cid = parse_uuid(canvas_id, "canvasId")?;
-    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    let cv = my_canvas(state, user, cid, Some("design")).await?;
     let req: RenameCanvasReq = decode_json(body, MAX_JSON_BODY).await?;
-    if kind == "deck" {
-        slides_service(state)
-            .rename(&cv, &req.title)
-            .await
-            .map_err(ApiError::from)?;
-    } else {
-        designs_service(state)
-            .rename(&cv, &req.title)
-            .await
-            .map_err(ApiError::from)?;
-    }
-    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    designs_service(state)
+        .rename(&cv, &req.title)
+        .await
+        .map_err(ApiError::from)?;
+    let cv = my_canvas(state, user, cid, Some("design")).await?;
     Ok(json_response(StatusCode::OK, &my_canvas_json(&cv)))
 }
 
@@ -2149,7 +2110,7 @@ async fn patch_design(
     Path(canvas_id): Path<String>,
     body: Body,
 ) -> Handled {
-    rename_my_canvas(&state, &ext, &canvas_id, body, "design").await
+    rename_my_canvas(&state, &ext, &canvas_id, body).await
 }
 
 async fn delete_design(
@@ -4012,148 +3973,6 @@ async fn decide_wiki_suggestion(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Slides & Slide Themes
-// ---------------------------------------------------------------------------
-
-/// The deck cut down to its first shown slide and the images
-/// that slide uses, with the deck's slide count.
-fn deck_cover(body: &str) -> (String, usize) {
-    let Ok(mut d) = vesper_knowledge::deck::parse(body) else {
-        return (String::new(), 0);
-    };
-    if d.slides.is_empty() {
-        return (String::new(), 0);
-    }
-    let n = d.slides.len();
-    let first = d.slides.iter().position(|s| !s.hidden).unwrap_or(0);
-    let first = d.slides.swap_remove(first);
-    let mut assets = std::collections::BTreeMap::new();
-    for e in &first.elements {
-        for x in std::iter::once(e).chain(e.elements.iter()) {
-            if let Some(a) = d.assets.get(&x.asset) {
-                assets.insert(x.asset.clone(), a.clone());
-            }
-        }
-    }
-    d.slides = vec![first];
-    d.assets = assets;
-    match d.encode() {
-        Ok(out) => (out, n),
-        Err(_) => (String::new(), n),
-    }
-}
-
-async fn list_slides(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let rows = sqlx::query(
-        "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.body \
-         FROM chat_canvases cv \
-         JOIN chat_sessions c ON c.id = cv.session_id \
-         JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true \
-         WHERE c.workspace_id = $1 AND c.created_by = $2 AND cv.kind = 'deck' \
-         ORDER BY cv.updated_at DESC, cv.id DESC LIMIT 200",
-    )
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list slides", e))?;
-    let decks: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            let (cover, n) = deck_cover(&r.get::<String, _>("body"));
-            json!({
-                "id": r.get::<Uuid, _>("id"),
-                "title": r.get::<String, _>("title"),
-                "chat_id": r.get::<Uuid, _>("chat_id"),
-                "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-                "slide_count": n,
-                "cover": cover,
-            })
-        })
-        .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "decks": decks })))
-}
-
-#[derive(Deserialize)]
-struct CreateSlidesReq {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    starter: String,
-}
-
-async fn create_slides(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    let user = acting_user(&ext)?;
-    let req: CreateSlidesReq = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = slides_service(&state);
-    let created = if req.starter.is_empty() {
-        svc.create(user.workspace_id, user.id, &req.title, &req.theme)
-            .await
-    } else {
-        svc.create_from_starter(
-            user.workspace_id,
-            user.id,
-            &req.starter,
-            &req.title,
-            &req.theme,
-        )
-        .await
-    }
-    .map_err(ApiError::from)?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &created_canvas_json(&created.0, &created.1),
-    ))
-}
-
-async fn patch_slides(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-    body: Body,
-) -> Handled {
-    rename_my_canvas(&state, &ext, &canvas_id, body, "deck").await
-}
-
-async fn delete_slides(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let cv = my_canvas(&state, user, cid, Some("deck")).await?;
-    // The deck's chat exists only for it.
-    state
-        .runs
-        .delete_chat(user.workspace_id, user.id, cv.chat_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn upload_slide_asset(
-    State(state): State<AppState>,
-    ext: Extensions,
-    canvas_id: Path<String>,
-    headers: HeaderMap,
-    body: Body,
-) -> Handled {
-    upload_design_asset(State(state), ext, canvas_id, headers, body).await
-}
-
-async fn get_slide_asset(
-    State(state): State<AppState>,
-    ext: Extensions,
-    path: Path<(String, String)>,
-) -> Handled {
-    get_design_asset(State(state), ext, path).await
-}
-
-// ---------------------------------------------------------------------------
 // 9. Memories & Memory Insights
 // ---------------------------------------------------------------------------
 
@@ -4995,6 +4814,6 @@ mod tests {
                 "folder-syncs routes are owned by dev_workbench.rs: {path}"
             );
         }
-        assert!(OPENAPI_ROUTES.len() >= 80);
+        assert!(OPENAPI_ROUTES.len() >= 67);
     }
 }

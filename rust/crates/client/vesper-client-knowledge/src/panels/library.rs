@@ -123,7 +123,7 @@ pub fn empty_text(kind: &str) -> &'static str {
             "No files yet. When a persona that can code hands you a file (a script, a zip, a spreadsheet), it\u{2019}s kept here. You can also upload one."
         }
         "export" => {
-            "No exports yet. Export a deck, design or document and choose Save to Library to keep the copy here."
+            "No exports yet. Export a design or document and choose Save to Library to keep the copy here."
         }
         "audio" => {
             "When a persona that can code renders audio in a chat, it\u{2019}s added here once it\u{2019}s finished. You can also upload an MP3, WAV, OGG or M4A file, like a voice memo."
@@ -139,7 +139,6 @@ pub fn empty_text(kind: &str) -> &'static str {
 
 pub fn export_app(kind: &str) -> (&'static str, &'static str) {
     match kind {
-        "slides" => ("Slides", "/apps/slides"),
         "designs" => ("Designs", "/apps/designs"),
         _ => ("Docs", "/apps/docs"),
     }

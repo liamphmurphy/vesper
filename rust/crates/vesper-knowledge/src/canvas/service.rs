@@ -14,12 +14,10 @@ use vesper_db::models::{ChatCanvasVersion, ChatCanvase};
 use super::comments::write_version;
 use super::queries;
 use super::svg::{apply_svg_op, scan, stamp};
-use crate::deck;
 use crate::design;
 
 pub const KIND_TEXT: &str = "text";
 pub const KIND_SVG: &str = "svg";
-pub const KIND_DECK: &str = "deck";
 pub const KIND_DESIGN: &str = "design";
 /// Bounds one version, in bytes, except where [`max_body_for`] says otherwise.
 const MAX_BODY: usize = 512 * 1024;
@@ -57,9 +55,8 @@ pub struct NewCanvas {
 }
 
 /// One edit. A text canvas uses `find` and `replace`; an SVG canvas uses
-/// `op`, `vid` and whichever of the other fields that op needs; a deck uses
-/// `op`, `id`, `after`, `slide` and `value`; a design uses `op`, `id`,
-/// `after` and `value`.
+/// `op`, `vid` and whichever of the other fields that op needs; a design uses
+/// `op`, `id`, `after` and `value`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Op {
@@ -69,9 +66,7 @@ pub struct Op {
     /// Text canvas: what to put in its place; omit to delete it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub replace: String,
-    /// SVG: `set_attrs`, `set_text`, `replace`, `insert` or `remove`. Deck:
-    /// `set_theme`, `insert_slide`, `set_slide`, `move_slide`, `remove_slide`,
-    /// `insert_element`, `set_element` or `remove_element`.
+    /// SVG: `set_attrs`, `set_text`, `replace`, `insert` or `remove`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub op: String,
     /// SVG: the `data-vid` of the element to act on. Omit only to append to the root.
@@ -89,16 +84,13 @@ pub struct Op {
     /// `insert`: before or after the vid element, or append inside it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub position: String,
-    /// Deck: the slide or element id the op acts on.
+    /// Design: the node the op acts on.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
-    /// Deck: the id to place it after; omit to put a slide first or an element on top.
+    /// Design: the id to place it after; omit to put it first.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub after: String,
-    /// Deck `insert_element`: the slide id to add the element to.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub slide: String,
-    /// Design: the op's other fields. Deck: the slide, element, fields or theme.
+    /// Design: the op's other fields.
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub value: Map<String, Value>,
 }
@@ -117,7 +109,6 @@ pub fn normalize(kind: &str, body: &str) -> Result<String, AppError> {
     }
     match kind {
         KIND_SVG => stamp(body),
-        KIND_DECK => deck::normalize(body),
         KIND_DESIGN => design::normalize(body),
         _ => Ok(body.to_owned()),
     }
@@ -160,20 +151,6 @@ pub fn apply(kind: &str, body: &str, ops: &[Op]) -> Result<String, AppError> {
             "ops",
             format!("provide 1 to {MAX_OPS} ops"),
         ));
-    }
-    if kind == KIND_DECK {
-        let dops: Vec<deck::Op> = ops
-            .iter()
-            .map(|op| deck::Op {
-                op: op.op.clone(),
-                id: op.id.clone(),
-                after: op.after.clone(),
-                slide: op.slide.clone(),
-                value: op.value.clone(),
-            })
-            .collect();
-        // deck::apply validates the result and enforces deck::MAX_BODY (= MAX_BODY) in encode.
-        return deck::apply(body, &dops);
     }
     if kind == KIND_DESIGN {
         return design::apply(body, &design_ops(ops));
@@ -268,8 +245,8 @@ impl Service {
         if !(1..=200).contains(&n) {
             return Err(AppError::invalid("title", "provide 1–200 characters"));
         }
-        if ![KIND_TEXT, KIND_SVG, KIND_DECK, KIND_DESIGN].contains(&input.kind.as_str()) {
-            return Err(AppError::invalid("kind", "use text, svg, deck or design"));
+        if ![KIND_TEXT, KIND_SVG, KIND_DESIGN].contains(&input.kind.as_str()) {
+            return Err(AppError::invalid("kind", "use text, svg or design"));
         }
         let body = normalize(&input.kind, &input.body)?;
         let mut tx = self.pool.begin().await.map_err(db)?;

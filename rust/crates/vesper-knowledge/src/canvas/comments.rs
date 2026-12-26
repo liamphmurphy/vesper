@@ -13,7 +13,7 @@ use vesper_core::error::AppError;
 use vesper_db::models::{ChatCanvasComment, ChatCanvasVersion, ChatCanvase};
 
 use super::queries::{self, NewCommentRow};
-use super::service::{Actor, KIND_DECK, KIND_DESIGN, KIND_SVG, Service, db, normalize};
+use super::service::{Actor, KIND_DESIGN, KIND_SVG, Service, db, normalize};
 use super::svg::{Elem, find, name_end, scan};
 use crate::design;
 
@@ -444,15 +444,6 @@ async fn add_reply(
     .map_err(db)
 }
 
-/// Decks have no comments yet (ADR: deferred); the persona's suggestions are
-/// reviewed as changes instead. Designs take node-anchored comments.
-fn no_comments(kind: &str) -> Result<(), AppError> {
-    if kind == KIND_DECK {
-        return Err(invalid("canvas_id", "a slide deck can't take comments yet"));
-    }
-    Ok(())
-}
-
 /// A comment an agent starts, on one passage or element.
 #[derive(Debug, Clone, Default)]
 pub struct AgentComment {
@@ -540,7 +531,6 @@ impl Service {
         let body = clean_body(&input.body)?;
         let mut l = self.lock(chat, id).await?;
         let (c, cur) = (l.canvas.clone(), l.current.clone());
-        no_comments(&c.kind)?;
         if let Some(parent) = input.parent_id {
             let out = add_reply(l.conn(), &c, &cur, parent, &body, by, "open").await?;
             l.commit().await?;
@@ -596,7 +586,6 @@ impl Service {
         let body = clean_body(&input.body)?;
         let mut l = self.lock(chat, id).await?;
         let (c, cur) = (l.canvas.clone(), l.current.clone());
-        no_comments(&c.kind)?;
         let a = if c.kind == KIND_DESIGN {
             if input.suggestion.is_some() {
                 return Err(invalid(

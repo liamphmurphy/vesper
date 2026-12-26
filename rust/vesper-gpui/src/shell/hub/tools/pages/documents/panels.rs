@@ -1,13 +1,8 @@
 use super::manipulation::{
-    CanvasTool, InspectCodeTarget, InspectorTab, ReviewViewMode, create_element_at, elements,
-    find_node_by_id, find_node_by_id_mut, geom, is_text_editable_node, node_plain_text, num,
-    shape_label,
+    CanvasTool, InspectCodeTarget, InspectorTab, ReviewViewMode, find_node_by_id,
+    find_node_by_id_mut, is_text_editable_node, node_plain_text, num,
 };
 use super::*;
-use vesper_client_scenes::slides::{
-    SlAlignOp, SlLayoutKind, SlReviewDecision, SlReviewDecisionEntry, SlShapeKind, SlZOrder,
-};
-
 const SWATCHES: &[(&str, &str)] = &[
     ("Violet", "#7155cf"),
     ("Blue", "#4ba3ff"),
@@ -17,26 +12,6 @@ const SWATCHES: &[(&str, &str)] = &[
     ("Slate", "#1c1c27"),
     ("Cloud", "#f0eff7"),
     ("Ink", "#0f1018"),
-];
-
-const THEME_COLOR_SLOTS: &[(&str, &str)] = &[
-    ("bg", "Background"),
-    ("surface", "Surface"),
-    ("text", "Primary Text"),
-    ("muted", "Muted Text"),
-    ("accent", "Accent"),
-    ("accent2", "Accent 2"),
-    ("border", "Border"),
-];
-
-const SLIDE_LAYOUTS: &[(SlLayoutKind, &str, &str)] = &[
-    (SlLayoutKind::Title, "title", "Title"),
-    (SlLayoutKind::TitleBody, "titleBody", "Title & Body"),
-    (SlLayoutKind::Section, "section", "Section"),
-    (SlLayoutKind::TwoColumn, "twoCol", "Two Column"),
-    (SlLayoutKind::BigNumber, "bigNumber", "Big Number"),
-    (SlLayoutKind::Quote, "quote", "Quote"),
-    (SlLayoutKind::Blank, "blank", "Blank"),
 ];
 
 fn layer_glyph(kind: &str) -> Glyph {
@@ -82,19 +57,11 @@ impl Workspace {
             .label("Tools ▾")
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 type Tool = fn(&mut Workspace, &mut Window, &mut Cx);
-                let tools: [(&str, Tool); 3] = if p == Slides {
-                    [
-                        ("Document tools…", Self::scene_tools),
-                        ("Insert & arrange…", Self::arrange_slide),
-                        ("Notes & layout…", Self::slide_format),
-                    ]
-                } else {
-                    [
-                        ("Document tools…", Self::scene_tools),
-                        ("Interactions…", Self::prototype_links),
-                        ("Organize…", Self::organize_design),
-                    ]
-                };
+                let tools: [(&str, Tool); 3] = [
+                    ("Document tools…", Self::scene_tools),
+                    ("Interactions…", Self::prototype_links),
+                    ("Organize…", Self::organize_design),
+                ];
                 for (name, action) in tools {
                     let owner = owner.clone();
                     let key = key.clone();
@@ -119,11 +86,7 @@ impl Workspace {
                         cx,
                         move |s, w, cx| s.open_page(p, "", w, cx),
                     )
-                    .tooltip(if p == Slides {
-                        "Back to all decks"
-                    } else {
-                        "Back to all designs"
-                    }),
+                    .tooltip("Back to all designs"),
                 )
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)));
         }
@@ -154,15 +117,7 @@ impl Workspace {
                     if let Some(d) = &mut s.hub.tools.pages.document {
                         w.focus(&s.focus, cx);
                         d.presenting = true;
-                        d.presenter_notes = false;
-                        d.presenter_hud = true;
-                        d.presenter_started = Some(std::time::Instant::now());
-                        d.jump.clear();
-                        d.shortcuts = false;
                         d.canvas.inline_edit = None;
-                        if p == Slides {
-                            d.show(p, d.index);
-                        }
                         d.canvas.playback = None;
                         if p == Designs {
                             s.prototype_go("restart", cx);
@@ -233,24 +188,15 @@ impl Workspace {
         if compact {
             top = top
                 .child(
-                    link(
-                        "studio-rail",
-                        if p == Slides { "Slides" } else { "Layers" },
-                        cx,
-                        |s, w, cx| {
-                            if s.sidebar_overlays(f32::from(w.viewport_size().width)) {
-                                s.overlay_sidebar ^= true;
-                            } else {
-                                s.sidebar_open ^= true;
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .tooltip(if p == Slides {
-                        "Toggle slides sidebar"
-                    } else {
-                        "Toggle pages & layers sidebar"
+                    link("studio-rail", "Layers", cx, |s, w, cx| {
+                        if s.sidebar_overlays(f32::from(w.viewport_size().width)) {
+                            s.overlay_sidebar ^= true;
+                        } else {
+                            s.sidebar_open ^= true;
+                        }
+                        cx.notify();
                     })
+                    .tooltip("Toggle pages & layers sidebar")
                     .when(self.overlay_sidebar, |v| v.primary()),
                 )
                 .child(
@@ -316,82 +262,7 @@ impl Workspace {
 
         // Creation tool palette.
         let mut tools_row = row().gap(px(2.)).when(wrap_tools, |r| r.flex_wrap());
-        if p == Slides {
-            for (id, glyph, label_txt, tip, tool) in [
-                (
-                    "tool-select",
-                    Glyph::MousePointer2,
-                    "Select",
-                    "Select and move layers",
-                    CanvasTool::Select,
-                ),
-                (
-                    "tool-hand",
-                    Glyph::Hand,
-                    "Hand",
-                    "Pan canvas",
-                    CanvasTool::Hand,
-                ),
-                (
-                    "tool-text",
-                    Glyph::Type,
-                    "Text",
-                    "Insert text box",
-                    CanvasTool::Text,
-                ),
-                (
-                    "tool-line",
-                    Glyph::Slash,
-                    "Line",
-                    "Insert line",
-                    CanvasTool::Line,
-                ),
-            ] {
-                let is_active = active_tool == tool;
-                tools_row = tools_row.child(
-                    link(id, label_txt, cx, move |s, w, cx| {
-                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            d.canvas.show_shapes_menu = false;
-                            if matches!(tool, CanvasTool::Text | CanvasTool::Line) {
-                                let count = array(&d.json["slides"][d.index], "elements").len();
-                                let xy = 120. + 24. * (count % 8) as f32;
-                                create_element_at(d, tool, xy, xy, 240., 64.);
-                                s.schedule_document_autosave(w, cx);
-                            } else {
-                                d.canvas.tool = tool;
-                            }
-                        }
-                        cx.notify();
-                    })
-                    .icon(Icon::new(glyph).size(px(13.)))
-                    .tooltip(tip)
-                    .debug_selector(move || format!("studio-{id}"))
-                    .when(is_active, |b| b.primary()),
-                );
-            }
-            let shapes_open = doc.canvas.show_shapes_menu;
-            tools_row = tools_row
-                .child(
-                    link("tool-shapes", "Shapes ▾", cx, |s, _, cx| {
-                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            d.canvas.show_shapes_menu ^= true;
-                        }
-                        cx.notify();
-                    })
-                    .icon(Icon::new(Glyph::Shapes).size(px(13.)))
-                    .tooltip("Insert shape")
-                    .debug_selector(|| "studio-shapes-toggle".into())
-                    .when(
-                        shapes_open || matches!(active_tool, CanvasTool::SlideShape(_)),
-                        |b| b.primary(),
-                    ),
-                )
-                .child(
-                    link("tool-image", "Image", cx, |s, w, cx| s.scene_tools(w, cx))
-                        .icon(Icon::new(Glyph::Image).size(px(13.)))
-                        .tooltip("Insert image"),
-                );
-        } else {
+        {
             use gpui_kit_assets::IconName as Glyph;
             let design_tools = [
                 (
@@ -521,48 +392,14 @@ impl Workspace {
                 .when(doc.canvas.snap, |b| b.primary()),
             );
 
-        let top = stack()
+        stack()
             .flex_shrink_0()
             .child(heading)
-            .child(top.child(zoom_bar));
-
-        // Optional collapsible 21-shape picker strip when Shapes ▾ is open on Slides.
-        if p == Slides && doc.canvas.show_shapes_menu {
-            let mut shapes_bar = div()
-                .debug_selector(|| "studio-shapes-palette".into())
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .bg(rgb(BG))
-                .border_b_1()
-                .border_color(rgb(hig::LINE));
-            for (idx, &kind) in SlShapeKind::ALL.iter().enumerate() {
-                shapes_bar = shapes_bar.child(link(
-                    ("sl-shape", idx),
-                    shape_label(kind),
-                    cx,
-                    move |s, w, cx| {
-                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            let count = array(&d.json["slides"][d.index], "elements").len();
-                            let xy = 140. + 22. * (count % 8) as f32;
-                            create_element_at(d, CanvasTool::SlideShape(kind), xy, xy, 180., 120.);
-                            d.canvas.show_shapes_menu = false;
-                            s.schedule_document_autosave(w, cx);
-                        }
-                        cx.notify();
-                    },
-                ));
-            }
-            return stack().child(top).child(shapes_bar);
-        }
-
-        top
+            .child(top.child(zoom_bar))
     }
 
     pub(in crate::shell::hub) fn studio_sidebar(&self, cx: &Cx) -> Option<Stateful<Div>> {
-        let Some(Route::Page(p @ (Slides | Designs))) = self.route() else {
+        let Some(Route::Page(p @ Designs)) = self.route() else {
             return None;
         };
         let selected_id = self.selected(p);
@@ -581,7 +418,7 @@ impl Workspace {
 
     fn studio_left_pane(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
         let p = doc.kind;
-        let pages = array(&doc.json, page_key(p));
+        let pages = array(&doc.json, "pages");
         let idx = doc.index.min(pages.len().saturating_sub(1));
 
         let back_row = div()
@@ -591,20 +428,12 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(hig::LINE))
             .child(
-                side_item(
-                    "studio-back-all",
-                    if p == Slides {
-                        "All decks"
-                    } else {
-                        "All designs"
-                    },
-                    false,
-                )
-                .icon(hig::icon(Glyph::ChevronLeft, MUTED, 14.))
-                .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
+                side_item("studio-back-all", "All designs", false)
+                    .icon(hig::icon(Glyph::ChevronLeft, MUTED, 14.))
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
             );
 
-        let mut rail = div()
+        let rail = div()
             .id("studio-left-pane")
             .debug_selector(|| "studio-left-pane".into())
             .flex()
@@ -613,171 +442,6 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(back_row);
-
-        if p == Slides {
-            let layouts_open = doc.canvas.show_slide_layouts;
-            rail = rail.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(32.))
-                    .flex_shrink_0()
-                    .px_1()
-                    .pb_1()
-                    .child(label(format!("Slides ({})", pages.len())).text_size(rems(0.8125)))
-                    .child(
-                        link("new-slide-menu", "+ Slide", cx, |s, _, cx| {
-                            if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                d.canvas.show_slide_layouts ^= true;
-                            }
-                            cx.notify();
-                        })
-                        .tooltip("Add a new slide")
-                        .debug_selector(|| "studio-new-slide-btn".into())
-                        .primary(),
-                    ),
-            );
-            if layouts_open {
-                let mut picker = div()
-                    .debug_selector(|| "studio-slide-layout-picker".into())
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .p_2()
-                    .mb_1()
-                    .rounded(px(6.))
-                    .bg(rgb(BG))
-                    .border_1()
-                    .border_color(rgb(hig::LINE));
-                for (li, &(layout_kind, _, layout_name)) in SLIDE_LAYOUTS.iter().enumerate() {
-                    picker = picker.child(link(
-                        ("add-slide-layout", li),
-                        layout_name,
-                        cx,
-                        move |s, w, cx| {
-                            if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                let mut updated = d.json.clone();
-                                if let Some(arr) = updated["slides"].as_array_mut() {
-                                    let new_s = json!(sl::schema::new_slide(layout_kind));
-                                    let insert_at = (d.index + 1).min(arr.len());
-                                    arr.insert(insert_at, new_s);
-                                    d.index = insert_at;
-                                    d.canvas.show_slide_layouts = false;
-                                    d.stage_structure(updated);
-                                    s.schedule_document_autosave(w, cx);
-                                }
-                            }
-                            cx.notify();
-                        },
-                    ));
-                }
-                rail = rail.child(picker);
-            }
-
-            let mut strip = div()
-                .id("slide-thumb-strip")
-                .debug_selector(|| "slide-thumb-strip".into())
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .pt_1()
-                .gap_2();
-
-            for (i, slide) in pages.iter().enumerate() {
-                let active = i == idx;
-                let hidden = slide["hidden"] == true;
-                let has_notes = !field(slide, "notes").trim().is_empty();
-                let thumb_img = doc.thumbs.get(i).and_then(|t| t.clone());
-                let count = pages.len();
-
-                let mut card_div = div()
-                    .id(("slide-thumb", i))
-                    .debug_selector(move || format!("slide-thumb-{i}"))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(8.))
-                    .bg(if active { rgb(hig::SELECTED) } else { rgb(BG) })
-                    .border_1()
-                    .border_color(if active { rgb(BLUE) } else { rgb(BORDER) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(d) = &mut s.hub.tools.pages.document {
-                            d.canvas.inline_edit = None;
-                            d.show(Slides, i);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(
-                                row()
-                                    .gap_1()
-                                    .child(label(format!("{}", i + 1)))
-                                    .when(hidden, |r| r.child(muted("Hidden")))
-                                    .when(has_notes, |r| r.child(muted("Notes"))),
-                            )
-                            .child(
-                                row()
-                                    .gap_1()
-                                    .when(i > 0, |r| {
-                                        r.child(link(("sl-up", i), "↑", cx, move |s, w, cx| {
-                                            s.reorder_slide(i, i - 1, w, cx)
-                                        }))
-                                    })
-                                    .when(i + 1 < count, |r| {
-                                        r.child(link(("sl-dn", i), "↓", cx, move |s, w, cx| {
-                                            s.reorder_slide(i, i + 1, w, cx)
-                                        }))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(96.))
-                            .rounded(px(5.))
-                            .overflow_hidden()
-                            .bg(rgb(hig::SUNKEN))
-                            .when(hidden, |v| v.opacity(0.45))
-                            .when_some(thumb_img, |v, img| v.child(hig::preview(img, 96.)))
-                            .when(doc.thumbs.get(i).and_then(|t| t.as_ref()).is_none(), |v| {
-                                v.flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(muted(format!("Slide {}", i + 1)))
-                            }),
-                    );
-
-                if active {
-                    card_div = card_div.child(
-                        row()
-                            .gap_1()
-                            .child(link(("sl-dup", i), "Dup", cx, move |s, w, cx| {
-                                s.duplicate_slide_at(i, w, cx)
-                            }))
-                            .child(link(
-                                ("sl-hide", i),
-                                if hidden { "Show" } else { "Hide" },
-                                cx,
-                                move |s, w, cx| s.toggle_slide_hidden(i, w, cx),
-                            ))
-                            .when(count > 1, |r| {
-                                r.child(link(("sl-del", i), "Del", cx, move |s, w, cx| {
-                                    s.delete_slide_at(i, w, cx)
-                                }))
-                            }),
-                    );
-                }
-                strip = strip.child(card_div);
-            }
-            return rail.child(strip);
-        }
 
         // Designs Sidebar Content: Pages switcher + Recursive Collapsible Layer Tree.
         let mut page_bar = div()
@@ -864,7 +528,6 @@ impl Workspace {
         out: &mut Stateful<Div>,
         cx: &Cx,
     ) {
-        let p = doc.kind;
         for (i, item) in items.iter().enumerate() {
             let seq = *row_seq;
             *row_seq += 1;
@@ -881,7 +544,7 @@ impl Workspace {
                 if !n.is_empty() {
                     n.to_owned()
                 } else {
-                    let pt = node_plain_text(p, item);
+                    let pt = node_plain_text(item);
                     if !pt.trim().is_empty() {
                         pt.chars().take(24).collect()
                     } else {
@@ -916,10 +579,9 @@ impl Workspace {
                     if let Some(d) = s.hub.tools.pages.document.as_mut() {
                         if ev.modifiers().shift {
                             d.canvas
-                                .toggle_selection(id_click.clone(), &d.json, d.kind, d.index);
+                                .toggle_selection(id_click.clone(), &d.json, d.index);
                         } else {
-                            d.canvas
-                                .select_single(id_click.clone(), &d.json, d.kind, d.index);
+                            d.canvas.select_single(id_click.clone(), &d.json, d.index);
                         }
                         if ev.click_count() >= 2 {
                             s.start_inline_text_edit(id_click.clone(), w, cx);
@@ -1036,7 +698,7 @@ impl Workspace {
         let p = doc.kind;
         let idx = doc.index;
         let mut updated = doc.json.clone();
-        if let Some(items) = updated[page_key(p)][idx][elements(p)].as_array_mut()
+        if let Some(items) = updated["pages"][idx]["children"].as_array_mut()
             && let Some(node) = find_node_by_id_mut(items, node_id)
         {
             if flag == "hidden" && p == Designs {
@@ -1055,91 +717,20 @@ impl Workspace {
         }
     }
 
-    fn reorder_slide(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Cx) {
-        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
-            return;
-        };
-        let mut updated = doc.json.clone();
-        if let Some(arr) = updated["slides"].as_array_mut()
-            && from < arr.len()
-            && to < arr.len()
-        {
-            arr.swap(from, to);
-            doc.index = to;
-            doc.stage_structure(updated);
-            self.schedule_document_autosave(w, cx);
-            cx.notify();
-        }
-    }
-
-    fn duplicate_slide_at(&mut self, idx: usize, w: &mut Window, cx: &mut Cx) {
-        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
-            return;
-        };
-        let mut updated = doc.json.clone();
-        if author::duplicate_slide(&mut updated, idx).is_ok() {
-            doc.index = idx + 1;
-            doc.stage_structure(updated);
-            self.schedule_document_autosave(w, cx);
-            cx.notify();
-        }
-    }
-
-    fn toggle_slide_hidden(&mut self, idx: usize, w: &mut Window, cx: &mut Cx) {
-        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
-            return;
-        };
-        let mut updated = doc.json.clone();
-        if let Some(slide) = updated["slides"].get_mut(idx) {
-            let next = !(slide["hidden"] == true);
-            slide["hidden"] = json!(next);
-            doc.stage_structure(updated);
-            self.schedule_document_autosave(w, cx);
-            cx.notify();
-        }
-    }
-
-    fn delete_slide_at(&mut self, idx: usize, w: &mut Window, cx: &mut Cx) {
-        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
-            return;
-        };
-        let mut updated = doc.json.clone();
-        if let Some(arr) = updated["slides"].as_array_mut()
-            && arr.len() > 1
-            && idx < arr.len()
-        {
-            arr.remove(idx);
-            doc.index = idx.min(arr.len() - 1);
-            doc.stage_structure(updated);
-            self.schedule_document_autosave(w, cx);
-            cx.notify();
-        }
-    }
-
     pub(super) fn studio_right_inspector(&self, doc: &DocumentView, cx: &mut Cx) -> Stateful<Div> {
-        let p = doc.kind;
         let active_tab = if self.doc_inspector_open {
             InspectorTab::Chat
         } else {
             doc.canvas.inspector_tab
         };
 
-        let tabs: &[(&str, InspectorTab)] = if p == Slides {
-            &[
-                ("Properties", InspectorTab::Properties),
-                ("Theme", InspectorTab::Theme),
-                ("Review", InspectorTab::Review),
-                ("Chat", InspectorTab::Chat),
-            ]
-        } else {
-            &[
-                ("Properties", InspectorTab::Properties),
-                ("Prototype", InspectorTab::Prototype),
-                ("Inspect", InspectorTab::Inspect),
-                ("Review", InspectorTab::Review),
-                ("Chat", InspectorTab::Chat),
-            ]
-        };
+        let tabs: &[(&str, InspectorTab)] = &[
+            ("Properties", InspectorTab::Properties),
+            ("Prototype", InspectorTab::Prototype),
+            ("Inspect", InspectorTab::Inspect),
+            ("Review", InspectorTab::Review),
+            ("Chat", InspectorTab::Chat),
+        ];
 
         let mut tab_bar = div()
             .flex()
@@ -1192,9 +783,6 @@ impl Workspace {
                             s.sync_document_dock_chat(brief, w, cx);
                         } else {
                             s.doc_inspector_open = false;
-                            if t == InspectorTab::Review && p == Slides {
-                                s.load_slide_review_baseline(w, cx);
-                            }
                         }
                         cx.notify();
                     })),
@@ -1204,7 +792,6 @@ impl Workspace {
         let body = match active_tab {
             InspectorTab::Chat => self.render_dock_chat(false, cx).into_any_element(),
             InspectorTab::Properties => self.inspector_properties_tab(doc, cx).into_any_element(),
-            InspectorTab::Theme => self.inspector_theme_tab(doc, cx).into_any_element(),
             InspectorTab::Prototype => self.inspector_prototype_tab(doc, cx).into_any_element(),
             InspectorTab::Inspect => self.inspector_code_tab(doc, cx).into_any_element(),
             InspectorTab::Review => self.inspector_review_tab(doc, cx).into_any_element(),
@@ -1229,7 +816,7 @@ impl Workspace {
     fn inspector_properties_tab(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
         let p = doc.kind;
         let idx = doc.index;
-        let selected_ids = doc.canvas.effective_selected_ids(&doc.json, p, idx);
+        let selected_ids = doc.canvas.effective_selected_ids(&doc.json, idx);
         let mut panel = div()
             .id("studio-props-scroll")
             .debug_selector(|| "studio-props-panel".into())
@@ -1242,91 +829,16 @@ impl Workspace {
             .gap_3();
 
         if selected_ids.is_empty() {
-            if p == Slides {
-                let slide = &doc.json["slides"][idx];
-                let current_layout = field(slide, "layout");
-                let notes = field(slide, "notes").to_owned();
-                let hidden = slide["hidden"] == true;
-                let mut layout_chips = row().flex_wrap().gap_1();
-                for (li, &(lkind, lkey, lname)) in SLIDE_LAYOUTS.iter().enumerate() {
-                    layout_chips = layout_chips.child(
-                        link(("prop-layout", li), lname, cx, move |s, w, cx| {
-                            if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                let mut updated = d.json.clone();
-                                if let Ok(sl_slide) =
-                                    serde_json::from_value(updated["slides"][d.index].clone())
-                                {
-                                    let relaid = sl::schema::relayout(&sl_slide, lkind);
-                                    updated["slides"][d.index] = json!(relaid);
-                                    d.stage_structure(updated);
-                                    s.schedule_document_autosave(w, cx);
-                                }
-                            }
-                            cx.notify();
-                        })
-                        .when(current_layout == lkey, |b| b.primary()),
-                    );
-                }
-                panel = panel
-                    .child(label(format!("Slide {} Settings", idx + 1)))
-                    .child(
-                        stack()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .child(muted("LAYOUT"))
-                            .child(layout_chips),
-                    )
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .flex_shrink_0()
-                            .justify_between()
-                            .child(muted("VISIBILITY"))
-                            .child(link(
-                                "prop-slide-hide",
-                                if hidden {
-                                    "Hidden in Presenter"
-                                } else {
-                                    "Visible"
-                                },
-                                cx,
-                                move |s, w, cx| s.toggle_slide_hidden(idx, w, cx),
-                            )),
-                    )
-                    .child(
-                        stack()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .child(muted("SPEAKER NOTES"))
-                            .child(
-                                card()
-                                    .p_2()
-                                    .gap_2()
-                                    .child(muted(if notes.trim().is_empty() {
-                                        "No speaker notes yet."
-                                    } else {
-                                        &notes
-                                    }))
-                                    .child(row().child(link(
-                                        "prop-edit-notes",
-                                        "Edit Notes…",
-                                        cx,
-                                        Self::slide_format,
-                                    ))),
-                            ),
-                    );
-            } else {
-                let page_name = field(&doc.json["pages"][idx], "name");
-                panel = panel
-                    .child(label(if page_name.is_empty() {
-                        format!("Page {}", idx + 1)
-                    } else {
-                        page_name.to_owned()
-                    }))
-                    .child(muted(
-                        "Click any layer on the canvas or in the layer tree to inspect geometry, fills, strokes, typography, auto-layout, and constraints.",
-                    ));
-            }
+            let page_name = field(&doc.json["pages"][idx], "name");
+            panel = panel
+                .child(label(if page_name.is_empty() {
+                    format!("Page {}", idx + 1)
+                } else {
+                    page_name.to_owned()
+                }))
+                .child(muted(
+                    "Click any layer on the canvas or in the layer tree to inspect geometry, fills, strokes, typography, auto-layout, and constraints.",
+                ));
             return panel;
         }
 
@@ -1336,12 +848,12 @@ impl Workspace {
             .child(muted(format!("ARRANGE ({} SELECTED)", selected_ids.len())));
         let mut align_row = row().flex_wrap().gap_1();
         for (aid, alabel, aop) in [
-            ("al-l", "L", SlAlignOp::Left),
-            ("al-c", "C", SlAlignOp::Center),
-            ("al-r", "R", SlAlignOp::Right),
-            ("al-t", "T", SlAlignOp::Top),
-            ("al-m", "M", SlAlignOp::Middle),
-            ("al-b", "B", SlAlignOp::Bottom),
+            ("al-l", "L", ar::ArAlignOp::Left),
+            ("al-c", "C", ar::ArAlignOp::Center),
+            ("al-r", "R", ar::ArAlignOp::Right),
+            ("al-t", "T", ar::ArAlignOp::Top),
+            ("al-m", "M", ar::ArAlignOp::Middle),
+            ("al-b", "B", ar::ArAlignOp::Bottom),
         ] {
             align_row = align_row.child(link(aid, alabel, cx, move |s, w, cx| {
                 s.align_or_distribute_selected(Some(aop), None, w, cx)
@@ -1360,10 +872,10 @@ impl Workspace {
             .flex_wrap()
             .gap_1()
             .child(link("z-front", "Front", cx, |s, w, cx| {
-                s.reorder_selected_layers(SlZOrder::Front, w, cx)
+                s.reorder_selected_layers(ar::ArZOrder::Front, w, cx)
             }))
             .child(link("z-back", "Back", cx, |s, w, cx| {
-                s.reorder_selected_layers(SlZOrder::Back, w, cx)
+                s.reorder_selected_layers(ar::ArZOrder::Back, w, cx)
             }))
             .when(selected_ids.len() >= 2, |r| {
                 r.child(link("grp-sel", "Group", cx, |s, w, cx| {
@@ -1384,12 +896,11 @@ impl Workspace {
 
         // Single-selection live Geometry, Fill/Stroke/Radius, Typography, Auto-Layout & Constraints.
         let primary_id = selected_ids[0].clone();
-        let Some(node) =
-            find_node_by_id(array(&doc.json[page_key(p)][idx], elements(p)), &primary_id)
+        let Some(node) = find_node_by_id(array(&doc.json["pages"][idx], "children"), &primary_id)
         else {
             return panel;
         };
-        let f = geom(node, p);
+        let f = node;
         let x = num(f, "x").round() as i32;
         let y = num(f, "y").round() as i32;
         let w_val = num(f, "w").round() as i32;
@@ -1432,7 +943,7 @@ impl Workspace {
         );
 
         // Inline text edit trigger when text-editable.
-        if is_text_editable_node(p, node) {
+        if is_text_editable_node(node) {
             let id_edit = primary_id.clone();
             panel = panel.child(
                 row().justify_between().child(muted("TEXT")).child(
@@ -1591,7 +1102,7 @@ impl Workspace {
         let p = doc.kind;
         let idx = doc.index;
         let mut updated = doc.json.clone();
-        if let Some(items) = updated[page_key(p)][idx][elements(p)].as_array_mut()
+        if let Some(items) = updated["pages"][idx]["children"].as_array_mut()
             && let Some(node) = find_node_by_id_mut(items, node_id)
         {
             if node["locked"] == true {
@@ -1599,11 +1110,7 @@ impl Workspace {
             }
             match key {
                 "x" | "y" | "w" | "h" | "rot" => {
-                    let target = if p == Slides {
-                        &mut node["frame"]
-                    } else {
-                        node
-                    };
+                    let target = node;
                     let field_name = if key == "rot" && p == Designs {
                         "rotation"
                     } else {
@@ -1644,10 +1151,9 @@ impl Workspace {
         let Some(doc) = self.hub.tools.pages.document.as_mut() else {
             return;
         };
-        let p = doc.kind;
         let idx = doc.index;
         let mut updated = doc.json.clone();
-        if let Some(items) = updated[page_key(p)][idx][elements(p)].as_array_mut()
+        if let Some(items) = updated["pages"][idx]["children"].as_array_mut()
             && let Some(node) = find_node_by_id_mut(items, node_id)
         {
             if node["locked"] == true {
@@ -1677,10 +1183,9 @@ impl Workspace {
         let Some(doc) = self.hub.tools.pages.document.as_mut() else {
             return;
         };
-        let p = doc.kind;
         let idx = doc.index;
         let mut updated = doc.json.clone();
-        if let Some(items) = updated[page_key(p)][idx][elements(p)].as_array_mut()
+        if let Some(items) = updated["pages"][idx]["children"].as_array_mut()
             && let Some(node) = find_node_by_id_mut(items, node_id)
         {
             if !node["constraints"].is_object() {
@@ -1693,151 +1198,11 @@ impl Workspace {
         }
     }
 
-    fn inspector_theme_tab(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
-        let mut panel = div()
-            .id("studio-theme-scroll")
-            .debug_selector(|| "studio-theme-panel".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_3()
-            .gap_3();
-
-        let themes = sl::sl_built_in_themes();
-        let active_name = doc.json["theme"]["name"]
-            .as_str()
-            .or_else(|| doc.json["theme"].as_str())
-            .unwrap_or("dark")
-            .to_owned();
-
-        let mut presets = row().flex_wrap().gap_1();
-        for (i, tname) in sl::sl_theme_order().into_iter().enumerate() {
-            let selected = active_name.eq_ignore_ascii_case(&tname);
-            let t_cl = tname.clone();
-            presets = presets.child(
-                link(("theme-preset", i), tname, cx, move |s, w, cx| {
-                    if let Some(d) = s.hub.tools.pages.document.as_mut()
-                        && let Some(theme) = sl::sl_built_in_themes().get(&t_cl)
-                    {
-                        let mut updated = d.json.clone();
-                        updated["theme"] = json!(theme);
-                        d.stage_structure(updated);
-                        s.schedule_document_autosave(w, cx);
-                    }
-                    cx.notify();
-                })
-                .when(selected, |b| b.primary()),
-            );
-        }
-        panel = panel.child(stack().gap_1().child(muted("THEME PRESETS")).child(presets));
-
-        // 7-color Theme Palette Editor.
-        let mut color_rows = stack().gap_2().child(muted("7-COLOR PALETTE"));
-        for (slot_i, &(slot_key, slot_label)) in THEME_COLOR_SLOTS.iter().enumerate() {
-            let cur_hex = doc.json["theme"]["colors"][slot_key]
-                .as_str()
-                .unwrap_or("#7155cf")
-                .to_owned();
-            let cur_rgb = parse_hex_rgb(&cur_hex).unwrap_or(0x7155cf);
-            let mut swatches = row().gap_1();
-            for (sw_i, &(_, hex)) in SWATCHES.iter().take(6).enumerate() {
-                let sw_rgb = parse_hex_rgb(hex).unwrap_or(0x7155cf);
-                swatches = swatches.child(
-                    div()
-                        .id(("th-sw", slot_i * 16 + sw_i))
-                        .size(px(15.))
-                        .rounded(px(3.))
-                        .bg(rgb(sw_rgb))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.set_slide_theme_color(slot_key, hex, w, cx);
-                        })),
-                );
-            }
-            color_rows = color_rows.child(
-                row()
-                    .justify_between()
-                    .child(
-                        row()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .size(px(14.))
-                                    .rounded(px(3.))
-                                    .bg(rgb(cur_rgb))
-                                    .border_1()
-                                    .border_color(rgb(BORDER)),
-                            )
-                            .child(div().text_size(px(12.)).child(slot_label)),
-                    )
-                    .child(swatches),
-            );
-        }
-        panel = panel.child(color_rows);
-
-        // Live `sl_contrast_issues` accessibility audit.
-        if let Ok(deck) = sl::sl_parse_deck(doc.json.to_string()) {
-            let issues = sl::sl_contrast_issues(deck.theme);
-            let mut audit = stack()
-                .gap_1()
-                .debug_selector(|| "studio-contrast-audit".into())
-                .child(muted(if issues.is_empty() {
-                    "CONTRAST · WCAG AA PASS"
-                } else {
-                    "CONTRAST WARNINGS"
-                }));
-            if issues.is_empty() {
-                audit = audit.child(chip("All theme pairs pass contrast", GREEN));
-            } else {
-                for issue in issues {
-                    audit = audit.child(card().p_2().child(
-                        div().text_xs().text_color(rgb(hig::ORANGE)).child(format!(
-                            "{:?} on {:?}: {:.1}:1 (low contrast)",
-                            issue.fg, issue.bg, issue.ratio
-                        )),
-                    ));
-                }
-            }
-            panel = panel.child(audit);
-        }
-        let _ = themes;
-        panel
-    }
-
-    fn set_slide_theme_color(
-        &mut self,
-        slot: &'static str,
-        hex: &'static str,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
-            return;
-        };
-        let mut updated = doc.json.clone();
-        if !updated["theme"].is_object() {
-            let fallback = sl::sl_built_in_themes()
-                .get("dark")
-                .cloned()
-                .map(|t| json!(t))
-                .unwrap_or_else(|| json!({"name": "dark", "colors": {}}));
-            updated["theme"] = fallback;
-        }
-        updated["theme"]["colors"][slot] = json!(hex);
-        doc.stage_structure(updated);
-        self.schedule_document_autosave(w, cx);
-        cx.notify();
-    }
-
     fn inspector_prototype_tab(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
         let design_str = doc.json.to_string();
         let screens = ds::ds_prototype_screens(design_str.clone());
         let links = array(&doc.json, "links");
-        let selected_id = doc.canvas.primary_id(&doc.json, doc.kind, doc.index);
+        let selected_id = doc.canvas.primary_id(&doc.json, doc.index);
 
         let mut panel = div()
             .id("studio-proto-scroll")
@@ -1881,8 +1246,7 @@ impl Workspace {
                     )
                     .child(link(("proto-sel-sc", i), "Select", cx, move |s, _, cx| {
                         if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            d.canvas
-                                .select_single(sc_id.clone(), &d.json, d.kind, d.index);
+                            d.canvas.select_single(sc_id.clone(), &d.json, d.index);
                         }
                         cx.notify();
                     })),
@@ -2046,7 +1410,7 @@ impl Workspace {
         }
         panel = panel.child(target_bar);
 
-        let Some(node_id) = doc.canvas.primary_id(&doc.json, doc.kind, doc.index) else {
+        let Some(node_id) = doc.canvas.primary_id(&doc.json, doc.index) else {
             return panel.child(muted(
                 "Select any Design node to inspect CSS, Tailwind, or React code.",
             ));
@@ -2099,43 +1463,6 @@ impl Workspace {
             )
     }
 
-    pub(super) fn load_slide_review_baseline(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(d) = self.hub.tools.pages.document.as_ref() else {
-            return;
-        };
-        if d.kind != Slides || d.seq <= 1 {
-            return;
-        }
-        let meta = self.meta(Slides);
-        let reviewed = n(meta, "reviewed_seq").max(1);
-        if d.canvas
-            .slide_review_base
-            .as_ref()
-            .is_some_and(|(seq, _)| *seq == reviewed)
-        {
-            return;
-        }
-        let Some(vpath) = version_path(Slides, meta) else {
-            return;
-        };
-        self.request(
-            Method::GET,
-            format!("/api/v1/{vpath}?seq={reviewed}"),
-            None,
-            w,
-            cx,
-            move |s, res, _, cx| {
-                if let Ok(val) = res
-                    && let Some(body) = val["body"].as_str()
-                    && let Some(d) = s.hub.tools.pages.document.as_mut()
-                {
-                    d.canvas.slide_review_base = Some((reviewed, body.to_owned()));
-                    cx.notify();
-                }
-            },
-        );
-    }
-
     pub(super) fn review_canvas_badges(&self, doc: &DocumentView) -> Vec<(usize, f32, f32, u32)> {
         if doc.kind == Designs {
             let proposals = self.hub.rows("Proposals", "proposals");
@@ -2171,34 +1498,7 @@ impl Workspace {
             }
             return badges;
         }
-        // Slides review overlay badges for changes on the active slide.
-        let Some((_, base_body)) = &doc.canvas.slide_review_base else {
-            return Vec::new();
-        };
-        let (Ok(before), Ok(head)) = (
-            sl::sl_parse_deck(base_body.clone()),
-            sl::sl_parse_deck(doc.json.to_string()),
-        ) else {
-            return Vec::new();
-        };
-        let active_slide_id = doc.json["slides"]
-            .get(doc.index)
-            .and_then(|s| s["id"].as_str())
-            .unwrap_or("");
-        let mut badges = Vec::new();
-        for (i, ch) in sl::sl_deck_changes(before, head).into_iter().enumerate() {
-            if ch.slide_id.as_deref() == Some(active_slide_id) {
-                let color = match ch.kind {
-                    sl::SlReviewChangeKind::Added => GREEN,
-                    sl::SlReviewChangeKind::Removed => RED,
-                    sl::SlReviewChangeKind::Modified
-                    | sl::SlReviewChangeKind::Moved
-                    | sl::SlReviewChangeKind::Theme => hig::ORANGE,
-                };
-                badges.push((i + 1, 24. + (i as f32 * 36.), 24., color));
-            }
-        }
-        badges
+        Vec::new()
     }
 
     pub(super) fn review_preview_image(&self, doc: &DocumentView) -> Option<Arc<RenderImage>> {
@@ -2236,12 +1536,6 @@ impl Workspace {
             .ok()?;
             let after_val: Value = serde_json::from_str(&after_str).ok()?;
             let pixels = artwork::preview(Designs, &after_val, doc.index, &doc.images)?;
-            return Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
-        }
-        if doc.kind == Slides && doc.canvas.review_mode == ReviewViewMode::Before {
-            let (_, base_body) = doc.canvas.slide_review_base.as_ref()?;
-            let before_val: Value = serde_json::from_str(base_body).ok()?;
-            let pixels = artwork::preview(Slides, &before_val, doc.index, &doc.images)?;
             return Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
         }
         None
@@ -2456,134 +1750,6 @@ impl Workspace {
             return panel;
         }
 
-        // Slides Review tab (diff against `reviewed_seq` baseline).
-        let Some((base_seq, base_body)) = doc.canvas.slide_review_base.clone() else {
-            return panel
-                .child(muted(
-                    "Compare current deck against the last reviewed revision.",
-                ))
-                .child(link("sl-rev-load", "Load baseline diff", cx, |s, w, cx| {
-                    s.load_slide_review_baseline(w, cx)
-                }));
-        };
-        let (Ok(before), Ok(head)) = (
-            sl::sl_parse_deck(base_body),
-            sl::sl_parse_deck(doc.json.to_string()),
-        ) else {
-            return panel.child(muted("Could not parse slide deck revisions."));
-        };
-        let changes = sl::sl_deck_changes(before.clone(), head.clone());
-        panel = panel.child(label(format!(
-            "v{base_seq} → v{} ({} changes)",
-            doc.seq,
-            changes.len()
-        )));
-        if changes.is_empty() {
-            return panel.child(muted("No differences from baseline."));
-        }
-        let before_apply = before.clone();
-        let head_apply = head.clone();
-        let changes_apply = changes.clone();
-        let doc_id = doc.id.clone();
-        let doc_seq = doc.seq;
-        panel = panel.child(
-            row()
-                .gap_1()
-                .child(
-                    link("sl-rev-apply", "Apply Choices", cx, move |s, w, cx| {
-                        let Some(d) = s.hub.tools.pages.document.as_mut() else {
-                            return;
-                        };
-                        let decisions: Vec<SlReviewDecisionEntry> = changes_apply
-                            .iter()
-                            .map(|c| {
-                                let accepted = d
-                                    .canvas
-                                    .slide_review_decisions
-                                    .get(&c.id_raw)
-                                    .copied()
-                                    .unwrap_or(true);
-                                SlReviewDecisionEntry {
-                                    id: c.id_raw,
-                                    decision: if accepted {
-                                        SlReviewDecision::Accept
-                                    } else {
-                                        SlReviewDecision::Reject
-                                    },
-                                }
-                            })
-                            .collect();
-                        let resolved = sl::sl_resolve_deck(
-                            before_apply.clone(),
-                            head_apply.clone(),
-                            changes_apply.clone(),
-                            decisions,
-                        );
-                        if let Ok(encoded) = sl::sl_encode_deck(resolved)
-                            && let Ok(parsed) = serde_json::from_str::<Value>(&encoded)
-                        {
-                            d.stage_structure(parsed);
-                            s.schedule_document_autosave(w, cx);
-                        }
-                        cx.notify();
-                    })
-                    .primary(),
-                )
-                .child(link("sl-rev-mark", "Mark Reviewed", cx, move |s, w, cx| {
-                    s.hub_write(
-                        Method::POST,
-                        format!("docs/{doc_id}/reviewed"),
-                        Some(json!({"seq": doc_seq})),
-                        w,
-                        cx,
-                    );
-                })),
-        );
-        for (i, ch) in changes.iter().enumerate() {
-            let cid = ch.id_raw;
-            let accepted = doc
-                .canvas
-                .slide_review_decisions
-                .get(&cid)
-                .copied()
-                .unwrap_or(true);
-            panel = panel.child(
-                card()
-                    .p_2()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("#{} {}", i + 1, ch.title)),
-                    )
-                    .when(!ch.details.is_empty(), |c| {
-                        c.child(muted(ch.details.join(" · ")))
-                    })
-                    .child(
-                        row()
-                            .gap_1()
-                            .child(
-                                link(("sl-ch-acc", i), "Keep", cx, move |s, _, cx| {
-                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                        d.canvas.slide_review_decisions.insert(cid, true);
-                                    }
-                                    cx.notify();
-                                })
-                                .when(accepted, |b| b.primary()),
-                            )
-                            .child(
-                                link(("sl-ch-rej", i), "Revert", cx, move |s, _, cx| {
-                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                                        d.canvas.slide_review_decisions.insert(cid, false);
-                                    }
-                                    cx.notify();
-                                })
-                                .when(!accepted, |b| b.primary()),
-                            ),
-                    ),
-            );
-        }
         panel
     }
 }

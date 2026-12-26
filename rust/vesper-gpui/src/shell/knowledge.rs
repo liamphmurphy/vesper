@@ -162,8 +162,7 @@ pub(super) fn resolve_knowledge_target(
         query: query.clone(),
     };
     match editor_target(&input) {
-        KnowledgePageContentTargetWire::Deck { hosted_path, .. }
-        | KnowledgePageContentTargetWire::Design { hosted_path, .. } => {
+        KnowledgePageContentTargetWire::Design { hosted_path, .. } => {
             return ResolvedKnowledgeTarget::Redirect(hosted_path);
         }
         KnowledgePageContentTargetWire::Pdf { source_path, title } => {
@@ -183,12 +182,6 @@ pub(super) fn resolve_knowledge_target(
         && let Some(cid) = canvas_id
     {
         return ResolvedKnowledgeTarget::Redirect(format!("/canvases/{cid}"));
-    }
-    if kind == "deck" {
-        return ResolvedKnowledgeTarget::Redirect(match canvas_id {
-            Some(cid) => format!("/apps/slides/{cid}"),
-            None => "/knowledge?kind=deck".into(),
-        });
     }
     if kind == "design" {
         return ResolvedKnowledgeTarget::Redirect(match canvas_id {
@@ -991,13 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_targets_route_decks_designs_canvases_and_pdfs_without_readonly_stub() {
-        let mut q = HashMap::new();
-        q.insert("brief".into(), "Launch plan".into());
-        assert_eq!(
-            resolve_knowledge_target(&json!({"id":"p1","kind":"deck","canvas_id":"deck-9"}), &q),
-            ResolvedKnowledgeTarget::Redirect("/apps/slides/deck-9?brief=Launch%20plan".into())
-        );
+    fn knowledge_targets_route_designs_canvases_and_pdfs_without_readonly_stub() {
         assert_eq!(
             resolve_knowledge_target(
                 &json!({"id":"p2","kind":"design","canvas_id":"des-3"}),

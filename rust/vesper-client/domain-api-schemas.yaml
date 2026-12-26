@@ -252,8 +252,6 @@ enums:
       - name: "spaceDetail"
       - name: "artifactDetail"
       - name: "artifactReview"
-      - name: "slidesEditor"
-      - name: "slidesPresent"
       - name: "designEditor"
       - name: "designPresent"
       - name: "customApp"
@@ -529,7 +527,6 @@ enums:
     conformances: ["String", "Codable", "Sendable", "CaseIterable", "Hashable"]
     cases:
       - name: "document"
-      - name: "deck"
       - name: "design"
 
 structs:

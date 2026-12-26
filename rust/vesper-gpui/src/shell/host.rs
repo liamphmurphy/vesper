@@ -420,7 +420,7 @@ impl Workspace {
             let mut area = parts.next().unwrap_or("");
             if matches!(area, "apps" | "present") {
                 area = parts.next().unwrap_or("");
-                if !matches!(area, "slides" | "designs" | "docs") {
+                if !matches!(area, "designs" | "docs") {
                     continue;
                 }
             }

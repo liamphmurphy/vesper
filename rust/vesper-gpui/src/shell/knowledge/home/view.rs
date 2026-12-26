@@ -434,7 +434,6 @@ impl Workspace {
             .border_color(rgb(LINE));
         for (id, label, pane) in [
             ("kind-sw-doc", "Documents", Pane::Documents),
-            ("kind-sw-deck", "Decks", Pane::Decks),
             ("kind-sw-design", "Designs", Pane::Designs),
             ("kind-sw-canvas", "Canvases", Pane::Canvases),
         ] {
@@ -446,125 +445,6 @@ impl Workspace {
             bar = bar.child(if active { btn.primary() } else { btn.ghost() });
         }
         bar
-    }
-
-    fn home_deck_starter(&self, cx: &mut Cx) -> Div {
-        let h = &self.knowledge.home;
-        let raw_title = h.deck_title.read(cx).value();
-        let brief = h.deck_from == "blank" && kn::is_deck_brief(&raw_title);
-        let mut themes = row().flex_wrap();
-        for (idx, (theme_id, label)) in [
-            ("light", "Light"),
-            ("dark", "Dark"),
-            ("editorial", "Editorial"),
-            ("midnight", "Midnight"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = h.deck_theme == theme_id;
-            let btn = action(("deck-theme", idx), label, cx, move |ws, _, _| {
-                ws.knowledge.home.deck_theme = theme_id;
-            })
-            .disabled(h.writing);
-            themes = themes.child(if selected { btn.primary() } else { btn.ghost() });
-        }
-
-        let mut starters = row().flex_wrap();
-        let blank_sel = h.deck_from == "blank";
-        let blank_btn = action("deck-from-blank", "Blank", cx, |ws, _, _| {
-            ws.knowledge.home.deck_from = "blank".into();
-            ws.knowledge.home.outline_error = None;
-        })
-        .disabled(h.writing);
-        starters = starters.child(if blank_sel {
-            blank_btn.primary()
-        } else {
-            blank_btn
-        });
-
-        for (i, (key, name, count)) in h.slide_starters.iter().enumerate() {
-            let key_cl = key.clone();
-            let sel = h.deck_from == *key;
-            let label = if *count > 0 {
-                format!("{name} ({count})")
-            } else {
-                name.clone()
-            };
-            let btn = action(("deck-starter", i), label, cx, move |ws, _, _| {
-                ws.knowledge.home.deck_from = key_cl.clone();
-                ws.knowledge.home.outline_error = None;
-            })
-            .disabled(h.writing);
-            starters = starters.child(if sel { btn.primary() } else { btn });
-        }
-
-        let outline_sel = h.deck_from == "outline";
-        let outline_btn = action("deck-from-outline", "Draft from outline", cx, |ws, _, _| {
-            ws.knowledge.home.deck_from = "outline".into();
-        })
-        .disabled(h.writing);
-        starters = starters.child(if outline_sel {
-            outline_btn.primary()
-        } else {
-            outline_btn
-        });
-
-        let mut block = stack()
-            .gap(px(10.))
-            .child(muted(
-                "Slides you build and present with a persona. Each deck is a page in Knowledge.",
-            ))
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(input(&h.deck_title, h.writing).min_w(px(220.)))
-                    .child(themes)
-                    .child(
-                        action(
-                            "home-new-deck",
-                            if brief { "✦ Draft it" } else { "New deck" },
-                            cx,
-                            Self::home_submit_deck,
-                        )
-                        .primary()
-                        .disabled(h.writing)
-                        .debug_selector(|| "kn-start-new-deck".into()),
-                    ),
-            )
-            .child(starters);
-
-        if outline_sel {
-            let outline_empty = h.deck_outline.read(cx).value().trim().is_empty();
-            block = block.child(
-                card().p(px(12.)).child(
-                    stack()
-                        .child(section("OUTLINE (ONE SLIDE PER TOP-LEVEL LINE)"))
-                        .child(Textarea::new(&h.deck_outline).h(px(120.)).disabled(h.writing))
-                        .when_some(h.outline_error.clone(), |v, err| {
-                            v.child(muted(err).text_color(rgb(hig::RED)))
-                        })
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(muted(
-                                    "Opens with a title slide and prepares the outline for Companion Chat.",
-                                ))
-                                .child(
-                                    action(
-                                        "deck-create-outline",
-                                        "✦ Create & draft",
-                                        cx,
-                                        Self::home_submit_deck,
-                                    )
-                                    .primary()
-                                    .disabled(h.writing || outline_empty),
-                                ),
-                        ),
-                ),
-            );
-        }
-        block
     }
 
     fn home_design_starter(&self, cx: &mut Cx) -> Div {
@@ -648,13 +528,9 @@ impl Workspace {
 
     fn home_browser(&self, cx: &mut Cx) -> Div {
         let h = &self.knowledge.home;
-        let is_kind_start = matches!(
-            h.pane,
-            Pane::Documents | Pane::Decks | Pane::Designs | Pane::Canvases
-        );
+        let is_kind_start = matches!(h.pane, Pane::Documents | Pane::Designs | Pane::Canvases);
         let title = match &h.pane {
             Pane::Documents => "Documents".to_owned(),
-            Pane::Decks => "Decks".into(),
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
             Pane::Review => "Suggestions to review".into(),
@@ -686,7 +562,6 @@ impl Workspace {
                         .child(self.home_templates(cx)),
                 );
             }
-            Pane::Decks => page = page.child(self.home_deck_starter(cx)),
             Pane::Designs => page = page.child(self.home_design_starter(cx)),
             Pane::Canvases => page = page.child(self.home_canvas_starter(cx)),
             _ => {}
@@ -824,7 +699,6 @@ impl Workspace {
     fn home_note_row(&self, p: &Note, now: &Zoned, cx: &mut Cx) -> impl IntoElement + use<> {
         let id = p.id.clone();
         let icon = match p.kind.as_str() {
-            "deck" => Glyph::Presentation,
             "design" => Glyph::PenTool,
             _ => Glyph::FileText,
         };

@@ -32,7 +32,6 @@ pub(in crate::shell) enum Pane {
     #[default]
     Home,
     Documents,
-    Decks,
     Designs,
     Canvases,
     Inbox,
@@ -57,13 +56,6 @@ pub(in crate::shell) struct Home {
     notice: Option<String>,
     writing: bool,
     title: Entity<InputState>,
-    pub(super) deck_title: Entity<InputState>,
-    deck_theme: &'static str,
-    deck_from: String,
-    deck_outline: Entity<TextareaState>,
-    outline_error: Option<String>,
-    slide_starters: Vec<(String, String, i64)>,
-    starters_loaded: bool,
     pub(super) design_prompt: Entity<InputState>,
     canvas_prompt: Entity<InputState>,
     canvases_list: Vec<Value>,
@@ -108,12 +100,6 @@ impl Home {
                 .placeholder("First line for the title, then your note…")
         });
         cx.observe(&capture, |_, _, cx| cx.notify()).detach();
-        let deck_outline = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .rows(5)
-                .placeholder("Title slide\nProblem & context\nProposed architecture\nRollout plan")
-        });
-        cx.observe(&deck_outline, |_, _, cx| cx.notify()).detach();
         Self {
             pane: Pane::Home,
             vault: Vault::default(),
@@ -131,22 +117,6 @@ impl Home {
                 cx,
                 Some(Workspace::home_new_document),
             ),
-            deck_title: field(
-                "Give it a title, or describe it and its persona drafts the slides…",
-                w,
-                cx,
-                Some(Workspace::home_submit_deck),
-            ),
-            deck_theme: "light",
-            deck_from: "blank".into(),
-            deck_outline,
-            outline_error: None,
-            slide_starters: vec![
-                ("pitch".into(), "Pitch Deck".into(), 6),
-                ("architecture".into(), "Architecture Review".into(), 5),
-                ("status".into(), "Weekly Update".into(), 4),
-            ],
-            starters_loaded: false,
             design_prompt: field(
                 "Describe a flow or diagram, or paste a ticket key…",
                 w,
@@ -186,7 +156,6 @@ impl Home {
         self.filing = None;
         self.error = None;
         self.notice = None;
-        self.outline_error = None;
         self.bases.close();
         cx.notify();
     }
@@ -198,7 +167,6 @@ impl Home {
         match &self.pane {
             Pane::Home => "Home".into(),
             Pane::Documents => "Documents".into(),
-            Pane::Decks => "Decks".into(),
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
             Pane::Inbox => "Inbox".into(),
@@ -294,7 +262,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pane = match kind {
-            "deck" | "decks" | "slides" => Pane::Decks,
             "design" | "designs" => Pane::Designs,
             "canvas" | "canvases" | "doc" | "docs" => Pane::Canvases,
             "base" | "bases" => Pane::Bases,
@@ -309,51 +276,14 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_decks = pane == Pane::Decks;
         let is_canvases = pane == Pane::Canvases;
         let is_bases = pane == Pane::Bases;
         self.knowledge.home.navigate(pane, w, cx);
         if is_bases {
             self.open_bases(false, w, cx);
-        } else if is_decks {
-            self.load_home_slide_starters(w, cx);
         } else if is_canvases {
             self.load_home_canvases(w, cx);
         }
-    }
-
-    fn load_home_slide_starters(&self, w: &mut Window, cx: &mut Cx) {
-        if self.knowledge.home.starters_loaded || self.client.is_none() {
-            return;
-        }
-        self.note_request(
-            Method::GET,
-            "/api/v1/slide-starters".into(),
-            None,
-            w,
-            cx,
-            |ws, res, _, cx| {
-                if let Ok(val) = res
-                    && let Some(arr) = val["starters"].as_array()
-                {
-                    let parsed: Vec<(String, String, i64)> = arr
-                        .iter()
-                        .filter_map(|s| {
-                            Some((
-                                s["key"].as_str()?.to_owned(),
-                                s["name"].as_str()?.to_owned(),
-                                s["slide_count"].as_i64().unwrap_or(0),
-                            ))
-                        })
-                        .collect();
-                    if !parsed.is_empty() {
-                        ws.knowledge.home.slide_starters = parsed;
-                        ws.knowledge.home.starters_loaded = true;
-                    }
-                    cx.notify();
-                }
-            },
-        );
     }
 
     fn load_home_canvases(&self, w: &mut Window, cx: &mut Cx) {
@@ -372,124 +302,13 @@ impl Workspace {
                 {
                     ws.knowledge.home.canvases_list = arr
                         .iter()
-                        .filter(|c| !matches!(c["kind"].as_str(), Some("deck" | "design")))
+                        .filter(|c| !matches!(c["kind"].as_str(), Some("design")))
                         .cloned()
                         .collect();
                     cx.notify();
                 }
             },
         );
-    }
-
-    pub(super) fn home_submit_deck(&mut self, w: &mut Window, cx: &mut Cx) {
-        let h = &mut self.knowledge.home;
-        if h.writing {
-            return;
-        }
-        let raw_title = h.deck_title.read(cx).value().trim().to_owned();
-        let theme = h.deck_theme;
-        let from = h.deck_from.clone();
-        let brief = from == "blank" && kn::is_deck_brief(&raw_title);
-
-        let (title, starter, query_pair): (String, String, Option<(&'static str, String)>) = if from
-            == "outline"
-        {
-            let raw_outline = h.deck_outline.read(cx).value().to_string();
-            let split = kn::split_outline(&raw_outline, &raw_title);
-            if split.slides.is_empty() {
-                h.outline_error = Some("Add at least one line for a slide after the title.".into());
-                cx.notify();
-                return;
-            }
-            h.outline_error = None;
-            (
-                if split.title.is_empty() {
-                    "Untitled deck".into()
-                } else {
-                    split.title
-                },
-                String::new(),
-                Some(("outline", split.slides)),
-            )
-        } else if from != "blank" {
-            (
-                if raw_title.is_empty() {
-                    "Untitled deck".into()
-                } else {
-                    raw_title
-                },
-                from,
-                None,
-            )
-        } else if brief {
-            (
-                "Untitled deck".into(),
-                String::new(),
-                Some(("brief", raw_title)),
-            )
-        } else {
-            (
-                if raw_title.is_empty() {
-                    "Untitled deck".into()
-                } else {
-                    raw_title
-                },
-                String::new(),
-                None,
-            )
-        };
-
-        h.writing = true;
-        h.error = None;
-        let mut payload = json!({ "title": title, "theme": theme });
-        if !starter.is_empty() {
-            payload["starter"] = json!(starter);
-        }
-        self.note_request(
-            Method::POST,
-            "/api/v1/slides".into(),
-            Some(payload),
-            w,
-            cx,
-            move |ws, res, w, cx| {
-                ws.knowledge.home.writing = false;
-                match res {
-                    Ok(val) => {
-                        let cid = val["id"]
-                            .as_str()
-                            .or_else(|| val["canvas"]["id"].as_str())
-                            .unwrap_or("")
-                            .to_owned();
-                        if valid(&cid) {
-                            ws.knowledge
-                                .home
-                                .deck_title
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            ws.knowledge
-                                .home
-                                .deck_outline
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            ws.refresh_explorer(w, cx);
-                            let mut href = format!("/apps/slides/{cid}");
-                            if let Some((k, v)) = query_pair {
-                                let qs = url::form_urlencoded::Serializer::new(String::new())
-                                    .append_pair(k, &v)
-                                    .finish();
-                                href.push('?');
-                                href.push_str(&qs);
-                            }
-                            ws.hub_open(&href, w, cx);
-                        } else {
-                            ws.knowledge.home.error =
-                                Some("Server returned an invalid deck ID.".into());
-                        }
-                    }
-                    Err(e) => ws.knowledge.home.error = Some(e.into()),
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
     }
 
     pub(super) fn home_submit_design(&mut self, w: &mut Window, cx: &mut Cx) {

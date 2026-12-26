@@ -383,7 +383,7 @@ pub(crate) fn documents_fixture_result(
                 | Work::LibraryBytes(id, reply) => {
                     let _ = reply.try_send(Ok(bytes(&id)));
                 }
-                Work::Artwork(_, _, _, reply) => {
+                Work::Artwork(_, _, reply) => {
                     let _ = reply.try_send(Ok(Artwork::new()));
                 }
                 Work::Preview(_, _, reply) => {
@@ -537,14 +537,9 @@ impl Client {
         let _ = self.0.try_send(Work::AssetUpload(file, tx));
         rx
     }
-    pub fn artwork(
-        &self,
-        slides: bool,
-        id: String,
-        assets: Vec<String>,
-    ) -> Receiver<Result<Artwork>> {
+    pub fn artwork(&self, id: String, assets: Vec<String>) -> Receiver<Result<Artwork>> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.0.try_send(Work::Artwork(slides, id, assets, tx));
+        let _ = self.0.try_send(Work::Artwork(id, assets, tx));
         rx
     }
     pub fn asset_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {

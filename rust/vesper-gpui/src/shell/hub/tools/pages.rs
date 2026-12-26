@@ -23,7 +23,7 @@ macro_rules! destinations {
             pub(in crate::shell) fn parse(s:&str)->Option<Self>{Some(match s{
                 $($slug=>$variant,)+
                 "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
-                "desktop"=>Desktops,"docs"|"canvas"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,_=>return None})}
+                "desktop"=>Desktops,"docs"|"canvas"=>Canvases,"artifact"=>Artifacts,_=>return None})}
             pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
             fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
         }
@@ -37,7 +37,6 @@ destinations! {
  Learn,"learn","Learn",BookOpen,"Courses","learn/courses","";
  Artifacts,"artifacts","Artifacts",FileText,"Artifacts","artifacts","artifacts";
  Canvases,"canvases","Canvas",SquarePen,"Canvases","canvases","canvases";
- Slides,"slides","Slides",Presentation,"Slides","slides","decks";
  Designs,"designs","Designs",PenTool,"Designs","designs","designs";
  Evals,"evals","Eval Studio",Target,"Suites","evals/suites","suites";
  Http,"http","HTTP Client",Braces,"HTTP workspaces","http/workspaces","workspaces";
@@ -157,7 +156,7 @@ fn chat(id: String, cx: &Cx) -> Button {
 }
 impl Workspace {
     pub(in crate::shell) fn has_doc_inspector(&self) -> bool {
-        matches!(self.route(), Some(Route::Page(Slides | Designs | Canvases)))
+        matches!(self.route(), Some(Route::Page(Designs | Canvases)))
             && !self
                 .route()
                 .and_then(|r| match r {
@@ -172,16 +171,16 @@ impl Workspace {
         if !self.has_doc_inspector() {
             return false;
         }
-        // Slides and Designs embed Companion Chat inside their persistent 3-pane Studio Inspector
-        // once the document is loaded (not presenting).
-        if let Some(Route::Page(p @ (Slides | Designs))) = self.route()
+        // Designs embed Companion Chat inside their persistent 3-pane Studio Inspector
+        // once the document is loaded.
+        if let Some(Route::Page(Designs)) = self.route()
             && self
                 .hub
                 .tools
                 .pages
                 .document
                 .as_ref()
-                .is_some_and(|d| d.kind == p && !d.presenting)
+                .is_some_and(|d| d.kind == Designs)
         {
             return false;
         }
@@ -195,7 +194,7 @@ impl Workspace {
     ) {
         self.doc_inspector_open = !self.doc_inspector_open;
         if let Some(d) = self.hub.tools.pages.document.as_mut()
-            && matches!(d.kind, Slides | Designs)
+            && d.kind == Designs
         {
             d.canvas.inspector_tab = if self.doc_inspector_open {
                 documents::manipulation::InspectorTab::Chat
@@ -289,11 +288,11 @@ impl Workspace {
     pub(super) fn set_page_id(&mut self, p: Destination, id: &str) {
         self.stop_playback();
         self.detach_console();
-        if matches!(p, Slides | Designs | Canvases) {
+        if matches!(p, Designs | Canvases) {
             self.hub.tools.pages.pending_brief = None;
             self.doc_chat.invalidate();
         }
-        if matches!(p, Slides | Designs | Canvases) {
+        if matches!(p, Designs | Canvases) {
             self.hub.tools.pages.canvas_editor = None;
             self.hub.tools.pages.canvas_history = false;
             self.hub.tools.pages.edit_new_canvas = false;
@@ -448,7 +447,7 @@ impl Workspace {
                     keys.push(("Design", format!("designs/{id}")));
                     keys.push(("Proposals", format!("designs/{id}/proposals")))
                 }
-                Slides | Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
+                Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
                 _ => {}
             }
         }
@@ -582,7 +581,6 @@ impl Workspace {
                     Http => "Workspaces",
                     Evals => "All suites",
                     Desktops => "All desktops",
-                    Slides => "All decks",
                     Designs => "All designs",
                     Artifacts => "All artifacts",
                     Canvases => "All canvases",
@@ -828,7 +826,6 @@ impl Workspace {
             let state = match (p, state) {
                 (Canvases, "text") => "Markdown",
                 (Canvases, "svg") => "SVG",
-                (Canvases, "deck") => "Slides",
                 (Canvases, "design") => "Design",
                 (Artifacts, "adr") => "ADR",
                 (Artifacts, "prd") => "PRD",
@@ -842,7 +839,7 @@ impl Workspace {
                 row()
                     .child(hig::tile(
                         p.icon(),
-                        if matches!(p, Learn | Canvases | Slides | Designs) {
+                        if matches!(p, Learn | Canvases | Designs) {
                             hig::VIOLET
                         } else {
                             BLUE
@@ -928,7 +925,7 @@ impl Workspace {
     }
     pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let selected_id = self.selected(p);
-        let studio_full_bleed = matches!(p, Slides | Designs)
+        let studio_full_bleed = p == Designs
             && !selected_id.is_empty()
             && !self
                 .hub
@@ -994,7 +991,7 @@ impl Workspace {
         if std::env::var_os("VESPER_GPUI_EMPTY").is_some() {
             return;
         }
-        if matches!(p, Slides | Designs) {
+        if p == Designs {
             self.document_fixture(p);
             return;
         }
@@ -1087,7 +1084,7 @@ fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
             Scheduled | Reports | Recorder | Learn => Some("Personal"),
             Evals | Http | Clusters | Desktops => Some("Developer"),
             Calendar => None,
-            Artifacts | Canvases | Slides | Designs => continue,
+            Artifacts | Canvases | Designs => continue,
         };
         let header = if next_group.is_some() && next_group != active_group {
             active_group = next_group;
@@ -1110,7 +1107,7 @@ mod destination_link_tests {
         assert!(
             !links
                 .iter()
-                .any(|(_, p)| matches!(p, Artifacts | Canvases | Slides | Designs)),
+                .any(|(_, p)| matches!(p, Artifacts | Canvases | Designs)),
             "documents have dedicated shortcuts"
         );
         assert_eq!(links[0], (None, Calendar));
@@ -1124,7 +1121,7 @@ mod destination_link_tests {
 #[gpui::test]
 fn opening_inspector_during_navigation_never_attaches_previous_chat(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
-    for kind in [Designs, Slides, Canvases] {
+    for kind in [Designs, Canvases] {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = sent.clone();
         let mut view = None;

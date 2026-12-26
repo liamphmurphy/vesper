@@ -30,7 +30,6 @@ use vesper_db::models::{
 use vesper_harness::agentdef::{self, Mode};
 use vesper_knowledge::artifacts::{self, PageChange, Properties};
 use vesper_knowledge::canvas;
-use vesper_knowledge::deck;
 use vesper_knowledge::design;
 use vesper_knowledge::designs::{self, WorkerError};
 use vesper_knowledge::home;
@@ -385,7 +384,7 @@ pub fn register(reg: &mut ToolRegistry) {
     // -----------------------------------------------------------------------
     reg.register(ToolDef::new(
         "list_pages",
-        "Find pages by folder, tag, property, date, audience or kind (document, deck or design). Returns summaries and version IDs; read only the sections you need.",
+        "Find pages by folder, tag, property, date, audience or kind (document or design). Returns summaries and version IDs; read only the sections you need.",
         json!({
             "type": "object",
             "properties": {
@@ -2598,14 +2597,7 @@ async fn check_canvas_page_body(pool: &sqlx::PgPool, a: &Artifact) -> Result<(),
         )
         .into());
     }
-    Err(AppError::invalid(
-        "ref",
-        format!(
-            "{} is a slide deck, not text: it is canvas {cid}, which canvas_read opens from its own chat",
-            a.title
-        ),
-    )
-    .into())
+    Ok(())
 }
 
 async fn set_page_chat(
@@ -4983,70 +4975,6 @@ async fn require_svg(deps: &Deps, caller: &Caller, scope: &ChatScope) -> Result<
     Ok(())
 }
 
-async fn resolve_saved_themes(
-    pool: &sqlx::PgPool,
-    chat_id: Uuid,
-    ops: &mut [canvas::Op],
-) -> Result<(), McpError> {
-    let mut saved: Option<Vec<(String, Value, Value)>> = None;
-    for op in ops.iter_mut() {
-        if op.op != "set_theme" {
-            continue;
-        }
-        let obj = &op.value;
-        if obj.len() != 1 {
-            continue;
-        }
-        let Some(name) = obj.get("preset").and_then(Value::as_str).map(str::to_owned) else {
-            continue;
-        };
-        let norm = name.trim().to_ascii_lowercase();
-        if deck::templates::theme_preset(&norm).is_some() {
-            continue;
-        }
-        let list = match saved.as_ref() {
-            Some(l) => l,
-            None => {
-                let rows = sqlx::query(
-                    "SELECT dt.name, dt.fonts, dt.colors \
-                     FROM deck_themes dt \
-                     JOIN chat_sessions cs ON cs.created_by = dt.user_id \
-                       AND cs.workspace_id = dt.workspace_id \
-                     WHERE cs.id = $1 \
-                     ORDER BY dt.name ASC",
-                )
-                .bind(chat_id)
-                .fetch_all(pool)
-                .await?;
-                let loaded: Vec<(String, Value, Value)> = rows
-                    .into_iter()
-                    .map(|r| (r.get("name"), r.get("fonts"), r.get("colors")))
-                    .collect();
-                saved.insert(loaded)
-            }
-        };
-        let mut found = false;
-        for (tname, fonts, colors) in list {
-            if tname.trim().eq_ignore_ascii_case(name.trim()) {
-                let fonts_bytes = serde_json::to_vec(fonts)?;
-                let colors_bytes = serde_json::to_vec(colors)?;
-                let th = deck::templates::saved_theme(tname, &fonts_bytes, &colors_bytes)?;
-                let mut map = Map::new();
-                map.insert("name".into(), json!(th.name));
-                map.insert("fonts".into(), json!(th.fonts));
-                map.insert("colors".into(), json!(th.colors));
-                op.value = map;
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return Err(AppError::invalid("preset", format!("unknown deck theme {name:?}")).into());
-        }
-    }
-    Ok(())
-}
-
 #[derive(Deserialize)]
 struct CanvasCreateIn {
     #[serde(default)]
@@ -5066,13 +4994,6 @@ async fn canvas_create(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     let scope = canvas_scope(&ctx.deps, &ctx.caller, "canvas_create").await?;
     if input.kind == canvas::KIND_SVG {
         require_svg(&ctx.deps, &ctx.caller, &scope).await?;
-    }
-    if input.kind == canvas::KIND_DECK {
-        return Err(AppError::invalid(
-            "kind",
-            "slide decks are started in the Slides app; ask the person to start one there",
-        )
-        .into());
     }
     if input.kind == canvas::KIND_DESIGN {
         return Err(AppError::invalid("kind", "start a design with design_create").into());
@@ -5120,7 +5041,7 @@ struct CanvasPatchIn {
 }
 
 async fn canvas_patch(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let mut input: CanvasPatchIn = parse_args(args)?;
+    let input: CanvasPatchIn = parse_args(args)?;
     let scope = canvas_scope(&ctx.deps, &ctx.caller, "canvas_patch").await?;
     let cv = fetch_chat_canvas(&ctx.deps.pool, scope.chat_id, input.canvas_id).await?;
     if cv.kind == canvas::KIND_SVG {
@@ -5140,9 +5061,6 @@ async fn canvas_patch(ctx: ToolContext, args: Value) -> Result<Value, McpError> 
             canvas::design_ops(&input.ops),
         )
         .await;
-    }
-    if cv.kind == canvas::KIND_DECK {
-        resolve_saved_themes(&ctx.deps.pool, scope.chat_id, &mut input.ops).await?;
     }
     let svc = canvas_service(&ctx.deps);
     let v = svc
