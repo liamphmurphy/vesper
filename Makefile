@@ -3,7 +3,7 @@
 # on the host against a local Postgres for development.
 SHELL := /bin/bash
 
-.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-rust-changed test-rust-changed build-rust-bins-changed check-rust-sql-changed lint-macos lint-vendor-agnostic lint-gpui lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
+.PHONY: help signin dev-infra dev-infra-stop stop-dev dev api runner test test-worker test-rust test-mac test-mac-changed build-rust-apple build-ios lint lint-rust check-rust-sql lint-rust-changed test-rust-changed build-rust-bins-changed check-rust-sql-changed gpui-check-changed lint-macos lint-vendor-agnostic lint-gpui lint-gates-parity build build-rust build-rust-bins build-rust-server vesper-tui reset mac-app
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -132,6 +132,9 @@ build-rust-bins-changed: ## Build the Rust binaries affected by changed files (V
 # `cargo run -p vesper migrate` must build into rust/target like check-rust-sql.
 check-rust-sql-changed: ## Run check-rust-sql only when SQL or migrations changed (needs TEST_DATABASE_URL then)
 	@CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo run -q --manifest-path rust/Cargo.toml -p xtask -- rust-changed sql
+
+gpui-check-changed: ## Build and test GPUI (make -C macos gpui-check) when changed files reach it (VESPER_CHANGED_FILES or git diff)
+	@VESPER_RUST_TARGET_DIR="$${CARGO_TARGET_DIR:-}" $(XTASK) rust-changed gpui
 
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo build --manifest-path rust/Cargo.toml --bins
