@@ -144,8 +144,11 @@ impl Pending {
         }
     }
 
-    /// When the next pass should run, if anything is pending.
-    fn run_at(&self, cfg: &IndexerConfig, throttled: bool) -> Option<Instant> {
+    /// When the next pass should run, if anything is pending. A backlog is
+    /// due at `now`, the caller's clock reading: reading the clock again here
+    /// would put it after `now`, and a loop comparing the two (where clock
+    /// ticks are finer than the gap, as on Linux) would never run it.
+    fn run_at(&self, cfg: &IndexerConfig, throttled: bool, now: Instant) -> Option<Instant> {
         let changes = self.first.map(|first| {
             if throttled {
                 first + cfg.quiet_throttled
@@ -153,7 +156,7 @@ impl Pending {
                 (self.last.unwrap_or(first) + cfg.quiet).min(first + cfg.max_delay)
             }
         });
-        let backlog = (self.full || self.catch_up_at.is_some()).then(Instant::now);
+        let backlog = (self.full || self.catch_up_at.is_some()).then_some(now);
         let at = match (changes, backlog) {
             (Some(a), Some(b)) => a.min(b),
             (a, b) => a.or(b)?,
@@ -191,7 +194,7 @@ impl Service {
                 st.full = true;
                 next_sweep = now + sweep_every(feed.is_some());
             }
-            let run_at = st.run_at(&cfg, throttled);
+            let run_at = st.run_at(&cfg, throttled, now);
             if run_at.is_some_and(|at| at <= now) {
                 let was_full = st.full;
                 let budget = if throttled {
@@ -317,37 +320,51 @@ mod tests {
         let cfg = IndexerConfig::default();
         let ws = Uuid::new_v4();
         let mut st = Pending::default();
-        assert!(st.run_at(&cfg, false).is_none(), "nothing pending");
+        let now = Instant::now();
+        assert!(st.run_at(&cfg, false, now).is_none(), "nothing pending");
 
         st.note(&[change("persona", Some(ws)), change("mail", Some(ws))]);
-        assert!(st.dirty.is_empty() && st.run_at(&cfg, false).is_none());
+        assert!(st.dirty.is_empty() && st.run_at(&cfg, false, now).is_none());
 
         let gone = change("calendar", None);
         st.note(&[change("memory", Some(ws)), gone.clone()]);
         assert_eq!(st.dirty.iter().copied().collect::<Vec<_>>(), vec![ws]);
         assert!(st.gone.contains(&gone.id));
         let first = st.first.unwrap();
-        assert_eq!(st.run_at(&cfg, false), Some(first + cfg.quiet));
-        assert_eq!(st.run_at(&cfg, true), Some(first + cfg.quiet_throttled));
+        assert_eq!(st.run_at(&cfg, false, now), Some(first + cfg.quiet));
+        assert_eq!(
+            st.run_at(&cfg, true, now),
+            Some(first + cfg.quiet_throttled)
+        );
 
         // A steady stream still runs by `max_delay` after the first change.
         st.last = Some(first + cfg.max_delay);
-        assert_eq!(st.run_at(&cfg, false), Some(first + cfg.max_delay));
+        assert_eq!(st.run_at(&cfg, false, now), Some(first + cfg.max_delay));
 
         // A spent budget holds the next pass back until the catch-up time.
         let later = first + Duration::from_secs(60);
         st.catch_up_at = Some(later);
-        assert_eq!(st.run_at(&cfg, false), Some(later));
+        assert_eq!(st.run_at(&cfg, false, now), Some(later));
     }
 
     #[test]
-    fn a_full_pass_is_due_now() {
+    fn a_backlog_is_due_at_the_loops_clock_reading() {
         let cfg = IndexerConfig::default();
-        let st = Pending {
+        let mut st = Pending {
             full: true,
             ..Pending::default()
         };
-        let at = st.run_at(&cfg, false).unwrap();
-        assert!(at <= Instant::now());
+        // The loop reads the clock once and runs whatever is due by then; a
+        // full pass must be due at that reading, not at a later one.
+        let now = Instant::now();
+        assert_eq!(st.run_at(&cfg, false, now), Some(now));
+
+        // A catch-up whose pause is over runs now; one still pausing waits.
+        st.full = false;
+        st.catch_up_at = Some(now - Duration::from_millis(1));
+        assert_eq!(st.run_at(&cfg, false, now), Some(now));
+        let later = now + cfg.catch_up;
+        st.catch_up_at = Some(later);
+        assert_eq!(st.run_at(&cfg, false, now), Some(later));
     }
 }
