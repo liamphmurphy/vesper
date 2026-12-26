@@ -1514,6 +1514,8 @@ impl Tier2<'_> {
         ];
 
         let mut unique_caps: BTreeSet<String> = BTreeSet::new();
+        // Each command's capabilities, and whether CI runs it (`ci_job`).
+        let mut command_caps: Vec<(bool, Vec<String>)> = Vec::new();
         for (enabled, id, gate_cmds) in gates {
             if !enabled || gate_cmds.is_empty() {
                 continue;
@@ -1575,9 +1577,9 @@ impl Tier2<'_> {
                         continue;
                     }
                 }
-                for cap in self.artifacts.required_capabilities_for_command(cmd) {
-                    unique_caps.insert(cap);
-                }
+                let caps = self.artifacts.required_capabilities_for_command(cmd);
+                unique_caps.extend(caps.iter().cloned());
+                command_caps.push((!cmd.ci_job.trim().is_empty(), caps));
             }
         }
         if unique_caps.is_empty() {
@@ -1602,10 +1604,22 @@ impl Tier2<'_> {
             (cap.clone(), res)
         }))
         .await;
+        let errors: BTreeMap<String, String> = results
+            .into_iter()
+            .filter_map(|(cap, res)| res.err().map(|err| (cap, err)))
+            .collect();
+        // A command CI runs that needs something this environment lacks is
+        // deferred when it comes up, so none of its capabilities stop the
+        // other commands; every other command's failures still do.
         let mut failed = BTreeMap::new();
-        for (cap, res) in results {
-            if let Err(err) = res {
-                failed.insert(cap, err);
+        for (in_ci, caps) in &command_caps {
+            if *in_ci && caps.iter().any(|cap| self.probes.is_unavailable(cap)) {
+                continue;
+            }
+            for cap in caps {
+                if let Some(err) = errors.get(cap) {
+                    failed.insert(cap.clone(), err.clone());
+                }
             }
         }
         failed
@@ -1915,6 +1929,11 @@ pub(crate) trait GateCommandHooks: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
+    /// Why `cmd` is deferred to CI instead of run here (a capability it needs
+    /// is missing from this environment and its `ci_job` covers it).
+    fn deferral_reason(&self, _cmd: &CommandSpec) -> Option<String> {
+        None
+    }
     fn default_cargo_jobs<'a>(
         &'a self,
         _env: &'a HashMap<String, String>,
@@ -2162,6 +2181,11 @@ impl GateCommandHooks for CmdGateHooks<'_> {
             }
             Ok(())
         })
+    }
+
+    fn deferral_reason(&self, cmd: &CommandSpec) -> Option<String> {
+        let caps = self.t2.artifacts.required_capabilities_for_command(cmd);
+        self.t2.probes.deferral_reason(cmd, &caps)
     }
 
     fn default_cargo_jobs<'a>(
@@ -3151,6 +3175,20 @@ impl Runner {
                 if !hit.from_run_tool {
                     all_from_run_tool = false;
                 }
+                continue;
+            }
+            if let Some(reason) = hooks.deferral_reason(cmd) {
+                subcmds.push(SubcommandResult {
+                    name: cmd.name.clone(),
+                    command: format!("ci: {}", cmd.ci_job.trim()),
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_DEFERRED.into(),
+                    ..SubcommandResult::default()
+                });
+                if let Some(n) = reused_notes.get_mut(i) {
+                    *n = format!("deferred to CI: {reason}");
+                }
+                deferred_count += 1;
                 continue;
             }
             subcmds.push(SubcommandResult {
