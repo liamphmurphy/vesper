@@ -327,7 +327,7 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
         assert_eq!(view.read(cx).pages[0].review.panel, Outline);
     });
 
-    // Reopen on Branch (a Turn workbench sub-mode); clicking Turn workbench closes it.
+    // Reopen on Branch (a Work sub-mode); clicking Work closes it.
     ui.update(|w, cx| view.update(cx, |s, cx| s.review_branch(w, cx)));
     ui.run_until_parked();
     ui.read(|cx| {
@@ -336,8 +336,8 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
         assert_eq!(s.pages[0].review.panel, Branch);
     });
     let workbench_btn = ui
-        .debug_bounds("inspector-rail-Turn workbench")
-        .expect("Turn workbench rail button");
+        .debug_bounds("inspector-rail-Work")
+        .expect("Work rail button");
     ui.simulate_click(workbench_btn.center(), Default::default());
     ui.run_until_parked();
     ui.read(|cx| assert!(!view.read(cx).inspector));
@@ -413,8 +413,8 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     });
     ui.run_until_parked();
     let workbench_btn = ui
-        .debug_bounds("inspector-rail-Turn workbench")
-        .expect("Turn workbench rail button while offline");
+        .debug_bounds("inspector-rail-Work")
+        .expect("Work rail button while offline");
     ui.simulate_click(workbench_btn.center(), Default::default());
     ui.run_until_parked();
     ui.read(|cx| assert!(!view.read(cx).inspector));
@@ -656,8 +656,7 @@ fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext
     assert!(ui.debug_bounds("inspector-close").is_none());
     assert!(ui.debug_bounds("chat-execution-info").is_none());
     for id in [
-        "inspector-rail-Activity",
-        "inspector-rail-Turn workbench",
+        "inspector-rail-Work",
         "inspector-rail-Push review",
         "inspector-rail-Goals",
         "inspector-rail-Context",
@@ -697,5 +696,5 @@ fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext
     );
     assert!(ui.debug_bounds("chat-execution-info").is_some());
     assert!(ui.debug_bounds("inspector-rail-Goals").is_some());
-    assert!(ui.debug_bounds("inspector-rail-Activity").is_some());
+    assert!(ui.debug_bounds("inspector-rail-Work").is_some());
 }

@@ -3,7 +3,7 @@ use super::steps::Verb;
 use super::*;
 use gpui_kit_assets::IconName as Glyph;
 use std::ops::Range;
-use style::{BLUE, CAUTION, HOVER, LINE, NEGATIVE, ORANGE, RED, SELECTED, SOFT, SUNKEN, icon};
+use style::{BLUE, CAUTION, LINE, NEGATIVE, ORANGE, RED, SOFT, SUNKEN, icon};
 use vesper_client_store::turn_activity::events;
 
 /// Where expanded details indent under the step row above them.
@@ -69,7 +69,7 @@ pub(super) fn units(
 }
 
 /// "3 files · log.rs, steps.rs, rows.rs", or "log.rs · 3 edits" for one file.
-fn group_text(steps: &[Step]) -> String {
+pub(super) fn group_text(steps: &[Step]) -> String {
     let Some(first) = steps.first() else {
         return String::new();
     };
@@ -148,7 +148,7 @@ pub(super) fn live_dot(id: impl Into<ElementId>, still: bool) -> AnyElement {
     .into_any_element()
 }
 
-fn took(seconds: u64) -> String {
+pub(super) fn took(seconds: u64) -> String {
     if seconds == 0 {
         "<1s".into()
     } else {
@@ -156,267 +156,11 @@ fn took(seconds: u64) -> String {
     }
 }
 
-/// How a step or a group of them ended, for the right-hand column.
-fn ending(steps: &[Step], live: bool) -> Div {
-    let time = match (
-        steps.first().and_then(|s| s.started),
-        steps.iter().filter_map(|s| s.ended).max(),
-    ) {
-        (Some(start), Some(end)) => Some(took((end - start).max(0) as u64)),
-        _ => None,
-    };
-    let end = div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(rgb(SOFT));
-    if steps.iter().any(|s| s.done.is_none()) {
-        return end.when(live, |d| d.child(status_pill("● Running", BLUE, SELECTED)));
-    }
-    if steps.iter().any(|s| s.done == Some(false)) {
-        return end
-            .child(status_pill("✕ Failed", RED, NEGATIVE))
-            .children(time.map(|t| div().font_family("Menlo").text_size(px(12.)).child(t)));
-    }
-    end.children(time.map(|t| div().font_family("Menlo").text_size(px(12.)).child(t)))
-}
-
 pub(super) fn pill_conflict(text: impl Into<SharedString>) -> Div {
     status_pill(text, ORANGE, CAUTION)
 }
 
-pub(super) struct Row<'a> {
-    pub page: usize,
-    pub key: &'a log::Key,
-    pub live: bool,
-    pub narrow: bool,
-    pub toggles: &'a HashMap<(log::Key, usize), bool>,
-}
-
-impl Row<'_> {
-    fn line(
-        &self,
-        ix: usize,
-        steps: &[Step],
-        what: String,
-        is_group: bool,
-        open: Option<bool>,
-        cx: &Context<Workspace>,
-    ) -> Stateful<Div> {
-        let verb = steps[0].verb;
-        let failed = steps.iter().any(|s| s.done == Some(false));
-        let active = self.live && steps.iter().any(|s| s.done.is_none());
-        let (glyph, color) = if failed {
-            (Glyph::X, RED)
-        } else if active {
-            (verb.glyph(), BLUE)
-        } else {
-            (verb.glyph(), SOFT)
-        };
-        let label = format!(
-            "{} {what}{}",
-            verb.name(),
-            if failed {
-                ", failed"
-            } else if active {
-                ", running"
-            } else {
-                ""
-            }
-        );
-        let verb_color = if failed {
-            RED
-        } else if active {
-            BLUE
-        } else {
-            MUTED
-        };
-        let chevron_slot = match open {
-            Some(is_open) => chevron(is_open),
-            None => div().flex_none().size(px(12.)),
-        };
-        let base = div()
-            .id(("step", ix))
-            .debug_selector(move || format!("step-{ix}"))
-            .w_full()
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .when(active, |d| {
-                d.bg(rgb(SELECTED).opacity(0.45))
-                    .border_l_2()
-                    .border_color(rgb(BLUE))
-            })
-            .hover(|v| v.bg(rgb(HOVER)));
-
-        let line = if self.narrow {
-            // Stack at narrow widths or high text scale so verbs never clip into targets.
-            let target = if is_group {
-                div().text_size(px(13.)).text_color(rgb(TEXT)).child(what)
-            } else {
-                mono().truncate().text_color(rgb(TEXT)).child(what)
-            };
-            base.flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(icon(glyph, color, 14.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(12.5))
-                                .text_color(rgb(verb_color))
-                                .child(verb.name()),
-                        )
-                        .child(div().flex_1())
-                        .child(ending(steps, self.live))
-                        .child(chevron_slot),
-                )
-                .child(div().pl(px(22.)).min_w_0().child(target))
-        } else {
-            let target = if is_group {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .text_color(rgb(TEXT))
-                    .child(what)
-            } else {
-                mono()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(what)
-            };
-            base.min_h(px(36.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(icon(glyph, color, 14.))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(54.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.5))
-                        .text_color(rgb(verb_color))
-                        .child(verb.name()),
-                )
-                .child(target)
-                .child(ending(steps, self.live))
-                .child(chevron_slot)
-        };
-
-        let Some(open) = open else {
-            return line;
-        };
-        let page = self.page;
-        let toggle = (self.key.clone(), ix);
-        line.role(Role::Button)
-            .aria_label(label)
-            .aria_expanded(open)
-            .tab_index(0)
-            .focus(|v| v.border_2().border_color(rgb(BLUE)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let d = &mut this.pages[page];
-                d.activity.log.steps.insert(toggle.clone(), !open);
-                d.scroll.invalidate();
-                cx.notify();
-            }))
-    }
-
-    fn open(&self, ix: usize, default: bool) -> bool {
-        self.toggles
-            .get(&(self.key.clone(), ix))
-            .copied()
-            .unwrap_or(default)
-    }
-
-    pub fn step(&self, ix: usize, step: &Step, divider: bool, cx: &Context<Workspace>) -> Div {
-        let failed = step.done == Some(false);
-        let subject = if step.verb == Verb::Run {
-            compact_command(&step.subject).to_owned()
-        } else {
-            step.subject.clone()
-        };
-        let hidden = !step.request.is_empty()
-            && (step.request != subject || self.narrow || step.verb == Verb::Run);
-        let more = failed || hidden || !step.output.is_empty();
-        let open = more.then(|| self.open(ix, failed));
-        div()
-            .when(divider, |d| d.border_t_1().border_color(rgb(LINE)))
-            .child(self.line(ix, std::slice::from_ref(step), subject, false, open, cx))
-            .when(open == Some(true), |d| d.child(detail(ix, step)))
-    }
-
-    pub fn group(
-        &self,
-        range: Range<usize>,
-        calls: &[Step],
-        divider: bool,
-        cx: &Context<Workspace>,
-    ) -> Div {
-        let ix = range.start;
-        let steps = &calls[range];
-        let open = self.open(ix, false);
-        let mut view = div()
-            .when(divider, |d| d.border_t_1().border_color(rgb(LINE)))
-            .child(self.line(ix, steps, group_text(steps), true, Some(open), cx));
-        if open {
-            view = view.child(
-                div()
-                    .ml(px(INDENT))
-                    .mr(px(8.))
-                    .mb(px(8.))
-                    .pl(px(10.))
-                    .border_l_2()
-                    .border_color(rgb(BORDER))
-                    .children(steps.iter().map(|step| {
-                        let end = match step.changed {
-                            Some((added, removed)) => format!("+{added} −{removed}"),
-                            None => step.seconds().map(took).unwrap_or_default(),
-                        };
-                        div()
-                            .min_h(px(28.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(6.))
-                            .child(
-                                mono()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(rgb(TEXT))
-                                    .child(step.subject.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family("Menlo")
-                                    .text_size(px(12.))
-                                    .text_color(rgb(SOFT))
-                                    .child(end),
-                            )
-                    })),
-            );
-        }
-        view
-    }
-}
-
-fn compact_command(command: &str) -> &str {
+pub(super) fn compact_command(command: &str) -> &str {
     let mut words = command.splitn(3, ' ');
     let shell = words
         .next()
@@ -466,7 +210,7 @@ impl RenderOnce for Highlighted {
 }
 
 /// The whole command or path, then the whole answer — errors get the semantic negative wash.
-fn detail(ix: usize, step: &Step) -> Div {
+pub(super) fn sections(ix: usize, step: &Step, max_h: f32) -> Div {
     let failed = step.done == Some(false);
     let output = if failed && step.output.is_empty() {
         "It failed without an error message.".to_owned()
@@ -510,7 +254,7 @@ fn detail(ix: usize, step: &Step) -> Div {
                     .id((name, ix))
                     .w_full()
                     .min_w_0()
-                    .max_h(px(240.))
+                    .max_h(px(max_h))
                     .overflow_y_scroll()
                     .text_color(rgb(ink))
                     .child(if name == "request" && step.verb == Verb::Run {
@@ -532,7 +276,7 @@ fn detail(ix: usize, step: &Step) -> Div {
     };
     let request = Some(step.request.clone()).filter(|s| !s.is_empty());
     let divided = request.is_some();
-    let body = div()
+    div()
         .flex_1()
         .min_w_0()
         .flex()
@@ -548,8 +292,14 @@ fn detail(ix: usize, step: &Step) -> Div {
                 section("output", heading, output, ink, wash)
                     .when(divided, |d| d.border_t_1().border_color(rgb(LINE))),
             )
-        });
+        })
+}
+
+/// A step's detail under its rail row, where no Work pane can show it.
+pub(super) fn detail(ix: usize, step: &Step) -> Div {
+    let failed = step.done == Some(false);
     div()
+        .debug_selector(move || format!("step-detail-{ix}"))
         .ml(px(INDENT))
         .mr(px(8.))
         .mt(px(4.))
@@ -567,7 +317,7 @@ fn detail(ix: usize, step: &Step) -> Div {
                 .w(px(3.))
                 .bg(rgb(if failed { RED } else { BORDER })),
         )
-        .child(body)
+        .child(sections(ix, step, 240.))
 }
 
 #[cfg(test)]

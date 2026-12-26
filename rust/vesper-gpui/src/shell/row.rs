@@ -202,16 +202,26 @@ fn turn_detail_rows_normalize_every_harness_and_format_fields() {
 }
 
 pub(super) struct MessageChrome {
+    /// The turn's notes and steps, between the name line and the reply.
+    pub rail: Div,
     pub log: Div,
     pub details: Option<Button>,
+    /// Stands in for the portrait, so a live reply can wear its ring.
+    pub avatar: Option<AnyElement>,
+    /// What a live reply is waiting on, after its name.
+    pub status: Option<AnyElement>,
     pub fade: bool,
     pub personal: bool,
-    /// How far below the row top the live text sat, while its header settles.
-    pub settling: Option<Pixels>,
 }
 
-/// How long a settled reply's header takes to shrink from the live header.
-pub(super) const SETTLE: std::time::Duration = std::time::Duration::from_millis(220);
+/// The avatar's size in a reply, which the work rail runs under.
+pub(super) fn diameter(personal: bool, appearance: hub::Appearance) -> f32 {
+    if personal && appearance.avatar == 0 {
+        24.
+    } else {
+        appearance.diameter()
+    }
+}
 
 pub(super) fn message(
     id: usize,
@@ -221,25 +231,18 @@ pub(super) fn message(
     meta: &Value,
     appearance: hub::Appearance,
     MessageChrome {
+        rail,
         log,
         details,
+        avatar,
+        status,
         fade,
         personal,
-        settling,
     }: MessageChrome,
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
-    let has_header = live.as_ref().is_some_and(|v| v.has_header);
-    let probe = live
-        .as_ref()
-        .filter(|v| v.has_header)
-        .and_then(|v| v.cards.clone());
-    let diameter = if personal && appearance.avatar == 0 {
-        24.
-    } else {
-        appearance.diameter()
-    };
-    let avatar = character::avatar(id, author, meta, diameter);
+    let diameter = diameter(personal, appearance);
+    let avatar = avatar.unwrap_or_else(|| character::avatar(id, author, meta, diameter));
     let avatar = if fade {
         let color = character::orbit_color(&meta["persona"], appearance.contrast);
         div()
@@ -265,7 +268,10 @@ pub(super) fn message(
         avatar
     };
     let mut avatar = Some(avatar);
+    // As tall live as settled, with its details button, so the text under
+    // it doesn't move when the reply is saved.
     let name = div()
+        .min_h(px(24.))
         .font_weight(FontWeight::SEMIBOLD)
         .mb(px(if personal { 14. } else { 7. }))
         .flex()
@@ -294,7 +300,8 @@ pub(super) fn message(
                         .child(local.strftime(fmt).to_string()),
                 )
             },
-        );
+        )
+        .children(status);
     let name = name.when_some(details, |v, b| {
         if personal {
             return v.child(reply_actions::reveal_action(b));
@@ -326,15 +333,7 @@ pub(super) fn message(
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .relative()
-        .child(rich::message_body(id, body, live))
-        .children(probe.map(|cards| {
-            canvas(
-                move |bounds, _, cx| cards.read(cx).measure_header(None, Some(bounds.origin.y)),
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0()
-        }));
+        .child(rich::message_body(id, body, live));
     let reading_scale = appearance.content_scale();
     let row = div()
         .flex()
@@ -365,36 +364,15 @@ pub(super) fn message(
                 .child(text),
         )
     } else {
-        row.when(!has_header, |v| v.children(avatar))
-            // The live header replaces the avatar. Keep its column, so the
-            // saved reply lands on the same lines instead of re-wrapping.
-            .when(has_header, |v| {
-                v.pt_3().when(!personal, |v| v.pl(px(diameter + 10.)))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when(!has_header, |v| {
-                        let name = name.text_size(px(14.));
-                        // The reply that just settled starts as far down as
-                        // its live text did, then its header area shrinks.
-                        v.child(match settling {
-                            Some(inset) => div()
-                                .min_h(inset)
-                                .child(name)
-                                .with_animation(
-                                    ("settle-header", id),
-                                    Animation::new(SETTLE).with_easing(ease_out_quint()),
-                                    move |v, t| v.min_h(inset * (1. - t)),
-                                )
-                                .into_any_element(),
-                            None => name.into_any_element(),
-                        })
-                    })
-                    .child(text)
-                    .child(log),
-            )
+        row.children(avatar).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(name.text_size(px(14.)))
+                .child(rail)
+                .child(text)
+                .child(log),
+        )
     };
     div().w_full().mb_1().flex().justify_center().child(row)
 }

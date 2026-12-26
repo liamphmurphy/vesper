@@ -139,6 +139,18 @@ impl Verb {
             Self::Use => "Using",
         }
     }
+    /// For a folded line: "read log.rs, steps.rs · ran cargo test".
+    pub fn past(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Search => "searched",
+            Self::Run => "ran",
+            Self::Edit => "edited",
+            Self::View => "viewed",
+            Self::Ask => "asked",
+            Self::Use => "used",
+        }
+    }
     pub fn glyph(self) -> Glyph {
         match self {
             Self::Read => Glyph::BookOpen,
@@ -249,34 +261,6 @@ fn changed_lines(input: &Value) -> Option<(usize, usize)> {
             .try_fold((0, 0), |sum, edit| edit.map(|e| (sum.0 + e.0, sum.1 + e.1))),
         None => one(input),
     }
-}
-
-pub(super) fn summary(calls: &[Step]) -> String {
-    if let [one] = calls {
-        return one.description();
-    }
-    let mut groups = Vec::<(&str, usize)>::new();
-    for call in calls {
-        if let Some((_, n)) = groups
-            .iter_mut()
-            .find(|(name, _)| *name == call.tool.as_str())
-        {
-            *n += 1;
-        } else {
-            groups.push((&call.tool, 1));
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(name, n)| {
-            if n == 1 {
-                name.into()
-            } else {
-                format!("{name} ×{n}")
-            }
-        })
-        .collect::<Vec<String>>()
-        .join(" · ")
 }
 
 fn call_id(p: &Value) -> &str {
@@ -406,12 +390,6 @@ impl Step {
                 || self.subject.clone(),
                 |line| line.chars().take(160).collect(),
             )
-    }
-    pub fn live_detail(&self) -> String {
-        self.command
-            .as_deref()
-            .and_then(|s| s.lines().next())
-            .map_or_else(|| self.description(), |s| s.chars().take(160).collect())
     }
     pub fn description(&self) -> String {
         if self.target.is_empty() {
@@ -916,7 +894,6 @@ mod tests {
         assert_eq!(r.active, Some(2));
         assert_eq!(r.turns[&1][0].done, None);
         assert_eq!(r.turns[&2].len(), 2);
-        assert_eq!(super::summary(&r.turns[&2]), "Bash · Edit");
         assert_eq!(r.turns[&2][0].scene.kind, "tests");
         assert_eq!(r.turns[&2][0].done, Some(false));
         assert_eq!(r.turns[&2][1].done, None);

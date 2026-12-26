@@ -320,6 +320,158 @@ impl Lane {
     }
 }
 
+fn started<'a>(lanes: &'a [Lane], steps: &Option<std::ops::Range<usize>>) -> Vec<&'a Lane> {
+    lanes
+        .iter()
+        .filter(|lane| match (steps, lane.step) {
+            (Some(steps), Some(step)) => steps.contains(&step),
+            (None, None) => true,
+            _ => false,
+        })
+        .collect()
+}
+
+/// The subagents on a reply's rail: one line for the group, then one per
+/// subagent saying what it's doing or how it ended. They never fold into the
+/// step count, and clicking any of them opens them all in the Work pane.
+pub(super) fn rail_block(
+    rail: &rail::Rail,
+    steps: Option<std::ops::Range<usize>>,
+    cx: &Context<Workspace>,
+) -> Option<Div> {
+    let lanes = started(rail.lanes, &steps);
+    if lanes.is_empty() {
+        return None;
+    }
+    let live = rail.live;
+    let selected = matches!(
+        rail.selected,
+        Some(inspect::Selection::Agents(key, at)) if key == rail.key && *at == steps
+    );
+    let running = lanes.iter().any(|l| l.phase(live) == Phase::Running);
+    let failed = lanes
+        .iter()
+        .any(|l| matches!(l.phase(live), Phase::Failed | Phase::Conflict));
+    let counts = tally(
+        &lanes,
+        live,
+        &[
+            Phase::Running,
+            Phase::Queued,
+            Phase::Done,
+            Phase::Conflict,
+            Phase::Failed,
+            Phase::Stopped,
+        ],
+    );
+    let id = steps.as_ref().map_or(usize::MAX, |r| r.start);
+    let head = rail
+        .row(("rail-agents", id).into(), selected)
+        .debug_selector(|| "rail-agents".into())
+        .aria_label(format!(
+            "{}: {}",
+            log::quantity(lanes.len(), "subagent"),
+            counts
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .child(rail.dot(
+            if failed {
+                rail::Node::Failed
+            } else if running {
+                rail::Node::Running
+            } else {
+                rail::Node::Done
+            },
+            0.,
+            ("rail-agents-pulse", id),
+        ))
+        .child(icon(Glyph::Users, if running { BLUE } else { MUTED }, 12.))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if running { BLUE } else { MUTED }))
+                .child(log::quantity(lanes.len(), "subagent")),
+        )
+        .child(counted(div().min_w_0().text_color(rgb(SOFT)), counts, SOFT))
+        .on_click(rail.select(
+            inspect::Selection::Agents(rail.key.clone(), steps.clone()),
+            cx,
+        ));
+    let mut block = div().flex().flex_col().child(head);
+    // Where there's no Work pane, the block opens to the full list in place.
+    let open_here = rail
+        .state
+        .agents
+        .get(&(rail.key.clone(), steps.as_ref().map(|r| r.start)))
+        .copied()
+        .unwrap_or(false);
+    if open_here {
+        let still = rail.still || live;
+        return list(
+            rail.page,
+            rail.key,
+            rail.lanes,
+            steps,
+            (live, still),
+            &rail.state.lanes,
+            cx,
+        )
+        .map(|full| block.child(full).mb(px(4.)));
+    }
+    for lane in lanes {
+        let r = &lane.record;
+        let phase = lane.phase(live);
+        let (status, code) = lane.status(live);
+        let lane_id = r.id.clone();
+        block = block.child(
+            div()
+                .id(SharedString::from(format!("rail-lane-{lane_id}")))
+                .debug_selector(move || format!("rail-lane-{lane_id}"))
+                .min_h(px(22.))
+                .pl(px(18.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .rounded(px(6.))
+                .hover(|d| d.bg(rgb(HOVER)))
+                .child(lane.mark(live, rail.still))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(r.display_name()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(phase.color()))
+                        .child(status),
+                )
+                .children(code.map(|code| {
+                    mono()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(SOFT))
+                        .child(code)
+                }))
+                .on_click(rail.select(
+                    inspect::Selection::Agents(rail.key.clone(), steps.clone()),
+                    cx,
+                )),
+        );
+    }
+    Some(block.mb(px(4.)))
+}
+
 /// The subagents `steps` started, or with `None` those whose step is missing.
 pub(super) fn list(
     page: usize,
@@ -330,14 +482,7 @@ pub(super) fn list(
     toggles: &HashMap<(log::Key, String), bool>,
     cx: &Context<Workspace>,
 ) -> Option<Div> {
-    let lanes = lanes
-        .iter()
-        .filter(|lane| match (&steps, lane.step) {
-            (Some(steps), Some(step)) => steps.contains(&step),
-            (None, None) => true,
-            _ => false,
-        })
-        .collect::<Vec<_>>();
+    let lanes = started(lanes, &steps);
     if lanes.is_empty() {
         return None;
     }

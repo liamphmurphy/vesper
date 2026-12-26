@@ -318,8 +318,12 @@ fn mid_turn_refresh_keeps_persona_character_portraits(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn orbit_disclosure_and_sticky_quiet_follow_three_turn_tiers() {
+fn sticky_quiet_follows_three_turn_tiers() {
     use vesper_client_store::turn_activity::TaTurnTier;
+    let tier = |act: &Activity| {
+        let (_, seq, run) = act.active().expect("a live turn");
+        orbit::classify_run_turn_tier(run, seq)
+    };
 
     let run_with_tools = |tools: &[&str]| {
         let mut run = Run::default();
@@ -360,8 +364,7 @@ fn orbit_disclosure_and_sticky_quiet_follow_three_turn_tiers() {
         "run-t0".into(),
         run_with_tools(&["set_chat_title", "read_memory"]),
     );
-    assert_eq!(act.turn_tier(), TaTurnTier::PureChat);
-    assert_eq!(act.disclosure(), None);
+    assert_eq!(tier(&act), TaTurnTier::PureChat);
     assert!(!act.thread_has_real_work());
 
     // Tier 1: Grounded Chat with 2 quick read-only Knowledge lookups.
@@ -370,22 +373,19 @@ fn orbit_disclosure_and_sticky_quiet_follow_three_turn_tiers() {
         "run-t1".into(),
         run_with_tools(&["set_chat_title", "search_knowledge", "read_page"]),
     );
-    assert_eq!(act.turn_tier(), TaTurnTier::GroundedChat);
-    assert_eq!(act.disclosure(), None);
+    assert_eq!(tier(&act), TaTurnTier::GroundedChat);
     assert!(!act.thread_has_real_work());
 
-    // Tier 2: Real Work escalates disclosure AND Sticky Quiet latches for the thread.
+    // Tier 2: Real Work latches Sticky Quiet for the thread.
     act.live = Some("run-t2".into());
     act.runs
         .insert("run-t2".into(), run_with_tools(&["read_file", "Bash"]));
-    assert_eq!(act.turn_tier(), TaTurnTier::RealWork);
-    assert_eq!(act.disclosure().as_deref(), Some("2 steps"));
+    assert_eq!(tier(&act), TaTurnTier::RealWork);
     assert!(act.thread_has_real_work());
 
-    // Post-work Tier 0 follow-up hides its own step pill while Sticky Quiet stays latched.
+    // A Tier 0 follow-up after real work keeps Sticky Quiet latched.
     act.live = Some("run-t3".into());
     act.runs.insert("run-t3".into(), run_with_tools(&[]));
-    assert_eq!(act.turn_tier(), TaTurnTier::PureChat);
-    assert_eq!(act.disclosure(), None);
+    assert_eq!(tier(&act), TaTurnTier::PureChat);
     assert!(act.thread_has_real_work());
 }

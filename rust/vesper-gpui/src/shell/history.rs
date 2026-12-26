@@ -95,10 +95,7 @@ impl History {
 
 impl Workspace {
     pub(super) fn history(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        if self.log_open(index) {
-            return self.orbit_panel(index, cx).flex_1().into_any_element();
-        }
-        self.transcript_list(index, cx).into_any_element()
+        self.transcript_list(index, cx)
     }
 
     pub(super) fn transcript_list(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -315,17 +312,23 @@ impl Workspace {
                     .proposal
                     .as_ref()
                     .map_or(speaker.as_str(), |p| p.name.as_str());
-                let (log, text) = if tab.stopped() {
-                    (div(), tab.stopped_text().unwrap_or_default())
+                let personal = self.personal_chat_view(index);
+                let id = tab.page.messages.len();
+                // The text before each step lives on the rail as its note, so
+                // the body holds only what's being written now.
+                let (rail, log, text) = if tab.stopped() {
+                    (div(), div(), tab.stopped_text().unwrap_or_default())
                 } else {
                     (
+                        self.live_rail(index, cx),
                         self.live_cards(index, cx),
-                        live.partial.as_deref().unwrap_or_default(),
+                        live.current(),
                     )
                 };
                 let active = tab.orbit_visible();
-                let body = row::message(
-                    tab.page.messages.len(),
+                let diameter = row::diameter(personal, self.hub.appearance);
+                return row::message(
+                    id,
                     author,
                     text,
                     Some(rich::Live {
@@ -334,43 +337,22 @@ impl Workspace {
                         display: live.display(tab.existing.as_deref(), text),
                         writing: active && !tab.activity.tool_running(),
                         still: self.hub.appearance.still || cx.reduce_motion(),
-                        has_header: active,
                     }),
                     &tab.extra,
                     self.hub.appearance,
                     row::MessageChrome {
+                        rail,
                         log: log
                             .child(self.reply_status(index, cx))
                             .child(self.recovery(index, cx)),
                         details: None,
+                        avatar: active.then(|| self.live_avatar(index, id, author, diameter, cx)),
+                        status: active.then(|| self.live_status(index)),
                         fade: false,
-                        personal: self.personal_chat_view(index),
-                        settling: None,
+                        personal,
                     },
-                );
-                let probe = live.live_cards.clone();
-                if !active && let Some(cards) = &probe {
-                    cards.read(cx).forget_header();
-                }
-                // Paint the sticky header after the body so it also owns hit testing.
-                return div()
-                    .w_full()
-                    .flex()
-                    .flex_col_reverse()
-                    .relative()
-                    .child(body)
-                    .when(active, |v| v.child(self.orbit_header(index, cx)))
-                    .children(probe.filter(|_| active).map(|cards| {
-                        canvas(
-                            move |bounds, _, cx| {
-                                cards.read(cx).measure_header(Some(bounds.origin.y), None)
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
-                    }))
-                    .into_any_element();
+                )
+                .into_any_element();
             }
             ix -= 1;
         }

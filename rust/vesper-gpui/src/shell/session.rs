@@ -115,6 +115,11 @@ pub(super) struct Session {
     pub(super) error: Option<&'static str>,
     pub(super) proposal: Option<Proposal>,
     pub(super) partial: Option<String>,
+    /// The text written before each tool call of the live turn. The reply's
+    /// rail shows each one until the run's notes catch up with it.
+    pub(super) closed: Vec<String>,
+    /// Where the segment being written starts in `partial`.
+    pub(super) current_from: usize,
     // Keep the replay cursor across a failed observation and a manual refresh.
     stream: std::sync::Arc<CsStreamStore>,
     pub(super) accepted_question: Option<(usize, vesper_app_core::ChatMessageItem)>,
@@ -144,6 +149,8 @@ impl Session {
             error: None,
             proposal: None,
             partial: None,
+            closed: Vec::new(),
+            current_from: 0,
             stream: CsStreamStore::new(),
             timing: None,
             accepted_question: None,
@@ -151,6 +158,11 @@ impl Session {
             partial_turn: None,
             live_cards: None,
         }
+    }
+    /// The segment being written now, after the text of earlier tool calls.
+    pub(super) fn current(&self) -> &str {
+        let text = self.partial.as_deref().unwrap_or_default();
+        text.get(self.current_from..).unwrap_or(text)
     }
     // Prepare Markdown only for a visible reply, using the same incremental
     // fence scanner that consumed the deltas and any replay or reset.
@@ -477,6 +489,8 @@ impl Workspace {
             error: None,
             proposal: None,
             partial: None,
+            closed: Vec::new(),
+            current_from: 0,
             stream: CsStreamStore::new(),
             timing: None,
             accepted_question: None,
@@ -675,11 +689,15 @@ impl Workspace {
                     // bubble stays mounted instead of vanishing until the next chunk.
                     // While the new segment is empty, end on a paragraph break so
                     // its appended chunks start a new paragraph.
-                    let mut text = turn.closed_segments_override.unwrap_or_default();
-                    text.push(raw);
+                    session.closed = turn.closed_segments_override.unwrap_or_default();
+                    let mut text = session.closed.join("\n\n");
+                    if !session.closed.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    session.current_from = text.len();
+                    text.push_str(&raw);
                     session.live_cards = Some(cx.new(|_| rich::CardStates::default()));
-                    session.partial =
-                        (text.len() > 1 || !text[0].is_empty()).then(|| text.join("\n\n"));
+                    session.partial = (!text.is_empty()).then_some(text);
                 } else if !chunk.is_empty() {
                     writing = true;
                     session.partial.get_or_insert_default().push_str(&chunk);
@@ -812,6 +830,8 @@ impl Workspace {
                         }
                     }
                     session.partial = None;
+                    session.closed.clear();
+                    session.current_from = 0;
                     session.partial_run = None;
                     session.partial_turn = None;
                     session.stream.clear_all();

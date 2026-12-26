@@ -24,10 +24,6 @@ pub(super) struct CardStates {
     // new view would paint a long reply blank until its background parse lands.
     text: std::cell::RefCell<Option<Entity<gpui_base::text::TextViewState>>>,
     settled: std::collections::VecDeque<(String, Entity<gpui_base::text::TextViewState>)>,
-    // Window y of the live row and of its text below the "Replying…" header,
-    // then the saved message whose name line starts that tall and shrinks.
-    header: std::cell::Cell<Option<(Pixels, Pixels)>>,
-    settling: Option<(String, Pixels)>,
 }
 // Settled replies far above the latest have long left the screen.
 const SETTLED_TEXTS: usize = 8;
@@ -45,30 +41,6 @@ impl CardStates {
             }
             self.settled.push_back((id.to_owned(), text));
         }
-        self.settling = live
-            .header
-            .get()
-            .map(|(row, text)| (id.to_owned(), text - row));
-    }
-
-    /// Records where the live row and its text start, each frame its header shows.
-    pub(super) fn measure_header(&self, row: Option<Pixels>, text: Option<Pixels>) {
-        let (old_row, old_text) = self.header.get().unwrap_or_default();
-        self.header
-            .set(Some((row.unwrap_or(old_row), text.unwrap_or(old_text))));
-    }
-
-    pub(super) fn forget_header(&self) {
-        self.header.set(None);
-    }
-
-    /// How far below its row top the live text started, for the message it became.
-    pub(super) fn settling(&self, id: &str) -> Option<Pixels> {
-        self.settling
-            .as_ref()
-            .filter(|(m, _)| m == id)
-            .map(|(_, inset)| *inset)
-            .filter(|inset| *inset > px(0.))
     }
 
     fn settled_text(&self, id: &str) -> Option<Entity<gpui_base::text::TextViewState>> {
@@ -685,7 +657,6 @@ pub(super) struct Live {
     pub cards: Option<Entity<CardStates>>,
     pub display: Option<streaming::RbStreamingMarkdownDisplay>,
     pub writing: bool,
-    pub has_header: bool,
     pub still: bool,
 }
 

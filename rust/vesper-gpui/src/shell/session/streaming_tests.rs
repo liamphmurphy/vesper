@@ -586,6 +586,11 @@ fn settling_a_streamed_reply_keeps_its_text_and_pictures_in_place(cx: &mut TestA
         ui.update(|w, _| w.refresh());
         ui.run_until_parked();
         let live = ui.debug_bounds("body-1").unwrap();
+        // What it wrote before the tool reads on the rail, above the answer.
+        let live_note = ui
+            .debug_bounds("note-1-0")
+            .expect("the opening is the step's note");
+        assert!(live_note.bottom() <= live.top());
         assert!(ui.debug_bounds("media-photo-0").is_some());
         assert_eq!(fetches.borrow().len(), 1, "{:?}", fetches.borrow());
 
@@ -604,6 +609,14 @@ fn settling_a_streamed_reply_keeps_its_text_and_pictures_in_place(cx: &mut TestA
         let first = ui
             .debug_bounds("body-2")
             .expect("the saved answer is on screen");
+        // The saved opening folds into the answer's rail, where it already was.
+        let note = ui
+            .debug_bounds("note-2-0")
+            .expect("the saved opening stays a note");
+        assert!(
+            (note.origin.y - live_note.origin.y).abs() <= px(1.),
+            "{space:?}: the note jumped from {live_note:?} to {note:?}"
+        );
         assert!(
             (first.origin.y - live.origin.y).abs() <= px(1.),
             "{space:?}: the answer jumped from y {:?} to {:?}",
@@ -628,15 +641,13 @@ fn settling_a_streamed_reply_keeps_its_text_and_pictures_in_place(cx: &mut TestA
         );
         ui.run_until_parked();
         assert!(ui.debug_bounds("media-photo-0").is_some());
-        // Animations run on the wall clock. Once the header has shrunk, the
-        // answer sits under the saved name line.
-        std::thread::sleep(row::SETTLE * 2);
+        // Nothing settles in after the first frame: the answer stays put.
         ui.update(|w, _| w.refresh());
         ui.run_until_parked();
         let rest = ui.debug_bounds("body-2").unwrap();
         assert!(
-            rest.origin.y < live.origin.y - px(10.),
-            "{space:?}: the live header never gave way: {rest:?}"
+            (rest.origin.y - live.origin.y).abs() <= px(1.),
+            "{space:?}: the answer moved after it settled: {rest:?}"
         );
         // The saved row refreshes its links but reuses the raster on screen, so
         // the picture doesn't fade in again.
@@ -704,6 +715,8 @@ fn tool_start_reset_keeps_the_draft_mounted(cx: &mut TestAppContext) {
         "the draft must stay mounted while a tool runs"
     );
     assert_eq!(partial(&mut ui).as_deref(), Some("Let me check.\n\n"));
+    // What it wrote before the tool moves to the rail as the step's note.
+    assert!(ui.debug_bounds("note-0-0").is_some());
     // The empty new segment means a tool is running, not that text is streaming.
     ui.update(|_, cx| {
         view.update(cx, |ws, cx| {
@@ -718,8 +731,9 @@ fn tool_start_reset_keeps_the_draft_mounted(cx: &mut TestAppContext) {
         })
     });
     ui.run_until_parked();
-    // The header already counts the steps. The draft adds no second count.
-    assert!(ui.debug_bounds("orbit-steps").is_some());
+    // Once the run reports its notes, they hold the rail, with the running step under them.
+    assert!(ui.debug_bounds("note-0-0").is_some());
+    assert!(ui.debug_bounds("step-5").is_some());
     send(&mut ui, 3, "Found it.", false);
     assert_eq!(
         partial(&mut ui).as_deref(),
