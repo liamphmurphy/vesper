@@ -27,7 +27,6 @@ enum Panel {
     Visual,
     Trace,
     Push,
-    WorkLog,
     Goals,
     Outline,
     Threads,
@@ -38,7 +37,6 @@ use Panel::*;
 impl Panel {
     fn title(self) -> &'static str {
         match self {
-            WorkLog => "Activity",
             Live => "Live",
             Branch => "Branch",
             Visual => "Visual",
@@ -60,7 +58,7 @@ impl Panel {
         match self {
             Live => &["code-review", "messages?limit=200", "steers"],
             Branch => &["code-review"],
-            WorkLog | Push => &[],
+            Push => &[],
             Visual => &["visual-captures", "playground", "canvases"],
             Trace => &[],
             Goals => &["goal"],
@@ -332,9 +330,6 @@ impl Workspace {
         let Some(doc) = self.pages.get_mut(index) else {
             return;
         };
-        if doc.review.panel == WorkLog {
-            return;
-        }
         let Some(chat) = doc
             .existing
             .clone()
@@ -601,8 +596,7 @@ impl Workspace {
             }
             for (panel, label, icon) in [
                 (Panel::Usage, "Context and execution", Glyph::Layers),
-                (WorkLog, "Activity", Glyph::Activity),
-                (mode, "Turn workbench", Glyph::SquareTerminal),
+                (mode, "Work", Glyph::Activity),
                 (Goals, "Goals", Glyph::Target),
                 (
                     Push,
@@ -638,9 +632,6 @@ impl Workspace {
     pub(super) fn inspect_chat(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(if push { Push } else { Outline }, w, cx)
     }
-    pub(super) fn show_context(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_panel(Panel::Usage, w, cx)
-    }
     pub(super) fn reopen_chat_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let review = &self.pages[self.nav.current()].review;
         let panel = if review.chat.is_empty() && review.panel == Live {
@@ -653,21 +644,21 @@ impl Workspace {
     pub(super) fn show_threads(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(Threads, w, cx)
     }
-    pub(super) fn activity_visible(&self, i: usize) -> bool {
-        self.inspector && self.nav.current() == i && self.pages[i].review.panel == WorkLog
+    /// The Work pane is beside chat `i`, so its rail can mark what it shows.
+    pub(super) fn work_visible(&self, i: usize) -> bool {
+        self.inspector
+            && self.nav.current() == i
+            && !self.pages[i].dock_only
+            && self.pages[i].review.panel.workbench()
     }
 
-    pub(super) fn show_activity(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the Work pane on the mode it last showed.
+    pub(super) fn show_work(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.nav.current() != i {
             return;
         }
-        self.open_panel(WorkLog, w, cx);
-        self.pages[i]
-            .review
-            .scrolls
-            .borrow_mut()
-            .remove(WorkLog.title());
-        self.pages[i].activity.expand_current();
+        let mode = self.pages[i].review.last_mode;
+        self.open_panel(mode, w, cx);
     }
 
     fn open_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
@@ -702,7 +693,9 @@ impl Workspace {
             );
         }
         self.overlay_sidebar = false;
-        self.pages[self.nav.current()].review.confirm = None;
+        let doc = &mut self.pages[self.nav.current()];
+        doc.review.confirm = None;
+        doc.activity.stop_inspecting();
         cx.notify();
     }
 
@@ -736,7 +729,10 @@ impl Workspace {
         }
         if p.workbench() {
             r.last_mode = p;
+        } else {
+            self.pages[i].activity.stop_inspecting();
         }
+        let r = &mut self.pages[i].review;
         r.notice = None;
         self.refresh_inspector(i, w, cx);
     }
@@ -767,25 +763,16 @@ impl Workspace {
             .px_2()
             .border_b_1()
             .border_color(rgb(style::LINE));
-        header = header.child(
-            heading(if p.workbench() {
-                "Turn workbench"
-            } else {
-                p.title()
-            })
-            .pl_2(),
-        );
+        header = header.child(heading(if p.workbench() { "Work" } else { p.title() }).pl_2());
         header = header.child(div().flex_1());
-        if p != WorkLog {
-            header = header.child(
-                tool(
-                    "Refresh inspector",
-                    style::icon(Glyph::RefreshCw, MUTED, 15.),
-                )
-                .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
-                .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
-            );
-        }
+        header = header.child(
+            tool(
+                "Refresh inspector",
+                style::icon(Glyph::RefreshCw, MUTED, 15.),
+            )
+            .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
+            .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
+        );
         header = header.child(
             tool("Close inspector", IconName::Close)
                 .debug_selector(|| "inspector-close".into())
@@ -809,8 +796,11 @@ impl Workspace {
                     })),
             );
         }
-        if p == WorkLog {
-            body = body.child(self.activity_history(i, cx));
+        // A step picked on the rail needs no connection: the chat has it.
+        let inspector = p.workbench().then(|| self.work_inspector(i, cx)).flatten();
+        let inspecting = inspector.is_some();
+        if let Some(inspector) = inspector {
+            body = body.child(inspector);
         } else if !connected {
             body = body.child(muted(if self.client.is_none() {
                 "Inspector unavailable offline."
@@ -851,7 +841,6 @@ impl Workspace {
                 Live | Branch | Push => {
                     r.changes(doc, self.hub.appearance.still || cx.reduce_motion(), cx)
                 }
-                WorkLog => unreachable!(),
                 Trace => r.trace(doc, cx),
                 Visual => r.visual(self, cx),
                 Goals => r.goals(cx),
@@ -861,6 +850,7 @@ impl Workspace {
             });
         }
         let key = match p {
+            _ if inspecting => "work-inspector".to_owned(),
             Threads => format!("thread-{:?}-{}", r.thread, r.picking),
             Outline => format!("outline-{}", doc.results.showing),
             _ => p.title().to_owned(),
@@ -885,7 +875,7 @@ impl Workspace {
                 self.hub.appearance.still || cx.reduce_motion(),
             ));
         let mut main = div().flex().flex_col().flex_1().min_w_0().child(header);
-        if p.workbench() {
+        if p.workbench() && !inspecting {
             let mut modes = tabs();
             for mode in [Live, Branch, Visual, Trace] {
                 modes = modes.child(
@@ -1012,8 +1002,7 @@ impl Workspace {
             .iter()
             .any(|q| q["state"] == "pending");
         for (tab, name, icon) in [
-            (WorkLog, "Activity", Glyph::Activity),
-            (r.last_mode, "Turn workbench", Glyph::SquareTerminal),
+            (r.last_mode, "Work", Glyph::Activity),
             (Push, "Push review", Glyph::GitBranch),
             (Goals, "Goals", Glyph::Target),
             (Outline, "Outline", Glyph::ListTree),

@@ -278,6 +278,8 @@ pub struct Workspace {
     prompting: bool,
     inspector: bool,
     inspector_close: FocusHandle,
+    /// The Work pane's step inspector, for its arrow keys and Escape.
+    work_focus: FocusHandle,
     inspector_origin: Option<FocusHandle>,
     model_picker: Option<usize>,
     models_refreshing: bool,
@@ -398,6 +400,7 @@ impl Workspace {
             matches: Default::default(),
             inspector: false,
             inspector_close: cx.focus_handle(),
+            work_focus: cx.focus_handle(),
             inspector_origin: None,
             model_picker: None,
             models_refreshing: false,
@@ -764,7 +767,7 @@ impl Render for Workspace {
                                 tool("Open inspector", gpui_kit_assets::IconName::PanelRight)
                                     .debug_selector(|| "topbar-inspector-toggle".into())
                                     .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.show_activity(index, w, cx);
+                                        this.show_work(index, w, cx);
                                     })),
                             )
                         })

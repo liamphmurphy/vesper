@@ -506,7 +506,7 @@ impl Workspace {
                 ),
                 (
                     "Review branch changes",
-                    "Turn workbench",
+                    "Work pane",
                     Target::Branch,
                     chat && self.client.is_some() && doc.existing.is_some(),
                 ),

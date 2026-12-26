@@ -1,4 +1,4 @@
-//! Per-document turn history and the live activity dock.
+//! Per-document turn history: each reply's work rail and the Work pane's inspector.
 use super::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -8,12 +8,13 @@ use std::{
 
 use vesper_transport::Method;
 
-mod draft;
 mod gates;
+mod inspect;
 mod lanes;
 mod log;
 mod orbit;
 mod progress;
+mod rail;
 mod rows;
 mod scene;
 pub(super) use scene::illustration;
@@ -56,7 +57,10 @@ pub(super) struct Activity {
     live: Option<String>,
     runs: HashMap<String, Run>,
     reviewed_memory: HashSet<String>,
-    expanded: HashSet<(String, u64)>,
+    /// What the Work pane shows from this chat's rail.
+    selected: Option<inspect::Selection>,
+    /// The Work pane follows the running step.
+    follow: bool,
     stage: scene::Stage,
     characters: HashMap<String, String>,
     fetching: bool,
@@ -120,10 +124,13 @@ impl Workspace {
         a.epoch = Rc::new(());
         if busy != a.busy {
             a.streaming = false;
+            // Following ends with the turn it followed, on the step it reached.
+            if a.follow {
+                a.selected = a.inspected();
+                a.follow = false;
+            }
         }
         a.busy = busy;
-        a.log.live_open = false;
-        a.log.scroll = ScrollHandle::new();
         a.stage = Default::default();
         let previous = a.live.take();
         let recent = doc.items.iter().rev().find_map(|m| m.run_id.clone());
@@ -310,12 +317,6 @@ impl Workspace {
                             if follow {
                                 doc.scroll.scroll_to_bottom();
                             }
-                            let scroll = &doc.activity.log.scroll;
-                            if doc.activity.log.live_open
-                                && scroll.max_offset().y + scroll.offset().y <= px(4.)
-                            {
-                                scroll.scroll_to_bottom();
-                            }
                         } else if !live {
                             doc.scroll.invalidate();
                         }
@@ -391,6 +392,14 @@ impl Activity {
         if live {
             self.live = Some("test".into())
         }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Activity {
+    /// Shows step `ix` of the sample turn in the Work pane.
+    pub(super) fn sample_selection(&mut self, ix: usize) {
+        self.selected = Some(inspect::Selection::Step(("test".into(), 1), ix));
     }
 }
 

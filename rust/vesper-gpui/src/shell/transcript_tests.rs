@@ -298,14 +298,16 @@ fn personal_reply_reveals_completed_work_on_demand_and_keeps_failures_visible(
     let composer = ui.debug_bounds("composer").unwrap();
     assert_eq!(composer.size.width, px(680.));
     assert_eq!(body.left(), composer.left());
-    assert!(ui.debug_bounds("work-header-1").is_none());
+    // The persona's notes stay; finished steps wait behind the details.
+    assert!(ui.debug_bounds("note-1-0").is_some());
+    assert!(ui.debug_bounds("burst-1-0").is_none());
     assert!(ui.debug_bounds("turn-details-panel-1").is_none());
     for open in [true, false] {
         let trigger = ui.debug_bounds("turn-details-btn-1").unwrap();
         ui.simulate_click(trigger.center(), Default::default());
         ui.run_until_parked();
         assert_eq!(ui.debug_bounds("turn-details-panel-1").is_some(), open);
-        assert_eq!(ui.debug_bounds("work-header-1").is_some(), open);
+        assert_eq!(ui.debug_bounds("burst-1-0").is_some(), open);
     }
     ui.update(|_, cx| {
         view.update(cx, |ws, cx| {
@@ -317,6 +319,7 @@ fn personal_reply_reveals_completed_work_on_demand_and_keeps_failures_visible(
         })
     });
     ui.run_until_parked();
-    assert!(ui.debug_bounds("work-header-1").is_some());
+    assert!(ui.debug_bounds("step-2").is_some());
+    assert!(ui.debug_bounds("step-error-2").is_some());
     assert!(ui.debug_bounds("turn-details-panel-1").is_none());
 }

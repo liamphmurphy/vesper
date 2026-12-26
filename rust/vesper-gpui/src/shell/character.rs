@@ -179,10 +179,6 @@ pub(super) fn orbit_color(persona: &Value, contrast: bool) -> u32 {
         .unwrap_or(hig::BLUE)
 }
 
-pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -> AnyElement {
-    sized_portrait(id, author, persona, state, 36.)
-}
-
 pub(super) fn sized_portrait(
     id: usize,
     author: &str,

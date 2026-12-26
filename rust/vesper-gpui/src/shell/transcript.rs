@@ -195,7 +195,7 @@ impl Workspace {
         };
         let mid = meta["id"].as_str().unwrap_or_default();
         let mut cards = self.message_cards(i, mid, cx);
-        let mut log = self.turn_steps(i, n, personal && !details_open, cx);
+        let (rail, mut log) = self.turn_rail(i, n, personal && !details_open, cx);
         for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
             p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
         }) {
@@ -340,20 +340,12 @@ impl Workspace {
                 meta,
                 self.hub.appearance,
                 row::MessageChrome {
+                    rail,
                     log,
                     details,
+                    avatar: None,
+                    status: None,
                     personal,
-                    settling: d
-                        .items
-                        .get(n)
-                        .and_then(|item| d.card_states.settling(&item.id))
-                        .filter(|_| {
-                            !self.hub.appearance.still
-                                && !cx.reduce_motion()
-                                && d.activity
-                                    .settled
-                                    .is_some_and(|at| at.elapsed() < row::SETTLE * 2)
-                        }),
                     fade: is_assistant
                         && n + 1 == d.page.messages.len()
                         && !self.hub.appearance.still
