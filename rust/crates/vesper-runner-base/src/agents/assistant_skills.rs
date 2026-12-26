@@ -234,8 +234,8 @@ mod tests {
 
     // Every chat can write every rich block: the playbook documents each
     // one with a working example, the skill that carries it is always
-    // offered, and the inline index names each so a persona knows to reach
-    // for it.
+    // offered and its description names each, and the always-on core points
+    // at that skill instead of repeating the list (layered instructions).
     #[test]
     fn agents_rich_blocks_playbook_documents_every_block() {
         let fence = Regex::new("(?s)```([a-z-]+)\n(.*?)\n```").unwrap();
@@ -263,14 +263,11 @@ mod tests {
                 SKILL_RICH_BLOCKS.description.contains(&format!(" {tag}")),
                 "the skill's description doesn't name {tag}"
             );
-            let s = ASSISTANT_RICH_REPLIES_SECTION;
-            assert!(
-                [" ", ",", "."]
-                    .iter()
-                    .any(|end| s.contains(&format!(" {tag}{end}"))),
-                "the inline index doesn't name {tag}"
-            );
         }
+        assert!(
+            ASSISTANT_RICH_REPLIES_SECTION.contains(&format!("`{}`", SKILL_RICH_BLOCKS.name)),
+            "the always-on Richer replies section doesn't point at the rich-blocks skill"
+        );
         for tag in examples.keys() {
             assert!(
                 RICH_BLOCK_TAGS.contains(tag),

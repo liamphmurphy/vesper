@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use vesper_harness::login_files::is_login_file;
 use vesper_node::turn_code::TurnCode;
 use vesper_node::{
-    MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload,
-    parse_checks_from_gates_yaml_filtered, zeroize_bundle, zeroize_string,
+    MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload, deferred_gate_receipt,
+    gate_check_deferral, parse_checks_from_gates_yaml_filtered, zeroize_bundle, zeroize_string,
 };
 use vesper_node_proto::{PreparedTurnSpec, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::backend::{ExecSpec, shell_quote};
@@ -719,6 +719,7 @@ impl MicroVmNodeTurnExecutor {
 
         let mut receipts = Vec::new();
         let mut failed_names = Vec::new();
+        let mut probed = HashMap::new();
 
         if payload.clean_worktree {
             let started = Instant::now();
@@ -773,6 +774,28 @@ impl MicroVmNodeTurnExecutor {
         for check in checks {
             if cancel.is_cancelled() {
                 return gate_fail_result(&req, "cancelled".to_string());
+            }
+            let deferral = gate_check_deferral(&check, &mut probed, |script| {
+                let spec = ExecSpec {
+                    name: format!("vesper-pr-gate-probe-{}", req.job_id),
+                    argv: vec!["sh".to_string(), "-lc".to_string(), script.to_string()],
+                    env: gate_env.clone(),
+                    dir: repo_dir.clone(),
+                    files: HashMap::new(),
+                    networks: Vec::new(),
+                };
+                let (cancel, run_id) = (&cancel, &req.run_id);
+                async move {
+                    match self.run_exec_capture(cancel, run_id, spec, Some(15)).await {
+                        Ok((code, out)) => (Some(code), out),
+                        Err(_) => (None, String::new()),
+                    }
+                }
+            })
+            .await;
+            if let Some(reason) = deferral {
+                receipts.push(deferred_gate_receipt(&check, &reason));
+                continue;
             }
             let started = Instant::now();
             let timeout_secs = check

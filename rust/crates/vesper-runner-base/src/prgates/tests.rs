@@ -987,6 +987,49 @@ fn repo_gates_yaml_never_skips_rust_embedded_files() {
 }
 
 #[test]
+fn repo_gates_yaml_runs_gpui_tests_for_desktop_changes() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let raw = std::fs::read(repo_root.join(".vesper/gates.yaml")).expect("read .vesper/gates.yaml");
+    let cfg = parse_yaml(&raw).expect("parse .vesper/gates.yaml");
+    let gpui = cfg
+        .commands
+        .tests
+        .iter()
+        .find(|c| c.id == "gpui-tests")
+        .expect("gpui-tests check");
+    // Deferring needs a CI job to defer to, and the `gpui` probe to decide.
+    assert_eq!(gpui.ci_job, "macos");
+    assert!(gpui.needs.iter().any(|n| n == "gpui"), "{:?}", gpui.needs);
+
+    for f in [
+        "rust/vesper-gpui/src/main.rs",
+        "rust/vesper-gpui/PARITY.md",
+        "rust/crates/client/vesper-client-store/src/lib.rs",
+        "macos/Sources/VesperCore/Model/NativeRoutes.swift",
+        "macos/Makefile",
+    ] {
+        assert!(
+            command_matches_changed(gpui, &[f.to_string()]),
+            "{f} must reach gpui-tests"
+        );
+    }
+    for f in [
+        "rust/crates/vesper-runner/src/lib.rs",
+        "migrations/0001_init.sql",
+        "docs/dev/native-mac-app.md",
+    ] {
+        assert!(
+            !command_matches_changed(gpui, &[f.to_string()]),
+            "{f} must not start a GPUI build"
+        );
+    }
+}
+
+#[test]
 fn verdict_recount_classify_failure_and_remediation_guard() {
     // 1. `classify_command_failure` precedence rules.
     assert_eq!(

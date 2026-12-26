@@ -1320,6 +1320,79 @@ checks:
     e.finish().await;
 }
 
+// A host run on a Mac has no `mac` bridge: a `needs: [mac]` check that CI
+// also runs (`ci_job`) is deferred to CI instead of failing the gates, and
+// its linux siblings still run here rather than being short-circuited.
+#[tokio::test]
+async fn v2_manifest_defers_checks_ci_runs_when_this_environment_lacks_a_need() {
+    use crate::prgates::eval::VERDICT_PASSED;
+
+    let Some(e) = setup().await else { return };
+    let yaml = r#"version: 2
+checks:
+  - id: linux-rust-build
+    gate: build
+    pool: linux-rust
+    run: mkdir -p .vesper-run && echo ok > .vesper-run/linux-build-ran
+  - id: mac-swift-build
+    gate: build
+    pool: mac
+    needs: [mac]
+    ci_job: macos
+    run: mkdir -p .vesper-run && touch .vesper-run/mac-ran-locally && exit 99
+  - id: mac-tests
+    gate: tests
+    pool: mac
+    needs: [mac]
+    ci_job: macos
+    run: mkdir -p .vesper-run && touch .vesper-run/mac-ran-locally && exit 99
+"#;
+    let (c, ws, _base, _head) = gated_repo_with(&e, yaml).await;
+    let params = PrGateRunJobParams {
+        repository: REPO.into(),
+        branch: BRANCH.into(),
+        policy: parse_policy(&json!({"preset": "custom", "build": true, "tests": true})),
+        user_id: e.me.to_string(),
+        ..PrGateRunJobParams::default()
+    };
+    let rep = e
+        .runner
+        .run_in_turn_pr_gates(&e.ctx, &c, e.me, &params, ".")
+        .await;
+
+    assert_eq!(rep.verdict, VERDICT_PASSED, "{rep:?}");
+    assert_eq!((rep.failed_count, rep.error_count), (0, 0), "{rep:?}");
+    assert!(
+        ws.join(".vesper-run/linux-build-ran").exists(),
+        "the linux sibling must still run when only a CI-covered check lacks a need"
+    );
+    assert!(
+        !ws.join(".vesper-run/mac-ran-locally").exists(),
+        "a deferred check must never execute locally"
+    );
+
+    let build_ch = rep.checks.iter().find(|g| g.id == GATE_BUILD).unwrap();
+    assert_eq!(build_ch.status, STATUS_PASSED, "{build_ch:?}");
+    assert_eq!(build_ch.subcommands.len(), 2, "{build_ch:?}");
+    assert_eq!(build_ch.subcommands[0].outcome, OUTCOME_PASS);
+    let mac_build = &build_ch.subcommands[1];
+    assert_eq!(mac_build.status, STATUS_SKIPPED, "{mac_build:?}");
+    assert_eq!(mac_build.outcome, OUTCOME_DEFERRED, "{mac_build:?}");
+    assert_eq!(mac_build.command, "ci: macos");
+    assert!(
+        build_ch.summary.contains("1 deferred to CI") && build_ch.summary.contains("VESPER_MACOS"),
+        "the summary must say what was deferred and why: {}",
+        build_ch.summary
+    );
+
+    let tests_ch = rep.checks.iter().find(|g| g.id == GATE_TESTS).unwrap();
+    assert_eq!(tests_ch.status, STATUS_SKIPPED, "{tests_ch:?}");
+    assert_eq!(tests_ch.outcome, OUTCOME_DEFERRED, "{tests_ch:?}");
+    assert_eq!(tests_ch.subcommands[0].command, "ci: macos");
+
+    e.finish().await;
+}
+
 // Passing hermetic checks persist in Postgres `pr_gate_results` keyed by
 // filtered git input tree hash (excluding `skip_if_only` globs), surviving
 // runner restarts across doc-only edits and invalidating when code changes.

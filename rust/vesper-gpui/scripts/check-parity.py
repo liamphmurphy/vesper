@@ -42,9 +42,15 @@ expected = [
     "iPhone Companion",
     "Updates",
 ]
+# Panes added after the cutover. Listing each one keeps an addition deliberate,
+# while the Swift panes must still all be present and in their original order.
+gpui_only = {"Wisps"}
 gpui = (root / "src/shell/hub/tools/settings.rs").read_text()
 panes = gpui.split("const PANES:", 1)[1].split("];", 1)[0]
 actual = re.findall(r'\("[^"]+",\s*"([^"]+)"', panes)
-if not expected or actual != expected:
-    raise SystemExit(f"Review Settings labels and order.\nSwift {expected}\nGPUI {actual}")
-print(f"Inventory covers {len(routes)} Swift routes. {len(actual)} Settings labels match in order.")
+reference = [label for label in actual if label not in gpui_only]
+if not expected or reference != expected or not gpui_only <= set(actual):
+    raise SystemExit(f"Review Settings labels and order.\nSwift {expected}\nGPUI {actual}\n"
+                     f"GPUI-only {sorted(gpui_only)}")
+print(f"Inventory covers {len(routes)} Swift routes. {len(expected)} Settings labels match in order, "
+      f"plus {len(gpui_only)} GPUI-only.")

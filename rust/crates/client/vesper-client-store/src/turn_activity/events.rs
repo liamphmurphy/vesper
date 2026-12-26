@@ -586,6 +586,7 @@ fn github_connector_status(tool: &str) -> Option<TaStatusInfo> {
 fn reply_block_status(kind: &str) -> TaStatusInfo {
     let kind = vesper_client_rich_blocks::streaming::rb_streaming_canonical_kind(kind.to_owned());
     match kind.as_str() {
+        "ui" => TaStatusInfo::new("design", "composing a visual"),
         "mockup" => TaStatusInfo::new("design", "creating a mockup"),
         "canvas" => TaStatusInfo::new("canvas", "working on a canvas"),
         "research-plan" => TaStatusInfo::new("research", "planning research"),
@@ -601,6 +602,8 @@ fn reply_block_status(kind: &str) -> TaStatusInfo {
         "svg-steps" => TaStatusInfo::new("image", "drawing a step-through"),
         "chart" => TaStatusInfo::new("chart", "drawing a chart"),
         "stats" => TaStatusInfo::new("chart", "putting together metrics"),
+        "scoreboard" => TaStatusInfo::new("chart", "putting together a scoreboard"),
+        "forecast" => TaStatusInfo::new("web", "checking the forecast"),
         "mermaid" => TaStatusInfo::new("diagram", "drawing a diagram"),
         "choices" => TaStatusInfo::new("choices", "laying out your options"),
         "workflow-run" => TaStatusInfo::new("workflow", "lining up a workflow"),

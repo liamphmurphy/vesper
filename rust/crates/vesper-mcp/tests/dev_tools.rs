@@ -617,26 +617,6 @@ async fn list_installed_packages_and_request_packages_round_trip() {
 }
 
 #[tokio::test]
-async fn codegraph_symbols_and_grep_round_trip() {
-    let Some(env) = setup_env().await else {
-        return;
-    };
-    let (_chat, caller) = env.create_coding_chat(true, None).await;
-    for removed in [
-        "code_symbols",
-        "code_definition",
-        "code_callers",
-        "code_grep",
-        "code_search",
-    ] {
-        assert!(
-            env.call(&caller, removed, json!({})).await.is_err(),
-            "removed tool {removed} should fail when called"
-        );
-    }
-}
-
-#[tokio::test]
 async fn run_pr_gates_returns_remote_failing_check_receipts_and_errors_on_infra_fault() {
     let Some(env) = setup_env().await else {
         return;

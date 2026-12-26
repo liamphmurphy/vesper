@@ -2,7 +2,7 @@
 //! (`NodeSandboxMode`), mid-turn `TurnJobRequest` handlers, and built-in
 //! `ProcessTurnExecutor` for Zero-DB Plane 2 compute nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -21,6 +21,7 @@ use vesper_harness::core::{
     Event, EventBody, ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
 };
 use vesper_harness::registry;
+use vesper_node_proto::gate_caps;
 use vesper_node_proto::{
     ISOLATION_CONTAINED, ISOLATION_HOST, PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec,
     TurnJobKind, TurnJobRequest, TurnJobResult, normalize_isolation,
@@ -1755,6 +1756,7 @@ impl ProcessTurnExecutor {
 
         let mut receipts = Vec::new();
         let mut failed_names = Vec::new();
+        let mut probed = HashMap::new();
 
         if payload.clean_worktree {
             let started = Instant::now();
@@ -1804,6 +1806,26 @@ impl ProcessTurnExecutor {
                 rw: vec![workspace_dir.clone(), cache_dir.clone()],
                 ro: Vec::new(),
             };
+            let mut check_env = self.cfg.extra_env.clone();
+            check_env.extend(gate_env.clone());
+
+            let deferral = gate_check_deferral(&check, &mut probed, |script| {
+                let argv = self.wrap_command_argv(
+                    mode,
+                    &binds,
+                    vec!["sh".to_string(), "-lc".to_string(), script.to_string()],
+                    &net,
+                    gate_home.as_deref(),
+                );
+                let env = check_env.clone();
+                let dir = repo_dir.clone();
+                async move { run_gate_probe(argv.ok(), &env, &dir).await }
+            })
+            .await;
+            if let Some(reason) = deferral {
+                receipts.push(deferred_gate_receipt(&check, &reason));
+                continue;
+            }
             let argv =
                 match self.wrap_command_argv(mode, &binds, raw_argv, &net, gate_home.as_deref()) {
                     Ok(a) => a,
@@ -1824,8 +1846,6 @@ impl ProcessTurnExecutor {
             if argv.len() > 1 {
                 cmd.args(&argv[1..]);
             }
-            let mut check_env = self.cfg.extra_env.clone();
-            check_env.extend(gate_env.clone());
             configure_agent_command(&mut cmd, &check_env);
             cmd.current_dir(&repo_dir)
                 .stdin(Stdio::null())
@@ -2183,6 +2203,72 @@ pub struct PrGateCheckSpec {
     pub command: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Capabilities the check needs (`needs:` in `.vesper/gates.yaml`).
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// The CI job that also runs the check, if any.
+    #[serde(default)]
+    pub ci_job: String,
+    /// `ci` for a check only CI runs.
+    #[serde(default, rename = "where")]
+    pub run_where: String,
+}
+
+/// Why `check` is left to CI instead of run here, if it is: it is `where:
+/// ci`, or CI runs it (`ci_job`) and this environment lacks something it
+/// needs. `probe` runs a capability's availability script the way the check
+/// would run and returns its exit code and stdout; `probed` keeps what each
+/// probe found for the rest of the job.
+pub async fn gate_check_deferral<F, Fut>(
+    check: &PrGateCheckSpec,
+    probed: &mut HashMap<String, Option<String>>,
+    mut probe: F,
+) -> Option<String>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: Future<Output = (Option<i32>, String)>,
+{
+    if check.run_where.trim().eq_ignore_ascii_case("ci") {
+        return Some(gate_caps::ci_only_deferral(&check.ci_job));
+    }
+    if check.ci_job.trim().is_empty() {
+        return None;
+    }
+    for need in &check.needs {
+        let cap = need.trim().to_ascii_lowercase();
+        let Some(script) = gate_caps::availability_script(&cap) else {
+            continue;
+        };
+        let why = match probed.get(&cap) {
+            Some(why) => why.clone(),
+            None => {
+                let (code, out) = probe(script).await;
+                let why = gate_caps::unavailable_reason(&cap, code, &out);
+                probed.insert(cap, why.clone());
+                why
+            }
+        };
+        if let Some(why) = why {
+            return gate_caps::ci_deferral(&check.ci_job, &why);
+        }
+    }
+    None
+}
+
+/// A deferred check's receipt: it counts as passed, and says why it didn't
+/// run. `status`/`outcome` match the v2 engine's (`skipped`/`deferred`).
+pub fn deferred_gate_receipt(check: &PrGateCheckSpec, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": check.name,
+        "command": check.command,
+        "passed": true,
+        "deferred": true,
+        "status": "skipped",
+        "outcome": "deferred",
+        "exit_code": serde_json::Value::Null,
+        "duration_ms": 0,
+        "output": format!("deferred to CI: {reason}"),
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2219,6 +2305,38 @@ pub struct PushStageJobPayload {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub credentials: PreparedCredentialBundle,
+}
+
+/// How long a capability availability probe may take before it counts as
+/// inconclusive (and the check runs).
+const GATE_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Runs a capability probe `argv` (already sandbox-wrapped like the check)
+/// with the check's environment, returning its exit code and stdout. A probe
+/// that can't start or times out reports no exit code, so nothing is
+/// deferred on its account.
+async fn run_gate_probe(
+    argv: Option<Vec<String>>,
+    env: &BTreeMap<String, String>,
+    dir: &Path,
+) -> (Option<i32>, String) {
+    let Some((program, args)) = argv.as_deref().and_then(<[String]>::split_first) else {
+        return (None, String::new());
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    configure_agent_command(&mut cmd, env);
+    cmd.current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    match tokio::time::timeout(GATE_PROBE_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ),
+        _ => (None, String::new()),
+    }
 }
 
 fn parse_simple_timeout_secs(raw: &str) -> Option<u64> {
@@ -2338,10 +2456,29 @@ pub fn parse_checks_from_gates_yaml_filtered(
                         .and_then(serde_yaml::Value::as_str)
                         .and_then(parse_simple_timeout_secs)
                 });
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let needs = item
+                .get("needs")
+                .and_then(serde_yaml::Value::as_sequence)
+                .map(|seq| {
+                    seq.iter()
+                        .filter_map(serde_yaml::Value::as_str)
+                        .map(|n| n.trim().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
             out.push(PrGateCheckSpec {
                 name,
                 command,
                 timeout_secs,
+                needs,
+                ci_job: text("ci_job"),
+                run_where: text("where"),
             });
         }
         if saw_any {
@@ -2393,6 +2530,7 @@ pub fn parse_checks_from_gates_yaml_filtered(
                     name,
                     command,
                     timeout_secs,
+                    ..PrGateCheckSpec::default()
                 });
             }
         }

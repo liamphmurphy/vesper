@@ -7,6 +7,11 @@
 //! manifests, toolchain config, API schemas, protocol fixtures, files owned by
 //! no package) falls back to the whole workspace.
 //!
+//! `xtask rust-changed gpui` runs the desktop app's `make -C macos
+//! gpui-check` when the change reaches it: its own workspace, a workspace
+//! crate it path-depends on (directly or through other crates), or a file
+//! that affects every crate.
+//!
 //! Layout: (a) changed-file discovery, (b) a pure planner, (c) execution.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +38,8 @@ pub enum Mode {
     Bins,
     /// Verify Rust SQL literals against the migrated schema.
     Sql,
+    /// Build and test the GPUI desktop app (`make -C macos gpui-check`).
+    Gpui,
 }
 
 /// Paths that can affect every workspace crate.
@@ -54,6 +61,16 @@ const ALL_GLOBS: &[&str] = &[
 /// Directories under `rust/` that define their own standalone `[workspace]`
 /// and are never built or tested by `rust/Cargo.toml`.
 const STANDALONE_WORKSPACES: &[&str] = &["rust/vesper-gpui", "rust/contained-exec"];
+
+/// The GPUI desktop app's standalone workspace.
+const GPUI_DIR: &str = "rust/vesper-gpui";
+
+/// Files outside GPUI's packages that its gate reads: the recipe itself and
+/// the Swift route registry `scripts/check-parity.py` compares against.
+const GPUI_GLOBS: &[&str] = &[
+    "macos/Makefile",
+    "macos/Sources/VesperCore/Model/NativeRoutes.swift",
+];
 
 const SQL_MARKERS: &[&str] = &[
     "sqlx::",
@@ -83,6 +100,16 @@ struct MetaPackage {
     manifest_path: String,
     #[serde(default)]
     targets: Vec<Target>,
+    #[serde(default)]
+    dependencies: Vec<MetaDependency>,
+}
+
+#[derive(Deserialize)]
+struct MetaDependency {
+    name: String,
+    /// Set for a path dependency.
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -381,6 +408,8 @@ enum Step {
     RunTransitions,
     /// In-process `check-sql`.
     CheckSql,
+    /// Arguments after `make`.
+    Make(Vec<String>),
 }
 
 impl Step {
@@ -390,6 +419,7 @@ impl Step {
             Step::NodeDeps => "xtask check-node-deps".to_string(),
             Step::RunTransitions => "xtask check-run-transitions".to_string(),
             Step::CheckSql => "xtask check-sql".to_string(),
+            Step::Make(a) => format!("make {}", a.join(" ")),
         }
     }
 }
@@ -559,9 +589,87 @@ fn plan_mode(
                 plan.steps.push(cargo(&["build"], &bins, &["--bins"]));
             }
         }
-        Mode::Sql => unreachable!("sql is planned without cargo metadata"),
+        Mode::Sql | Mode::Gpui => unreachable!("{mode:?} has its own planner"),
     }
     plan
+}
+
+/// Whether `path` is `dir` or inside it.
+fn is_under(path: &str, dir: &str) -> bool {
+    path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Why GPUI must be built and tested, if it must. `gpui_deps` holds the
+/// workspace packages GPUI path-depends on.
+fn gpui_reason(
+    changed: &[String],
+    ws: &Workspace,
+    embedders: &BTreeMap<String, BTreeSet<String>>,
+    gpui_deps: &BTreeSet<String>,
+    full_flag: bool,
+) -> Option<String> {
+    if let Some(r) = full_reason(changed, Some(ws), full_flag) {
+        return Some(r);
+    }
+    let gpui_target = format!("{GPUI_DIR}/target");
+    for f in changed {
+        if (is_under(f, GPUI_DIR) && !is_under(f, &gpui_target)) || match_any_glob(GPUI_GLOBS, f) {
+            return Some(format!("{f} changed"));
+        }
+        if embedders
+            .get(f)
+            .into_iter()
+            .flatten()
+            .any(|rs| is_under(rs, GPUI_DIR))
+        {
+            return Some(format!("GPUI embeds {f}"));
+        }
+    }
+    let direct = direct_packages(changed, ws, embedders);
+    if let Some(dep) = direct.intersection(gpui_deps).next() {
+        return Some(format!("GPUI depends on {dep}"));
+    }
+    ws.affected_runtime(&direct)
+        .intersection(gpui_deps)
+        .next()
+        .map(|dep| format!("GPUI depends on {dep}, which depends on a changed crate"))
+}
+
+fn plan_gpui(
+    changed: &[String],
+    ws: &Workspace,
+    embedders: &BTreeMap<String, BTreeSet<String>>,
+    gpui_deps: &BTreeSet<String>,
+    full_flag: bool,
+) -> Plan {
+    let mut plan = Plan {
+        changed_count: changed.len(),
+        ..Plan::default()
+    };
+    match gpui_reason(changed, ws, embedders, gpui_deps, full_flag) {
+        Some(r) => {
+            plan.full_reason = Some(r);
+            plan.steps.push(Step::Make(vec![
+                "-C".into(),
+                "macos".into(),
+                "gpui-check".into(),
+            ]));
+        }
+        None => plan.skip = Some("the change doesn't reach GPUI; skipping gpui-check".to_string()),
+    }
+    plan
+}
+
+/// The workspace packages GPUI's own packages path-depend on, from its
+/// `cargo metadata --no-deps`.
+fn gpui_path_deps(gpui_meta: &Metadata, ws: &Workspace) -> BTreeSet<String> {
+    gpui_meta
+        .packages
+        .iter()
+        .flat_map(|p| &p.dependencies)
+        .filter(|d| d.path.is_some() && ws.pkgs.contains_key(&d.name))
+        .map(|d| d.name.clone())
+        .collect()
 }
 
 /// Why `check-sql` must run, if it must. `read` returns a changed file's text.
@@ -629,12 +737,14 @@ fn has_doc_tests(root: &Path, pkg_dir: &str) -> bool {
 
 fn print_plan(mode: Mode, plan: &Plan, verbose: bool) {
     let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
+    // These modes run whole or not at all, on a trigger, instead of per package.
+    let triggered = matches!(mode, Mode::Sql | Mode::Gpui);
     if verbose {
         println!(
             "rust-changed {mode:?}: {} changed file(s)",
             plan.changed_count
         );
-        let label = if mode == Mode::Sql {
+        let label = if triggered {
             "trigger"
         } else {
             "full fallback"
@@ -643,7 +753,7 @@ fn print_plan(mode: Mode, plan: &Plan, verbose: bool) {
             Some(r) => println!("  {label}: {r}"),
             None => println!("  {label}: none"),
         }
-        if mode != Mode::Sql {
+        if !triggered {
             println!("  directly changed: {}", list(&plan.direct));
             println!("  affected: {}", list(&plan.affected));
         }
@@ -657,9 +767,9 @@ fn print_plan(mode: Mode, plan: &Plan, verbose: bool) {
         }
     } else {
         let scope = match &plan.full_reason {
-            Some(r) if mode == Mode::Sql => format!("running ({r})"),
+            Some(r) if triggered => format!("running ({r})"),
             Some(r) => format!("full ({r})"),
-            None if mode == Mode::Sql => "scoped".to_string(),
+            None if triggered => "scoped".to_string(),
             None => format!(
                 "{} package(s): {}",
                 plan.affected.len(),
@@ -689,12 +799,18 @@ fn cargo_bin() -> String {
 }
 
 fn cargo_metadata(root: &Path) -> Result<Metadata> {
+    cargo_metadata_of(root, "rust/Cargo.toml", &[])
+}
+
+fn cargo_metadata_of(root: &Path, manifest: &str, extra: &[&str]) -> Result<Metadata> {
     let out = Command::new(cargo_bin())
         .current_dir(root)
-        .args(["metadata", "--format-version", "1", "--manifest-path"])
-        .arg(root.join("rust/Cargo.toml"))
+        .args(["metadata", "--format-version", "1"])
+        .args(extra)
+        .arg("--manifest-path")
+        .arg(root.join(manifest))
         .output()
-        .context("run cargo metadata")?;
+        .with_context(|| format!("run cargo metadata for {manifest}"))?;
     if !out.status.success() {
         bail!(
             "cargo metadata failed: {}",
@@ -719,12 +835,12 @@ fn child_env(rust_target_dir: Option<&str>, build_jobs: Option<&str>) -> (Option
     (target, jobs)
 }
 
-fn run_cargo(root: &Path, args: &[String]) -> Result<bool> {
+fn run_tool(root: &Path, program: &str, args: &[String]) -> Result<bool> {
     let (target, jobs) = child_env(
         std::env::var("VESPER_RUST_TARGET_DIR").ok().as_deref(),
         std::env::var("CARGO_BUILD_JOBS").ok().as_deref(),
     );
-    let mut cmd = Command::new(cargo_bin());
+    let mut cmd = Command::new(program);
     cmd.current_dir(root)
         .args(args)
         .env("CARGO_BUILD_JOBS", jobs);
@@ -734,7 +850,7 @@ fn run_cargo(root: &Path, args: &[String]) -> Result<bool> {
     };
     let status = cmd
         .status()
-        .with_context(|| format!("run cargo {}", args.join(" ")))?;
+        .with_context(|| format!("run {program} {}", args.join(" ")))?;
     Ok(status.success())
 }
 
@@ -742,7 +858,8 @@ fn execute(root: &Path, plan: &Plan) -> Result<bool> {
     for step in &plan.steps {
         println!("+ {}", step.display());
         let ok = match step {
-            Step::Cargo(args) => run_cargo(root, args)?,
+            Step::Cargo(args) => run_tool(root, &cargo_bin(), args)?,
+            Step::Make(args) => run_tool(root, "make", args)?,
             Step::NodeDeps => crate::check_node_deps::run(root)?,
             Step::RunTransitions => crate::check_run_transitions::run(root)?,
             Step::CheckSql => crate::check_sql::run(root, None)?,
@@ -792,6 +909,19 @@ pub fn run(root: &Path, mode: Mode, plan_only: bool) -> Result<bool> {
         plan_sql(&changed, full_flag, |f| {
             fs::read_to_string(root.join(f)).ok()
         })
+    } else if mode == Mode::Gpui {
+        let mut ws = Workspace::from_metadata(&cargo_metadata(root)?, root)?;
+        ws.standalone_dirs
+            .extend(discover_standalone_workspaces(root));
+        let gpui_meta = cargo_metadata_of(
+            root,
+            &format!("{GPUI_DIR}/Cargo.toml"),
+            &["--no-deps", "--offline"],
+        )?;
+        let gpui_deps = gpui_path_deps(&gpui_meta, &ws);
+        let mut errors = Vec::new();
+        let embedders = collect_rust_embedders(root, &mut errors)?;
+        plan_gpui(&changed, &ws, &embedders, &gpui_deps, full_flag)
     } else {
         let meta = cargo_metadata(root)?;
         let mut ws = Workspace::from_metadata(&meta, root)?;
@@ -1005,6 +1135,79 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn gpui_runs_only_when_the_change_reaches_it() {
+        // GPUI path-depends on b; a <- b <- c, d dev-depends on b.
+        let ws = chain_ws();
+        let gpui_deps = set(&["b"]);
+        let embedders = BTreeMap::from([(
+            "assets/shell.css".to_string(),
+            set(&["rust/vesper-gpui/src/theme.rs"]),
+        )]);
+        let gpui = |f: &str| plan_gpui(&strs(&[f]), &ws, &embedders, &gpui_deps, false);
+        for (f, why) in [
+            ("rust/vesper-gpui/src/shell/host.rs", "changed"),
+            ("rust/vesper-gpui/PARITY.md", "changed"),
+            ("rust/vesper-gpui/terminal/src/lib.rs", "changed"),
+            ("macos/Makefile", "changed"),
+            (
+                "macos/Sources/VesperCore/Model/NativeRoutes.swift",
+                "changed",
+            ),
+            ("assets/shell.css", "GPUI embeds"),
+            ("rust/crates/b/src/lib.rs", "GPUI depends on b"),
+            ("rust/crates/a/src/lib.rs", "GPUI depends on b"),
+            ("rust/Cargo.lock", "affects the whole workspace"),
+        ] {
+            let p = gpui(f);
+            let reason = p.full_reason.as_deref().unwrap_or_default();
+            assert!(reason.contains(why), "{f}: {reason:?}");
+            assert_eq!(
+                p.steps,
+                vec![Step::Make(strs(&["-C", "macos", "gpui-check"]))],
+                "{f}"
+            );
+        }
+        for f in [
+            "rust/vesper-gpui/target/debug/vesper-gpui",
+            "rust/bins/c/src/main.rs",
+            "rust/crates/d/src/lib.rs",
+            "macos/Sources/VesperCore/Chat/ChatView.swift",
+            "docs/dev/native-mac-app.md",
+        ] {
+            let p = gpui(f);
+            assert!(p.steps.is_empty(), "{f}: {:?}", p.full_reason);
+            assert!(p.skip.is_some(), "{f}");
+        }
+        let p = plan_gpui(&strs(&["docs/a.md"]), &ws, &embedders, &gpui_deps, true);
+        assert!(
+            !p.steps.is_empty(),
+            "VESPER_FULL_RUST_GATES=1 runs GPUI too"
+        );
+    }
+
+    #[test]
+    fn gpui_path_deps_keep_workspace_path_dependencies() {
+        let ws = chain_ws();
+        let gpui_meta: Metadata = serde_json::from_value(json!({
+            "workspace_members": [],
+            "packages": [
+                {"id": "g", "name": "vesper-gpui", "manifest_path": "/repo/rust/vesper-gpui/Cargo.toml",
+                 "dependencies": [
+                    {"name": "b", "path": "/repo/rust/crates/b"},
+                    {"name": "vesper-terminal", "path": "/repo/rust/vesper-gpui/terminal"},
+                    {"name": "a"},
+                 ]},
+                {"id": "t", "name": "vesper-terminal", "manifest_path": "/repo/rust/vesper-gpui/terminal/Cargo.toml",
+                 "dependencies": [{"name": "d", "path": "/repo/rust/crates/d"}]},
+            ],
+            "resolve": null,
+        }))
+        .unwrap();
+        // `a` is a registry dependency here and vesper-terminal lives in GPUI's workspace.
+        assert_eq!(gpui_path_deps(&gpui_meta, &ws), set(&["b", "d"]));
     }
 
     #[test]
