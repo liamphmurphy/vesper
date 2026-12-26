@@ -169,8 +169,8 @@ pub fn format_failure_detail(out: &str, err: &str, max_bytes: usize) -> String {
 // Capability probes (`needs`)
 
 /// Per-evaluation cache of capability probe outcomes (`linux`, `toolchain`,
-/// `test-db`, `build-cache`, `mac`, `apple-sysroot`) so each capability is
-/// probed at most once across concurrent Tier 2 gates.
+/// `test-db`, `build-cache`, `mac`, `apple-sysroot`, `gpui`) so each
+/// capability is probed at most once across concurrent Tier 2 gates.
 #[derive(Default)]
 pub struct CapabilityProbes {
     results: tokio::sync::Mutex<HashMap<String, Result<(), String>>>,
@@ -202,6 +202,34 @@ const MAC_AVAILABLE_SCRIPT: &str = r#"if [ "${VESPER_MACOS:-}" != "1" ]; then
   exit 10
 fi
 command -v mac >/dev/null 2>&1 || exit 11
+"#;
+
+/// Exit code the `gpui` probe uses when GPUI's native libraries are missing.
+const GPUI_LIBS_MISSING_EXIT: i32 = 12;
+/// Whether GPUI (`rust/vesper-gpui`) can build here: always on macOS; on
+/// Linux when pkg-config finds the font, keyboard and windowing libraries
+/// its `-sys` crates link.
+const GPUI_LIBS_SCRIPT: &str = r#"case "$(uname -s)" in
+Darwin) exit 0 ;;
+Linux)
+  if ! command -v pkg-config >/dev/null 2>&1; then
+    echo "no pkg-config on PATH"
+    exit 12
+  fi
+  missing=""
+  for lib in fontconfig freetype2 xkbcommon xkbcommon-x11 wayland-client xcb x11; do
+    pkg-config --exists "$lib" || missing="$missing $lib"
+  done
+  if [ -n "$missing" ]; then
+    echo "pkg-config can't find:$missing"
+    exit 12
+  fi
+  ;;
+*)
+  echo "GPUI doesn't build on $(uname -s)"
+  exit 12
+  ;;
+esac
 "#;
 
 /// Classifies a failed `mac` probe by its exit code.
@@ -522,6 +550,31 @@ sys=$(rustc --print sysroot 2>/dev/null) && [ -n "$sys" ] && [ -d "$sys/lib/rust
                         "Apple Rust target sysroot (aarch64-apple-darwin or rustup) is not available: {}",
                         last_line(&out, Some(&e))
                     )));
+                }
+                Ok(())
+            }
+            "gpui" => {
+                let (out, code, _to, err) = r
+                    .run_gate_script_streaming_v2(
+                        ctx,
+                        run_id,
+                        "vesper-probe-gpui",
+                        GPUI_LIBS_SCRIPT,
+                        env,
+                        networks,
+                        Duration::from_secs(10),
+                        None,
+                    )
+                    .await;
+                if let Some(e) = err {
+                    let why = last_line(&out, Some(&e));
+                    return Err(if code == Some(GPUI_LIBS_MISSING_EXIT) {
+                        ProbeFailure::Unavailable(format!(
+                            "GPUI's native build libraries aren't installed here ({why})"
+                        ))
+                    } else {
+                        ProbeFailure::Failed(format!("GPUI build library probe failed: {why}"))
+                    });
                 }
                 Ok(())
             }
@@ -1596,6 +1649,51 @@ mod tests {
         );
         assert!(probes.is_unavailable("MAC"));
         assert!(!probes.is_unavailable("test-db"));
+    }
+
+    /// Runs [`GPUI_LIBS_SCRIPT`] with stub `uname` and `pkg-config`
+    /// commands; `missing` lists the libraries pkg-config can't find.
+    fn gpui_probe_with(os: &str, missing: &[&str]) -> (Option<i32>, String) {
+        let bin = tempfile::TempDir::new().unwrap();
+        let stub = |name: &str, body: String| {
+            let path = bin.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        };
+        stub("uname", format!("echo {os}"));
+        let cases: String = missing
+            .iter()
+            .map(|lib| format!("{lib}) exit 1 ;; "))
+            .collect();
+        stub(
+            "pkg-config",
+            format!("case \"$2\" in {cases}*) exit 0 ;; esac"),
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(GPUI_LIBS_SCRIPT)
+            .env("PATH", bin.path())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    }
+
+    #[test]
+    fn gpui_probe_reports_the_missing_linux_libraries() {
+        assert_eq!(gpui_probe_with("Darwin", &["xcb"]).0, Some(0));
+        assert_eq!(gpui_probe_with("Linux", &[]).0, Some(0));
+        let (code, out) = gpui_probe_with("Linux", &["xcb", "wayland-client"]);
+        assert_eq!(code, Some(GPUI_LIBS_MISSING_EXIT), "{out}");
+        assert_eq!(out.trim(), "pkg-config can't find: wayland-client xcb");
+        assert_eq!(
+            gpui_probe_with("FreeBSD", &[]).0,
+            Some(GPUI_LIBS_MISSING_EXIT)
+        );
     }
 
     #[test]
