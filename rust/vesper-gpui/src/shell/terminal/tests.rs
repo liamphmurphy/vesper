@@ -80,13 +80,16 @@ fn host_terminal_shortcuts_preserve_drafts_and_target_the_active_split(cx: &mut 
             assert!(start.elapsed() < Duration::from_secs(3));
             std::thread::sleep(Duration::from_millis(5));
         }
+        let first_text = t
+            .tabs
+            .sessions
+            .get(first)
+            .unwrap()
+            .inspect(vesper_terminal::text);
         assert!(
-            !t.tabs
-                .sessions
-                .get(first)
-                .unwrap()
-                .inspect(vesper_terminal::text)
-                .contains("42")
+            !first_text.contains("42"),
+            "the first tab got the split's input: {first_text:?}, split: {:?}",
+            session.inspect(vesper_terminal::text)
         );
     });
     visual.simulate_keystrokes("ctrl-tab");
