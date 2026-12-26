@@ -1045,6 +1045,12 @@ pub enum ClientFrame {
         /// is kept for older servers and is never trusted.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         running_leases: Vec<RunningLease>,
+        /// True on the first handshake of a newly started runner process (never
+        /// on subsequent in-process WebSocket reconnects). Allows the control
+        /// plane to clear `draining` left by a graceful `preStop`/`ExecStop`
+        /// shutdown while keeping `cordoned` and in-process admin drains sticky.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh_boot: bool,
     },
     Heartbeat {
         node_id: String,
@@ -1488,6 +1494,7 @@ mod tests {
                     turn_id: "turn-1".into(),
                     lease_id: "lease-1".into(),
                 }],
+                fresh_boot: true,
             },
             ClientFrame::Heartbeat {
                 node_id: "mac-studio-1".into(),
@@ -1884,6 +1891,23 @@ mod lease_protocol_tests {
         .unwrap();
         assert!(
             matches!(hb, ClientFrame::Heartbeat { ref running_leases, ref resources, .. } if running_leases.is_empty() && resources.is_empty())
+        );
+        let legacy_hello: ClientFrame = serde_json::from_str(
+            r#"{"type":"node_hello","protocol_version":1,"node_id":"n","name":"n",
+                "os":"linux","arch":"x86_64","slot_limit":2}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_hello,
+            ClientFrame::NodeHello {
+                fresh_boot: false,
+                ..
+            }
+        ));
+        assert!(
+            !serde_json::to_string(&legacy_hello)
+                .unwrap()
+                .contains("fresh_boot")
         );
         let ack = ServerFrame::TurnCompleteAck {
             turn_id: "t1".into(),

@@ -24,9 +24,9 @@ use vesper_db::identity::User;
 use vesper_db::models::RunnerNode;
 use vesper_db::runner_nodes::{
     MintEnrollmentTokenParams, NodeHeartbeatUpdate, RUNNER_TOKEN_PREFIX, RedeemEnrollmentParams,
-    RunnerNodeError, authenticate_node_token, list_workspace_runner_nodes, mint_enrollment_token,
-    record_node_session_heartbeat, redeem_enrollment_token, revoke_runner_node,
-    set_node_admin_state, set_node_power_policy,
+    RunnerNodeError, authenticate_node_token, clear_node_draining_on_boot,
+    list_workspace_runner_nodes, mint_enrollment_token, record_node_session_heartbeat,
+    redeem_enrollment_token, revoke_runner_node, set_node_admin_state, set_node_power_policy,
 };
 use vesper_node_proto::{
     ClientFrame, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodePowerState,
@@ -1163,6 +1163,45 @@ async fn await_node_hello(
     };
     reg.pinned_chat_id = validate_pinned_chat(&state.pool, db_node, &reg).await;
 
+    let reported = reported_running_leases(&frame);
+    let fresh_boot = matches!(
+        frame,
+        ClientFrame::NodeHello {
+            fresh_boot: true,
+            ..
+        }
+    );
+    if fresh_boot
+        && reg.admin_state == NodeAdminState::Draining
+        && reg.active_slots == 0
+        && reported.is_empty()
+    {
+        match clear_node_draining_on_boot(
+            &state.pool,
+            db_node.workspace_id,
+            &db_node.id,
+            &session.token_hash,
+        )
+        .await
+        {
+            Ok(Some(_)) => {
+                reg.admin_state = NodeAdminState::Active;
+                tracing::info!(
+                    node_id = %db_node.id,
+                    "cleared draining state on fresh runner boot"
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %db_node.id,
+                    %err,
+                    "clear draining state on fresh runner boot"
+                );
+            }
+        }
+    }
+
     let hb_update = NodeHeartbeatUpdate {
         active_slots: i32::try_from(reg.active_slots).unwrap_or(i32::MAX),
         slot_limit: Some(i32::try_from(reg.slot_limit).unwrap_or(i32::MAX)),
@@ -1181,7 +1220,11 @@ async fn await_node_hello(
     match record_node_session_heartbeat(&state.pool, &db_node.id, &session.token_hash, &hb_update)
         .await
     {
-        Ok(Some(_)) => {}
+        Ok(Some(fresh_row)) => {
+            if let Ok(db_state) = NodeAdminState::from_str(&fresh_row.state) {
+                reg.admin_state = db_state;
+            }
+        }
         Ok(None) => {
             let _ = close_ws(ws_tx, 1008, "node revoked").await;
             return None;
@@ -1194,7 +1237,6 @@ async fn await_node_hello(
     // Leases the node still holds: kept when this process already
     // knows them, re-adopted when the database confirms them, and
     // cancelled on the node otherwise.
-    let reported = reported_running_leases(&frame);
     let triage = state
         .node_leases
         .triage_reported_leases(&session.node_id, &reported);
@@ -3817,6 +3859,7 @@ mod tests {
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: vec![],
+            fresh_boot: false,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
             .await
@@ -4277,6 +4320,7 @@ mod tests {
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: vec![],
+            fresh_boot: false,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
             .await
@@ -5160,6 +5204,7 @@ mod tests {
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: vec![],
+            fresh_boot: false,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
             .await
@@ -5522,6 +5567,7 @@ mod tests {
                 version: "0.2.0".into(),
                 pinned_chat_id,
                 running_leases,
+                fresh_boot: false,
             },
         )
         .await;
@@ -6464,6 +6510,173 @@ mod tests {
             wf_after.checkpoint_error.as_deref(),
             Some("non-chat push failed")
         );
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn fresh_boot_clears_draining_but_preserves_cordoned_and_reconnect_draining() {
+        let Some(env) = setup_test_app(false).await else {
+            return;
+        };
+        let minted = mint_enrollment_token(
+            &env.db.pool,
+            &MintEnrollmentTokenParams {
+                workspace_id: env.user.workspace_id,
+                created_by_user_id: Some(env.user.id),
+                label: "Rollout Test".into(),
+                ttl: None,
+            },
+        )
+        .await
+        .unwrap();
+        let redeemed = redeem_enrollment_token(
+            &env.db.pool,
+            &minted.plaintext_token,
+            &RedeemEnrollmentParams {
+                node_id: "vesper-runner-0".into(),
+                name: "vesper-runner-0".into(),
+                hostname: "vesper-runner-0".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: vec!["host".into()],
+                capabilities: vec![],
+                slot_limit: 2,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: vec![],
+                disk_stats: json!({}),
+                sandbox_kind: "none".into(),
+                resource_stats: json!({}),
+                version: "0.9.35".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let app_for_server = env.app.clone();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_for_server).await;
+        });
+
+        let connect = |fresh_boot: bool| {
+            let token = redeemed.node_token.clone();
+            async move {
+                let mut ws_req = format!("ws://{addr}{RUNNER_NODE_WS_PATH}")
+                    .into_client_request()
+                    .unwrap();
+                ws_req.headers_mut().insert(
+                    header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+                let (mut ws, _) = connect_async(ws_req).await.unwrap();
+                let hello = ClientFrame::NodeHello {
+                    protocol_version: RUNNER_NODE_PROTOCOL_VERSION,
+                    node_id: "vesper-runner-0".into(),
+                    name: "vesper-runner-0".into(),
+                    hostname: "vesper-runner-0".into(),
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    backends: vec!["host".into()],
+                    capabilities: vec![],
+                    slot_limit: 2,
+                    active_slots: 0,
+                    power_state: NodePowerState::Ac,
+                    ac_only: false,
+                    tailscale_addrs: vec![],
+                    disk_stats: NodeDiskStats::default(),
+                    sandbox_kind: Default::default(),
+                    resources: Default::default(),
+                    version: "0.9.35".into(),
+                    pinned_chat_id: None,
+                    running_leases: vec![],
+                    fresh_boot,
+                };
+                ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                let welcome = read_ws_frame(&mut ws).await;
+                (ws, welcome)
+            }
+        };
+
+        // 1. Pre-stop drain followed by fresh pod boot -> auto-activates to Active.
+        set_node_admin_state(
+            &env.db.pool,
+            env.user.workspace_id,
+            "vesper-runner-0",
+            "draining",
+        )
+        .await
+        .unwrap();
+        let (mut ws1, welcome1) = connect(true).await;
+        assert!(matches!(
+            welcome1,
+            ServerFrame::Welcome {
+                admin_state: NodeAdminState::Active,
+                ..
+            }
+        ));
+        let db_state: String =
+            sqlx::query_scalar("SELECT state FROM runner_nodes WHERE id = 'vesper-runner-0'")
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(db_state, "active");
+        let _ = ws1.close(None).await;
+
+        // 2. Admin drains a live process, then it reconnects in-process (fresh_boot: false) -> stays Draining.
+        set_node_admin_state(
+            &env.db.pool,
+            env.user.workspace_id,
+            "vesper-runner-0",
+            "draining",
+        )
+        .await
+        .unwrap();
+        let (mut ws2, welcome2) = connect(false).await;
+        assert!(matches!(
+            welcome2,
+            ServerFrame::Welcome {
+                admin_state: NodeAdminState::Draining,
+                ..
+            }
+        ));
+        let db_state: String =
+            sqlx::query_scalar("SELECT state FROM runner_nodes WHERE id = 'vesper-runner-0'")
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(db_state, "draining");
+        let _ = ws2.close(None).await;
+
+        // 3. Cordoned node stays Cordoned even on fresh_boot: true.
+        set_node_admin_state(
+            &env.db.pool,
+            env.user.workspace_id,
+            "vesper-runner-0",
+            "cordoned",
+        )
+        .await
+        .unwrap();
+        let (mut ws3, welcome3) = connect(true).await;
+        assert!(matches!(
+            welcome3,
+            ServerFrame::Welcome {
+                admin_state: NodeAdminState::Cordoned,
+                ..
+            }
+        ));
+        let db_state: String =
+            sqlx::query_scalar("SELECT state FROM runner_nodes WHERE id = 'vesper-runner-0'")
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(db_state, "cordoned");
+        let _ = ws3.close(None).await;
 
         server_task.abort();
         env.db.close().await;

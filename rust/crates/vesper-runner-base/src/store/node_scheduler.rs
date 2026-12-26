@@ -899,6 +899,10 @@ pub struct RunnerChoice {
     pub isolation: String,
     pub sandbox_kind: String,
     pub online: bool,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub state: String,
     pub slot_limit: i32,
     pub active_slots: i32,
     pub free_slots: i32,
@@ -907,9 +911,13 @@ pub struct RunnerChoice {
 impl RunnerChoice {
     #[must_use]
     pub fn from_node(node: &RunnerNode, now: DateTime<Utc>) -> Self {
-        let online = node.revoked_at.is_none()
-            && node.state.trim() == "active"
-            && is_node_heartbeat_fresh(node, now);
+        let connected = node.revoked_at.is_none() && is_node_heartbeat_fresh(node, now);
+        let state = match node.state.trim() {
+            "cordoned" => "cordoned",
+            "draining" => "draining",
+            _ => "active",
+        };
+        let online = connected && state == "active";
         let free_slots = node.slot_limit.saturating_sub(node.active_slots).max(0);
         Self {
             labels: super::placement::labels(node),
@@ -921,9 +929,25 @@ impl RunnerChoice {
             isolation: node_isolation(&node.backends).to_owned(),
             sandbox_kind: node.sandbox_kind.clone(),
             online,
+            connected,
+            state: state.to_owned(),
             slot_limit: node.slot_limit,
             active_slots: node.active_slots,
             free_slots,
+        }
+    }
+
+    /// Human-readable status distinguishing connected `draining` / `cordoned`
+    /// nodes from truly `offline` ones.
+    #[must_use]
+    pub fn status_label(&self) -> &'static str {
+        match (self.connected, self.state.as_str()) {
+            (true, "draining") => "draining",
+            (true, "cordoned") => "cordoned",
+            (true, _) => "online",
+            (false, "draining") => "offline, draining",
+            (false, "cordoned") => "offline, cordoned",
+            (false, _) => "offline",
         }
     }
 }

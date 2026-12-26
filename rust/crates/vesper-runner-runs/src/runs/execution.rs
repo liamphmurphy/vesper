@@ -226,6 +226,10 @@ pub struct RunnerChoiceView {
     pub isolation: String,
     pub sandbox_kind: String,
     pub online: bool,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub state: String,
     pub slot_limit: i32,
     pub active_slots: i32,
     pub free_slots: i32,
@@ -243,6 +247,8 @@ impl From<vesper_runner_base::store::node_scheduler::RunnerChoice> for RunnerCho
             isolation: c.isolation,
             sandbox_kind: c.sandbox_kind,
             online: c.online,
+            connected: c.connected,
+            state: c.state,
             slot_limit: c.slot_limit,
             active_slots: c.active_slots,
             free_slots: c.free_slots,

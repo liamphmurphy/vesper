@@ -92,8 +92,10 @@ pub fn build_list_runners_payload(
                 "free_slots": choice.free_slots,
                 "power_state": n.power_state,
                 "ac_only": n.ac_only,
-                "state": n.state,
+                "state": choice.state,
                 "online": choice.online,
+                "connected": choice.connected,
+                "status": choice.status_label(),
                 "cpu_cores": res.get("cpu_cores"),
                 "memory_total_bytes": res.get("memory_total_bytes"),
                 "memory_available_bytes": res.get("memory_available_bytes"),
@@ -105,9 +107,13 @@ pub fn build_list_runners_payload(
     runners.sort_by(|a, b| {
         let a_on = a.get("online").and_then(Value::as_bool).unwrap_or(false);
         let b_on = b.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let a_conn = a.get("connected").and_then(Value::as_bool).unwrap_or(false);
+        let b_conn = b.get("connected").and_then(Value::as_bool).unwrap_or(false);
         let a_id = a.get("id").and_then(Value::as_str).unwrap_or("");
         let b_id = b.get("id").and_then(Value::as_str).unwrap_or("");
-        b_on.cmp(&a_on).then_with(|| a_id.cmp(b_id))
+        b_on.cmp(&a_on)
+            .then_with(|| b_conn.cmp(&a_conn))
+            .then_with(|| a_id.cmp(b_id))
     });
     json!({
         "visible": true,
@@ -204,7 +210,11 @@ mod tests {
         revoked.revoked_at = Some(now);
         let pinned = node("vm-p", &["microvm"], "vm", now);
 
-        let out = build_list_runners_payload(&[vm_b, vm_a, revoked, pinned], now, &["vm-p".into()]);
+        let out = build_list_runners_payload(
+            &[vm_b, vm_a.clone(), revoked, pinned],
+            now,
+            &["vm-p".into()],
+        );
         assert_eq!(out["visible"], json!(true));
         let list = out["runners"].as_array().unwrap();
         assert_eq!(list.len(), 2);
@@ -217,6 +227,24 @@ mod tests {
         assert_eq!(list[0]["available_disk_bytes"], json!(42_000_000_000_u64));
         assert_eq!(list[1]["id"], json!("vm-b"));
         assert_eq!(list[1]["online"], json!(false));
+        assert_eq!(list[1]["connected"], json!(false));
+        assert_eq!(list[1]["status"], json!("offline"));
         assert_eq!(list[1]["sandbox_kind"], json!("bwrap"));
+
+        // Connected draining / cordoned nodes are reported distinctly from offline.
+        let mut draining = node("vm-d", &["microvm"], "bwrap", now);
+        draining.state = "draining".into();
+        let mut cordoned = node("vm-c", &["microvm"], "bwrap", now);
+        cordoned.state = "cordoned".into();
+        let states_out = build_list_runners_payload(&[vm_a, draining, cordoned], now, &[]);
+        let sl = states_out["runners"].as_array().unwrap();
+        assert_eq!(sl[1]["id"], json!("vm-c"));
+        assert_eq!(sl[1]["online"], json!(false));
+        assert_eq!(sl[1]["connected"], json!(true));
+        assert_eq!(sl[1]["status"], json!("cordoned"));
+        assert_eq!(sl[2]["id"], json!("vm-d"));
+        assert_eq!(sl[2]["online"], json!(false));
+        assert_eq!(sl[2]["connected"], json!(true));
+        assert_eq!(sl[2]["status"], json!("draining"));
     }
 }

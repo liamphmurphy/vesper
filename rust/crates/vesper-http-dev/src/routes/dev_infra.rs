@@ -474,7 +474,13 @@ fn runner_node_entry(
     row: &vesper_db::models::RunnerNode,
     live: Option<&ConnectedNodeSnapshot>,
 ) -> RunnerEntry {
-    let online = live.is_some();
+    let connected = live.is_some();
+    let state = match row.state.trim() {
+        "cordoned" => "cordoned",
+        "draining" => "draining",
+        _ => "active",
+    };
+    let online = connected && state == "active";
     let backends = live
         .map(|s| s.backends.as_slice())
         .filter(|b| !b.is_empty())
@@ -489,7 +495,7 @@ fn runner_node_entry(
             i32::try_from(s.slot_limit).unwrap_or(i32::MAX)
         })
         .max(0);
-    let running = if online {
+    let running = if connected {
         i32::try_from(live.map_or(0, ConnectedNodeSnapshot::effective_active_slots))
             .unwrap_or(i32::MAX)
     } else {
@@ -515,6 +521,8 @@ fn runner_node_entry(
     info.insert("max_concurrent".into(), json!(max_concurrent));
     info.insert("running".into(), json!(running));
     info.insert("online".into(), json!(online));
+    info.insert("connected".into(), json!(connected));
+    info.insert("state".into(), Value::String(state.to_owned()));
     info.insert("version".into(), Value::String(version.to_owned()));
     if let Some(ts) = heartbeat_at {
         info.insert("heartbeat_at".into(), json!(ts));
@@ -3163,6 +3171,7 @@ mod tests {
                 version: "0.9.5".into(),
                 pinned_chat_id: None,
                 running_leases: Vec::new(),
+                fresh_boot: false,
             };
             let reg = vesper_realtime::node_lease::NodeRegistration::from_hello(
                 ws_id,
@@ -3192,17 +3201,44 @@ mod tests {
         // Online nodes sort before offline nodes so runners[0] is online.
         assert_eq!(rows[0]["id"], "mac-liam-s-macbook-pro-microvm");
         assert_eq!(rows[0]["online"], true);
+        assert_eq!(rows[0]["connected"], true);
+        assert_eq!(rows[0]["state"], "active");
         assert_eq!(rows[0]["backend"], "microvm");
         assert_eq!(rows[0]["running"], 1);
         assert_eq!(rows[0]["max_concurrent"], 4);
         assert!(rows[0].get("slot_limit").is_none());
         assert_eq!(rows[1]["id"], "vesper-runner-0");
         assert_eq!(rows[1]["online"], true);
+        assert_eq!(rows[1]["connected"], true);
+        assert_eq!(rows[1]["state"], "active");
         assert_eq!(rows[1]["backend"], "host");
         assert_eq!(rows[1]["max_concurrent"], 2);
         assert_eq!(rows[2]["id"], "offline-mac");
         assert_eq!(rows[2]["online"], false);
+        assert_eq!(rows[2]["connected"], false);
+        assert_eq!(rows[2]["state"], "active");
         assert_eq!(rows[2]["running"], 0);
+
+        // A connected draining node is excluded from available capacity and marked
+        // online: false, connected: true, state: "draining".
+        vesper_db::runner_nodes::set_node_admin_state(&db.pool, ws, "vesper-runner-0", "draining")
+            .await
+            .unwrap();
+        let draining_status = build_runner_status(&state, ws).await.unwrap();
+        assert_eq!(draining_status["online"], true);
+        assert_eq!(draining_status["slots"], 4);
+        let draining_row = draining_status["runners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "vesper-runner-0")
+            .unwrap();
+        assert_eq!(draining_row["online"], false);
+        assert_eq!(draining_row["connected"], true);
+        assert_eq!(draining_row["state"], "draining");
+        vesper_db::runner_nodes::set_node_admin_state(&db.pool, ws, "vesper-runner-0", "active")
+            .await
+            .unwrap();
 
         // Non-null slot-limit on a Node Link-only workspace fails loudly with 409 Conflict;
         // null stays an idempotent 200 OK.

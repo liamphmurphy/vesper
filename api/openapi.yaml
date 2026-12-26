@@ -9958,7 +9958,9 @@ components:
         backend: { type: string, description: "Primary isolation backend (for example microvm, host, bwrap, fake)" }
         max_concurrent: { type: integer }
         running: { type: integer }
-        online: { type: boolean, description: "Whether this runner currently holds a live connection (absent means true for legacy rows)" }
+        online: { type: boolean, description: "Whether this runner is connected and active for scheduling (absent means true for legacy rows)" }
+        connected: { type: boolean, description: "Whether this runner currently holds a live connection" }
+        state: { type: string, enum: [active, cordoned, draining], description: "Administrative scheduling state of the runner node" }
         version: { type: string }
         heartbeat_at: { type: string, format: date-time, description: "Last heartbeat timestamp; absent for enrolled Node Link runners that have not heartbeated yet" }
         host_workspaces_dir: { type: string, description: "Where this runner keeps host-folder workspaces (RUNNER_HOST_WORKSPACES_DIR); absent when it has none" }
@@ -12866,6 +12868,8 @@ components:
         isolation: { type: string }
         sandbox_kind: { type: string, enum: [vm, bwrap, seatbelt, none, unknown] }
         online: { type: boolean }
+        connected: { type: boolean }
+        state: { type: string, enum: [active, cordoned, draining] }
         slot_limit: { type: integer }
         active_slots: { type: integer }
         free_slots: { type: integer }

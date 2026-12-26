@@ -499,6 +499,29 @@ pub async fn set_node_admin_state<'e>(
     Ok(row)
 }
 
+/// Atomically transitions a node from `draining` back to `active` when a fresh
+/// runner process boots with the same persisted credential (e.g. after a
+/// StatefulSet rollout or systemd restart whose `preStop`/`ExecStop` drained
+/// the previous process). Leaves `cordoned` and revoked/rotated nodes untouched.
+pub async fn clear_node_draining_on_boot<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    node_id: &str,
+    token_hash: &[u8],
+) -> sqlx::Result<Option<RunnerNode>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE runner_nodes SET state = 'active' \
+         WHERE id = $1 AND workspace_id = $2 AND revoked_at IS NULL \
+           AND token_hash = $3 AND state = 'draining' \
+         RETURNING {RUNNER_NODE_COLUMNS}"
+    )))
+    .bind(node_id)
+    .bind(workspace_id)
+    .bind(token_hash)
+    .fetch_optional(db)
+    .await
+}
+
 /// Updates a compute node's `ac_only` battery-pause policy.
 pub async fn set_node_power_policy<'e>(
     db: impl PgExecutor<'e>,
@@ -751,6 +774,32 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cordoned.state, "cordoned");
+
+        // Fresh boot must NOT clear `cordoned` (explicit operator hold).
+        assert!(
+            clear_node_draining_on_boot(pool, ws_a, "node-a", &cordoned.token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Fresh boot DOES clear `draining` when token_hash matches, and ignores wrong tokens.
+        let draining = set_node_admin_state(pool, ws_a, "node-a", "draining")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(draining.state, "draining");
+        assert!(
+            clear_node_draining_on_boot(pool, ws_a, "node-a", &[0u8; 32])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let cleared = clear_node_draining_on_boot(pool, ws_a, "node-a", &draining.token_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.state, "active");
 
         let nodes = list_workspace_runner_nodes(pool, ws_a).await.unwrap();
         assert_eq!(nodes.len(), 1);

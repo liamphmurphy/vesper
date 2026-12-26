@@ -1915,7 +1915,6 @@ async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) 
             active_slots = EXCLUDED.active_slots, \
             power_state = EXCLUDED.power_state, \
             ac_only = EXCLUDED.ac_only, \
-            state = EXCLUDED.state, \
             tailscale_addrs = EXCLUDED.tailscale_addrs, \
             disk_stats = EXCLUDED.disk_stats, \
             sandbox_kind = EXCLUDED.sandbox_kind, \
@@ -6083,6 +6082,72 @@ mod tests {
         assert_eq!(payload["clean_worktree"], true);
         assert_eq!(payload["params"]["branch"], "fix/gates");
         assert_eq!(payload["params"]["title"], "Fix gates");
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn sync_connected_node_to_db_preserves_db_admin_state() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        let ws_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug) VALUES ('SyncTest', 'sync-state-test') RETURNING id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+
+        let snap = ConnectedNodeSnapshot {
+            node_id: "vesper-runner-0".into(),
+            workspace_id: ws_id,
+            name: "vesper-runner-0".into(),
+            hostname: "vesper-runner-0".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            backends: vec!["host".into()],
+            capabilities: vec![],
+            slot_limit: 2,
+            active_slots: 0,
+            leased_turns: 0,
+            power_state: NodePowerState::Ac,
+            ac_only: false,
+            admin_state: NodeAdminState::Active,
+            tailscale_addrs: vec![],
+            disk_stats: Default::default(),
+            sandbox_kind: Default::default(),
+            resources: Default::default(),
+            version: "0.9.35".into(),
+            last_heartbeat_at: Utc::now(),
+            pinned_chat_id: None,
+        };
+        // Initial insert creates the row with state = 'active'.
+        sync_connected_node_to_db(&db.pool, &snap).await;
+
+        // Admin marks node draining in Postgres; the 2s sync loop must NOT
+        // overwrite it back to 'active' from a stale in-memory snapshot.
+        vesper_db::runner_nodes::set_node_admin_state(
+            &db.pool,
+            ws_id,
+            "vesper-runner-0",
+            "draining",
+        )
+        .await
+        .unwrap();
+        let mut updated_snap = snap.clone();
+        updated_snap.active_slots = 1;
+        sync_connected_node_to_db(&db.pool, &updated_snap).await;
+
+        let (state, active_slots): (String, i32) = sqlx::query_as(
+            "SELECT state, active_slots FROM runner_nodes WHERE id = 'vesper-runner-0'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "draining");
+        assert_eq!(active_slots, 1);
+
         db.close().await;
     }
 }
