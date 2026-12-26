@@ -210,6 +210,7 @@ impl NodeRegistration {
                 version,
                 pinned_chat_id,
                 running_leases: _,
+                fresh_boot: _,
             } => {
                 if *protocol_version != RUNNER_NODE_PROTOCOL_VERSION {
                     return Err(NodeLeaseError::InvalidHello(format!(

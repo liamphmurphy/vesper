@@ -91,10 +91,15 @@ impl Workspace {
             let id = string(node, "id");
             let labels = placement::list(&node["user_labels"]);
             let name = string(node, "name");
-            let status = if node["connected"] == true {
-                "Connected"
-            } else {
-                "Offline"
+            let connected = node["connected"] == true;
+            let state = field(node, "state");
+            let status = match (connected, state) {
+                (true, "draining") => "Connected · Draining",
+                (true, "cordoned") => "Connected · Cordoned",
+                (true, _) => "Connected",
+                (false, "draining") => "Offline · Draining",
+                (false, "cordoned") => "Offline · Cordoned",
+                (false, _) => "Offline",
             };
             let facts = placement::runner(node);
             let backends = placement::list(&node["backends"]);
@@ -521,7 +526,7 @@ impl Workspace {
 
         let online_runners: Vec<&Value> = array(v, "runners")
             .iter()
-            .filter(|r| r["online"] != false)
+            .filter(|r| r["connected"].as_bool().unwrap_or(r["online"] != false))
             .collect();
         if online_runners.is_empty() {
             return body.child(meta("No online runners reported."));
@@ -750,24 +755,25 @@ impl Workspace {
             let capacity = slots(r);
             let used = n(r, "running");
             let online = r["online"] != false;
+            let connected = r["connected"].as_bool().unwrap_or(online);
+            let state = field(r, "state");
+            let (status_label, status_color, selector_state) = match (connected, state) {
+                (true, "draining") => ("Draining", GOLD, "draining"),
+                (true, "cordoned") => ("Cordoned", GOLD, "cordoned"),
+                (true, _) => ("Online", GREEN, "online"),
+                (false, "draining") => ("Offline · Draining", GOLD, "draining"),
+                (false, "cordoned") => ("Offline · Cordoned", GOLD, "cordoned"),
+                (false, _) => ("Offline", GOLD, "offline"),
+            };
             let health_id = id_sel.clone();
-            let health = if online {
-                pref_status("Online", GREEN)
-            } else {
-                pref_status("Offline", GOLD)
-            }
-            .debug_selector(move || {
-                format!(
-                    "runner-health-{}-{health_id}",
-                    if online { "online" } else { "offline" }
-                )
-            });
-            let mut load = row().child(label(if online {
+            let health = pref_status(status_label, status_color)
+                .debug_selector(move || format!("runner-health-{selector_state}-{health_id}"));
+            let mut load = row().child(label(if connected {
                 format!("{used} / {capacity}")
             } else {
                 "—".into()
             }));
-            if online && capacity <= 10 {
+            if connected && capacity <= 10 {
                 let bar_id = id_sel.clone();
                 load = load.child(
                     row()
@@ -790,6 +796,30 @@ impl Workspace {
                 k => k,
             };
             let report = last_report(field(r, "heartbeat_at"));
+            let can_activate = matches!(state, "draining" | "cordoned");
+            let activate = can_activate.then(|| {
+                let activate_id = id_sel.clone();
+                let activate_sel = id_sel.clone();
+                pref_button(link(
+                    ("runner-activate", i),
+                    "Activate",
+                    cx,
+                    move |s, w, cx| {
+                        let encoded = url::form_urlencoded::byte_serialize(activate_id.as_bytes())
+                            .collect::<String>()
+                            .replace('+', "%20");
+                        s.hub_write(
+                            Method::PATCH,
+                            format!("runner-nodes/{encoded}"),
+                            Some(json!({"state": "active"})),
+                            w,
+                            cx,
+                        );
+                    },
+                ))
+                .disabled(self.hub.busy)
+                .debug_selector(move || format!("runner-activate-{activate_sel}"))
+            });
             list = list.when(i > 0, |p| p.child(rule())).child(
                 pref_row()
                     .min_h(px(60.))
@@ -798,7 +828,8 @@ impl Workspace {
                     .child(setting(id, backend.to_owned()))
                     .child(health.when(wide, |h| h.w(rems(10.))))
                     .child(load.when(wide, |l| l.w(rems(13.))))
-                    .child(meta(report).when(wide, |m| m.w(rems(10.)))),
+                    .child(meta(report).when(wide, |m| m.w(rems(10.))))
+                    .when_some(activate, |p, btn| p.child(btn)),
             );
         }
         d = d.child(list);
@@ -1016,5 +1047,75 @@ mod tests {
                 .is_some()
         );
         assert!(ui.debug_bounds("runner-load-bar-offline-node").is_none());
+    }
+
+    #[gpui::test]
+    fn runners_overview_surfaces_draining_and_cordoned_and_activates(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(
+            Vec::<(Method, String, Value)>::new(),
+        ));
+        let recorded = calls.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.client = Some(crate::live::settings_fixture(cx, move |method, path, body| {
+                    recorded
+                        .borrow_mut()
+                        .push((method, path.to_owned(), body));
+                    match path {
+                        "/api/v1/runner" => json!({
+                            "online": true,
+                            "slots": 4,
+                            "busy": 1,
+                            "queued": 0,
+                            "runners": [
+                                {"id":"active-node","backend":"microvm","max_concurrent":4,"running":0,"online":true,"connected":true,"state":"active","version":"0.9.35","heartbeat_at":"2026-12-25T20:00:00Z"},
+                                {"id":"vesper-runner-0","backend":"host","max_concurrent":2,"running":1,"online":false,"connected":true,"state":"draining","version":"0.9.35","heartbeat_at":"2026-12-25T20:00:00Z"},
+                                {"id":"cordoned-node","backend":"host","max_concurrent":2,"running":0,"online":false,"connected":true,"state":"cordoned","version":"0.9.35","heartbeat_at":"2026-12-25T20:00:00Z"}
+                            ]
+                        }),
+                        _ => json!({}),
+                    }
+                }));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+        ui.update(|w, cx| ws.update(cx, |s, cx| s.settings_page("runners", w, cx)));
+        ui.run_until_parked();
+
+        assert!(
+            ui.debug_bounds("runner-health-online-active-node")
+                .is_some()
+        );
+        assert!(ui.debug_bounds("runner-activate-active-node").is_none());
+        assert!(
+            ui.debug_bounds("runner-health-draining-vesper-runner-0")
+                .is_some()
+        );
+        assert!(
+            ui.debug_bounds("runner-health-online-vesper-runner-0")
+                .is_none()
+        );
+        assert!(ui.debug_bounds("runner-load-bar-vesper-runner-0").is_some());
+        assert!(ui.debug_bounds("runner-activate-vesper-runner-0").is_some());
+        assert!(
+            ui.debug_bounds("runner-health-cordoned-cordoned-node")
+                .is_some()
+        );
+        assert!(ui.debug_bounds("runner-activate-cordoned-node").is_some());
+
+        click(&mut ui, "runner-activate-vesper-runner-0");
+        assert!(calls.borrow().iter().any(|(m, p, b)| {
+            *m == Method::PATCH
+                && p == "/api/v1/runner-nodes/vesper-runner-0"
+                && *b == json!({"state": "active"})
+        }));
     }
 }

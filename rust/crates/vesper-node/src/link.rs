@@ -794,6 +794,8 @@ struct SessionState {
     login_workspace: Option<String>,
     unacked_completions: BTreeMap<String, UnackedCompletion>,
     admin_state: NodeAdminState,
+    /// True until the first `Welcome` of this process completes.
+    fresh_boot: bool,
     drained_tx: watch::Sender<bool>,
     active_slots_tx: watch::Sender<u32>,
 }
@@ -812,6 +814,7 @@ impl SessionState {
             login_workspace: None,
             unacked_completions: BTreeMap::new(),
             admin_state: NodeAdminState::Active,
+            fresh_boot: true,
             drained_tx,
             active_slots_tx,
         }
@@ -1309,6 +1312,7 @@ impl NodeLinkClient {
             version: self.config.version.clone(),
             pinned_chat_id: self.config.pinned_chat_id.clone(),
             running_leases: state.running_leases(),
+            fresh_boot: state.fresh_boot,
         };
         send_client_frame(&mut ws_write, &hello).await?;
 
@@ -1355,6 +1359,10 @@ impl NodeLinkClient {
                     .any(|f| f == NODE_FEATURE_REFRESHED_LOGINS)
                     .then_some(workspace_id);
                 state.set_admin_state(admin_state);
+                // Only the initial handshake of a newly started process is a
+                // fresh boot; subsequent in-process WebSocket reconnects keep
+                // any admin-triggered draining state sticky.
+                state.fresh_boot = false;
                 if heartbeat_interval_secs == 0 {
                     DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS
                 } else {
