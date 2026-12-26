@@ -6113,7 +6113,7 @@ mod tests {
             leased_turns: 0,
             power_state: NodePowerState::Ac,
             ac_only: false,
-            admin_state: NodeAdminState::Active,
+            admin_state: vesper_node_proto::NodeAdminState::Active,
             tailscale_addrs: vec![],
             disk_stats: Default::default(),
             sandbox_kind: Default::default(),
