@@ -718,14 +718,8 @@ fn tool_start_reset_keeps_the_draft_mounted(cx: &mut TestAppContext) {
         })
     });
     ui.run_until_parked();
-    let body = ui.debug_bounds("body-0").unwrap();
-    let done = ui
-        .debug_bounds("draft-chip-done")
-        .expect("finished steps fold into one chip");
-    let running = ui
-        .debug_bounds("draft-chip-running")
-        .expect("the running tool shows inside the draft");
-    assert!(done.top() >= body.bottom() && running.top() >= body.bottom());
+    // The header already counts the steps. The draft adds no second count.
+    assert!(ui.debug_bounds("orbit-steps").is_some());
     send(&mut ui, 3, "Found it.", false);
     assert_eq!(
         partial(&mut ui).as_deref(),

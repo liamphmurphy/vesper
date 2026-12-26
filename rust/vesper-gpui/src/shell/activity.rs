@@ -8,7 +8,6 @@ use std::{
 
 use vesper_transport::Method;
 
-mod draft;
 mod gates;
 mod lanes;
 mod log;
