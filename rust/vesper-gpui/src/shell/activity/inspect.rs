@@ -340,13 +340,16 @@ impl Workspace {
                     .bg(rgb(SUNKEN))
                     .overflow_hidden()
                     .child(sections(ix, step, OUTPUT_HEIGHT))
+                    // A step's output only reaches Vesper with its result: say
+                    // when it arrives rather than suggest it streams in.
                     .when(waiting, |d| {
                         d.child(
                             div()
+                                .debug_selector(|| "work-step-pending".into())
                                 .px(px(12.))
                                 .py(px(8.))
                                 .text_color(rgb(SOFT))
-                                .child("Waiting for output…"),
+                                .child("Output appears when this step finishes."),
                         )
                     }),
             )
