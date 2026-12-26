@@ -2258,6 +2258,109 @@ checks:
     assert_eq!(v1_no_lint[0].name, "tests-1");
 }
 
+#[test]
+fn gates_yaml_checks_keep_needs_ci_job_and_where() {
+    let checks = crate::executor::parse_checks_from_gates_yaml(
+        "version: 2\nchecks:\n  - id: mac-build\n    run: mac make build\n    needs: [mac, \"artifact:rust-ffi\"]\n    ci_job: macos\n  - id: e2e\n    run: make e2e\n    where: ci\n",
+    );
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].needs, ["mac", "artifact:rust-ffi"]);
+    assert_eq!(checks[0].ci_job, "macos");
+    assert_eq!(checks[1].run_where, "ci");
+}
+
+// A host node has no `mac` bridge and no test database. Checks CI also runs
+// are deferred to it instead of failing the gates, `where: ci` checks never
+// run locally, and the rest still run.
+#[tokio::test]
+async fn pr_gate_defers_checks_ci_runs_when_the_node_lacks_a_need() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec_cfg = ProcessTurnExecutorConfig::from_env(tmp.path().join("node-data"));
+    let executor = ProcessTurnExecutor::new(exec_cfg, None);
+    let ws = executor.workspace_dir_for_run("run-defer-1").expect("ws");
+    std::fs::create_dir_all(ws.join(".vesper")).expect("mkdir .vesper");
+    std::fs::write(
+        ws.join(".vesper/gates.yaml"),
+        r#"version: 2
+checks:
+  - id: lint
+    run: touch plain-ran
+  - id: mac-build
+    run: touch mac-ran && exit 99
+    needs: [mac]
+    ci_job: macos
+  - id: rust-tests
+    run: touch db-ran && exit 99
+    needs: [linux, toolchain, test-db]
+    ci_job: rust
+  - id: e2e
+    run: touch ci-ran && exit 99
+    where: ci
+    ci_job: macos-e2e
+"#,
+    )
+    .expect("write gates.yaml");
+
+    let run_job = |payload: serde_json::Value| {
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+        executor.execute_turn_job(
+            TurnJobRequest {
+                job_id: "job-defer-1".into(),
+                run_id: "run-defer-1".into(),
+                turn_id: None,
+                kind: TurnJobKind::PrGate,
+                isolation: String::new(),
+                payload,
+            },
+            CancellationToken::new(),
+            ev_tx,
+        )
+    };
+    let res = run_job(serde_json::json!({ "op": "run", "checks": [] })).await;
+    assert!(res.ok, "gates failed: {:?} {}", res.error, res.result);
+    assert!(
+        ws.join("plain-ran").exists(),
+        "the plain check must still run"
+    );
+    for marker in ["mac-ran", "db-ran", "ci-ran"] {
+        assert!(!ws.join(marker).exists(), "{marker}: a deferred check ran");
+    }
+    let receipts = res.result["checks"].as_array().expect("receipts");
+    let deferred: Vec<(&str, &str)> = receipts
+        .iter()
+        .filter(|r| r["deferred"] == true)
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap_or_default(),
+                r["output"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(deferred.len(), 3, "{receipts:?}");
+    assert!(
+        receipts
+            .iter()
+            .filter(|r| r["deferred"] == true)
+            .all(|r| r["passed"] == true && r["outcome"] == "deferred"),
+        "{receipts:?}"
+    );
+    assert!(deferred[0].1.contains("VESPER_MACOS") && deferred[0].1.contains("CI job macos"));
+    assert!(deferred[1].1.contains("TEST_DATABASE_URL") && deferred[1].1.contains("CI job rust"));
+    assert_eq!(
+        deferred[2],
+        ("e2e", "deferred to CI: where: ci; CI job macos-e2e runs it")
+    );
+
+    // A check nothing else runs still fails closed.
+    let res = run_job(serde_json::json!({
+        "op": "run",
+        "checks": [{ "name": "mac-only", "command": "exit 99", "needs": ["mac"] }],
+    }))
+    .await;
+    assert!(!res.ok, "{}", res.result);
+    assert_eq!(res.result["checks"][0]["exit_code"], 99);
+}
+
 #[tokio::test]
 async fn pr_gate_infer_job_returns_scanned_manifest_files() {
     let tmp = tempfile::tempdir().expect("tempdir");

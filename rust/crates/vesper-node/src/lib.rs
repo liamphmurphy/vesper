@@ -38,8 +38,9 @@ pub use enroll::{
 pub use error::NodeError;
 pub use executor::{
     ContextTracker, MAX_GATE_CHECK_OUTPUT_BYTES, NodeSandboxMode, PrGateCheckSpec,
-    PrGateJobPayload, PushStageJobPayload, SubagentJobPayload, parse_checks_from_gates_yaml,
-    parse_checks_from_gates_yaml_filtered, stored_run_event,
+    PrGateJobPayload, PushStageJobPayload, SubagentJobPayload, deferred_gate_receipt,
+    gate_check_deferral, parse_checks_from_gates_yaml, parse_checks_from_gates_yaml_filtered,
+    stored_run_event,
 };
 pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,

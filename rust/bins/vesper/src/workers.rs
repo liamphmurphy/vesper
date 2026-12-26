@@ -2517,6 +2517,9 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
                     "name": name,
                     "command": command,
                     "timeout_secs": timeout_secs,
+                    "needs": cmd.needs,
+                    "ci_job": cmd.ci_job.trim(),
+                    "where": cmd.run_where.trim(),
                 }));
             }
         }
@@ -6100,6 +6103,57 @@ mod tests {
         assert_eq!(payload["clean_worktree"], true);
         assert_eq!(payload["params"]["branch"], "fix/gates");
         assert_eq!(payload["params"]["title"], "Fix gates");
+        db.close().await;
+    }
+
+    // A node decides on its own whether to defer a check to CI, so the checks
+    // it gets from a stored policy must keep `needs`, `ci_job` and `where`.
+    #[tokio::test]
+    async fn build_pr_gate_job_payload_keeps_what_a_node_needs_to_defer_a_check() {
+        use vesper_core::auth::hash_password;
+
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(err) if err.is_skip() => return,
+            Err(err) => panic!("create test database: {err}"),
+        };
+        vesper_db::seed::run(
+            &db.pool,
+            &vesper_db::seed::Options::default(),
+            hash_password,
+        )
+        .await
+        .expect("seed database");
+        let me = vesper_db::identity::get_local_user(&db.pool)
+            .await
+            .expect("query local user")
+            .expect("seeded local user");
+        let repo = "https://github.com/acme/repo.git";
+        let cfg = vesper_runner::prgates::config::parse_yaml(
+            b"version: 2\nchecks:\n  - id: mac-build\n    gate: build\n    run: mac make build\n    needs: [mac]\n    ci_job: macos\n  - id: e2e\n    gate: tests\n    run: make e2e\n    where: ci\n    ci_job: macos-e2e\n",
+        )
+        .expect("parse gates");
+        sqlx::query(
+            "INSERT INTO repository_push_policies (workspace_id, user_id, repo_url, gate_config)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(me.workspace_id)
+        .bind(me.id)
+        .bind(repo)
+        .bind(serde_json::to_value(&cfg).expect("config json"))
+        .execute(&db.pool)
+        .await
+        .expect("store push policy");
+
+        let params = json!({ "repository": repo, "user_id": me.id.to_string() });
+        let payload = build_pr_gate_job_payload(&db.pool, "run", &params).await;
+        let checks: Vec<vesper_node::PrGateCheckSpec> =
+            serde_json::from_value(payload["checks"].clone()).expect("node check specs");
+        assert_eq!(checks.len(), 2, "{payload}");
+        assert_eq!(checks[0].needs, ["mac"]);
+        assert_eq!(checks[0].ci_job, "macos");
+        assert_eq!(checks[1].run_where, "ci");
+        assert_eq!(checks[1].ci_job, "macos-e2e");
         db.close().await;
     }
 
