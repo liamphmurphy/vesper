@@ -56,15 +56,16 @@ test-worker:
 # Linux targets link through mold via .cargo/config.toml so make test-rust,
 # lint-rust, and plain cargo invocations all share the same sccache build cache.
 # Server-crate DB tests need TEST_DATABASE_URL; they skip without it locally and
-# fail in CI or a Vesper run.
+# fail in CI or a Vesper run. --no-fail-fast makes one run report every failing
+# test, not only the first one with the rest of the suite left unrun.
 RUST_NEXTEST := $(shell cargo nextest --version >/dev/null 2>&1 && echo yes)
 
 test-rust: ## Run the Rust workspace tests (client, sidecars, TUI and server crates)
 ifeq ($(RUST_NEXTEST),yes)
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass --no-fail-fast
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace --doc
 else
-	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace
+	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/Cargo.toml --workspace --no-fail-fast
 endif
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo test --manifest-path rust/contained-exec/Cargo.toml
 
