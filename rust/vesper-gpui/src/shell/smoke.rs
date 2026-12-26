@@ -737,6 +737,10 @@ impl Workspace {
                 "Can you review the release checklist and verify the install tests?".into();
             d.page.messages[1].body="Both fixes landed, and the install tests passed on macOS. The release is ready to review.".into();
             d.activity = Default::default();
+            // A Space chat draws the rail under the avatar instead of inside the text.
+            if std::env::var_os("VESPER_GPUI_SPACE").is_some() {
+                d.space_id = Some("space".into());
+            }
             let live = matches!(mode, "work-log" | "agents-live");
             if mode.starts_with("agents") {
                 d.activity.sample_agents(live);
@@ -749,6 +753,14 @@ impl Workspace {
                 d.meta.truncate(1);
                 d.items.truncate(1);
                 d.session.as_mut().unwrap().busy = true;
+            }
+            // A step picked on the rail, open in the Work pane.
+            if let Some(ix) = std::env::var("VESPER_GPUI_STEP")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                d.activity.sample_selection(ix);
+                self.show_work(0, w, cx);
             }
         }
         if matches!(

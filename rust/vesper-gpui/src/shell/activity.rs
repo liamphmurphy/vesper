@@ -397,6 +397,14 @@ impl Activity {
 
 #[cfg(feature = "snapshots")]
 impl Activity {
+    /// Shows step `ix` of the sample turn in the Work pane.
+    pub(super) fn sample_selection(&mut self, ix: usize) {
+        self.selected = Some(inspect::Selection::Step(("test".into(), 1), ix));
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Activity {
     /// Four subagents in every state, while they work or once they're back.
     pub(super) fn sample_agents(&mut self, live: bool) {
         use serde_json::json;
