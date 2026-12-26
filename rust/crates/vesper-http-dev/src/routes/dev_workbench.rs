@@ -40,9 +40,7 @@ use vesper_dev::playground::Spec as PlaygroundSpec;
 use vesper_dev::skillproposals::{
     ActiveSkill, EnqueueMiningJobRequest, MiningPayload, ProposeRequest, normalize_scope,
 };
-use vesper_dev::warroom::{
-    CommitDecisionInput, CreateSessionInput, PHASE_ALL, RecordOutcomeInput, SuggestPanelInput,
-};
+use vesper_dev::warroom::{CreateSessionInput, PHASE_ALL, SuggestPanelInput};
 use vesper_harness::agentdef::Skill as AgentSkill;
 use vesper_knowledge::wiki::{
     FolderSyncCreateInput, FolderSyncService, FolderSyncUpdateInput, Save as WikiSave,
@@ -118,26 +116,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/war-room/sessions/{id}/run",
             post(run_war_room_session),
-        )
-        .route(
-            "/api/v1/war-room/sessions/{id}/commit",
-            post(commit_war_room_session),
-        )
-        .route(
-            "/api/v1/war-room/decisions",
-            get(list_war_room_decisions).post(create_war_room_decision),
-        )
-        .route(
-            "/api/v1/war-room/decisions/due",
-            get(list_due_war_room_decisions),
-        )
-        .route(
-            "/api/v1/war-room/decisions/{id}/outcome",
-            post(record_war_room_decision_outcome),
-        )
-        .route(
-            "/api/v1/war-room/calibration",
-            get(get_war_room_calibration),
         )
         .route(
             "/api/v1/war-room/suggest-panel",
@@ -1242,117 +1220,10 @@ async fn run_war_room_session(
     Ok(no_store_json(StatusCode::OK, &detail))
 }
 
-async fn commit_war_room_session(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let session_id = parse_uuid(&id, "id")?;
-    let req: CommitDecisionInput = read_json(body, MAX_JSON_BODY).await?;
-    let svc = &state.services.war_room;
-    let entry = svc
-        .commit_decision(user.workspace_id, user.id, Some(session_id), req)
-        .await?;
-    state.hub.publish(&json!({
-        "type": "war_room.updated",
-        "session_id": session_id.to_string(),
-        "decision_id": entry.id.to_string(),
-    }));
-    Ok(no_store_json(StatusCode::CREATED, &entry))
-}
-
 #[derive(Deserialize)]
 struct StatusQuery {
     #[serde(default)]
     status: String,
-}
-
-async fn list_war_room_decisions(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Query(q): Query<StatusQuery>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = &state.services.war_room;
-    let decisions = svc
-        .list_decisions(user.workspace_id, user.id, q.status.trim())
-        .await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        &json!({ "decisions": decisions }),
-    ))
-}
-
-#[derive(Deserialize)]
-struct CreateWarRoomDecisionBody {
-    #[serde(flatten)]
-    input: CommitDecisionInput,
-    war_room_session_id: Option<Uuid>,
-}
-
-async fn create_war_room_decision(
-    State(state): State<AppState>,
-    ext: Extensions,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let req: CreateWarRoomDecisionBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = &state.services.war_room;
-    let entry = svc
-        .commit_decision(
-            user.workspace_id,
-            user.id,
-            req.war_room_session_id,
-            req.input,
-        )
-        .await?;
-    state.hub.publish(&json!({
-        "type": "war_room.updated",
-        "decision_id": entry.id.to_string(),
-    }));
-    Ok(no_store_json(StatusCode::CREATED, &entry))
-}
-
-async fn list_due_war_room_decisions(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = &state.services.war_room;
-    let decisions = svc.list_due_decisions(user.workspace_id, user.id).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        &json!({ "decisions": decisions }),
-    ))
-}
-
-async fn record_war_room_decision_outcome(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let decision_id = parse_uuid(&id, "id")?;
-    let req: RecordOutcomeInput = read_json(body, 1 << 20).await?;
-    let svc = &state.services.war_room;
-    let entry = svc
-        .record_outcome(user.workspace_id, user.id, decision_id, req)
-        .await?;
-    state.hub.publish(&json!({
-        "type": "war_room.updated",
-        "decision_id": entry.id.to_string(),
-        "outcome": entry.outcome,
-    }));
-    Ok(no_store_json(StatusCode::OK, &entry))
-}
-
-async fn get_war_room_calibration(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = &state.services.war_room;
-    let stats = svc
-        .get_calibration_stats(user.workspace_id, user.id)
-        .await?;
-    Ok(no_store_json(StatusCode::OK, &stats))
 }
 
 async fn suggest_war_room_panel(

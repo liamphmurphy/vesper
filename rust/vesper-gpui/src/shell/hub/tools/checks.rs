@@ -69,24 +69,19 @@ impl Workspace {
                                 assert_eq!(h.data("Pull requests")["configured"], false);
                                 s.hub_open("/war-room", w, cx)
                             }
-                            10 => s.decision(Value::Null, w, cx),
-                            11 => s.fill_form(&[("Title", "Gate decision"), ("Decision", "Use an isolated test server.")], w, cx),
-                            12 => {
-                                assert!(h.rows("Ledger", "decisions").iter().any(|v| v["title"] == "Gate decision"));
-                                s.hub_open("/settings/personas", w, cx)
-                            }
-                            13 => s.resource_form("personas", Value::Null, w, cx),
-                            14 => s.fill_form(&[("Name", "Release editor")], w, cx),
-                            15 => {
+                            10 => s.hub_open("/settings/personas", w, cx),
+                            11 => s.resource_form("personas", Value::Null, w, cx),
+                            12 => s.fill_form(&[("Name", "Release editor")], w, cx),
+                            13 => {
                                 assert!(s.personas.iter().any(|p| p.name == "Release editor"));
                                 s.settings_page("prompt-templates", w, cx)
                             }
-                            16 => s.resource_form("prompt-templates", Value::Null, w, cx),
-                            17 => s.fill_form(&[("Title", "Inspect"), ("Slash command", "inspect"), ("Prompt", "Review the files")], w, cx),
-                            18 => assert!(h.rows("Templates", "templates").iter().any(|v| v["slug"] == "inspect")),
-                            i if i - 19 < settings::PANES.len() => s.settings_page(settings::PANES[i - 19].0, w, cx),
+                            14 => s.resource_form("prompt-templates", Value::Null, w, cx),
+                            15 => s.fill_form(&[("Title", "Inspect"), ("Slash command", "inspect"), ("Prompt", "Review the files")], w, cx),
+                            16 => assert!(h.rows("Templates", "templates").iter().any(|v| v["slug"] == "inspect")),
+                            i if i - 17 < settings::PANES.len() => s.settings_page(settings::PANES[i - 17].0, w, cx),
                             _ => {
-                                println!("Checked workflow graph, publication, queue, decision ledger, persona, template and all settings pages");
+                                println!("Checked workflow graph, publication, queue, persona, template and all settings pages");
                                 cx.quit();
                                 return true;
                             }

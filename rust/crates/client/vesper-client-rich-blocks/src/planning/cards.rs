@@ -28,8 +28,8 @@ impl RbDecision {
             .unwrap_or_else(|| "Decision".into())
     }
 
-    /// The review interval the card, the page and the ledger all use: `review_in_days`, 90 by
-    /// default as the ledger does, capped at the ledger's 3650.
+    /// The review interval the card and the page both use: `review_in_days`, 90 by default,
+    /// capped at 3650.
     pub fn review_days(&self) -> i64 {
         self.review_in_days.unwrap_or(90).clamp(1, 3650)
     }

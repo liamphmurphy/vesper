@@ -4,8 +4,7 @@
 //! bridges:
 //! - GitHub PR Workbench: `get_pr_diff`, `get_pr_review_guide`,
 //!   `list_pr_checks`, `propose_pr_review`, `draft_pr_thread_reply`
-//! - War Room & Decision Ledger: `start_war_room`,
-//!   `get_war_room_synthesis`, `record_decision_outcome`, `list_due_decision_reviews`
+//! - War Room: `start_war_room`, `get_war_room_synthesis`
 //! - Browser Extension & Co-Pilot:
 //!   `browser_snapshot`, `browser_observe`, `browser_act`
 //! - Agent Evals: `list_eval_suites`, `create_eval_suite`,
@@ -55,7 +54,7 @@ use vesper_dev::skillproposals::{
 };
 use vesper_dev::warroom::{
     CreateSessionInput, EphemeralPersonaInput, MAX_PERSONAS, MIN_PERSONAS, PHASE_ALL,
-    RecordOutcomeInput, Service as WarRoomService, SuggestPanelInput,
+    Service as WarRoomService, SuggestPanelInput,
 };
 use vesper_harness::agentdef::Service as ProjectService;
 use vesper_runner::agents::tokens::Caller;
@@ -323,7 +322,7 @@ pub fn register(reg: &mut ToolRegistry) {
         draft_pr_thread_reply_tool,
     ));
 
-    // ---- War Room & Decision Ledger ----
+    // ---- War Room ----
     reg.register(ToolDef::new(
         "start_war_room",
         "Launch a Multi-Persona Blind War Room deliberation: runs 2–6 personas concurrently in strict blind isolation (no groupthink), followed by adversarial red-team cross-examination and structured trade-off synthesis.",
@@ -423,57 +422,6 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         true,
         get_war_room_synthesis_tool,
-    ));
-
-    reg.register(ToolDef::new(
-        "record_decision_outcome",
-        "Record the empirical outcome (succeeded, mixed, or failed) and prescient personas for a committed Decision Ledger entry, updating calibration Brier score and completing any linked Reminder.",
-        json!({
-            "type": "object",
-            "properties": {
-                "decision_id": {
-                    "type": "string",
-                    "description": "Decision Ledger entry UUID"
-                },
-                "outcome": {
-                    "type": "string",
-                    "description": "Outcome grade: succeeded, mixed, or failed"
-                },
-                "outcome_notes": {
-                    "type": "string",
-                    "description": "What actually happened and key lessons learned"
-                },
-                "prescient_persona_ids": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional UUIDs of personas whose blind stance or red-team warning proved prescient"
-                },
-                "prescient_persona_names": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional names of prescient personas"
-                }
-            },
-            "required": ["decision_id", "outcome"]
-        }),
-        false,
-        record_decision_outcome_tool,
-    ));
-
-    reg.register(ToolDef::new(
-        "list_due_decision_reviews",
-        "List committed Decision Ledger entries whose 30/90/180-day outcome review is due along with Brier calibration stats and the persona prescience leaderboard.",
-        json!({
-            "type": "object",
-            "properties": {
-                "include_all": {
-                    "type": "boolean",
-                    "description": "When true, include all decisions in addition to due reviews"
-                }
-            }
-        }),
-        true,
-        list_due_decision_reviews_tool,
     ));
 
     // ---- Browser Extension & Co-Pilot ----
@@ -1483,7 +1431,7 @@ async fn draft_pr_thread_reply_tool(ctx: ToolContext, args: Value) -> Result<Val
 }
 
 // ---------------------------------------------------------------------------
-// 2. War Room & Decision Ledger
+// 2. War Room
 // ---------------------------------------------------------------------------
 
 fn war_room_service(deps: &Deps) -> Arc<WarRoomService> {
@@ -1752,107 +1700,7 @@ async fn get_war_room_synthesis_tool(ctx: ToolContext, args: Value) -> Result<Va
         "session": detail.session,
         "blind_entries": detail.blind_entries,
         "red_team_entries": detail.red_team_entries,
-        "linked_decisions": detail.linked_decisions,
     }))
-}
-
-#[derive(Deserialize)]
-struct RecordDecisionOutcomeIn {
-    decision_id: String,
-    outcome: String,
-    #[serde(default)]
-    outcome_notes: String,
-    #[serde(default)]
-    prescient_persona_ids: Vec<String>,
-    #[serde(default)]
-    prescient_persona_names: Vec<String>,
-}
-
-async fn record_decision_outcome_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "record_decision_outcome").await?;
-    let input: RecordDecisionOutcomeIn = parse_args(args)?;
-    let svc = war_room_service(&ctx.deps);
-    let ws = ctx.caller.agent.workspace_id;
-
-    let id = Uuid::parse_str(input.decision_id.trim())
-        .map_err(|_| McpError::invalid("decision_id: must be a UUID"))?;
-
-    let mut prescient = Vec::new();
-    if !input.prescient_persona_ids.is_empty() || !input.prescient_persona_names.is_empty() {
-        let rows: Vec<PersonaIdNameRow> = sqlx::query_as(
-            "SELECT id, name FROM personas WHERE workspace_id = $1 AND user_id = $2",
-        )
-        .bind(ws)
-        .bind(scope.user_id)
-        .fetch_all(&ctx.deps.pool)
-        .await
-        .unwrap_or_default();
-        let by_name: HashMap<String, Uuid> = rows
-            .into_iter()
-            .map(|r| (r.name.trim().to_ascii_lowercase(), r.id))
-            .collect();
-        let mut seen = HashSet::new();
-        for raw in &input.prescient_persona_ids {
-            if let Ok(pid) = Uuid::parse_str(raw.trim())
-                && seen.insert(pid)
-            {
-                prescient.push(pid);
-            }
-        }
-        for name in &input.prescient_persona_names {
-            if let Some(&pid) = by_name.get(&name.trim().to_ascii_lowercase())
-                && seen.insert(pid)
-            {
-                prescient.push(pid);
-            }
-        }
-    }
-
-    let entry = svc
-        .record_outcome(
-            ws,
-            scope.user_id,
-            id,
-            RecordOutcomeInput {
-                outcome: input.outcome,
-                outcome_notes: input.outcome_notes,
-                prescient_persona_ids: prescient,
-            },
-        )
-        .await?;
-    let stats = svc.get_calibration_stats(ws, scope.user_id).await.ok();
-
-    Ok(json!({
-        "decision": entry,
-        "calibration": stats,
-    }))
-}
-
-#[derive(Deserialize, Default)]
-struct ListDueDecisionReviewsIn {
-    #[serde(default)]
-    include_all: bool,
-}
-
-async fn list_due_decision_reviews_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let scope = person_chat_scope(&ctx.deps, &ctx.caller, "list_due_decision_reviews").await?;
-    let input: ListDueDecisionReviewsIn = parse_args(args)?;
-    let svc = war_room_service(&ctx.deps);
-    let ws = ctx.caller.agent.workspace_id;
-
-    let due = svc.list_due_decisions(ws, scope.user_id).await?;
-    let stats = svc.get_calibration_stats(ws, scope.user_id).await?;
-    let mut out = json!({
-        "due_decisions": due,
-        "calibration": stats,
-    });
-    if input.include_all {
-        let all = svc.list_decisions(ws, scope.user_id, "all").await?;
-        if let Some(map) = out.as_object_mut() {
-            map.insert("all_decisions".to_owned(), to_json_value(&all)?);
-        }
-    }
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -3414,11 +3262,9 @@ mod tests {
         "list_pr_checks",
         "propose_pr_review",
         "draft_pr_thread_reply",
-        // War Room & Decision Ledger
+        // War Room
         "start_war_room",
         "get_war_room_synthesis",
-        "record_decision_outcome",
-        "list_due_decision_reviews",
         // Browser Extension & Co-Pilot
         "browser_snapshot",
         "browser_observe",
@@ -3536,7 +3382,6 @@ mod tests {
             "propose_pr_review",
             "draft_pr_thread_reply",
             "start_war_room",
-            "record_decision_outcome",
             "browser_act",
             "create_eval_suite",
             "run_eval",

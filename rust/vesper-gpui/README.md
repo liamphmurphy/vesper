@@ -208,8 +208,7 @@ clients using the same account.
   review or merging requires confirmation. A thread reply posts directly
   when you click **Post reply**.
 - **War Room** collects independent opinions from two to six panelists.
-  Pick personas or add temporary guests. Inspect the synthesis, record
-  the decision, and return to the ledger for outcomes and calibration.
+  Pick personas or add temporary guests, then inspect the synthesis.
 
 Open **Settings** with ⌘, or from the app menu. Search the sidebar for a
 section. Chat text and avatar sizes, width, contrast, reduced motion and

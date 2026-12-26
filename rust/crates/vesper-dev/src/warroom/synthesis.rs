@@ -442,18 +442,6 @@ pub(crate) fn build_synthesis(
     }
 }
 
-pub fn grade_brier(brier: f64) -> &'static str {
-    if brier <= 0.10 {
-        "Oracle"
-    } else if brier <= 0.18 {
-        "Well-Calibrated"
-    } else if brier <= 0.25 {
-        "Fair"
-    } else {
-        "Overconfident"
-    }
-}
-
 pub(crate) fn dedupe_uuids(in_list: &[Uuid]) -> Vec<Uuid> {
     let mut out = Vec::with_capacity(in_list.len());
     let mut seen = HashSet::with_capacity(in_list.len());
@@ -477,34 +465,4 @@ pub(crate) fn clean_string_slice(in_list: &[String]) -> Vec<String> {
             }
         })
         .collect()
-}
-
-pub(crate) fn slugify(title: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in title.to_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "decision".to_string()
-    } else if trimmed.len() > 64 {
-        trimmed[..64].trim_matches('-').to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub(crate) fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-
-pub(crate) fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
 }

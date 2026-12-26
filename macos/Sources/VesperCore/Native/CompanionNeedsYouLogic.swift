@@ -3,8 +3,8 @@ import VesperClient
 
 /// What the iPhone companion's Needs You tab lists: every item waiting on the person that a paired
 /// phone may act on, gathered from the desktop's separate queues (the Needs-you tray, Mission
-/// Control's push and Knowledge queues, the PR Workbench approval strip, Calendar and Mail
-/// proposals, and the War Room's due decision reviews).
+/// Control's push and Knowledge queues, the PR Workbench approval strip, and Calendar and Mail
+/// proposals).
 public enum CompanionNeedsYouLogic {
     /// One group in the list, in the order the tab shows them (most urgent first).
     public typealias Kind = CcCompNeedsYouKind
@@ -17,7 +17,6 @@ public enum CompanionNeedsYouLogic {
         public var mailDrafts: [MailDraft]
         public var calendarProposals: [CalendarProposal]
         public var knowledgeReviews: [PendingKnowledgeReview]
-        public var decisions: [WarRoomDecisionEntry]
 
         public init(
             inbox: [InboxItem] = [],
@@ -25,8 +24,7 @@ public enum CompanionNeedsYouLogic {
             prReviews: [PRReviewRecord] = [],
             mailDrafts: [MailDraft] = [],
             calendarProposals: [CalendarProposal] = [],
-            knowledgeReviews: [PendingKnowledgeReview] = [],
-            decisions: [WarRoomDecisionEntry] = []
+            knowledgeReviews: [PendingKnowledgeReview] = []
         ) {
             self.inbox = inbox
             self.pushRequests = pushRequests
@@ -34,14 +32,13 @@ public enum CompanionNeedsYouLogic {
             self.mailDrafts = mailDrafts
             self.calendarProposals = calendarProposals
             self.knowledgeReviews = knowledgeReviews
-            self.decisions = decisions
         }
     }
 
     /// The snapshot narrowed to items that still wait on the person, each list in display order.
     /// A wiki suggestion shows up both as an inbox item and as a pending Knowledge review; it is
     /// kept only under Knowledge, which is where it can be accepted or rejected.
-    public static func actionable(_ s: Snapshot, now: Date = Date()) -> Snapshot {
+    public static func actionable(_ s: Snapshot) -> Snapshot {
         let knowledge = s.knowledgeReviews.filter(isKnowledgeActionable)
         let trayNeeds = InboxTray.items(s.inbox).needs
         let keptInboxIndices = ccCompNeedsYouDedupInboxIndices(
@@ -55,11 +52,6 @@ public enum CompanionNeedsYouLogic {
         let mailDrafts = sortOlderFirst(s.mailDrafts.filter { $0.draftStatus == .pendingApproval }, id: \.id, timestamp: \.createdAt)
         let calendar = sortOlderFirst(s.calendarProposals.filter { $0.status == "pending" }, id: \.id, timestamp: \.createdAt)
         let sortedKnowledge = sortOlderFirst(knowledge, id: \.id, timestamp: \.createdAt)
-        let decisions = sortOlderFirst(
-            s.decisions.filter { WarRoomLogic.isDecisionDue($0, now: now) },
-            id: \.id,
-            timestamp: \.reviewDueAt
-        )
 
         return Snapshot(
             inbox: inbox,
@@ -67,8 +59,7 @@ public enum CompanionNeedsYouLogic {
             prReviews: prReviews,
             mailDrafts: mailDrafts,
             calendarProposals: calendar,
-            knowledgeReviews: sortedKnowledge,
-            decisions: decisions
+            knowledgeReviews: sortedKnowledge
         )
     }
 
@@ -80,7 +71,6 @@ public enum CompanionNeedsYouLogic {
         case .mailDrafts: s.mailDrafts.count
         case .calendar: s.calendarProposals.count
         case .knowledge: s.knowledgeReviews.count
-        case .decisions: s.decisions.count
         }
     }
 
@@ -95,7 +85,6 @@ public enum CompanionNeedsYouLogic {
     }
 
     /// Breakdown of what "Clear All" can act on in the iOS Companion Needs You tab.
-    /// Due War Room decision reviews require recording an outcome and are excluded from bulk clear.
     public struct ClearSummary: Sendable, Equatable {
         public let inboxIds: [String]
         public let pushRequestIds: [String]
@@ -103,7 +92,6 @@ public enum CompanionNeedsYouLogic {
         public let mailDraftIds: [String]
         public let calendarProposalIds: [String]
         public let knowledgeReviewIds: [String]
-        public let skippedDecisionsCount: Int
 
         public var inboxCount: Int { inboxIds.count }
         public var nonInboxClearableCount: Int {
@@ -120,8 +108,7 @@ public enum CompanionNeedsYouLogic {
             prReviewIds: s.prReviews.map(\.id),
             mailDraftIds: s.mailDrafts.map(\.id),
             calendarProposalIds: s.calendarProposals.map(\.id),
-            knowledgeReviewIds: s.knowledgeReviews.map(\.id),
-            skippedDecisionsCount: s.decisions.count
+            knowledgeReviewIds: s.knowledgeReviews.map(\.id)
         )
     }
 
@@ -245,7 +232,6 @@ extension CcCompNeedsYouKind: Identifiable {
         case .mailDrafts: "mailDrafts"
         case .calendar: "calendar"
         case .knowledge: "knowledge"
-        case .decisions: "decisions"
         }
     }
 

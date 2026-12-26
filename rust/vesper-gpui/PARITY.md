@@ -19,7 +19,7 @@ Run `python3 scripts/check-parity.py` in this directory after navigation changes
 | `/knowledge/graph` `/knowledge/connect` `/knowledge/bases` `/knowledge/bases/:id` `/knowledge/attachments/:id` | Explore connections, open a saved table and preview an attachment. | Test complex vault filters and attachment types. Connections use the Graph panel. |
 | `/workflows` `/workflows/:id` `/workflows/runs/:id` | Edit and publish a graph, start a run and inspect execution. | Check drag interactions and provider-specific nodes. |
 | `/prs` `/prs/:owner/:repo/:number` | Filter reviews, inspect changes and prepare replies. | The disposable server has no GitHub configuration. Check live review and merge flows separately. |
-| `/war-room` `/war-room/:id` | Assemble a panel, review synthesis and record a decision. | Test real provider timing and recovery. |
+| `/war-room` `/war-room/:id` | Assemble a panel and review the synthesis. | Test real provider timing and recovery. |
 | `/scheduled` `/reports` `/costs` | Edit schedules, inspect highlights and group daily spend by model or persona. | Verify time zones, large ledgers, drill-downs and charts on populated accounts. |
 | `/learn` `/learn/:id` | Plan courses, study lessons, answer checks and grade retention cards. | Some edits use structured text. Test full generated courses. |
 | `/recorder` | Record microphone audio, review before saving, inspect past recordings. | One-hour limit, macOS 26, installed speech model for transcription. No system audio or speaker separation. Synthetic audio exercised saving. |

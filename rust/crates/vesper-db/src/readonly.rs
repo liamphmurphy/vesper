@@ -73,7 +73,6 @@ const READ_ONLY_ALLOWED_TABLES: &[&str] = &[
     "custom_app_versions",
     "custom_apps",
     "db_studio_saved_queries",
-    "decision_ledger_entries",
     "deck_assets",
     "deck_blob_sweep",
     "deck_themes",

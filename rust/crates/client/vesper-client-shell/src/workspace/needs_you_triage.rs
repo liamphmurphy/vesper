@@ -10,21 +10,9 @@ pub enum ShNeedsYouKind {
     MailDrafts,
     Calendar,
     Knowledge,
-    Decisions,
 }
 
 impl ShNeedsYouKind {}
-
-/// Trims outcome notes and returns `None` if empty.
-#[uniffi::export]
-pub fn sh_needs_you_normalize_notes(notes: String) -> Option<String> {
-    let trimmed = notes.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
 
 /// Messaging-bridge triage code mapping for voice approval lookup.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -201,15 +189,6 @@ mod tests {
             ShVoiceApprovalResolution::NonePending {
                 spoken_message: "There are no pending approvals to approve.".into(),
             }
-        );
-    }
-
-    #[test]
-    fn normalize_notes_trims_or_returns_none() {
-        assert_eq!(sh_needs_you_normalize_notes("  ".into()), None);
-        assert_eq!(
-            sh_needs_you_normalize_notes("  ship it \n".into()),
-            Some("ship it".into())
         );
     }
 }

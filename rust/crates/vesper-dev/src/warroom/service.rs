@@ -13,11 +13,10 @@ use super::panel::{combine_session_personas, normalize_ephemeral_personas};
 use super::store::row_to_session;
 use super::synthesis::{build_synthesis, clean_string_slice, dedupe_uuids, default_persona_runner};
 use super::types::{
-    CreateSessionInput, DecisionNoteStore, DecisionReminderStore, MAX_PERSONAS, MIN_PERSONAS,
-    PHASE_ALL, PHASE_BLIND, PHASE_RED_TEAM, PHASE_SYNTHESIZE, PanelSuggester, PersonaProfile,
-    PersonaPromptRequest, PersonaRunner, STATUS_BLIND_RUNNING, STATUS_DRAFT, STATUS_FAILED,
-    STATUS_QUEUED, STATUS_READY, STATUS_RED_TEAM_RUNNING, STATUS_SYNTHESIZING, Session,
-    SessionDetail,
+    CreateSessionInput, MAX_PERSONAS, MIN_PERSONAS, PHASE_ALL, PHASE_BLIND, PHASE_RED_TEAM,
+    PHASE_SYNTHESIZE, PanelSuggester, PersonaProfile, PersonaPromptRequest, PersonaRunner,
+    STATUS_BLIND_RUNNING, STATUS_DRAFT, STATUS_FAILED, STATUS_QUEUED, STATUS_READY,
+    STATUS_RED_TEAM_RUNNING, STATUS_SYNTHESIZING, Session, SessionDetail,
 };
 
 const DEFAULT_SESSION_LIMIT: i64 = 50;
@@ -101,12 +100,9 @@ fn apply_session_models(sess: &Session, profiles: Vec<PersonaProfile>) -> Vec<Pe
         .collect()
 }
 
-/// Orchestrates War Room sessions, isolated multi-persona deliberation, and the
-/// Calibrated Decision Ledger.
+/// Orchestrates War Room sessions and isolated multi-persona deliberation.
 pub struct Service {
     pub pool: PgPool,
-    pub decision_notes: Option<Arc<dyn DecisionNoteStore>>,
-    pub decision_reminders: Option<Arc<dyn DecisionReminderStore>>,
     pub runner: Option<Arc<dyn PersonaRunner>>,
     pub panel_suggester: Option<Arc<dyn PanelSuggester>>,
 }
@@ -115,8 +111,6 @@ impl Service {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
-            decision_notes: None,
-            decision_reminders: None,
             runner: None,
             panel_suggester: None,
         }
@@ -294,16 +288,12 @@ impl Service {
                 _ => {}
             }
         }
-        let linked_decisions = self
-            .list_decisions_for_session(ws, user_id, session_id)
-            .await?;
 
         Ok(SessionDetail {
             session: sess,
             personas: profiles,
             blind_entries,
             red_team_entries,
-            linked_decisions,
         })
     }
 

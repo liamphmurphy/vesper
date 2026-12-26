@@ -80,7 +80,6 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             ("recall_context", .recall),
             ("search_workspace", .recall),
             ("start_war_room", .warRoom),
-            ("record_decision_outcome", .warRoom),
             ("run_eval", .eval),
             ("compare_eval_runs", .eval),
             ("create_reader_annotation", .reader),

@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::warroom_stores::{CalendarDecisionReminders, WikiDecisionNotes};
 use sqlx::PgPool;
 use vesper_comms::calendar::Service as CalendarService;
 use vesper_comms::connectors::Service as ConnectorsService;
@@ -293,12 +292,7 @@ impl ApplicationServices {
 
         // Dev domain services
         let github_pr = Arc::new(GitHubPrService::default());
-        let mut war_room_val = WarRoomService::new(pool.clone());
-        war_room_val.decision_notes = Some(Arc::new(WikiDecisionNotes(WikiService::clone(&wiki))));
-        war_room_val.decision_reminders = Some(Arc::new(CalendarDecisionReminders(
-            CalendarService::clone(&calendar),
-        )));
-        let war_room = Arc::new(war_room_val);
+        let war_room = Arc::new(WarRoomService::new(pool.clone()));
         let evals = Arc::new(EvalsService::new(pool.clone()));
         let skill_proposals = Arc::new(SkillProposalsService::new(Some(pool.clone())));
         let snapshot_dir = cfg.data_dir.clone().unwrap_or_default();

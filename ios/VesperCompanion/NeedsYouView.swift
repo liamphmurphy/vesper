@@ -10,7 +10,6 @@ enum NeedsYouRoute: Hashable {
     case mailDraft(String)
     case calendar(String)
     case knowledge(String)
-    case decision(String)
 }
 
 /// Everything waiting on the person that the phone can act on, grouped by kind. Home pushes it and
@@ -91,11 +90,7 @@ struct NeedsYouView: View {
             } message: {
                 let clearSummary = CompanionNeedsYouLogic.clearSummary(store.items)
                 if clearSummary.nonInboxClearableCount > 0 {
-                    Text(
-                        clearSummary.skippedDecisionsCount > 0
-                            ? "Marks Inbox items done and declines/dismisses pending pushes, PR reviews, mail drafts, calendar proposals, and Knowledge reviews. Due decision reviews stay until recorded."
-                            : "Marks Inbox items done and declines/dismisses pending pushes, PR reviews, mail drafts, calendar proposals, and Knowledge reviews."
-                    )
+                    Text("Marks Inbox items done and declines/dismisses pending pushes, PR reviews, mail drafts, calendar proposals, and Knowledge reviews.")
                 } else {
                     Text("Marks all open Inbox Needs You items done without denying approvals or deleting work.")
                 }
@@ -180,17 +175,6 @@ struct NeedsYouRows: View {
                         title: review.pageTitle.isEmpty ? review.pagePath : review.pageTitle,
                         subtitle: NeedsYouFormat.knowledgeSubtitle(review),
                         createdAt: review.createdAt
-                    )
-                }
-            }
-        case .decisions:
-            ForEach(store.items.decisions.prefix(limit)) { decision in
-                NavigationLink(value: NeedsYouRoute.decision(decision.id)) {
-                    NeedsYouRow(
-                        pill: "Review due",
-                        title: decision.title,
-                        subtitle: decision.chosenOption.isEmpty ? decision.decisionSummary : decision.chosenOption,
-                        createdAt: decision.reviewDueAt
                     )
                 }
             }

@@ -394,13 +394,9 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         "propose_skill" => TaStatusInfo::new("skills", "writing up a skill"),
         "trigger_skill_mining" => TaStatusInfo::new("skills", "learning from this chat"),
 
-        // War room and decisions
+        // War room
         "start_war_room" => TaStatusInfo::new("war-room", "convening a war room"),
         "get_war_room_synthesis" => TaStatusInfo::new("war-room", "reading the war room's verdict"),
-        "list_due_decision_reviews" => {
-            TaStatusInfo::new("war-room", "checking decisions due for review")
-        }
-        "record_decision_outcome" => TaStatusInfo::new("war-room", "scoring a past decision"),
 
         // Eval lab
         "list_eval_suites" | "create_eval_suite" => TaStatusInfo::new("eval", "setting up an eval"),

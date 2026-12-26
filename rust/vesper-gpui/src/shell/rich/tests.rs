@@ -346,53 +346,6 @@ fn product_columns_compare_and_gallery_fullscreen_follow_real_clicks(cx: &mut Te
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn undo_cancels_tracking_before_the_decision_can_create_a_reminder(cx: &mut TestAppContext) {
-    cx.update(gpui_component::init);
-    let mut requests = None;
-    let handle = cx.open_window(size(px(1120.),px(1000.)),|w,cx|{
-        let (client,rx)=crate::live::review_fixture(cx,Value::Null);
-        requests=Some(rx);
-        let view=cx.new(|cx|{
-            let mut ws=Workspace::new(w,cx);
-            ws.reference(false,w,cx);
-            let doc=&mut ws.pages[0];
-            let body="~~~decision\n{\"title\":\"Gallery\",\"options\":[{\"name\":\"Cover\",\"chosen\":true},{\"name\":\"Tiles\"}],\"confidence\":80}\n~~~";
-            doc.page.messages[1].body=body.into();
-            doc.items[1].body_md=body.into();
-            doc.meta[1]["body_md"]=body.into();
-            ws.client=Some(client);
-            ws
-        });
-        gpui_component::Root::new(view,w,cx)
-    });
-    let requests = requests.unwrap();
-    let mut visual = VisualTestContext::from_window(handle.into(), cx);
-    visual.run_until_parked();
-    for (button, wait) in [
-        ("track-decision", 1),
-        ("undo-decision", 8),
-        ("track-decision", 8),
-    ] {
-        assert!(requests.is_empty());
-        let button = visual
-            .debug_bounds(button)
-            .unwrap_or_else(|| panic!("missing {button}"));
-        visual.simulate_click(button.center(), Default::default());
-        visual.run_until_parked();
-        visual
-            .cx
-            .executor()
-            .advance_clock(std::time::Duration::from_secs(wait));
-        visual.run_until_parked();
-    }
-    let (path, body) = requests.try_recv().unwrap();
-    assert_eq!(path, "/api/v1/war-room/decisions");
-    assert_eq!(body["chosen_option"], "Cover");
-    assert!(requests.is_empty());
-}
-
-#[cfg(feature = "snapshots")]
-#[gpui::test]
 fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     for (body, control, path) in [

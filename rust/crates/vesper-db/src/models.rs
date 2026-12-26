@@ -1199,36 +1199,6 @@ pub struct DbStudioSavedQuery {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A `decision_ledger_entries` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DecisionLedgerEntry {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub war_room_session_id: Option<Uuid>,
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub decision_summary: String,
-    pub chosen_option: String,
-    pub alternatives_json: serde_json::Value,
-    pub confidence_pct: i32,
-    pub kill_criteria: String,
-    pub dissent_summary: String,
-    pub knowledge_artifact_id: Option<Uuid>,
-    pub knowledge_path: String,
-    pub reminder_id: Option<Uuid>,
-    pub review_interval_days: i32,
-    pub review_due_at: DateTime<Utc>,
-    pub status: String,
-    pub outcome: String,
-    pub outcome_score: Option<f64>,
-    pub outcome_notes: String,
-    pub prescient_persona_ids: Vec<Uuid>,
-    pub reviewed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// A `deck_assets` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct DeckAsset {
@@ -4073,7 +4043,6 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("custom_apps", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("slug", "text", false), ("name", "text", false), ("description", "text", false), ("icon", "text", false), ("space_id", "uuid", true), ("current_seq", "int4", false), ("manifest", "jsonb", false), ("capabilities", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("mounts", "jsonb", false)]),
     ("db_studio_connections", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("driver", "text", false), ("host_label", "text", false), ("database_name", "text", false), ("read_only_default", "bool", false), ("dsn_nonce", "bytea", true), ("dsn_ciphertext", "bytea", true), ("sqlite_path", "text", false), ("color", "text", false), ("last_connected_at", "timestamptz", true), ("last_error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("db_studio_saved_queries", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("connection_key", "text", false), ("title", "text", false), ("description", "text", false), ("sql_text", "text", false), ("last_run_ms", "int4", false), ("last_row_count", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("decision_ledger_entries", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("war_room_session_id", "uuid", true), ("space_id", "uuid", true), ("title", "text", false), ("decision_summary", "text", false), ("chosen_option", "text", false), ("alternatives_json", "jsonb", false), ("confidence_pct", "int4", false), ("kill_criteria", "text", false), ("dissent_summary", "text", false), ("knowledge_artifact_id", "uuid", true), ("knowledge_path", "text", false), ("reminder_id", "uuid", true), ("review_interval_days", "int4", false), ("review_due_at", "timestamptz", false), ("status", "text", false), ("outcome", "text", false), ("outcome_score", "float8", true), ("outcome_notes", "text", false), ("prescient_persona_ids", "_uuid", false), ("reviewed_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("deck_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("deck_blob_sweep", &[("blob_key", "text", false), ("queued_at", "timestamptz", false)]),
     ("deck_themes", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("fonts", "jsonb", false), ("colors", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),

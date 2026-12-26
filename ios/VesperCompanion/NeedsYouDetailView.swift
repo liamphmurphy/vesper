@@ -35,10 +35,6 @@ struct NeedsYouDetailView: View {
                 if let review = store.items.knowledgeReviews.first(where: { $0.id == id }) {
                     KnowledgeReviewDetail(store: store, review: review)
                 } else { resolved }
-            case .decision(let id):
-                if let decision = store.items.decisions.first(where: { $0.id == id }) {
-                    DecisionReviewDetail(store: store, decision: decision)
-                } else { resolved }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -703,75 +699,5 @@ private struct KnowledgeReviewDetail: View {
             }
         }
         .padding(.vertical, 2)
-    }
-}
-
-// MARK: - Decision reviews
-
-private struct DecisionReviewDetail: View {
-    let store: NeedsYouStore
-    let decision: WarRoomDecisionEntry
-
-    @State private var outcome: WarRoomOutcome = .succeeded
-    @State private var notes = ""
-
-    var body: some View {
-        let busy = store.busy.contains(decision.id)
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(decision.title).font(.headline)
-                    if !decision.decisionSummary.isEmpty {
-                        Text(decision.decisionSummary).font(.subheadline)
-                    }
-                }
-                if !decision.chosenOption.isEmpty {
-                    LabeledContent("Chose", value: decision.chosenOption)
-                }
-                LabeledContent("Confidence", value: "\(decision.confidencePct)%")
-                if let due = APIDate.parse(decision.reviewDueAt) {
-                    LabeledContent("Review due") {
-                        Text(due, format: .dateTime.month().day().year())
-                    }
-                }
-            }
-            if !decision.killCriteria.isEmpty {
-                Section("Kill Criteria") {
-                    Text(decision.killCriteria)
-                }
-            }
-            if !decision.alternatives.isEmpty {
-                Section("Alternatives Considered") {
-                    ForEach(decision.alternatives, id: \.option) { alt in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(alt.option).font(.subheadline.weight(.medium))
-                            if !alt.reason.isEmpty {
-                                Text(alt.reason).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            if !decision.dissentSummary.isEmpty {
-                Section("Dissent") {
-                    Text(decision.dissentSummary)
-                }
-            }
-            Section("How Did It Turn Out?") {
-                Picker("Outcome", selection: $outcome) {
-                    ForEach(WarRoomOutcome.allCases, id: \.self) { option in
-                        Text(option.label).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-                TextField("Notes (optional)", text: $notes, axis: .vertical)
-                    .lineLimit(2...6)
-                ActionButton(title: "Record Outcome", systemImage: "checkmark.seal", prominent: true, disabled: busy) {
-                    await store.recordOutcome(decision, outcome: outcome, notes: notes)
-                }
-            }
-        }
-        .duskScreen()
-        .navigationTitle("Decision Review")
     }
 }

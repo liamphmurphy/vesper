@@ -19,24 +19,6 @@ fn tradeoffs(option: &RbDecisionOption) -> Div {
         }))
 }
 
-fn ledger_input(v: &RbDecision) -> Option<Value> {
-    let confidence = v.confidence.filter(|n| (1..=99).contains(n))?;
-    let chosen = v.chosen_index()? as usize;
-    let name = &v.options[chosen].name;
-    Some(json!({
-        "title": v.record_title(),
-        "chosen_option": name,
-        "decision_summary": v.rationale.clone().unwrap_or_else(|| format!("Chose {name}.")),
-        "confidence_pct": confidence,
-        "review_interval_days": v.review_days(),
-        "kill_criteria": v.kill_criteria.as_deref().unwrap_or_default(),
-        "alternatives": v.options.iter().enumerate()
-            .filter(|(i, _)| *i != chosen)
-            .map(|(_, o)| json!({"option": o.name, "reason": o.cons.join("; ")}))
-            .collect::<Vec<_>>(),
-    }))
-}
-
 fn knowledge_input(v: &RbDecision, saved_on: jiff::civil::Date) -> Value {
     let title = v.record_title();
     let path = cc_chat_rich_block_knowledge_path(v.path.clone(), "Decisions".into(), title.clone());
@@ -65,72 +47,6 @@ fn knowledge_input(v: &RbDecision, saved_on: jiff::civil::Date) -> Value {
         "title": title, "path": path, "body_md": body,
         "properties": properties, "tags": ["decision"]
     })
-}
-
-// Committing a ledger entry may create both a note and a reminder. Give
-// Undo a chance to cancel before the one irreversible request starts.
-fn track_button(writes: &Writes, receipt: &Entity<Receipt>, data: Value, cx: &App) -> Button {
-    let r = receipt.read(cx);
-    let undo = r.queued.is_some();
-    let label = if r.id.is_some() {
-        "✓ Tracking"
-    } else if r.pending {
-        "Tracking…"
-    } else if undo {
-        "Queued · Undo"
-    } else {
-        "Track decision"
-    };
-    let receipt = receipt.clone();
-    let writes = writes.clone();
-    control("track-decision", label)
-        .primary()
-        .disabled(r.pending || r.id.is_some())
-        .debug_selector(move || {
-            if undo {
-                "undo-decision".into()
-            } else {
-                "track-decision".into()
-            }
-        })
-        .on_click(move |_, w, cx| {
-            cx.stop_propagation();
-            receipt.update(cx, |r, cx| {
-                if r.pending || r.id.is_some() || undo != r.queued.is_some() {
-                    return;
-                }
-                if undo {
-                    r.queued = None;
-                } else {
-                    let writes = writes.clone();
-                    let data = data.clone();
-                    r.error = None;
-                    r.queued = Some(cx.spawn_in(w, async move |this, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(6))
-                            .await;
-                        let _ = cx.update(|w, cx| {
-                            let Some(receipt) = this.upgrade() else {
-                                return;
-                            };
-                            receipt.update(cx, |r, cx| {
-                                r.queued = None;
-                                cx.notify();
-                            });
-                            writes.submit(
-                                &receipt,
-                                Method::POST,
-                                "/api/v1/war-room/decisions".into(),
-                                Some(data),
-                                w,
-                                cx,
-                            );
-                        });
-                    }));
-                }
-                cx.notify();
-            });
-        })
 }
 
 pub(in crate::shell::rich) fn decision(
@@ -250,17 +166,6 @@ pub(in crate::shell::rich) fn decision(
 
     if let Some(writes) = Writes::new(reply, window, cx) {
         let mut actions = footer();
-        if let Some(data) = ledger_input(v) {
-            let track = writes.receipt("track-decision", window, cx);
-            let r = track.read(cx);
-            actions = actions
-                .child(track_button(&writes, &track, data, cx))
-                .children(r.error.map(|e| muted(e.into())));
-            if r.id.is_some() {
-                actions = actions.child(muted(v.review_label()));
-            }
-        }
-
         let save = writes.receipt("save-decision", window, cx);
         let r = save.read(cx);
         let button = control(
@@ -294,18 +199,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decision_writes_preserve_alternatives_and_fence() {
+    fn decision_note_keeps_the_review_date_and_fence() {
         let spec = planning::parse_rb_decision(
             r#"{"title":"Gallery","path":"Project/","options":[{"name":"Cover","chosen":true},{"name":"Tiles","cons":["Small"]}],"confidence":80,"reviewInDays":30}"#.into(),
         )
         .unwrap();
-        let record = ledger_input(&spec).unwrap();
-        assert_eq!(record["chosen_option"], "Cover");
-        assert_eq!(
-            record["alternatives"],
-            json!([{"option":"Tiles","reason":"Small"}])
-        );
-        assert_eq!(record["review_interval_days"], 30);
         let saved = knowledge_input(&spec, "2026-12-17".parse().unwrap());
         assert_eq!(saved["path"], "Project/Gallery");
         assert_eq!(saved["properties"]["review_date"], "2027-01-16");
@@ -314,13 +212,6 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains(&spec.raw_source)
-        );
-        assert!(
-            ledger_input(&RbDecision {
-                confidence: None,
-                ..spec
-            })
-            .is_none()
         );
     }
 }

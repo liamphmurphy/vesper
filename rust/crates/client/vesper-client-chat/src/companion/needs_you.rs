@@ -15,7 +15,6 @@ pub enum CcCompNeedsYouKind {
     MailDrafts,
     Calendar,
     Knowledge,
-    Decisions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -55,14 +54,13 @@ pub struct CcCompNeedsYouPrCommentInput {
     pub status: String,
 }
 
-const ALL_KINDS: [CcCompNeedsYouKind; 7] = [
+const ALL_KINDS: [CcCompNeedsYouKind; 6] = [
     CcCompNeedsYouKind::Inbox,
     CcCompNeedsYouKind::Pushes,
     CcCompNeedsYouKind::PrReviews,
     CcCompNeedsYouKind::MailDrafts,
     CcCompNeedsYouKind::Calendar,
     CcCompNeedsYouKind::Knowledge,
-    CcCompNeedsYouKind::Decisions,
 ];
 
 #[uniffi::export]
@@ -74,7 +72,6 @@ pub fn cc_comp_needs_you_kind_label(kind: CcCompNeedsYouKind) -> String {
         CcCompNeedsYouKind::MailDrafts => "Mail Drafts",
         CcCompNeedsYouKind::Calendar => "Calendar",
         CcCompNeedsYouKind::Knowledge => "Knowledge",
-        CcCompNeedsYouKind::Decisions => "Decision Reviews",
     }
     .to_string()
 }
@@ -88,7 +85,6 @@ pub fn cc_comp_needs_you_kind_symbol(kind: CcCompNeedsYouKind) -> String {
         CcCompNeedsYouKind::MailDrafts => "envelope",
         CcCompNeedsYouKind::Calendar => "calendar",
         CcCompNeedsYouKind::Knowledge => "books.vertical",
-        CcCompNeedsYouKind::Decisions => "scalemass",
     }
     .to_string()
 }
@@ -141,7 +137,7 @@ pub fn cc_comp_needs_you_sort_older_first_indices(
     indexed.into_iter().map(|(i, _, _)| i as i64).collect()
 }
 
-/// Given counts in `ALL_KINDS` order (7 elements), returns non-empty sections in display order.
+/// Given counts in `ALL_KINDS` order (6 elements), returns non-empty sections in display order.
 #[uniffi::export]
 pub fn cc_comp_needs_you_sections(counts: Vec<i64>) -> Vec<CcCompNeedsYouSectionCount> {
     ALL_KINDS
@@ -280,7 +276,7 @@ mod tests {
             cc_comp_needs_you_sort_older_first_indices(items),
             vec![1, 0]
         );
-        let sections = cc_comp_needs_you_sections(vec![0, 0, 0, 2, 0, 0, 0]);
+        let sections = cc_comp_needs_you_sections(vec![0, 0, 0, 2, 0, 0]);
         assert_eq!(
             sections,
             vec![CcCompNeedsYouSectionCount {
@@ -288,7 +284,7 @@ mod tests {
                 count: 2
             }]
         );
-        assert_eq!(cc_comp_needs_you_total(vec![1, 1, 1, 1, 1, 1, 1]), 7);
+        assert_eq!(cc_comp_needs_you_total(vec![1, 1, 1, 1, 1, 1]), 6);
     }
 
     #[test]

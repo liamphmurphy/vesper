@@ -1,10 +1,5 @@
-//! Multi-Persona Blind War Room deliberation and the Calibrated Decision Ledger
-//! backed by Postgres, with narrow `Option<Arc<dyn ...>>` port traits for
-//! Knowledge notes (`DecisionNoteStore`) and Calendar reminders
-//! (`DecisionReminderStore`). No production code installs either yet, so a
-//! committed decision writes no note or reminder outside tests.
+//! Multi-Persona Blind War Room deliberation backed by Postgres.
 
-pub mod decisions;
 pub mod panel;
 pub mod service;
 pub mod store;
@@ -13,7 +8,7 @@ pub mod types;
 
 pub use panel::default_suggest_panel;
 pub use service::{Service, format_model_spec, parse_model_spec};
-pub use synthesis::{default_persona_runner, grade_brier};
+pub use synthesis::default_persona_runner;
 pub use types::*;
 
 #[cfg(test)]
@@ -64,7 +59,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn db_warroom_blind_isolation_and_decision_calibration() {
+    async fn db_warroom_blind_isolation() {
         let db = match vesper_db::testdb::new().await {
             Ok(db) => db,
             Err(e) if e.is_skip() => return,
@@ -130,46 +125,6 @@ mod tests {
             *recorder.blind_sibling_counts.lock().expect("lock"),
             vec![0, 0]
         );
-
-        let dec = svc
-            .commit_decision(
-                ws_id,
-                user_id,
-                Some(sess.id),
-                CommitDecisionInput {
-                    title: "Adopt Rust Server".into(),
-                    decision_summary: "Port incrementally crate by crate.".into(),
-                    confidence_pct: 80,
-                    review_interval_days: 30,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("commit decision");
-        assert_eq!(dec.status, DECISION_OPEN);
-
-        let graded = svc
-            .record_outcome(
-                ws_id,
-                user_id,
-                dec.id,
-                RecordOutcomeInput {
-                    outcome: OUTCOME_SUCCEEDED.into(),
-                    outcome_notes: "Clean cutover".into(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("record outcome");
-        assert_eq!(graded.status, DECISION_REVIEWED);
-
-        let stats = svc
-            .get_calibration_stats(ws_id, user_id)
-            .await
-            .expect("calibration stats");
-        assert_eq!(stats.total_decisions, 1);
-        assert_eq!(stats.reviewed_count, 1);
-        assert_eq!(stats.calibration_grade, "Oracle");
 
         db.close().await;
     }

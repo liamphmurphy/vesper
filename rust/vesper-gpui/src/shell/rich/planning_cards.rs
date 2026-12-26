@@ -352,7 +352,6 @@ pub(super) fn palette(
 // can submit writes from a card, and confirmation comes from the server.
 #[derive(Default)]
 struct Receipt {
-    queued: Option<Task<()>>,
     pending: bool,
     id: Option<String>,
     error: Option<&'static str>,

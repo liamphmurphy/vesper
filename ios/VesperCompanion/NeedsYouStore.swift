@@ -33,7 +33,6 @@ final class NeedsYouStore {
     private static let mailDraftsReq = MailComposeAPI.listDrafts(status: MailDraftStatus.pendingApproval.rawValue, limit: 100)
     private static let calendarReq = CalendarAPI.listProposals(status: "pending", limit: 100)
     private static let knowledgeReq = KnowledgeAPI.listPendingReviews()
-    private static let decisionsReq = WarRoomAPI.listDueDecisions()
 
     init(connection: CompanionConnectionManager) {
         self.connection = connection
@@ -64,12 +63,11 @@ final class NeedsYouStore {
         async let drafts = store.refetch(Self.mailDraftsReq)
         async let calendar = store.refetch(Self.calendarReq)
         async let knowledge = store.refetch(Self.knowledgeReq)
-        async let decisions = store.refetch(Self.decisionsReq)
         async let spacesEntry = store.refetch(API.listChatSpaces())
 
         let inbox = await inboxResult
-        let (pushEntry, prEntry, draftEntry, calendarEntry, knowledgeEntry, decisionEntry, loadedSpaces) =
-            await (pushes, prFeed, drafts, calendar, knowledge, decisions, spacesEntry)
+        let (pushEntry, prEntry, draftEntry, calendarEntry, knowledgeEntry, loadedSpaces) =
+            await (pushes, prFeed, drafts, calendar, knowledge, spacesEntry)
         if let spaces = loadedSpaces.data?.spaces {
             spaceNamesById = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0.name) })
         }
@@ -90,7 +88,6 @@ final class NeedsYouStore {
         if let data = draftEntry.data { next.mailDrafts = data.drafts } else { failed.append(.mailDrafts) }
         if let data = calendarEntry.data { next.calendarProposals = data.proposals } else { failed.append(.calendar) }
         if let data = knowledgeEntry.data { next.knowledgeReviews = data.reviews } else { failed.append(.knowledge) }
-        if let data = decisionEntry.data { next.decisions = data.decisions } else { failed.append(.decisions) }
 
         items = CompanionNeedsYouLogic.actionable(next)
         failedKinds = failed
@@ -104,8 +101,7 @@ final class NeedsYouStore {
             prReviews: store.entry(Self.prFeedReq).data?.pendingReviews ?? [],
             mailDrafts: store.entry(Self.mailDraftsReq).data?.drafts ?? [],
             calendarProposals: store.entry(Self.calendarReq).data?.proposals ?? [],
-            knowledgeReviews: store.entry(Self.knowledgeReq).data?.reviews ?? [],
-            decisions: store.entry(Self.decisionsReq).data?.decisions ?? []
+            knowledgeReviews: store.entry(Self.knowledgeReq).data?.reviews ?? []
         )
     }
 
@@ -185,8 +181,7 @@ final class NeedsYouStore {
     }
 
     /// Clears all clearable Needs You items (Inbox marked done, pending pushes/Knowledge reviews/
-    /// PR reviews/mail drafts/calendar proposals declined or dismissed). Due War Room decisions
-    /// require an outcome and are left intact.
+    /// PR reviews/mail drafts/calendar proposals declined or dismissed).
     func clearAllNeedsYou() async {
         let summary = CompanionNeedsYouLogic.clearSummary(items)
         guard let client = connection.apiClient, !summary.isEmpty, !clearing else { return }
@@ -355,10 +350,5 @@ final class NeedsYouStore {
                 decisions: [KnowledgeReviewDecision(index: index, accept: accept)]
             ))
         }
-    }
-
-    func recordOutcome(_ decision: WarRoomDecisionEntry, outcome: WarRoomOutcome, notes: String) async -> Bool {
-        let body = RecordWarRoomOutcomeRequest(outcome: outcome.rawValue, outcomeNotes: shNeedsYouNormalizeNotes(notes: notes))
-        return await perform(decision.id) { _ = try await WarRoomAPI.recordOutcome(decisionId: decision.id, body: body, using: $0) }
     }
 }
