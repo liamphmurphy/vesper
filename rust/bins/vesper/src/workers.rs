@@ -5916,8 +5916,8 @@ mod tests {
             .await
             .expect("timed out waiting for mesh AssignTurn")
             .expect("mesh rx closed");
-        let (parent_run_id, parent_turn_id) = match first_mesh_frame {
-            ServerFrame::AssignTurn { spec, .. } => {
+        let (parent_run_id, parent_turn_id, parent_lease_id) = match first_mesh_frame {
+            ServerFrame::AssignTurn { spec, lease_id, .. } => {
                 assert_eq!(
                     spec.chat_id.as_deref(),
                     Some(mesh_chat.id.to_string().as_str()),
@@ -5926,10 +5926,28 @@ mod tests {
                 (
                     Uuid::parse_str(&spec.run_id).expect("parse run_id"),
                     Uuid::parse_str(&spec.turn_id).expect("parse turn_id"),
+                    lease_id,
                 )
             }
             other => panic!("expected AssignTurn, got {other:?}"),
         };
+
+        // A real node accepts its lease before the harness starts, which is what
+        // records the run's node; mid-turn jobs are only dispatched after that.
+        let accepted = vesper_runner::store::node_scheduler::accept_node_lease(
+            &pool,
+            &vesper_runner::store::node_scheduler::AcceptedLease {
+                turn_id: parent_turn_id,
+                run_id: parent_run_id,
+                workspace_id: me.workspace_id,
+                node_id: "node-midturn-1",
+                lease_id: &parent_lease_id,
+                execution_expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            },
+        )
+        .await
+        .expect("accept mesh lease");
+        assert!(accepted, "mesh lease must be accepted while its turn runs");
 
         let sub_job = create_subagent_job(
             &pool,
