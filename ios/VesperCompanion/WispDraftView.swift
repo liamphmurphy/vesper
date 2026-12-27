@@ -17,9 +17,9 @@ struct WispDraftView: View {
     @State private var personaID: UUID?
     @State private var personas: [PersonaEntity]
     @State private var personaError: String?
-    @State private var input: WispDraftInput?
-    @State private var proposal: WispProposal?
-    @State private var draft: WispDraft?
+    @State private var input: API.DraftWispBody?
+    @State private var proposal: API.GoalProposal?
+    @State private var draft: API.WispDraft?
     @State private var busy = false
     @State private var error: String?
     @State private var showRelease = false
@@ -35,8 +35,8 @@ struct WispDraftView: View {
         let prompt: String
         let personaID: UUID?
         let oneShot: Bool
-        let input: WispDraftInput?
-        let draft: WispDraft?
+        let input: API.DraftWispBody?
+        let draft: API.WispDraft?
     }
 
     init(connection: CompanionConnectionManager, request: WispDraftRequest) {
@@ -127,7 +127,7 @@ struct WispDraftView: View {
     }
 
     @ViewBuilder
-    private func review(_ proposal: WispProposal) -> some View {
+    private func review(_ proposal: API.GoalProposal) -> some View {
         Section {
             Label(proposal.title, systemImage: "flame").font(.headline)
             Text(released ? "Released" : "Preview · \(proposal.isOneShot ? "One-shot" : "Standing")")
@@ -155,14 +155,14 @@ struct WispDraftView: View {
         notes("Assumptions", proposal.values("ambiguities").compactMap(\.stringValue))
         notes("Ask First", proposal.values("side_effects").compactMap(\.stringValue))
         Section("Check Settings") {
-            if let amount = proposal.contract["max_spend_usd"]?.doubleValue {
+            if let amount = proposal.draftContract["max_spend_usd"]?.doubleValue {
                 let budget = amount.formatted(.currency(code: "USD"))
                 let period = proposal.text("budget_period")
                 LabeledContent("Budget", value: period == "total" ? "\(budget) total" : "\(budget) per \(period)")
             }
             let speed = proposal.text("worker_speed")
             if !speed.isEmpty { LabeledContent("Worker speed", value: speed.capitalized) }
-            let verifier = ["persona_name", "model", "effort"].compactMap { proposal.contract["verifier"]?[$0]?.stringValue }
+            let verifier = ["persona_name", "model", "effort"].compactMap { proposal.draftContract["verifier"]?[$0]?.stringValue }
                 .filter { !$0.isEmpty }
             if !verifier.isEmpty { LabeledContent("Verifier", value: verifier.joined(separator: " · ")) }
         }
@@ -281,7 +281,7 @@ struct WispDraftView: View {
 
         do {
             try checkPairing()
-            let next = try WispDraftInput.make(prompt: prompt, personaID: personaID,
+            let next = try API.DraftWispBody.make(prompt: prompt, personaID: personaID,
                                                timezone: TimeZone.current.identifier, retry: input, oneShot: oneShot)
             if next != input { draft = nil }
             input = next
@@ -296,11 +296,11 @@ struct WispDraftView: View {
             while let current = draft {
                 try checkPairing()
                 switch current.status {
-                case "ready":
-                    let state = try await client.send(WispAPI.chatGoal(current.chatID))
+                case .ready:
+                    let state = try await client.send(WispAPI.chatGoal(current.chatId))
                     try checkPairing()
                     guard let match = state.proposals.first(where: {
-                        $0.id == current.proposalID && $0.chatID == current.chatID
+                        $0.id == current.proposalId?.value && $0.chatId == current.chatId
                     }) else { throw WispError.invalidProposal }
                     if state.hasAccepted(match) {
                         if canSaveProgress { savedProgress = nil }
@@ -310,12 +310,12 @@ struct WispDraftView: View {
                     }
                     proposal = match
                     return
-                case "pending":
+                case .pending:
                     guard ContinuousClock.now < deadline else { throw WispError.draftPending }
                     try await Task.sleep(for: .seconds(1))
                     draft = try await client.send(WispAPI.draftStatus(current.id))
                     saveProgress()
-                case "expired", "failed":
+                case .expired, .failed:
                     input = nil
                     draft = nil
                     saveProgress()
@@ -338,7 +338,7 @@ struct WispDraftView: View {
             try checkPairing()
             let client = try await CompanionIntentSupport.client()
             try checkPairing()
-            let latest = try await client.send(WispAPI.chatGoal(proposal.chatID))
+            let latest = try await client.send(WispAPI.chatGoal(proposal.chatId))
             try checkPairing()
             if !latest.hasAccepted(proposal) {
                 guard latest.proposals.contains(proposal) else { throw WispError.invalidProposal }

@@ -5,20 +5,11 @@ enum WispTray: Equatable {
     struct Errand: Equatable {
         let title: String
         let status: String
+        var lastVerdict: String? = nil
         let chatID: UUID
 
-        var statusLabel: String {
-            switch status {
-            case "waiting_wake": "Watching"
-            case "paused_user": "Asleep"
-            case "paused_needs_you", "awaiting_approval": "Needs you"
-            case "running_worker": "Running"
-            case "verifying": "Verifying"
-            case "stopping": "Stopping"
-            case "countdown_next": "Waiting for next check"
-            default: "Review in Chat"
-            }
-        }
+        /// The name the Wisps screen and the iPhone give this status (Rust `chat::wisps`).
+        var statusLabel: String { wpStatusLabel(status: status, lastVerdict: lastVerdict) }
     }
 
     case off
@@ -34,7 +25,7 @@ enum WispTray: Equatable {
         guard let list = try? await client.send(API.listWisps()) else { return .enabled(nil) }
         return .enabled(list.wisps.compactMap { goal in
             guard let chatID = UUID(uuidString: goal.chatId) else { return nil }
-            return Errand(title: goal.title, status: goal.status, chatID: chatID)
+            return Errand(title: goal.title, status: goal.status, lastVerdict: goal.lastVerdict?.value, chatID: chatID)
         })
     }
 

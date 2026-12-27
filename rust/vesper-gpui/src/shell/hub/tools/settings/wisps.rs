@@ -1,4 +1,12 @@
 use super::*;
+
+/// The Wisp's status as the Wisps screen and the iPhone name it.
+fn wisp_status(item: &Value) -> String {
+    vesper_client_chat::chat::wisps::wp_status_label(
+        field(item, "status").to_owned(),
+        item["last_verdict"].as_str().map(str::to_owned),
+    )
+}
 mod draft;
 mod editor;
 
@@ -233,16 +241,7 @@ impl Workspace {
         for (i, item) in errands.iter().enumerate() {
             let (id, chat) = (string(item, "id"), string(item, "chat_id"));
             let title = string(item, "title");
-            let status = match field(item, "status") {
-                "waiting_wake" => "Watching",
-                "paused_user" => "Paused",
-                "paused_needs_you" | "awaiting_approval" => "Needs you",
-                "running_worker" => "Running",
-                "verifying" => "Verifying",
-                "stopping" => "Stopping",
-                "countdown_next" => "Waiting for next check",
-                _ => "Review in Chat",
-            };
+            let status = wisp_status(item);
             let mut line = pref_row()
                 .child(crate::shell::character::wisp(
                     i,
@@ -376,16 +375,14 @@ impl Workspace {
                 }
                 let selected = editor.id() == id;
                 let item = item.clone();
-                let (status, editable) = match field(&item, "status") {
-                    "paused_user" => ("Paused", true),
-                    "waiting_wake" => ("Watching", true),
-                    "paused_needs_you" => ("Needs you", true),
-                    _ => ("Checking", false),
-                };
+                let editable = matches!(
+                    field(&item, "status"),
+                    "paused_user" | "waiting_wake" | "paused_needs_you"
+                );
                 let caption = if state.drafts.contains_key(id) {
-                    "Editing"
+                    "Editing".to_owned()
                 } else {
-                    status
+                    wisp_status(&item)
                 };
                 list = list
                     .child(

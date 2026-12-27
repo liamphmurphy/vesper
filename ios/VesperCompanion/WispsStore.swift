@@ -21,7 +21,7 @@ final class WispsStore {
     }
 
     static func wispDecisions(_ inbox: [InboxItem], wisps: [Wisp]) -> [InboxItem] {
-        CompanionNeedsYouLogic.wispDecisions(inbox, chatIDs: Set(wisps.map(\.chatID)))
+        CompanionNeedsYouLogic.wispDecisions(inbox, chatIDs: Set(wisps.compactMap(\.chatID)))
     }
 
     static func status(wisps: [Wisp], decisions: [InboxItem]) -> WispWatchSnapshot {

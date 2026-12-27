@@ -87,10 +87,10 @@ struct WispsView: View {
                     Text("\(wisp.statusLabel) · \(wisp.lifetimeLabel)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    if let summary = wisp.lastSummary, !summary.isEmpty {
+                    if let summary = wisp.lastSummary?.value, !summary.isEmpty {
                         Text(summary).font(.subheadline).lineLimit(2)
                     }
-                    if let next = APIDate.parse(wisp.nextWakeAt), !wisp.isFinished {
+                    if let next = APIDate.parse(wisp.nextWakeAt?.value), !wisp.isFinished {
                         Text("Next check \(next.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -104,16 +104,16 @@ struct WispsView: View {
 private struct WispStatusView: View {
     let initialWisp: Wisp
     let store: WispsStore
-    @State private var detail: WispAPI.ChatGoal?
+    @State private var detail: API.GoalStateBundle?
     @State private var error: String?
 
     var body: some View {
         let wisp = store.wisps.first { $0.id == initialWisp.id } ?? initialWisp
         let latest = detail?.latestCheck
-        let summary = wisp.lastSummary ?? latest?.verdict?.summary
-        let verdict = wisp.lastVerdict ?? latest?.wakeVerdict
-        let nextWake = APIDate.parse(wisp.nextWakeAt) ?? detail?.wakeSources?
-            .filter(\.enabled).compactMap { APIDate.parse($0.nextWakeAt) }.min()
+        let summary = wisp.lastSummary?.value ?? latest?.verdict.summary
+        let verdict = wisp.lastVerdict?.value ?? latest?.wakeVerdict.rawValue
+        let nextWake = APIDate.parse(wisp.nextWakeAt?.value) ?? detail?.wakeSources?
+            .filter(\.enabled).compactMap { APIDate.parse($0.nextWakeAt?.value) }.min()
         List {
             Section("Status") {
                 LabeledContent("State", value: wisp.statusLabel)
@@ -126,14 +126,14 @@ private struct WispStatusView: View {
                 Section("Latest Check") { Text(summary) }
             }
             if let verdict, !verdict.isEmpty {
-                LabeledContent("Latest verdict", value: verdict.replacingOccurrences(of: "_", with: " ").capitalized)
+                LabeledContent("Latest verdict", value: WispVerdict.label(verdict))
             }
             if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("Retry") { Task { await loadDetails() } }
             }
             Button("Open Chat", systemImage: "bubble.left.and.bubble.right") {
-                AppRouter.shared.openChat(id: wisp.chatID.uuidString.lowercased(), title: wisp.title)
+                AppRouter.shared.openChat(id: wisp.chatId.lowercased(), title: wisp.title)
             }
         }
         .duskScreen()
@@ -147,7 +147,7 @@ private struct WispStatusView: View {
         do {
             let connection = CompanionServices.connection
             guard let client = connection.apiClient else { throw WispError.disconnected }
-            let response = try await client.send(WispAPI.chatGoal(initialWisp.chatID))
+            let response = try await client.send(WispAPI.chatGoal(initialWisp.chatId))
             guard !Task.isCancelled, connection.apiClient === client else { return }
             detail = response.goal?.id == initialWisp.id ? response : nil
             error = nil

@@ -265,6 +265,7 @@ impl Workspace {
                 title(v),
                 field(v, "last_summary"),
                 verdict(field(v, "last_verdict"))
+                    .as_deref()
                     .or_else(|| (n(v, "quiet_wakes") > 0).then_some("Quiet")),
                 field(v, "last_wake_at"),
             )
@@ -523,7 +524,7 @@ impl Workspace {
                 check_line(
                     "Check",
                     field(&entry["verdict"], "summary"),
-                    verdict(field(entry, "wake_verdict")),
+                    verdict(field(entry, "wake_verdict")).as_deref(),
                     field(entry, "completed_at"),
                 )
             }))
@@ -533,7 +534,7 @@ impl Workspace {
             checks.child(check_line(
                 "Latest check",
                 field(item, "last_summary"),
-                verdict(field(item, "last_verdict")),
+                verdict(field(item, "last_verdict")).as_deref(),
                 field(item, "last_wake_at"),
             ))
         } else {

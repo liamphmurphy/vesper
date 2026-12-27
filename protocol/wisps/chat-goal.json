@@ -1,0 +1,227 @@
+{
+  "goal": {
+    "worker_effort": "",
+    "read_only": false,
+    "unlimited": false,
+    "plan_eligible": false,
+    "interval_sec": null,
+    "placement": {
+      "mode": "automatic",
+      "targets": []
+    },
+    "effective_placement": {
+      "mode": "automatic",
+      "targets": []
+    },
+    "allow_host": false,
+    "last_runner": null,
+    "waiting_for_runner": false,
+    "next_wake_at": "2026-12-20T13:00:00Z",
+    "last_summary": "Passed",
+    "last_verdict": "quiet",
+    "id": "0b5c2a1e-6f1d-4c8e-9a51-3f6d2b7e8c01",
+    "chat_id": "5d2e8f10-3a4b-4c6d-8e9f-0a1b2c3d4e5f",
+    "status": "waiting_wake",
+    "title": "Daily build",
+    "original_prompt": "Daily build",
+    "worker_persona_id": null,
+    "verifier_persona_id": "1e2d3c4b-5a69-4788-9a6b-5c4d3e2f1a0b",
+    "verifier_harness": "claude-code",
+    "verifier_model": "",
+    "verifier_effort": "",
+    "criteria": [],
+    "protected_paths": [],
+    "approved_protected_exceptions": [],
+    "max_iterations": 0,
+    "max_tokens": 0,
+    "max_spend_usd": 2.0,
+    "max_wall_clock_sec": 0,
+    "stall_threshold": 3,
+    "auto_continue_sec": 0,
+    "current_iteration": 1,
+    "consecutive_no_progress": 0,
+    "start_commit_sha": "",
+    "tokens_used_worker": 1200,
+    "tokens_used_verifier": 300,
+    "spend_usd_worker": 0.12,
+    "spend_usd_verifier": 0.03,
+    "elapsed_wall_sec": 40,
+    "pause_reason": "",
+    "pause_summary": "",
+    "pause_options": [],
+    "pending_steer_note": "",
+    "countdown_until": null,
+    "started_at": "2026-12-19T09:00:00Z",
+    "completed_at": null,
+    "created_at": "2026-12-19T08:59:00Z",
+    "updated_at": "2026-12-19T10:00:00Z",
+    "surface": "wisp",
+    "lifetime": "standing",
+    "budget_period": "week",
+    "period_spend_usd": 0.15,
+    "period_started_at": "2026-12-14T00:00:00Z",
+    "notify_policy": {
+      "text": "Only if CI fails"
+    },
+    "worker_harness": "claude-code",
+    "worker_model": "",
+    "worker_speed": "standard",
+    "source": "wisp",
+    "quiet_wakes": 2,
+    "last_wake_at": "2026-12-19T10:00:00Z"
+  },
+  "iterations": [
+    {
+      "id": "6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2d",
+      "goal_run_id": "0b5c2a1e-6f1d-4c8e-9a51-3f6d2b7e8c01",
+      "iteration_num": 1,
+      "worker_turn_id": null,
+      "verifier_turn_id": null,
+      "brief_in": "",
+      "progress": {
+        "completed": [],
+        "remaining": [],
+        "commands_run": [],
+        "checkpoint_note": ""
+      },
+      "checkpoint_sha": "",
+      "checkpoint_id": null,
+      "files_changed_count": 0,
+      "criteria_met_count": 0,
+      "criteria_total_count": 0,
+      "verdict_status": "",
+      "verdict": {
+        "criteria_results": [],
+        "integrity_assessment": "",
+        "done": false,
+        "next_brief": "",
+        "pause_options": [],
+        "summary": "Check passed"
+      },
+      "integrity_flags": [],
+      "next_brief": "",
+      "worker_tokens": 0,
+      "verifier_tokens": 0,
+      "worker_cost_usd": 0.0,
+      "verifier_cost_usd": 0.0,
+      "duration_sec": 30,
+      "rewound_at": null,
+      "created_at": "2026-12-19T09:59:00Z",
+      "completed_at": "2026-12-19T10:00:00Z",
+      "wake_source": "schedule",
+      "wake_events": [],
+      "wake_verdict": "quiet"
+    },
+    {
+      "id": "2f3e4d5c-6b7a-4891-8a0b-c1d2e3f4a5b6",
+      "goal_run_id": "0b5c2a1e-6f1d-4c8e-9a51-3f6d2b7e8c01",
+      "iteration_num": 2,
+      "worker_turn_id": null,
+      "verifier_turn_id": null,
+      "brief_in": "",
+      "progress": {
+        "completed": [],
+        "remaining": [],
+        "commands_run": [],
+        "checkpoint_note": ""
+      },
+      "checkpoint_sha": "",
+      "checkpoint_id": null,
+      "files_changed_count": 0,
+      "criteria_met_count": 0,
+      "criteria_total_count": 0,
+      "verdict_status": "",
+      "verdict": {
+        "criteria_results": [],
+        "integrity_assessment": "",
+        "done": false,
+        "next_brief": "",
+        "pause_options": [],
+        "summary": "Rewound"
+      },
+      "integrity_flags": [],
+      "next_brief": "",
+      "worker_tokens": 0,
+      "verifier_tokens": 0,
+      "worker_cost_usd": 0.0,
+      "verifier_cost_usd": 0.0,
+      "duration_sec": 30,
+      "rewound_at": "2026-12-19T12:00:00Z",
+      "created_at": "2026-12-19T09:59:00Z",
+      "completed_at": "2026-12-19T11:00:00Z",
+      "wake_source": "schedule",
+      "wake_events": [],
+      "wake_verdict": "blocked"
+    }
+  ],
+  "proposals": [
+    {
+      "id": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+      "chat_id": "5d2e8f10-3a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "turn_id": null,
+      "proposed_by_persona_id": "1e2d3c4b-5a69-4788-9a6b-5c4d3e2f1a0b",
+      "mode": "wisp",
+      "rationale_bullets": [],
+      "estimate": {},
+      "draft_contract": {
+        "title": "Check CI",
+        "original_prompt": "Inspect builds",
+        "lifetime": "standing",
+        "surface": "wisp",
+        "notify_policy": {
+          "text": "On failure"
+        },
+        "max_spend_usd": 2,
+        "budget_period": "week",
+        "wake_sources": [
+          {
+            "kind": "trigger",
+            "trigger_kind": "pr_event",
+            "filter": {
+              "event_type": "ci_failed"
+            }
+          }
+        ],
+        "verifier": {
+          "persona_id": "1e2d3c4b-5a69-4788-9a6b-5c4d3e2f1a0b",
+          "model": "test-model",
+          "effort": "high"
+        }
+      },
+      "status": "pending",
+      "created_at": "2026-12-19T08:58:00Z",
+      "decided_at": null
+    }
+  ],
+  "suppress_goal_suggestions": false,
+  "default_verifier": {
+    "persona_id": null,
+    "persona_name": "",
+    "harness": "claude-code",
+    "model": "",
+    "effort": "",
+    "cross_harness": false
+  },
+  "wake_sources": [
+    {
+      "id": "4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8d",
+      "kind": "trigger",
+      "label": "CI failures",
+      "frequency": "",
+      "weekdays": [],
+      "month_day": 0,
+      "at_time": "",
+      "timezone": "UTC",
+      "cron": "",
+      "interval_sec": 0,
+      "trigger_kind": "pr_event",
+      "filter": {
+        "event_type": "ci_failed"
+      },
+      "enabled": true,
+      "next_wake_at": "2026-12-20T10:00:00Z",
+      "last_fired_at": null
+    }
+  ],
+  "wake_events": []
+}
