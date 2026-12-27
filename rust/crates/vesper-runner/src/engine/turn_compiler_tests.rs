@@ -1130,3 +1130,14 @@ async fn goal_verifier_with_empty_model_does_not_inherit_run_model() {
     }
     e.finish().await;
 }
+
+#[test]
+fn unsaved_work_note_names_the_failure_only_when_there_is_one() {
+    assert_eq!(unsaved_work_note(None), None);
+    assert_eq!(unsaved_work_note(Some("  ")), None);
+    let note = unsaved_work_note(Some("checkpoint not saved: exit 128: denied")).unwrap();
+    assert!(note.contains("## Unsaved work"));
+    assert!(note.contains("(checkpoint not saved: exit 128: denied)"));
+    let long = "x".repeat(2_000);
+    assert!(unsaved_work_note(Some(&long)).unwrap().len() < 800);
+}
