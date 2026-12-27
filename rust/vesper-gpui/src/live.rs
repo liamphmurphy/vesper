@@ -140,6 +140,10 @@ pub enum Update {
     Receipt(String, bool),
     Connection(bool),
     Invalidated,
+    /// Side-channel chat context changed while a turn is running (e.g. an
+    /// aside finished, follow-ups or canvases changed). Refetches context
+    /// without interrupting the active stream.
+    ContextChanged,
     Opened(ChatSummary),
     Title(String),
     Uploading {
@@ -720,11 +724,10 @@ async fn conversation(
                     continue;
                 }
                 change = hints.recv(), if id.is_some() => {
-                    let stale=match change {
-                        Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
-                            e.event_type.starts_with("chat.") && e.chat_delta.is_none()
-                            && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref()))
-                        ),
+                    let stale = match change {
+                        Ok(SseEvent::Server(e)) => id
+                            .as_deref()
+                            .is_some_and(|chat| is_chat_context_event(chat, &e)),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         _ => false,
@@ -979,6 +982,16 @@ async fn observe_until_command(
     }
 }
 
+fn is_chat_context_event(
+    chat: &str,
+    event: &vesper_client_store::sse_monitors::sse::SeServerEvent,
+) -> bool {
+    event.event_type == "reset"
+        || (event.event_type.starts_with("chat.")
+            && event.chat_delta.is_none()
+            && (event.ids.is_empty() || event.ids.iter().any(|key| key == chat)))
+}
+
 fn server_event_update(
     chat: &str,
     event: vesper_client_store::sse_monitors::sse::SeServerEvent,
@@ -1015,11 +1028,13 @@ async fn observe_with_grace(
 ) -> Result<()> {
     // Poll independently. A slow GET (including the final transcript fetch)
     // must never hold up the first word or prevent the SSE queue draining.
-    let settlement = wait_for_reply(app, chat, events, hints);
+    let context_changed = tokio::sync::Notify::new();
+    let settlement = wait_for_reply(app, chat, events, hints, &context_changed);
     tokio::pin!(settlement);
     let mut offline_at: Option<tokio::time::Instant> = (*online
         && app.chat().snapshot().connection != RuntimeConnectionState::Connected)
         .then(|| tokio::time::Instant::now() + disconnect_grace);
+    let mut refresh_at: Option<tokio::time::Instant> = None;
     loop {
         let update = tokio::select! {
             _ = events.closed() => return Ok(()),
@@ -1047,6 +1062,16 @@ async fn observe_with_grace(
                 events.send(Update::Settled(messages, proposal)).await.ok();
                 return Ok(());
             }
+            () = context_changed.notified() => {
+                refresh_at.get_or_insert_with(|| {
+                    tokio::time::Instant::now() + Duration::from_millis(250)
+                });
+                continue;
+            }
+            _ = tokio::time::sleep_until(refresh_at.unwrap_or_else(tokio::time::Instant::now)), if refresh_at.is_some() => {
+                refresh_at = None;
+                Update::ContextChanged
+            }
             _ = tokio::time::sleep_until(offline_at.unwrap_or_else(tokio::time::Instant::now)), if offline_at.is_some() => {
                 offline_at = None;
                 if *online {
@@ -1059,10 +1084,17 @@ async fn observe_with_grace(
             result = stream.recv() => match result {
                 Ok(SseEvent::Server(event)) => {
                     offline_at = None;
-                    let Some(update) = server_event_update(chat, *event) else {
+                    let stale = is_chat_context_event(chat, &event);
+                    if let Some(update) = server_event_update(chat, *event) {
+                        update
+                    } else {
+                        if stale {
+                            refresh_at.get_or_insert_with(|| {
+                                tokio::time::Instant::now() + Duration::from_millis(250)
+                            });
+                        }
                         continue;
-                    };
-                    update
+                    }
                 }
                 Ok(SseEvent::Disconnected { .. }) => {
                     if *online && offline_at.is_none() {
@@ -1070,8 +1102,13 @@ async fn observe_with_grace(
                     }
                     continue;
                 }
-                Ok(SseEvent::Connected { .. }) => {
+                Ok(SseEvent::Connected { reconnected }) => {
                     offline_at = None;
+                    if reconnected {
+                        refresh_at.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + Duration::from_millis(250)
+                        });
+                    }
                     if !*online {
                         *online = true;
                         Update::Connection(true)
@@ -1080,7 +1117,12 @@ async fn observe_with_grace(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err("Session closed"),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    refresh_at.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + Duration::from_millis(250)
+                    });
+                    continue;
+                }
             },
         };
         if events.send(update).await.is_err() {
@@ -1094,11 +1136,13 @@ async fn wait_for_reply(
     chat: &str,
     events: &Sender<Update>,
     hints: &mut tokio::sync::broadcast::Receiver<SseEvent>,
+    context_changed: &tokio::sync::Notify,
 ) -> Result<(Transcript, Option<Proposal>)> {
     let mut refresh = tokio::time::interval(Duration::from_millis(650));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut failures = 0;
     let mut last_title = String::new();
+    let mut last_revision: Option<i64> = None;
     loop {
         refresh.tick().await;
         match timeout(Duration::from_secs(8), app.api().get_chat(chat)).await {
@@ -1115,6 +1159,12 @@ async fn wait_for_reply(
                     *hints = hints.resubscribe();
                     let messages = load_messages(app, chat).await?;
                     return Ok((messages, pending(app, chat).await.unwrap_or_default()));
+                }
+                if let Some(rev) = summary.revision {
+                    if last_revision.is_some_and(|prev| prev != rev) {
+                        context_changed.notify_one();
+                    }
+                    last_revision = Some(rev);
                 }
             }
             _ => {
