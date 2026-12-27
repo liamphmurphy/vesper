@@ -104,7 +104,7 @@ pass "vesper.Dockerfile security and runtime invariants verified"
 
 # Execution-plane Dockerfile invariants (Zero-DB, Zero-Secret, Zero-Blob, Bookworm glibc parity)
 assert_grep '^FROM agent-base AS runtime$' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile runtime is built on agent-base (the microVM toolchain)"
-assert_grep '^FROM node:[0-9]+-bookworm-slim$' "${AGENT_BASE_DOCKERFILE}" "agent-base stays on Debian Bookworm (virtiofsd links against its glibc)"
+assert_grep '^FROM node:[0-9]+(\.[0-9]+)*-bookworm-slim$' "${AGENT_BASE_DOCKERFILE}" "agent-base stays on Debian Bookworm (virtiofsd links against its glibc)"
 for cli in claude codex agy; do
   assert_grep "HOME=\"\\\$\{check_home\}\" ${cli} --version" "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile fails the build when ${cli} does not start"
 done
