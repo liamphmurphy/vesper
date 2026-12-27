@@ -6,10 +6,12 @@
 //! map) and scrubs every materialized file with zero bytes, unlinks it, and
 //! zeroizes in-memory strings on [`Drop`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use vesper_harness::login_files::HARNESS_LOGIN_FILES;
 use vesper_node_proto::PreparedCredentialBundle;
@@ -142,6 +144,9 @@ pub struct ZeroizingCredentialGuard {
     ssh_private_key_path: Option<PathBuf>,
     known_hosts_path: Option<PathBuf>,
     env: BTreeMap<String, String>,
+    /// Set by [`Self::materialize_for_warm_session`]: the SSH files live
+    /// here instead of in `scratch_dir`.
+    session_ssh: Option<Arc<SessionSshFiles>>,
 }
 
 impl ZeroizingCredentialGuard {
@@ -225,6 +230,7 @@ impl ZeroizingCredentialGuard {
             ssh_private_key_path: None,
             known_hosts_path: None,
             env: turn_env.clone(),
+            session_ssh: None,
         };
 
         for (k, v) in &bundle.env {
@@ -334,22 +340,7 @@ impl ZeroizingCredentialGuard {
                 .push((scratch_dir.clone(), PathBuf::from("ssh_private_key"), len));
             guard.materialized_paths.push(key_path.clone());
 
-            let ssh_cmd = if let Some(kh_path) = &guard.known_hosts_path {
-                let kh_opt = format!(
-                    "UserKnownHostsFile={}",
-                    openssh_option_path_quote(&kh_path.to_string_lossy()),
-                );
-                format!(
-                    "ssh -i {} -o IdentitiesOnly=yes -o {} -o StrictHostKeyChecking=yes",
-                    shell_single_quote(&key_path.to_string_lossy()),
-                    shell_single_quote(&kh_opt),
-                )
-            } else {
-                format!(
-                    "ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
-                    shell_single_quote(&key_path.to_string_lossy()),
-                )
-            };
+            let ssh_cmd = git_ssh_command(&key_path, guard.known_hosts_path.as_deref());
             guard
                 .env
                 .entry("GIT_SSH_COMMAND".to_string())
@@ -359,6 +350,88 @@ impl ZeroizingCredentialGuard {
         }
 
         Ok(guard)
+    }
+
+    /// Like [`Self::materialize_for_workspace`], for a turn whose CLI may
+    /// stay warm for the chat's next turn. The SSH key and `known_hosts` go
+    /// in `run_id`'s [`SessionSshFiles`] instead of this turn's scratch dir,
+    /// so the `GIT_SSH_COMMAND` a warm process keeps stays valid (and keeps
+    /// the same value, which the warm session's fingerprint includes) after
+    /// this guard is dropped.
+    pub fn materialize_for_warm_session(
+        parent_dir: &Path,
+        workspace_dir: Option<&Path>,
+        turn_env: &BTreeMap<String, String>,
+        mut bundle: PreparedCredentialBundle,
+        sessions: &SessionSshRegistry,
+        run_id: &str,
+    ) -> Result<Self, NodeError> {
+        let res = Self::materialize_warm_inner(
+            parent_dir,
+            workspace_dir,
+            turn_env,
+            &mut bundle,
+            sessions,
+            run_id,
+        );
+        zeroize_bundle(&mut bundle);
+        res
+    }
+
+    fn materialize_warm_inner(
+        parent_dir: &Path,
+        workspace_dir: Option<&Path>,
+        turn_env: &BTreeMap<String, String>,
+        bundle: &mut PreparedCredentialBundle,
+        sessions: &SessionSshRegistry,
+        run_id: &str,
+    ) -> Result<Self, NodeError> {
+        // Without a key nothing names `known_hosts`: it stays in the
+        // bundle and goes in the turn's scratch dir, as for any turn.
+        let key = bundle.ssh_private_key.take().filter(|s| !s.is_empty());
+        let known_hosts = key.as_ref().and_then(|_| bundle.known_hosts.take());
+        let session_ssh = match &key {
+            Some(key) => Some(sessions.for_run(
+                parent_dir,
+                run_id,
+                key,
+                known_hosts.as_deref().filter(|s| !s.is_empty()),
+            )?),
+            None => None,
+        };
+        let mut guard = Self::materialize_inner(
+            parent_dir,
+            workspace_dir,
+            WorkspaceFiles::Own,
+            turn_env,
+            bundle,
+        )?;
+        if let (Some(mut key), Some(ssh)) = (key, session_ssh) {
+            guard.secret_contents.push(key.clone());
+            zeroize_string(&mut key);
+            guard
+                .env
+                .entry("GIT_SSH_COMMAND".to_string())
+                .or_insert_with(|| ssh.ssh_command.clone());
+            guard.materialized_paths.push(ssh.key_path.clone());
+            guard
+                .materialized_paths
+                .extend(ssh.known_hosts_path.iter().cloned());
+            guard.ssh_private_key_path = Some(ssh.key_path.clone());
+            guard.known_hosts_path.clone_from(&ssh.known_hosts_path);
+            guard.session_ssh = Some(ssh);
+        }
+        if let Some(mut kh) = known_hosts {
+            zeroize_string(&mut kh);
+        }
+        Ok(guard)
+    }
+
+    /// The warm-session SSH files this turn uses, if any: a warm CLI keeps
+    /// a clone so they outlive the turn while it can still run git.
+    #[must_use]
+    pub fn session_ssh(&self) -> Option<&Arc<SessionSshFiles>> {
+        self.session_ssh.as_ref()
     }
 
     /// Path to the `0700` per-turn credential scratch directory.
@@ -427,6 +500,146 @@ impl Drop for ZeroizingCredentialGuard {
         }
 
         let _ = fs::remove_dir_all(&self.scratch_dir);
+    }
+}
+
+/// `GIT_SSH_COMMAND` for a materialized key: host keys pinned when
+/// `known_hosts` came with it, else trusted on first use.
+fn git_ssh_command(key_path: &Path, known_hosts_path: Option<&Path>) -> String {
+    let key = shell_single_quote(&key_path.to_string_lossy());
+    match known_hosts_path {
+        Some(kh_path) => {
+            let kh_opt = format!(
+                "UserKnownHostsFile={}",
+                openssh_option_path_quote(&kh_path.to_string_lossy()),
+            );
+            format!(
+                "ssh -i {key} -o IdentitiesOnly=yes -o {} -o StrictHostKeyChecking=yes",
+                shell_single_quote(&kh_opt),
+            )
+        }
+        None => format!("ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"),
+    }
+}
+
+/// A chat's git SSH key and `known_hosts` in a `0700` `turn-creds-*` dir of
+/// their own, shared by the chat's turns and its warm CLI (whose
+/// environment names the key) for as long as any of them holds it. Dropping
+/// the last holder zeroes and unlinks the files and removes the dir; the
+/// node's startup sweep removes it after a crash.
+#[derive(Debug)]
+pub struct SessionSshFiles {
+    dir: PathBuf,
+    /// What was written, so a changed key or `known_hosts` gets new files.
+    digest: [u8; 32],
+    /// Files written: `(name in dir, length)`.
+    tracked: Vec<(PathBuf, usize)>,
+    key_path: PathBuf,
+    known_hosts_path: Option<PathBuf>,
+    ssh_command: String,
+}
+
+impl SessionSshFiles {
+    fn digest(key: &str, known_hosts: Option<&str>) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(key.as_bytes());
+        h.update([0]);
+        if let Some(kh) = known_hosts {
+            h.update([1]);
+            h.update(kh.as_bytes());
+        }
+        h.finalize().into()
+    }
+
+    fn materialize(
+        parent_dir: &Path,
+        key: &str,
+        known_hosts: Option<&str>,
+    ) -> Result<Self, NodeError> {
+        create_dir_0700_all(parent_dir)?;
+        let dir = parent_dir.join(format!("{TURN_CREDS_PREFIX}{}", Uuid::new_v4()));
+        create_dir_0700_all(&dir)?;
+        // Built up in place, so `Drop` scrubs whatever was written if a
+        // later write fails.
+        let mut files = Self {
+            key_path: dir.join("ssh_private_key"),
+            known_hosts_path: None,
+            dir,
+            digest: Self::digest(key, known_hosts),
+            tracked: Vec::new(),
+            ssh_command: String::new(),
+        };
+        if let Some(kh) = known_hosts {
+            let len = files.write("known_hosts", kh)?;
+            files.known_hosts_path = Some(files.dir.join("known_hosts"));
+            files.tracked.push(("known_hosts".into(), len));
+        }
+        let len = files.write("ssh_private_key", key)?;
+        files.tracked.push(("ssh_private_key".into(), len));
+        files.ssh_command = git_ssh_command(&files.key_path, files.known_hosts_path.as_deref());
+        Ok(files)
+    }
+
+    /// Writes `content` (newline-terminated) as `0600` `name`; returns its length.
+    fn write(&self, name: &str, content: &str) -> Result<usize, NodeError> {
+        let mut bytes = content.as_bytes().to_vec();
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        let res = safe_fs::write_file_in_root(&self.dir, Path::new(name), &bytes, 0o600);
+        let len = bytes.len();
+        bytes.fill(0);
+        std::hint::black_box(bytes.as_mut_slice());
+        res.map(|()| len)
+    }
+
+    /// The `0700` dir holding the files (mounted read-only into a sandbox).
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for SessionSshFiles {
+    fn drop(&mut self) {
+        for (rel, len) in self.tracked.drain(..) {
+            safe_fs::scrub_and_unlink_in_root(&self.dir, &rel, len);
+        }
+        zeroize_string(&mut self.ssh_command);
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Each run's live [`SessionSshFiles`], so a follow-up turn names the same
+/// key path its warm CLI already has.
+#[derive(Debug, Default, Clone)]
+pub struct SessionSshRegistry(Arc<Mutex<HashMap<String, Weak<SessionSshFiles>>>>);
+
+impl SessionSshRegistry {
+    /// `run_id`'s files while something still holds them and they match
+    /// `key` and `known_hosts`; otherwise new ones in a new dir (a warm
+    /// session holding the old ones then no longer matches, and ends).
+    pub fn for_run(
+        &self,
+        parent_dir: &Path,
+        run_id: &str,
+        key: &str,
+        known_hosts: Option<&str>,
+    ) -> Result<Arc<SessionSshFiles>, NodeError> {
+        let mut runs = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        runs.retain(|_, files| files.strong_count() > 0);
+        let digest = SessionSshFiles::digest(key, known_hosts);
+        if let Some(files) = runs.get(run_id).and_then(Weak::upgrade)
+            && files.digest == digest
+        {
+            return Ok(files);
+        }
+        let files = Arc::new(SessionSshFiles::materialize(parent_dir, key, known_hosts)?);
+        runs.insert(run_id.to_owned(), Arc::downgrade(&files));
+        Ok(files)
     }
 }
 
