@@ -516,7 +516,7 @@ impl Workspace {
         .detach();
     }
 
-    fn receive(
+    pub(super) fn receive(
         &mut self,
         page: usize,
         update: Update,
@@ -532,6 +532,12 @@ impl Workspace {
             if !tab.mutating && !title.trim().is_empty() && tab.page.title != title {
                 tab.page.title = title;
                 cx.notify();
+            }
+            return;
+        }
+        if let Update::ContextChanged = update {
+            if !tab.mutating {
+                self.refresh_context(page, window, cx);
             }
             return;
         }
@@ -603,7 +609,9 @@ impl Workspace {
                     session.submit(Intent::Refresh);
                 }
             }
-            Update::Opened(_) | Update::Title(_) | Update::Speaker(_) => unreachable!(),
+            Update::Opened(_) | Update::Title(_) | Update::Speaker(_) | Update::ContextChanged => {
+                unreachable!()
+            }
             Update::Invalidated => {
                 if !tab.deleted
                     && !tab.mutating

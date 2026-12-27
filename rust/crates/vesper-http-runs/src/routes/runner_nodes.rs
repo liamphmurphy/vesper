@@ -2725,6 +2725,9 @@ async fn persist_lease_rejection(
         if let Ok(Some(chat)) = qruns::chat_session_of_run(pool, rid).await {
             let _ = qruns::set_run_state(pool, rid, "waiting", Some("human_reply"), None).await;
             let _ = qchat::set_chat_run_state(pool, chat.id, Some(rid), "failed").await;
+            if let Some(parent_id) = chat.parent_chat_id {
+                let _ = qchat::bump_chat_revision(pool, parent_id).await;
+            }
             let _ =
                 append_chat_system_message(pool, chat.id, rid, turn_uuid, &rejected.reason).await;
             let _ = qruns::add_run_event(
@@ -3432,6 +3435,13 @@ async fn persist_turn_completion(
                 rid,
                 qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "failed").await,
             );
+            if let Some(parent_id) = chat_row.parent_chat_id {
+                log_write(
+                    "bump parent chat revision",
+                    rid,
+                    qchat::bump_chat_revision(pool, parent_id).await,
+                );
+            }
             if let Some(run_row) = &run {
                 match pool.acquire().await {
                     Ok(mut conn) => log_write(
@@ -3477,6 +3487,13 @@ async fn persist_turn_completion(
             rid,
             qchat::set_chat_run_state(pool, chat_row.id, Some(rid), "idle").await,
         );
+        if let Some(parent_id) = chat_row.parent_chat_id {
+            log_write(
+                "bump parent chat revision",
+                rid,
+                qchat::bump_chat_revision(pool, parent_id).await,
+            );
+        }
     } else {
         let outcome =
             (!settled.final_text.trim().is_empty()).then_some(settled.final_text.as_str());

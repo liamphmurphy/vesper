@@ -4360,6 +4360,9 @@ async fn fail_non_retryable_turn(
         .await;
         let _ = qruns::set_run_state(pool, run.id, "waiting", Some("human_reply"), None).await;
         let _ = qc::set_chat_run_state(pool, chat.id, Some(run.id), "failed").await;
+        if let Some(parent_id) = chat.parent_chat_id {
+            let _ = qc::bump_chat_revision(pool, parent_id).await;
+        }
     } else {
         let _ = qruns::set_run_state(pool, run.id, "failed", None, Some(reason)).await;
     }

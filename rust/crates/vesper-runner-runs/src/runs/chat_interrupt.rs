@@ -68,6 +68,11 @@ pub(super) async fn stop_chat_turn(
     let idle = state == "waiting";
     let dropped = if idle {
         chat = one(qc::set_chat_run_state(&mut *conn, chat.id, Some(run.id), "idle").await)?;
+        if let Some(parent_id) = chat.parent_chat_id {
+            qc::bump_chat_revision(&mut *conn, parent_id)
+                .await
+                .map_err(AppError::internal)?;
+        }
         pending
     } else {
         None
