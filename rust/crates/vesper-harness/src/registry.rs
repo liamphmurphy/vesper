@@ -66,6 +66,54 @@ mod tests {
         );
     }
 
+    /// A blank model (a goal verifier left on "the harness default") must
+    /// leave the model flag out on every harness: `claude --model ""` fails.
+    #[test]
+    fn every_harness_omits_the_model_flag_for_a_blank_model() {
+        use crate::core::{Turn, Workspace};
+        let ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            ..Workspace::default()
+        };
+        let model_flag = |argv: &[String]| {
+            argv.iter()
+                .position(|a| a == "--model" || a == "-m")
+                .map(|i| argv.get(i + 1).cloned().unwrap_or_default())
+        };
+        for name in crate::agentdef::HARNESSES {
+            let h = for_name(name).unwrap();
+            for model in ["", "  "] {
+                let mut turn = Turn {
+                    prompt: "hi".into(),
+                    config_tag: "t1".into(),
+                    ..Turn::default()
+                };
+                turn.spec.model = model.into();
+                let inv = h.invocation(&ws, &turn).unwrap();
+                assert_eq!(
+                    model_flag(&inv.argv),
+                    None,
+                    "{name} {model:?}: {:?}",
+                    inv.argv
+                );
+            }
+            let mut turn = Turn {
+                prompt: "hi".into(),
+                config_tag: "t1".into(),
+                ..Turn::default()
+            };
+            turn.spec.model = "some-model".into();
+            let inv = h.invocation(&ws, &turn).unwrap();
+            assert!(
+                model_flag(&inv.argv).is_some_and(|m| !m.is_empty()),
+                "{name} should pass a set model: {:?}",
+                inv.argv
+            );
+        }
+    }
+
     #[test]
     fn unknown_names_fail_like_go() {
         let err = for_name("gpt-cli").err().unwrap();

@@ -341,7 +341,7 @@ impl Harness for Codex {
             ]
             .map(String::from),
         );
-        if !spec.model.is_empty() {
+        if !spec.model.trim().is_empty() {
             opts.extend(["-m".to_string(), spec.model.clone()]);
         }
         for c in b.cfg {
