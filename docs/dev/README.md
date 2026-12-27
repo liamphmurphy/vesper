@@ -11,5 +11,8 @@ needed to run it; start with the [README](../../README.md) and the
   `microvm` runner backend.
 - [test-environments.md](test-environments.md) and [playgrounds.md](playgrounds.md):
   ADRs for per-turn test environments and live playground previews.
+- [auto-approval-mode.md](auto-approval-mode.md): architecture spec for
+  cross-harness `auto` tool approval mode on `host` and `contained` chats
+  (deterministic gate, warm classifier sessions, and escalation UX).
 
 The visual design references live in [../design-system/](../design-system/).
