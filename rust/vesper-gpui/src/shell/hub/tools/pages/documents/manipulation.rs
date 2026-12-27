@@ -973,15 +973,14 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
-        if p == Designs {
-            if let Ok(res) = ds::ds_duplicate_nodes(doc.json.to_string(), ids, 20.0)
-                && let Ok(parsed) = serde_json::from_str::<Value>(&res.design_json)
-            {
-                doc.stage_structure(parsed);
-                doc.canvas.set_selection(res.ids, &doc.json, idx);
-                self.schedule_document_autosave(w, cx);
-                cx.notify();
-            }
+        if p == Designs
+            && let Ok(res) = ds::ds_duplicate_nodes(doc.json.to_string(), ids, 20.0)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&res.design_json)
+        {
+            doc.stage_structure(parsed);
+            doc.canvas.set_selection(res.ids, &doc.json, idx);
+            self.schedule_document_autosave(w, cx);
+            cx.notify();
         }
     }
 

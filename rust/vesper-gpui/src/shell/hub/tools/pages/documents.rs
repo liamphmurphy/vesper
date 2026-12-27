@@ -1390,6 +1390,78 @@ impl Workspace {
         self.hub.tools.pages.document = Some(doc)
     }
 }
+fn try_three_way_merge_document(
+    p: Destination,
+    base_str: &str,
+    mine_str: &str,
+    theirs_str: &str,
+) -> Option<String> {
+    if base_str.is_empty() {
+        return None;
+    }
+    match p {
+        Designs => ds::ds_merge_designs(
+            base_str.to_owned(),
+            mine_str.to_owned(),
+            theirs_str.to_owned(),
+        ),
+        Canvases => match vesper_client_knowledge::core::folder_sync_three_way::kn_folder_sync_merge_markdown_three_way(
+            Some(base_str.to_owned()),
+            mine_str.to_owned(),
+            theirs_str.to_owned(),
+        ) {
+            vesper_client_knowledge::core::folder_sync_three_way::KnMarkdownMergeOutcome::Clean {
+                merged_content,
+            } => Some(merged_content),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn draft_json(d: &DocumentView) -> Value {
+    json!({
+        "kind": d.kind,
+        "id": d.id,
+        "seq": d.seq,
+        "body": d.json,
+        "source_text": d.json.as_str().unwrap_or(&d.source),
+        "base_source": d.source,
+        "index": d.index
+    })
+}
+impl Workspace {
+    pub(in crate::shell) fn creative_drafts(&self) -> Vec<Value> {
+        let p = &self.hub.tools.pages;
+        p.recovered
+            .values()
+            .cloned()
+            .chain(
+                p.canvas_drafts
+                    .values()
+                    .chain(p.document.iter())
+                    .filter(|d| d.dirty())
+                    .map(draft_json),
+            )
+            .collect()
+    }
+    pub(in crate::shell) fn restore_creative(&mut self, values: Vec<Value>) {
+        for v in values {
+            if let Ok(kind @ (Designs | Canvases)) =
+                serde_json::from_value::<Destination>(v["kind"].clone())
+                && valid(field(&v, "id"))
+                && (kind == Canvases || editable_body(kind, &v["body"].to_string()).is_ok())
+            {
+                self.hub
+                    .tools
+                    .pages
+                    .recovered
+                    .insert((kind, string(&v, "id")), v);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1479,77 +1551,5 @@ mod tests {
         assert!(
             try_three_way_merge_document(Canvases, base_md, mine_md, conflicting_theirs).is_none()
         );
-    }
-}
-
-fn try_three_way_merge_document(
-    p: Destination,
-    base_str: &str,
-    mine_str: &str,
-    theirs_str: &str,
-) -> Option<String> {
-    if base_str.is_empty() {
-        return None;
-    }
-    match p {
-        Designs => ds::ds_merge_designs(
-            base_str.to_owned(),
-            mine_str.to_owned(),
-            theirs_str.to_owned(),
-        ),
-        Canvases => match vesper_client_knowledge::core::folder_sync_three_way::kn_folder_sync_merge_markdown_three_way(
-            Some(base_str.to_owned()),
-            mine_str.to_owned(),
-            theirs_str.to_owned(),
-        ) {
-            vesper_client_knowledge::core::folder_sync_three_way::KnMarkdownMergeOutcome::Clean {
-                merged_content,
-            } => Some(merged_content),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn draft_json(d: &DocumentView) -> Value {
-    json!({
-        "kind": d.kind,
-        "id": d.id,
-        "seq": d.seq,
-        "body": d.json,
-        "source_text": d.json.as_str().unwrap_or(&d.source),
-        "base_source": d.source,
-        "index": d.index
-    })
-}
-impl Workspace {
-    pub(in crate::shell) fn creative_drafts(&self) -> Vec<Value> {
-        let p = &self.hub.tools.pages;
-        p.recovered
-            .values()
-            .cloned()
-            .chain(
-                p.canvas_drafts
-                    .values()
-                    .chain(p.document.iter())
-                    .filter(|d| d.dirty())
-                    .map(draft_json),
-            )
-            .collect()
-    }
-    pub(in crate::shell) fn restore_creative(&mut self, values: Vec<Value>) {
-        for v in values {
-            if let Ok(kind @ (Designs | Canvases)) =
-                serde_json::from_value::<Destination>(v["kind"].clone())
-                && valid(field(&v, "id"))
-                && (kind == Canvases || editable_body(kind, &v["body"].to_string()).is_ok())
-            {
-                self.hub
-                    .tools
-                    .pages
-                    .recovered
-                    .insert((kind, string(&v, "id")), v);
-            }
-        }
     }
 }
