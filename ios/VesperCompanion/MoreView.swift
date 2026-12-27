@@ -1,13 +1,16 @@
 import SwiftUI
 import VesperCore
 
-/// Everything that doesn't earn a tab, opened from Home's avatar button: Wisps, Learn, Capture
-/// and the server connection. The router owns the sheet's stack so links (Wisps) can deep-open it.
+/// Everything that doesn't earn a tab, opened from Home's avatar button: Wisps, Learn (unless the
+/// workspace turned it off), Capture and the server connection. The router owns the sheet's stack
+/// so links (Wisps) can deep-open it.
 struct MoreView: View {
     let connection: CompanionConnectionManager
     @Binding var path: [MoreRoute]
 
     @Environment(\.dismiss) private var dismiss
+    /// The workspace's optional features; `nil` until the server answers, which hides nothing.
+    @State private var features: API.WorkspaceFeatures?
 
     var body: some View {
         let summary = CompanionConnectionBannerLogic.summary(
@@ -21,8 +24,10 @@ struct MoreView: View {
                     NavigationLink(value: MoreRoute.wisps) {
                         Label("Wisps", systemImage: "flame")
                     }
-                    NavigationLink(value: MoreRoute.learn) {
-                        Label("Learn", systemImage: "rectangle.stack.badge.play")
+                    if CompanionFeatures.isOn(.learning, in: features) {
+                        NavigationLink(value: MoreRoute.learn) {
+                            Label("Learn", systemImage: "rectangle.stack.badge.play")
+                        }
                     }
                 }
                 Section {
@@ -85,7 +90,16 @@ struct MoreView: View {
             }
             .duskScreen()
             .moreRouteDestinations(connection: connection)
+            .task { await loadFeatures() }
         }
+    }
+
+    /// Shows what was last cached, then what the server says now. A failed request keeps the last
+    /// answer rather than hiding or showing anything new.
+    private func loadFeatures() async {
+        let store = connection.queryStore
+        if features == nil { features = store.entry(CompanionFeatures.request).data }
+        if let fresh = await store.refetch(CompanionFeatures.request).data { features = fresh }
     }
 
     private func statusColor(_ tone: CompanionConnectionBannerLogic.StatusTone) -> Color {
