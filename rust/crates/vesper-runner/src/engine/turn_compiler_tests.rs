@@ -1046,3 +1046,87 @@ async fn node_failover_clears_session_for_automatic_followups_and_non_chat_runs(
 
     e.finish().await;
 }
+
+/// A goal verifier on another harness with its model cleared must run on that
+/// harness's default model, not inherit the worker run's model (a Gemini model
+/// handed to `claude --model` exits at once with no verdict).
+#[tokio::test]
+async fn goal_verifier_with_empty_model_does_not_inherit_run_model() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::runs::goals::TRIGGER_GOAL_VERIFIER;
+    use crate::store::goals::{CreateGoalRunParams, GoalRunShape, create_goal_run};
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+    for (verifier_model, want) in [("", None), ("  ", None), ("sonnet-5.5", Some("sonnet-5.5"))] {
+        let (c, turn1, chat) = running_chat(&e, "antigravity").await;
+        let run_id = c.run.id;
+        sqlx::query(
+            "UPDATE runs SET model = 'gemini-helium', \
+             resolved_spec = jsonb_set(resolved_spec, '{model}', '\"gemini-helium\"') \
+             WHERE id = $1",
+        )
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn1.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        create_goal_run(
+            &e.pool,
+            &CreateGoalRunParams {
+                workspace_id: e.ws,
+                chat_id: chat,
+                status: "verifying",
+                title: "Fix the verifier",
+                original_prompt: "Make the verifier pass",
+                worker_persona_id: None,
+                verifier_persona_id: None,
+                verifier_harness: "claude-code",
+                verifier_model,
+                verifier_effort: "",
+                criteria_json: &serde_json::json!([]),
+                protected_paths: &[],
+                max_iterations: 3,
+                max_tokens: 10_000,
+                max_spend_usd: 2.0,
+                max_wall_clock_sec: 600,
+                stall_threshold: 2,
+                auto_continue_sec: 0,
+                start_commit_sha: "",
+                shape: GoalRunShape::default(),
+            },
+        )
+        .await
+        .unwrap();
+        let verifier_turn =
+            qruns::start_turn(&e.pool, run_id, TRIGGER_GOAL_VERIFIER, "Verify.", None)
+                .await
+                .unwrap()
+                .unwrap();
+        let run = qruns::get_run(&e.pool, run_id, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let input = CompileTurnInput::from_run_and_turn(&run, &verifier_turn, Some(chat));
+        let (spec, _) = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+            .compile_for_dispatch(input, &run, &verifier_turn)
+            .await
+            .unwrap();
+        assert_eq!(
+            spec.backend, "claude-code",
+            "verifier_model {verifier_model:?}"
+        );
+        assert_eq!(
+            spec.model.as_deref(),
+            want,
+            "verifier_model {verifier_model:?} must not inherit the run's model"
+        );
+    }
+    e.finish().await;
+}

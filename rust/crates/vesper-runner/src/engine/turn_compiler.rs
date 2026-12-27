@@ -983,11 +983,12 @@ impl TurnCompiler {
                 if !goal.verifier_harness.trim().is_empty() {
                     input.harness = goal.verifier_harness.clone();
                 }
-                if !goal.verifier_model.trim().is_empty() {
-                    input.model = Some(goal.verifier_model.clone());
-                } else {
-                    input.model = None;
-                }
+                // A blank verifier model means the verifier harness's default.
+                // Say so with an explicit empty model: `None` would let
+                // `compile_with_versions` fall back to the worker run's model,
+                // which may belong to another harness. `assemble_turn_spec`
+                // turns the blank back into no model.
+                input.model = Some(goal.verifier_model.trim().to_string());
                 if !goal.verifier_effort.trim().is_empty() {
                     input.effort = Some(goal.verifier_effort.clone());
                 }
