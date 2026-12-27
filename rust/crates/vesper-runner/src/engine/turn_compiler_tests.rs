@@ -1046,3 +1046,108 @@ async fn node_failover_clears_session_for_automatic_followups_and_non_chat_runs(
 
     e.finish().await;
 }
+
+/// An aside reads the checkout its parent chat's live run works in when its
+/// harness has file tools of its own; Local (Vesper MCP only), a parent with
+/// no run, a finished run and an ordinary chat get no parent workspace.
+#[tokio::test]
+async fn an_aside_turn_names_its_parents_live_run_workspace() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+    let (c, _turn, parent_chat) = running_chat(&e, "claude-code").await;
+    let parent_run = c.run.id;
+    let aside = e
+        .runs
+        .start_chat_aside(e.ws, e.me, parent_chat, "what are you doing?", None)
+        .await
+        .unwrap();
+    let aside_run = aside.current_run_id.expect("aside run");
+    sqlx::query("UPDATE runs SET harness = 'claude-code' WHERE id = $1")
+        .bind(aside_run)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let run = qruns::get_run(&e.pool, aside_run, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let turn_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1 ORDER BY seq DESC LIMIT 1")
+            .bind(aside_run)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    let turn = qr::lock_turn(&e.pool, turn_id).await.unwrap().unwrap();
+    let compiler = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev");
+    let spec = compiler
+        .compile(CompileTurnInput::from_run_and_turn(
+            &run,
+            &turn,
+            Some(aside.id),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        spec.parent_workspace_run_id.as_deref(),
+        Some(parent_run.to_string().as_str())
+    );
+
+    let aside_chat = qc::get_chat_session(&e.pool, aside.id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let parent_of = |harness: &'static str| {
+        let compiler = &compiler;
+        let aside_chat = &aside_chat;
+        async move {
+            compiler
+                .aside_parent_workspace_run(aside_chat, aside_run, harness)
+                .await
+                .unwrap()
+        }
+    };
+    for harness in vesper_harness::agentdef::HARNESSES {
+        let want = vesper_harness::agentdef::caps_of(harness)
+            .native_file_tools
+            .then_some(parent_run);
+        assert_eq!(parent_of(harness).await, want, "{harness}");
+    }
+    assert_eq!(parent_of("local").await, None, "Local keeps the snapshot");
+
+    // An ordinary chat has no parent.
+    let parent = qc::get_chat_session(&e.pool, parent_chat, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        compiler
+            .aside_parent_workspace_run(&parent, parent_run, "claude-code")
+            .await
+            .unwrap(),
+        None
+    );
+    // A finished parent run, or none at all, has no workspace to lend.
+    sqlx::query("UPDATE runs SET state = 'completed' WHERE id = $1")
+        .bind(parent_run)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(parent_of("claude-code").await, None);
+    sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+        .bind(parent_run)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE chat_sessions SET current_run_id = NULL WHERE id = $1")
+        .bind(parent_chat)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(parent_of("claude-code").await, None);
+
+    e.finish().await;
+}

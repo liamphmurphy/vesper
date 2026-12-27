@@ -459,8 +459,12 @@ pub(crate) struct SandboxBinds {
     pub(crate) chdir: PathBuf,
     /// Mounted back read-write (this run's workspace and cache).
     pub(crate) rw: Vec<PathBuf>,
-    /// Mounted back read-only (this turn's credential scratch dir).
+    /// Mounted back read-only (this turn's credential scratch dir; an
+    /// aside's parent checkout).
     pub(crate) ro: Vec<PathBuf>,
+    /// Directories inside an `ro` bind replaced by an empty tmpfs (bwrap
+    /// only): the parent run's `.vesper-run`, which holds its MCP token.
+    pub(crate) hidden: Vec<PathBuf>,
 }
 
 /// `path` made absolute and, when it exists, with links resolved: bwrap
@@ -527,13 +531,31 @@ pub(crate) fn build_bwrap_argv(
             push_mount(&mut out, "--ro-bind", Path::new("/dev/null"), &f);
         }
     }
-    for p in &binds.rw {
-        let p = host_path(p);
-        push_mount(&mut out, "--bind", &p, &p);
-    }
-    for p in &binds.ro {
-        let p = host_path(p);
-        push_mount(&mut out, "--ro-bind", &p, &p);
+    // A mount nested in another (an aside's writable scratch inside its
+    // parent's read-only checkout) goes after it, so it lands on top rather
+    // than being shadowed. The sort is stable and counts only nesting:
+    // unrelated binds keep their order.
+    let mut mounts: Vec<(&str, PathBuf)> = binds
+        .rw
+        .iter()
+        .map(|p| ("--bind", host_path(p)))
+        .chain(binds.ro.iter().map(|p| ("--ro-bind", host_path(p))))
+        .chain(binds.hidden.iter().map(|p| ("--tmpfs", host_path(p))))
+        .collect();
+    let paths: Vec<PathBuf> = mounts.iter().map(|(_, p)| p.clone()).collect();
+    mounts.sort_by_key(|(_, p)| {
+        paths
+            .iter()
+            .filter(|other| *other != p && p.starts_with(other))
+            .count()
+    });
+    for (flag, p) in &mounts {
+        if *flag == "--tmpfs" {
+            out.push((*flag).to_string());
+            out.push(p.to_string_lossy().into_owned());
+        } else {
+            push_mount(&mut out, flag, p, p);
+        }
     }
     out.push("--chdir".to_string());
     out.push(host_path(&binds.chdir).to_string_lossy().into_owned());
@@ -651,6 +673,7 @@ mod tests {
             chdir: ws.clone(),
             rw: vec![ws.clone()],
             ro: vec![creds.clone()],
+            hidden: Vec::new(),
         };
         let argv = build_bwrap_argv(
             s("bwrap"),
@@ -694,6 +717,50 @@ mod tests {
             "node.key is already under the data dir tmpfs"
         );
         assert_eq!(argv.last().map(String::as_str), Some("true"));
+    }
+
+    /// An aside's scratch is writable inside its parent's read-only
+    /// checkout: the parent is mounted first so the scratch bind lands on top.
+    #[test]
+    fn bwrap_argv_mounts_a_nested_writable_scratch_over_its_read_only_parent() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data = host_path(tmp.path());
+        let parent = data.join("workspaces/run-parent");
+        let scratch = parent.join(".vesper-run/asides/run-aside");
+        let cache = data.join("cache/runs/run-aside");
+        let creds = data.join("scratch/turn-creds-x");
+        for d in [&scratch, &cache, &creds] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        let binds = SandboxBinds {
+            chdir: scratch.clone(),
+            rw: vec![scratch.clone(), cache.clone()],
+            ro: vec![creds.clone(), parent.clone()],
+            hidden: vec![parent.join(".vesper-run")],
+        };
+        let argv = build_bwrap_argv(s("bwrap"), &data, &[], &binds, vec![s("true")]);
+        let pos = |flag: &str, arg: &Path| {
+            let arg = arg.to_string_lossy();
+            argv.windows(2)
+                .position(|w| w[0] == flag && w[1] == arg)
+                .unwrap_or(usize::MAX)
+        };
+        let ro_parent = pos("--ro-bind", &parent);
+        let rw_scratch = pos("--bind", &scratch);
+        assert_ne!(ro_parent, usize::MAX, "{argv:?}");
+        assert_ne!(rw_scratch, usize::MAX, "{argv:?}");
+        assert!(
+            ro_parent < rw_scratch,
+            "the read-only parent must not shadow the writable scratch: {argv:?}"
+        );
+        // The parent's own `.vesper-run` (its MCP token) is hidden between.
+        let hidden = pos("--tmpfs", &parent.join(".vesper-run"));
+        assert!(ro_parent < hidden && hidden < rw_scratch, "{argv:?}");
+        assert!(pos("--tmpfs", &data) < ro_parent);
+        assert_ne!(pos("--bind", &cache), usize::MAX);
+        assert_ne!(pos("--ro-bind", &creds), usize::MAX);
+        let chdir = argv.iter().position(|a| a == "--chdir").expect("chdir");
+        assert_eq!(argv[chdir + 1], scratch.to_string_lossy());
     }
 
     #[test]

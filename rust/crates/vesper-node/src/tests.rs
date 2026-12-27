@@ -2923,6 +2923,197 @@ async fn harness_config_is_private_and_login_files_never_follow_repo_symlinks() 
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
+/// An aside's turn runs in a scratch folder inside its parent's checkout:
+/// it reads the parent's files, writes only inside the scratch, the scratch
+/// is gone afterwards, and the aside gets no workspace of its own.
+#[tokio::test]
+async fn aside_turn_reads_its_parents_workspace_from_a_scratch_inside_it() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(
+        tmp.path(),
+        "printf 'CWD=%s\n' \"$(pwd -P)\"; printf 'NOTE=%s\n' \"$(cat ../../../notes.txt)\"; \
+         echo scratch > own.txt; ls -a .",
+    );
+    let parent = exec.workspace_dir_for_run("run-parent").expect("parent ws");
+    std::fs::create_dir_all(parent.join("src")).expect("mkdir parent");
+    std::fs::write(parent.join("notes.txt"), "from the parent").expect("write");
+    let before = list_tree(&parent);
+    let (res, events) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-aside-1".into(),
+            run_id: "run-aside".into(),
+            seq: 1,
+            backend: "command".into(),
+            prompt: "what is in notes?".into(),
+            parent_workspace_run_id: Some("run-parent".into()),
+            instant_chat: true,
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let settlement = res.expect("aside turn");
+    assert_eq!(settlement.exit_code, Some(0), "{:?}", settlement.error);
+    let scratch = std::fs::canonicalize(&parent)
+        .expect("canonical parent")
+        .join(".vesper-run/asides/run-aside");
+    let text = settlement.final_text;
+    assert!(
+        text.contains(&format!("CWD={}", scratch.display())),
+        "the aside runs in its scratch: {text}"
+    );
+    assert!(text.contains("NOTE=from the parent"), "{text}");
+    assert!(text.contains("own.txt"), "{text}");
+    let ready = events.iter().find_map(|e| match e {
+        RunnerTurnEvent::Lifecycle { state, detail } if state == "workspace_ready" => {
+            detail.clone()
+        }
+        _ => None,
+    });
+    assert!(
+        ready.is_some_and(|d| d.ends_with(".vesper-run/asides/run-aside")),
+        "workspace_ready names the scratch"
+    );
+    // The scratch is removed; nothing else in the parent changed.
+    assert!(!parent.join(".vesper-run/asides/run-aside").exists());
+    let after: Vec<String> = list_tree(&parent)
+        .into_iter()
+        .filter(|p| !p.starts_with(".vesper-run"))
+        .collect();
+    assert_eq!(after, before);
+    assert!(
+        !exec
+            .workspace_dir_for_run("run-aside")
+            .expect("own ws")
+            .exists(),
+        "an aside in its parent's checkout makes no workspace of its own"
+    );
+}
+
+/// Without the parent's workspace on this node an aside runs in its own
+/// workspace, as it did before.
+#[tokio::test]
+async fn aside_turn_falls_back_to_its_own_workspace_when_the_parent_is_missing() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let exec = command_executor(tmp.path(), "printf 'CWD=%s\n' \"$(pwd -P)\"");
+    let (res, _) = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-aside-2".into(),
+            run_id: "run-aside-2".into(),
+            seq: 1,
+            backend: "command".into(),
+            prompt: "hi".into(),
+            parent_workspace_run_id: Some("run-gone".into()),
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let settlement = res.expect("aside turn");
+    assert_eq!(settlement.exit_code, Some(0), "{:?}", settlement.error);
+    let own = std::fs::canonicalize(exec.workspace_dir_for_run("run-aside-2").expect("ws"))
+        .expect("own workspace exists");
+    assert!(
+        settlement
+            .final_text
+            .contains(&format!("CWD={}", own.display())),
+        "{}",
+        settlement.final_text
+    );
+    assert!(!exec.workspace_dir_for_run("run-gone").expect("ws").exists());
+}
+
+/// The harness of an aside in its parent's checkout is pointed at it as a
+/// read dir (Claude Code: `--add-dir`) and told so in its appended system
+/// prompt; its config lands in the scratch, not in the parent's `.vesper-run`.
+#[tokio::test]
+async fn aside_harness_gets_the_parent_as_a_read_dir_and_a_note() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let record = tmp.path().join("claude-args.txt");
+    let fake_claude = tmp.path().join("fake-claude.sh");
+    std::fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\n{{ pwd -P; ls .vesper-run; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }} > '{}'\nexit 0\n",
+            record.display()
+        ),
+    )
+    .expect("write fake claude");
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let data_dir = tmp.path().join("data");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig {
+            data_dir: data_dir.clone(),
+            binary_overrides: BTreeMap::from([("claude".to_string(), fake_claude)]),
+            custom_command: None,
+            sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
+        },
+        None,
+    );
+    let parent = exec.workspace_dir_for_run("run-parent").expect("parent ws");
+    std::fs::create_dir_all(parent.join(".vesper-run")).expect("mkdir parent");
+    std::fs::write(parent.join(".vesper-run/mcp.json"), "{\"parent\":true}").expect("write");
+    let _ = run_command_turn(
+        &exec,
+        PreparedTurnSpec {
+            turn_id: "turn-aside-3".into(),
+            run_id: "run-aside-3".into(),
+            seq: 1,
+            backend: "claude-code".into(),
+            prompt: "hi".into(),
+            system_append: Some("Answer briefly.".into()),
+            mcp_url: Some("http://127.0.0.1:9/mcp".into()),
+            mcp_token: Some("aside-token-123456".into()),
+            parent_workspace_run_id: Some("run-parent".into()),
+            ..PreparedTurnSpec::default()
+        },
+    )
+    .await;
+    let recorded = std::fs::read_to_string(&record).expect("fake claude ran");
+    let lines: Vec<&str> = recorded.lines().collect();
+    let scratch = std::fs::canonicalize(&parent)
+        .expect("canonical")
+        .join(".vesper-run/asides/run-aside-3");
+    assert_eq!(
+        lines.first().copied(),
+        Some(scratch.to_string_lossy().as_ref())
+    );
+    assert!(lines.contains(&"mcp.json"), "{recorded}");
+    let add_dir = format!("--add-dir={}", parent.display());
+    assert!(lines.contains(&add_dir.as_str()), "{recorded}");
+    assert!(
+        recorded.contains("Answer briefly.")
+            && recorded.contains(&format!("attached read-only at `{}`", parent.display())),
+        "{recorded}"
+    );
+    // The parent's own config is untouched and the scratch is gone.
+    assert_eq!(
+        std::fs::read_to_string(parent.join(".vesper-run/mcp.json")).expect("parent mcp"),
+        "{\"parent\":true}"
+    );
+    assert!(!scratch.exists());
+}
+
+fn list_tree(root: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            out.push(p.strip_prefix(root).unwrap_or(&p).display().to_string());
+            if p.is_dir() {
+                walk(root, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
 #[test]
 fn shared_workspace_guard_never_deletes_the_turns_credential_files() {
     let tmp = tempfile::tempdir().expect("tempdir");

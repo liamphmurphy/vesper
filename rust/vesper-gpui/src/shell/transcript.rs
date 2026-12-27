@@ -355,8 +355,12 @@ impl Workspace {
                             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(380)),
                 },
             ));
+        let asides = self.reply_aside_chip(i, n, &m.author, cx);
         if self.nav.current() != i {
-            return row.children(cards).child(self.reply_controls(i, n, cx));
+            return row
+                .children(cards)
+                .children(asides)
+                .child(self.reply_controls(i, n, cx));
         }
         if live {
             let source = d.items[n].id.clone();
@@ -452,6 +456,7 @@ impl Workspace {
             row = row.child(self.chat_attachment(i, file, m.author == "You", cx));
         }
         row.children(cards)
+            .children(asides)
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))
             .child(self.reply_bar(i, n, m, cx))

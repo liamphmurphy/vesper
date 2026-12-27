@@ -701,6 +701,7 @@ impl Workspace {
             .when_some(self.mode_issue(i), |v, issue| {
                 v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
             })
+            .when_some(self.asides_running(i), |v, note| v.child(note))
             .child(
                 div()
                     .capture_key_down(

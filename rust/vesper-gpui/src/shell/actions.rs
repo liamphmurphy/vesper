@@ -24,7 +24,14 @@ impl Workspace {
         };
         doc.generation += 1;
         let generation = doc.generation;
-        for path in ["", "/execution", "/canvases", "/followups", "/research"] {
+        for path in [
+            "",
+            "/execution",
+            "/canvases",
+            "/followups",
+            "/research",
+            "/asides",
+        ] {
             self.request(
                 Method::GET,
                 format!("/api/v1/chats/{id}{path}"),
@@ -53,6 +60,10 @@ impl Workspace {
                             "/canvases" => d.canvases = array(&v, "canvases"),
                             "/research" => d.jobs = array(&v, "jobs"),
                             "/followups" => d.followups = array(&v, "followups"),
+                            "/asides" => {
+                                d.set_asides(array(&v, "asides"));
+                                this.load_aside_answers(i, w, cx);
+                            }
                             _ => {}
                         }
                     }

@@ -3,6 +3,7 @@ use core::prelude::v1::test;
 mod account;
 mod actions;
 mod activity;
+mod asides;
 mod bubble;
 mod character;
 mod composer;
@@ -141,6 +142,11 @@ struct Document {
     prompt: Option<actions::Prompt>,
     feedback: reply_actions::Feedback,
     open_turn_details: std::collections::HashSet<String>,
+    /// The chat's asides and threads (`GET …/asides`), newest state from the server.
+    asides: Vec<Value>,
+    /// Replies whose folded asides are shown in full.
+    open_asides: std::collections::HashSet<String>,
+    aside_cache: asides::Cache,
 }
 
 impl Document {
@@ -214,6 +220,9 @@ impl Document {
             mutating: false,
             prompt: None,
             open_turn_details: Default::default(),
+            asides: vec![],
+            open_asides: Default::default(),
+            aside_cache: Default::default(),
             feedback: Default::default(),
         }
     }

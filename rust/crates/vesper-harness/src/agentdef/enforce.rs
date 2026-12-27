@@ -126,6 +126,15 @@ pub struct Caps {
         deserialize_with = "null_default"
     )]
     pub full_tier: bool,
+    /// Reads files in its working tree with its own file tools, so a turn
+    /// can be pointed at a checkout it may read but not change (an aside's
+    /// view of its parent's workspace).
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "null_default"
+    )]
+    pub native_file_tools: bool,
 }
 
 /// Bounds a Vesper MCP tool call on the CLI harnesses.
@@ -162,6 +171,7 @@ pub fn caps_of(harness: &str) -> Caps {
             vision: true,
             subagents: true,
             full_tier: true,
+            native_file_tools: true,
             ..Caps::default()
         },
         HARNESS_CODEX => Caps {
@@ -180,6 +190,7 @@ pub fn caps_of(harness: &str) -> Caps {
             vision: true,
             subagents: true,
             full_tier: true,
+            native_file_tools: true,
             ..Caps::default()
         },
         HARNESS_ANTIGRAVITY => Caps {
@@ -198,6 +209,7 @@ pub fn caps_of(harness: &str) -> Caps {
             vision: true,
             subagents: true,
             full_tier: true,
+            native_file_tools: true,
             ..Caps::default()
         },
         HARNESS_LOCAL => Caps {

@@ -664,8 +664,14 @@ fn caps_invariants() {
             && !local.steer
             && !local.vision
             && !local.full_tier
+            && !local.native_file_tools
             && local.skills_dir.is_empty()
     );
+    // Asides read their parent's checkout with the harness's own file tools;
+    // Local has none (only Vesper MCP), so its asides keep the snapshot.
+    for h in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
+        assert!(caps_of(h).native_file_tools, "{h}");
+    }
     assert_eq!(
         caps_of(HARNESS_ANTIGRAVITY).workflow_image_delivery(),
         ImageDelivery::Collected
