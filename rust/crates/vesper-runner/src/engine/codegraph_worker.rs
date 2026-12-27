@@ -34,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_harness::gocompat::{go_quote, is_false, is_zero_f64};
 

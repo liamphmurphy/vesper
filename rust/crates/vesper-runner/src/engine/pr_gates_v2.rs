@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
+use vesper_node_proto::gate_caps;
 
 use super::backend::{ExecSpec, shell_quote};
 use super::execution::{Ctx, cancellable, db};
@@ -169,15 +170,81 @@ pub fn format_failure_detail(out: &str, err: &str, max_bytes: usize) -> String {
 // Capability probes (`needs`)
 
 /// Per-evaluation cache of capability probe outcomes (`linux`, `toolchain`,
-/// `test-db`, `build-cache`, `mac`, `apple-sysroot`) so each capability is
-/// probed at most once across concurrent Tier 2 gates.
+/// `test-db`, `build-cache`, `mac`, `apple-sysroot`, `gpui`) so each
+/// capability is probed at most once across concurrent Tier 2 gates.
 #[derive(Default)]
 pub struct CapabilityProbes {
     results: tokio::sync::Mutex<HashMap<String, Result<(), String>>>,
+    /// Capabilities this run's environment doesn't provide at all, with why:
+    /// a host run on a Mac has no `mac` bridge and no test database. A check
+    /// CI also runs (`ci_job`) is deferred to CI when it needs one of these;
+    /// a capability whose probe merely failed still fails the check.
+    unavailable: StdMutex<HashMap<String, String>>,
     inflight: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// Why a capability probe didn't pass.
+enum ProbeFailure {
+    /// The environment doesn't provide the capability.
+    Unavailable(String),
+    /// The capability is configured, but checking it failed.
+    Failed(String),
+}
+
+/// Classifies a failed `mac` probe by its exit code.
+fn mac_probe_failure(code: Option<i32>, out: &str, failed: String) -> ProbeFailure {
+    match gate_caps::unavailable_reason("mac", code, out) {
+        Some(why) => ProbeFailure::Unavailable(why),
+        None => ProbeFailure::Failed(failed),
+    }
+}
+
 impl CapabilityProbes {
+    /// Caches `res` for `cap` (unless cancelled) and returns it as the
+    /// probe result, remembering an unavailable capability for
+    /// [`Self::deferral_reason`].
+    async fn settle(
+        &self,
+        ctx: &Ctx,
+        cap: String,
+        res: Result<(), ProbeFailure>,
+    ) -> Result<(), String> {
+        let res = match res {
+            Ok(()) => Ok(()),
+            Err(ProbeFailure::Failed(err)) => Err(err),
+            Err(ProbeFailure::Unavailable(err)) => {
+                if !ctx.is_cancelled() {
+                    lock(&self.unavailable).insert(cap.clone(), err.clone());
+                }
+                Err(err)
+            }
+        };
+        if !ctx.is_cancelled() {
+            self.results.lock().await.insert(cap, res.clone());
+        }
+        res
+    }
+
+    /// Why `cmd` is left to CI in this run: the first of `caps` (its
+    /// [`required_capabilities`]) a probe found this environment doesn't
+    /// provide. `None` when `cmd` has no `ci_job` to run it instead, or
+    /// nothing it needs is missing.
+    pub fn deferral_reason(&self, cmd: &CommandSpec, caps: &[String]) -> Option<String> {
+        if cmd.ci_job.trim().is_empty() {
+            return None;
+        }
+        let unavailable = lock(&self.unavailable);
+        caps.iter()
+            .find_map(|cap| unavailable.get(&cap.trim().to_ascii_lowercase()))
+            .and_then(|why| gate_caps::ci_deferral(&cmd.ci_job, why))
+    }
+
+    /// Whether a probe found `cap` missing from this environment (rather
+    /// than failing to check it).
+    pub fn is_unavailable(&self, cap: &str) -> bool {
+        lock(&self.unavailable).contains_key(&cap.trim().to_ascii_lowercase())
+    }
+
     fn key_lock(&self, cap: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = lock(&self.inflight);
         Arc::clone(
@@ -189,12 +256,12 @@ impl CapabilityProbes {
     /// Fast pre-flight check for a non-artifact capability before launching
     /// slow Tier 2 pools.
     ///
-    /// For `mac`, this only verifies that `VESPER_MACOS=1` is enabled in the
-    /// execution environment so missing-capability runs fail immediately (<1s)
-    /// without delaying healthy runs on a 60–120s cold Tart VM boot (the full
-    /// `mac /usr/bin/true && mac swift --version` probe still runs lazily in
-    /// the `mac` lane). All other capabilities delegate to [`Self::probe`] and
-    /// warm the per-evaluation probe cache.
+    /// For `mac`, this only verifies that `VESPER_MACOS=1` is enabled and a
+    /// `mac` command is on PATH, so missing-capability runs fail immediately
+    /// (<1s) without delaying healthy runs on a 60–120s cold Tart VM boot (the
+    /// full `mac /usr/bin/true && mac swift --version` probe still runs lazily
+    /// in the `mac` lane). All other capabilities delegate to [`Self::probe`]
+    /// and warm the per-evaluation probe cache.
     pub async fn preflight_probe(
         &self,
         r: &Runner,
@@ -223,17 +290,12 @@ impl CapabilityProbes {
         if let Some(cached) = self.results.lock().await.get(&cap_norm).cloned() {
             return cached;
         }
-        let script = r#"if [ "${VESPER_MACOS:-}" != "1" ]; then
-  echo "VESPER_MACOS_DISABLED"
-  exit 10
-fi
-"#;
         let (out, code, _to, err) = r
             .run_gate_script_streaming_v2(
                 ctx,
                 run_id,
                 "vesper-preflight-mac",
-                script,
+                gate_caps::MAC_AVAILABLE_SCRIPT,
                 env,
                 networks,
                 Duration::from_secs(5),
@@ -241,18 +303,12 @@ fi
             )
             .await;
         if let Some(e) = err {
-            let res = if code == Some(10) || out.contains("VESPER_MACOS_DISABLED") {
-                Err("macOS capability (VESPER_MACOS=1) is not enabled for this run".into())
-            } else {
-                Err(format!(
-                    "macOS pre-flight probe failed: {}",
-                    last_line(&out, Some(&e))
-                ))
-            };
-            if !ctx.is_cancelled() {
-                self.results.lock().await.insert(cap_norm, res.clone());
-            }
-            return res;
+            let failed = format!(
+                "macOS pre-flight probe failed: {}",
+                last_line(&out, Some(&e))
+            );
+            let res = Err(mac_probe_failure(code, &out, failed));
+            return self.settle(ctx, cap_norm, res).await;
         }
         // Intentionally do NOT cache Ok(()) for `mac`: `prepare_command` must
         // still run the full `mac /usr/bin/true && mac swift --version` check
@@ -288,10 +344,7 @@ fi
         }
 
         let res = Self::run_single_probe(r, ctx, run_id, &cap_norm, env, networks).await;
-        if !ctx.is_cancelled() {
-            self.results.lock().await.insert(cap_norm, res.clone());
-        }
-        res
+        self.settle(ctx, cap_norm, res).await
     }
 
     async fn run_single_probe(
@@ -301,7 +354,7 @@ fi
         cap: &str,
         env: &HashMap<String, String>,
         networks: &[String],
-    ) -> Result<(), String> {
+    ) -> Result<(), ProbeFailure> {
         match cap {
             "linux" => Ok(()),
             "toolchain" => {
@@ -318,10 +371,10 @@ fi
                     )
                     .await;
                 if let Some(e) = err {
-                    return Err(format!(
+                    return Err(ProbeFailure::Failed(format!(
                         "Rust toolchain (cargo/rustc) is not available on PATH: {}",
                         last_line(&out, Some(&e))
-                    ));
+                    )));
                 }
                 Ok(())
             }
@@ -358,12 +411,12 @@ fi
                             .get("TEST_DATABASE_URL")
                             .is_none_or(|v| v.trim().is_empty())
                     {
-                        return Err("TEST_DATABASE_URL is not configured for database tests".into());
+                        return Err(ProbeFailure::Unavailable(gate_caps::TEST_DB_MISSING.into()));
                     }
-                    return Err(format!(
+                    return Err(ProbeFailure::Failed(format!(
                         "TEST_DATABASE_URL probe failed: {}",
                         last_line(&out, Some(&e))
-                    ));
+                    )));
                 }
                 Ok(())
             }
@@ -394,20 +447,18 @@ fi
                     )
                     .await;
                 if let Some(e) = err {
-                    return Err(format!(
+                    return Err(ProbeFailure::Failed(format!(
                         "build-cache probe failed: {}",
                         last_line(&out, Some(&e))
-                    ));
+                    )));
                 }
                 Ok(())
             }
             "mac" => {
-                let script = r#"if [ "${VESPER_MACOS:-}" != "1" ]; then
-  echo "VESPER_MACOS_DISABLED"
-  exit 10
-fi
-mac /usr/bin/true && mac swift --version >/dev/null
-"#;
+                let script = format!(
+                    "{}mac /usr/bin/true && mac swift --version >/dev/null\n",
+                    gate_caps::MAC_AVAILABLE_SCRIPT
+                );
                 // Allow up to 180s so a cold Tart macOS VM boot (60-120s) passes,
                 // while HostSandboxMac Seatbelt or missing-binary errors still fail in <1s.
                 let (out, code, _to, err) = r
@@ -415,7 +466,7 @@ mac /usr/bin/true && mac swift --version >/dev/null
                         ctx,
                         run_id,
                         "vesper-probe-mac",
-                        script,
+                        &script,
                         env,
                         networks,
                         Duration::from_secs(180),
@@ -423,15 +474,11 @@ mac /usr/bin/true && mac swift --version >/dev/null
                     )
                     .await;
                 if let Some(e) = err {
-                    if code == Some(10) || out.contains("VESPER_MACOS_DISABLED") {
-                        return Err(
-                            "macOS capability (VESPER_MACOS=1) is not enabled for this run".into(),
-                        );
-                    }
-                    return Err(format!(
+                    let failed = format!(
                         "macOS probe (mac /usr/bin/true && mac swift --version) failed: {}",
                         last_line(&out, Some(&e))
-                    ));
+                    );
+                    return Err(mac_probe_failure(code, &out, failed));
                 }
                 Ok(())
             }
@@ -454,10 +501,34 @@ sys=$(rustc --print sysroot 2>/dev/null) && [ -n "$sys" ] && [ -d "$sys/lib/rust
                     )
                     .await;
                 if let Some(e) = err {
-                    return Err(format!(
+                    return Err(ProbeFailure::Failed(format!(
                         "Apple Rust target sysroot (aarch64-apple-darwin or rustup) is not available: {}",
                         last_line(&out, Some(&e))
-                    ));
+                    )));
+                }
+                Ok(())
+            }
+            "gpui" => {
+                let (out, code, _to, err) = r
+                    .run_gate_script_streaming_v2(
+                        ctx,
+                        run_id,
+                        "vesper-probe-gpui",
+                        gate_caps::GPUI_LIBS_SCRIPT,
+                        env,
+                        networks,
+                        Duration::from_secs(10),
+                        None,
+                    )
+                    .await;
+                if let Some(e) = err {
+                    return Err(match gate_caps::unavailable_reason("gpui", code, &out) {
+                        Some(why) => ProbeFailure::Unavailable(why),
+                        None => ProbeFailure::Failed(format!(
+                            "GPUI build library probe failed: {}",
+                            last_line(&out, Some(&e))
+                        )),
+                    });
                 }
                 Ok(())
             }
@@ -1487,6 +1558,51 @@ mod tests {
             required_capabilities(&cmd, &artifacts),
             vec!["mac".to_string(), "apple-sysroot".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn only_ci_covered_checks_missing_a_need_are_deferred() {
+        let probes = CapabilityProbes::default();
+        let ctx = Ctx::new(tokio_util::sync::CancellationToken::new());
+        let unavailable = mac_probe_failure(Some(gate_caps::MAC_DISABLED_EXIT), "", "boom".into());
+        assert!(
+            probes
+                .settle(&ctx, "mac".into(), Err(unavailable))
+                .await
+                .is_err()
+        );
+        let broken = mac_probe_failure(Some(1), "", "mac swift --version exited 1".into());
+        assert!(matches!(broken, ProbeFailure::Failed(_)));
+        let failed = ProbeFailure::Failed("TEST_DATABASE_URL probe failed: refused".into());
+        assert!(
+            probes
+                .settle(&ctx, "test-db".into(), Err(failed))
+                .await
+                .is_err()
+        );
+
+        let mac = |ci_job: &str| CommandSpec {
+            name: "macOS Swift build".into(),
+            needs: vec!["mac".into()],
+            ci_job: ci_job.into(),
+            ..CommandSpec::default()
+        };
+        let reason = probes
+            .deferral_reason(&mac("macos"), &["mac".into()])
+            .expect("a CI-covered check missing `mac` is deferred");
+        assert!(reason.contains("VESPER_MACOS") && reason.ends_with("CI job macos runs it"));
+        assert_eq!(
+            probes.deferral_reason(&mac(""), &["mac".into()]),
+            None,
+            "a check CI doesn't run must fail closed"
+        );
+        assert_eq!(
+            probes.deferral_reason(&mac("rust"), &["test-db".into()]),
+            None,
+            "a configured capability whose probe failed is a failure, not a deferral"
+        );
+        assert!(probes.is_unavailable("MAC"));
+        assert!(!probes.is_unavailable("test-db"));
     }
 
     #[test]

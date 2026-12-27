@@ -2232,9 +2232,13 @@ mod tests {
         let Some(env) = setup().await else {
             return;
         };
-        // Safe: nextest runs each test in its own process.
-        unsafe { std::env::set_var("RUNNER_RUN_BLOB_QUOTA_BYTES", "20") };
         let run = running_run(&env.db.pool, env.workspace_id, env.agent_id).await;
+        // Leave the run 20 bytes of quota by charging it the rest up front.
+        // The ledger is per run, so tests sharing a `cargo test` process keep
+        // their own quota (a process-wide env var would shrink theirs too).
+        run_quota_ledger()
+            .used
+            .insert(run.id.to_string(), run_blob_quota_bytes() - 20);
         let auth = run_bearer(&env.db.pool, env.agent_id, run.id, env.user_id).await;
         let key = |n: u32| format!("runs/{}/extra-{n}.bin", run.id);
         let payload = [7u8; 15];

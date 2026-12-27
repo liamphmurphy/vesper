@@ -360,6 +360,8 @@ fn ci_equivalent(target: &str) -> Option<&'static str> {
         "lint-rust-changed" => Some("lint-rust"),
         "build-rust-bins-changed" => Some("build-rust-bins"),
         "check-rust-sql-changed" => Some("check-rust-sql"),
+        // CI's `make test-mac` runs `make -C macos gpui-check`.
+        "gpui-check-changed" => Some("test-mac"),
         _ => None,
     }
 }

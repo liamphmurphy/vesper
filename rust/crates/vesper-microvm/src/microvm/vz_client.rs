@@ -1414,12 +1414,18 @@ mod tests {
             {
                 return PathBuf::from(override_path);
             }
+            // Cargo's build-dir layout puts test binaries at
+            // `<target>/<profile>/build/<pkg>/<hash>/out/`, not
+            // `<target>/<profile>/deps/`, so find `<target>` by its
+            // CACHEDIR.TAG rather than a fixed number of parents.
             let exe = std::env::current_exe().expect("test binary path");
-            let profile_dir = exe
-                .parent()
-                .and_then(Path::parent)
-                .expect("target profile directory");
-            let target = profile_dir.parent().expect("target directory");
+            let target = exe
+                .ancestors()
+                .find(|d| d.join("CACHEDIR.TAG").is_file())
+                .or_else(|| exe.parent().and_then(Path::parent).and_then(Path::parent))
+                .expect("target directory");
+            let rel = exe.strip_prefix(target).expect("test binary under target");
+            let profile_dir = target.join(rel.components().next().expect("profile directory"));
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
             let mut build = Command::new(env!("CARGO"));
             build

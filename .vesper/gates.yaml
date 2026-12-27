@@ -121,9 +121,8 @@ checks:
     timeout: 15m
     ci_job: rust
 
-  # Swift only: the `mac` sandbox has no Rust toolchain. GPUI (`make -C macos
-  # gpui-check`) runs in CI's `macos` job until the agent image carries its
-  # Linux system libraries.
+  # Swift only: the `mac` sandbox has no Rust toolchain. GPUI builds with the
+  # Rust checks instead (`gpui-tests` below).
   - id: mac-build
     name: macOS Swift build
     gate: build
@@ -165,6 +164,21 @@ checks:
     skip_if_only: [docs-only, swift-only]
     timeout: 10m
     ci_job: rust
+
+  # GPUI is its own Cargo workspace, so the `rust-*` checks never build it.
+  # `gpui-check-changed` runs `make -C macos gpui-check` only when the diff
+  # reaches it. `needs: gpui` probes its native libraries: present on a Mac
+  # host; in a Linux VM without them the check defers to CI's `macos` job.
+  - id: gpui-tests
+    name: GPUI desktop build & tests
+    gate: tests
+    run: make gpui-check-changed
+    hermetic: false
+    needs: [linux, toolchain, gpui]
+    pool: linux-rust
+    skip_if_only: [docs-only, rust-server-only]
+    timeout: 20m
+    ci_job: macos
 
   - id: mac-tests
     name: Changed macOS Swift tests
