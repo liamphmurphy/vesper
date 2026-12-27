@@ -11,7 +11,7 @@
 //!
 //! Pushes never run in the VM: its git credentials stay on the host
 //! (`host_only_env`), and its `origin` fetches through the read-only
-//! `git.vesper.internal` proxy, which refuses `git-receive-pack`. As in
+//! microVM git proxy, which refuses `git-receive-pack`. As in
 //! `Runner::stage_on_host` and `Runner::push_checkpoint_on_host`, the guest
 //! bundles the commits with no credential, the bundle is copied to a private
 //! host directory, and this host pushes it to the repository the control
@@ -1549,7 +1549,7 @@ mod tests {
 
     /// A bare `origin` beside a fake-backend run workspace holding a clone of
     /// it at `app/`. Like a microVM checkout, whose `origin` is the read-only
-    /// `git.vesper.internal` proxy, the clone can fetch from `origin` but
+    /// microVM git proxy, the clone can fetch from `origin` but
     /// never push to it: its push URL leads nowhere. Returns the backend, the
     /// run id, the workspace's `app` directory and `origin`'s path.
     fn guest_checkout(
@@ -2067,12 +2067,12 @@ git add -A && git commit -qm gates && git push -q origin main",
 
     #[test]
     fn host_push_target_sends_the_token_only_to_github() {
-        let env = HashMap::from([("GITHUB_TOKEN".to_string(), "ghp_abc".to_string())]);
+        let env = HashMap::from([("GITHUB_TOKEN".to_string(), "test-token".to_string())]);
         assert_eq!(
             host_push_target("git@github.com:acme/app.git", &env),
             (
                 "https://github.com/acme/app.git".to_string(),
-                "ghp_abc".to_string()
+                "test-token".to_string()
             )
         );
         assert_eq!(
