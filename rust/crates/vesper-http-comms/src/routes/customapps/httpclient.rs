@@ -359,34 +359,6 @@ pub struct RequestInput {
     pub sort_order: i32,
 }
 
-/// The sheets data-feed port onto the HTTP Client: runs a saved request with
-/// default options.
-pub struct SheetsFeedRunner(pub Service);
-
-impl vesper_knowledge::sheets::ports::SavedRequestRunner for SheetsFeedRunner {
-    fn run_saved_request<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-        request_id: Uuid,
-    ) -> futures_util::future::BoxFuture<
-        'a,
-        Result<vesper_knowledge::sheets::ports::HttpExecution, AppError>,
-    > {
-        Box::pin(async move {
-            let ex = self
-                .0
-                .run_saved_request(ws, user, request_id, RunOptions::default())
-                .await?;
-            Ok(vesper_knowledge::sheets::ports::HttpExecution {
-                error: ex.error,
-                status_code: ex.status_code,
-                response_body: ex.response_body,
-            })
-        })
-    }
-}
-
 /// Options for running a saved request.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RunOptions {

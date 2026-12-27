@@ -356,6 +356,9 @@ impl Harness for Codex {
         let mut argv = vec!["codex".to_string(), "exec".to_string()];
         // --add-dir belongs to exec, not its resume subcommand. Keep it before
         // resume so later turns retain cache access without a CLI parse failure.
+        // It grants writes, so `ws.read_dirs` never goes here: Codex's
+        // read-only sandbox already reads the whole filesystem, and an aside's
+        // view of its parent's checkout must stay unwritable.
         if !ws.dependency_cache_dir.is_empty()
             && (scope_allowed(spec, "tests:run") || scope_allowed(spec, "repo:write"))
         {

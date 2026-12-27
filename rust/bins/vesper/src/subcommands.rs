@@ -1018,6 +1018,7 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     run_result
 }
 
+mod microvm_aside;
 mod microvm_remote;
 mod microvm_subagent;
 
@@ -1163,11 +1164,13 @@ impl MicroVmNodeTurnExecutor {
 
 impl MicroVmNodeTurnExecutor {
     /// Runs one harness turn in the run's VM: a main turn, or with `sub` a
-    /// subagent job's, under the job's own identity, spec and directory.
+    /// subagent job's, under the job's own identity, spec and directory, or
+    /// with `aside` an aside's, in its parent's VM (see [`microvm_aside`]).
     fn run_turn<'a>(
         &'a self,
         mut ctx: vesper_node::TurnExecutionContext,
         sub: Option<microvm_subagent::MicroVmSubagent>,
+        aside: Option<&'a microvm_aside::MicroVmAside>,
         prepare_only: bool,
     ) -> vesper_node::BoxTurnFuture<'a> {
         Box::pin(async move {
@@ -1188,11 +1191,18 @@ impl MicroVmNodeTurnExecutor {
 
             let is_subagent =
                 sub.is_some() || ctx.lease_id.starts_with("subagent-") || ctx.spec.seq == 0;
-            Backend::ensure_workspace(self.mv.as_ref(), &ctx.cancel, &ctx.spec.run_id)
-                .await
-                .map_err(vesper_node::NodeError::Io)?;
+            // A guest process beside the VM's own turn: no turn wrapper, no
+            // checkpoint or code review, no warm session, its own config tag.
+            let guest = is_subagent || aside.is_some();
+            // The VM the harness runs in: an aside's parent's (already up), else the run's own.
+            let vm_run = aside.map_or(ctx.spec.run_id.as_str(), |a| a.parent_run_id.as_str());
+            if aside.is_none() {
+                Backend::ensure_workspace(self.mv.as_ref(), &ctx.cancel, &ctx.spec.run_id)
+                    .await
+                    .map_err(vesper_node::NodeError::Io)?;
+            }
 
-            if !prepare_only && !ctx.spec.nix_packages.is_empty() {
+            if !prepare_only && aside.is_none() && !ctx.spec.nix_packages.is_empty() {
                 self.ensure_nix_packages(&ctx).await;
                 if ctx.cancel.is_cancelled() {
                     return Err(vesper_node::NodeError::Cancelled);
@@ -1308,7 +1318,7 @@ impl MicroVmNodeTurnExecutor {
 
             // A zero-DB main turn reads its changes and pushes its checkpoint
             // itself, with the turn's git credentials.
-            let zero_db_git_env = if !prepare_only && self.zero_db() && !is_subagent {
+            let zero_db_git_env = if !prepare_only && self.zero_db() && !guest {
                 self.record_checkout_bases(&ctx.cancel, &ctx.spec).await;
                 Some(launch_env.clone())
             } else {
@@ -1324,6 +1334,17 @@ impl MicroVmNodeTurnExecutor {
             }
 
             let vm_ws_dir = Backend::workspace_dir(self.mv.as_ref(), &ctx.spec.run_id);
+            // Where the harness runs, relative to the workspace root ("" = the root).
+            let exec_dir = match (&sub, aside) {
+                (Some(s), _) => s.exec_dir.clone(),
+                (None, Some(a)) => a.exec_dir.clone(),
+                (None, None) => String::new(),
+            };
+            let harness_dir = if exec_dir.is_empty() {
+                vm_ws_dir.clone()
+            } else {
+                format!("{vm_ws_dir}/{exec_dir}")
+            };
             let mut image_attachments = Vec::new();
             for att in &ctx.spec.attachment_digests {
                 if att.sha256.trim().is_empty() {
@@ -1339,7 +1360,7 @@ impl MicroVmNodeTurnExecutor {
                 let disk_rel = att.disk_path.trim().trim_start_matches('/').to_string();
                 if att.content_type.starts_with("image/") {
                     image_attachments
-                        .push(ImageAttachment::path(format!("{vm_ws_dir}/{disk_rel}")));
+                        .push(ImageAttachment::path(format!("{harness_dir}/{disk_rel}")));
                 }
                 files.insert(disk_rel, bytes);
             }
@@ -1367,14 +1388,11 @@ impl MicroVmNodeTurnExecutor {
             let adapter = vesper_harness::registry::for_name(kind.as_str())
                 .map_err(|e| vesper_node::NodeError::InvalidInput(e.to_string()))?;
 
-            let exec_dir = sub.as_ref().map(|s| s.exec_dir.clone()).unwrap_or_default();
             let ws = HarnessWorkspace {
                 dependency_cache_dir: self.mv.dependency_cache_dir().to_string(),
-                dir: if exec_dir.is_empty() {
-                    vm_ws_dir
-                } else {
-                    format!("{vm_ws_dir}/{exec_dir}")
-                },
+                dir: harness_dir,
+                // An aside reads its parent's whole checkout.
+                read_dirs: aside.map(|_| vm_ws_dir.clone()).into_iter().collect(),
                 mcp_url: self.guest_mcp_url.clone(),
                 token: ctx.spec.mcp_token.clone().unwrap_or_default(),
                 token_env: "VESPER_TOKEN".to_string(),
@@ -1421,22 +1439,41 @@ impl MicroVmNodeTurnExecutor {
             // Keep `config_tag` empty on main turns so Antigravity writes into
             // the persistent guest `$HOME` instead of a per-turn temp home,
             // preserving conversation state for resume on follow-up turns.
+            // An aside's tag keeps Antigravity off the parent's guest config.
             let config_tag = if is_subagent {
                 ctx.lease_id.clone()
+            } else if aside.is_some() {
+                format!("aside-{}", ctx.spec.turn_id)
             } else {
                 String::new()
             };
+            let mut system_append = ctx.spec.system_append.clone().unwrap_or_default();
+            if aside.is_some() {
+                // No turn wrapper prepends the generated section to an
+                // AGENTS.md here, so it goes the way a process node sends it.
+                if ctx.spec.system_append.is_none()
+                    && let Some(file) = ctx
+                        .spec
+                        .rules_files
+                        .iter()
+                        .find(|f| f.path == vesper_harness::instructions::AGENTS_SECTION_PATH)
+                {
+                    system_append = adapter.process_rules(&file.content).to_owned();
+                }
+                system_append =
+                    vesper_node::turn_common::with_aside_workspace_note(&system_append, &vm_ws_dir);
+            }
             let turn = HarnessTurn {
                 spec: resolved,
                 prompt: ctx.spec.prompt.clone(),
                 session_id: ctx.spec.resume_session_id.clone().unwrap_or_default(),
                 images: image_attachments,
-                system_append: ctx.spec.system_append.clone().unwrap_or_default(),
+                system_append,
                 config_tag,
             };
             // A session must never inherit a one-shot invocation's files
             // (which can include the prompt) or its environment.
-            let candidate = !is_subagent && ctx.spec.instant_chat;
+            let candidate = !guest && ctx.spec.instant_chat;
             let one_shot = |files: &mut HashMap<String, Vec<u8>>,
                             launch_env: &mut HashMap<String, String>| {
                 let inv = adapter
@@ -1472,7 +1509,7 @@ impl MicroVmNodeTurnExecutor {
                 }
             };
             if !prepare_only
-                && !is_subagent
+                && !guest
                 && let Some(control) = &self.control
             {
                 let launch = control
@@ -1660,7 +1697,7 @@ impl MicroVmNodeTurnExecutor {
                     Some(argv) => argv,
                     None => one_shot(&mut files, &mut launch_env)?,
                 };
-                let argv = microvm_subagent::launch_argv(is_subagent, argv);
+                let argv = microvm_subagent::launch_argv(guest, argv);
                 let mut parser = adapter.new_parser(&model_str);
                 // Only a main turn's context is the chat's.
                 let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
@@ -1669,13 +1706,15 @@ impl MicroVmNodeTurnExecutor {
                 let proc = Backend::start(
                     self.mv.as_ref(),
                     &ctx.cancel,
-                    &ctx.spec.run_id,
+                    vm_run,
                     ExecSpec {
-                        // Each subagent gets its own process (and cgroup): a
-                        // shared name would let the first to finish kill the rest.
-                        name: match &sub {
-                            Some(s) => microvm_subagent::process_name(&s.job_id),
-                            None => format!("turn-{}", ctx.spec.seq.max(1)),
+                        // Each subagent and aside gets its own process (and
+                        // cgroup): a shared name would let the first to
+                        // finish kill the rest.
+                        name: match (&sub, aside) {
+                            (Some(s), _) => microvm_subagent::process_name(&s.job_id),
+                            (None, Some(_)) => microvm_aside::process_name(&ctx.spec.turn_id),
+                            (None, None) => format!("turn-{}", ctx.spec.seq.max(1)),
                         },
                         argv,
                         env: launch_env,
@@ -1969,9 +2008,14 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         ctx: vesper_node::TurnExecutionContext,
     ) -> vesper_node::BoxTurnFuture<'a> {
         let workspace_id = ctx.spec.workspace_id.clone();
-        let turn = self.run_turn(ctx, None, false);
         Box::pin(async move {
-            let mut settlement = turn.await?;
+            let aside = self.aside_placement(&ctx.spec).await;
+            let turn_id = ctx.spec.turn_id.clone();
+            let res = self.run_turn(ctx, None, aside.as_ref(), false).await;
+            if let Some(aside) = &aside {
+                self.remove_aside_scratch(aside, &turn_id).await;
+            }
+            let mut settlement = res?;
             // Also what VMs between turns rotated (subagents, warm sessions);
             // a failed turn leaves them for the next settlement.
             if let Some(logins) = &self.logins {
@@ -1988,7 +2032,17 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         if self.sessions.has_idle(&ctx.spec.run_id) {
             return Box::pin(async { Ok(vesper_node::TurnSettlement::default()) });
         }
-        self.run_turn(ctx, None, true)
+        Box::pin(async move {
+            // An aside that will join its parent's VM keeps no warm session
+            // (see `microvm_aside`): nothing to prepare, and no VM of its own
+            // to boot for one.
+            if let Some(parent) = vesper_node::turn_common::aside_parent_run(&ctx.spec)
+                && self.mv.has_live_vm(parent).await
+            {
+                return Ok(vesper_node::TurnSettlement::default());
+            }
+            self.run_turn(ctx, None, None, true).await
+        })
     }
 
     fn execute_turn_job<'a>(

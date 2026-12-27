@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 use vesper_db::testdb::{self, TestDb};
 use vesper_harness::agentdef::{
-    Mode, OPTION_ASIDE, OPTION_CODE_MODE, Resolved, ResolvedScope, Source,
+    Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_FEATURES_OFF, Resolved, ResolvedScope, Source,
 };
 use vesper_mcp::{Deps, ToolDef, ToolRegistry, router};
 use vesper_realtime::hub::Hub;
@@ -782,6 +782,138 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+// A tool of a feature the workspace turned off is neither listed nor
+// callable (directly on either transport, or from run_script), while the
+// chat's other tools, including other optional features', stay.
+#[tokio::test]
+async fn optional_features_off_hide_and_refuse_their_tools() {
+    let Some(env) = TestEnv::new().await else {
+        return;
+    };
+    // Stand-ins for the real domain tools, which register outside this crate.
+    let mut reg = ToolRegistry::default_phase3a();
+    reg.register_domain(
+        [
+            ("list_recordings", true),
+            ("read_recording", true),
+            ("search_transcripts", true),
+            ("start_war_room", false),
+            ("get_war_room_synthesis", true),
+            ("list_eval_suites", true),
+            ("run_eval", false),
+            ("k8s_snapshot", true),
+        ]
+        .map(|(name, read_only)| {
+            ToolDef::new(
+                name,
+                "Feature tool stand-in for recordings, war rooms, evals and clusters.",
+                json!({ "type": "object", "properties": {} }),
+                read_only,
+                |_ctx, _args| async move { Ok(json!({ "ok": true })) },
+            )
+        }),
+    );
+    let app = router(env.deps().with_registry(reg));
+    let (_chat, run_id, tok) = env.start_running_chat().await;
+    env.set_run_spec(
+        run_id,
+        &spec_with_opts(
+            &[
+                (OPTION_CODE_MODE, "true"),
+                (OPTION_FEATURES_OFF, "recorder,war_room"),
+            ],
+            &[("repo:read", Mode::Allowed)],
+        ),
+    )
+    .await;
+
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let (_, body, _) = send_req(&app, Method::POST, "/mcp", Some(&tok), Some(list), &[]).await;
+    let names = listed_tools(&body);
+    for gone in [
+        "start_war_room",
+        "get_war_room_synthesis",
+        "list_recordings",
+        "search_transcripts",
+    ] {
+        assert!(!names.iter().any(|n| n == gone), "{gone} listed");
+    }
+    for kept in ["whoami", "run_eval", "k8s_snapshot"] {
+        assert!(names.iter().any(|n| n == kept), "{kept} missing: {names:?}");
+    }
+
+    // Called anyway, it's refused with where to turn it on.
+    let call = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "list_recordings", "arguments": {} }
+    });
+    let (_, body, _) = send_req(&app, Method::POST, "/mcp", Some(&tok), Some(call), &[]).await;
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Recorder") && text.contains("Settings → Workspace → Features"),
+        "{text}"
+    );
+    let (status, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/agent/tools/get_war_room_synthesis",
+        Some(&tok),
+        Some(json!({ "session_id": Uuid::nil() })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["message"].as_str().unwrap().contains("War Room"),
+        "{body}"
+    );
+
+    // run_script's catalog leaves them out; another optional feature's stay.
+    let search = |query: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "search_tools", "arguments": { "query": query } }
+        })
+    };
+    let found = |body: &Value| -> Vec<String> {
+        let res: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        res["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok),
+        Some(search("recording")),
+        &[],
+    )
+    .await;
+    let hits = found(&body);
+    assert!(
+        !hits
+            .iter()
+            .any(|n| n == "list_recordings" || n == "read_recording"),
+        "{hits:?}"
+    );
+    let (_, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok),
+        Some(search("eval")),
+        &[],
+    )
+    .await;
+    assert!(found(&body).iter().any(|n| n == "list_eval_suites"));
 }
 
 #[tokio::test]

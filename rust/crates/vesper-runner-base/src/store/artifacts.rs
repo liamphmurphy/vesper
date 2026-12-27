@@ -11,7 +11,7 @@ pub async fn lock_artifact<'e>(
     viewer: Option<Uuid>,
 ) -> sqlx::Result<Option<super::models::Artifact>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE id = $1 AND workspace_id = $2 AND artifact_visible(audience, owner_user_id, $3::uuid) FOR UPDATE"#,
+        r#"SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id FROM artifacts WHERE id = $1 AND workspace_id = $2 AND artifact_visible(audience, owner_user_id, $3::uuid) FOR UPDATE"#,
     )
     .bind(id)
     .bind(workspace_id)
@@ -79,7 +79,7 @@ pub async fn get_artifact<'e>(
     viewer: Option<Uuid>,
 ) -> sqlx::Result<Option<super::models::Artifact>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) AND id = $1 AND workspace_id = $2"#,
+        r#"SELECT id, workspace_id, type, title, number, summary, author_type, author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id FROM artifacts WHERE artifact_visible(audience, owner_user_id, $3::uuid) AND id = $1 AND workspace_id = $2"#,
     )
         .bind(id)
         .bind(workspace_id)

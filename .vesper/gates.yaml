@@ -10,8 +10,8 @@ version: 2
 # file in a PR flags config_modified and blocks auto-push for human review.
 
 paths:
-  # Pure human documentation only. Excludes `protocol/**` and
-  # `docs/slides/fixtures/**`, which Rust crates embed via `include_str!`.
+  # Pure human documentation only. Excludes `protocol/**`, which Rust crates
+  # embed via `include_str!`.
   docs-only:
     - "docs/*.md"
     - "docs/dev/**"

@@ -16,7 +16,7 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
     let pool = fx.pool();
 
     // 1. Seed a Space, a Knowledge Page, a Recording, a Mail Log, a Calendar
-    // Event, a Reader Annotation, and a Sheet Workbook all around
+    // Event and a Reader Annotation all around
     // "Kubernetes telemetry".
     let space_id: Uuid = sqlx::query_scalar(
         "INSERT INTO chat_spaces (workspace_id, user_id, name, color, instructions)
@@ -93,23 +93,11 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
     .await
     .expect("annotation");
 
-    let sheets = json!([{"name": "Cluster Costs", "rows": [["Service", "Telemetry Cost"], ["Kubernetes Collector", "$420"]]}]);
-    sqlx::query(
-        "INSERT INTO sheet_workbooks (workspace_id, user_id, title, description, sheets_json)
-         VALUES ($1, $2, 'Observability Budget', 'Monthly Kubernetes telemetry and Prometheus spend', $3)",
-    )
-    .bind(ws)
-    .bind(me)
-    .bind(&sheets)
-    .execute(pool)
-    .await
-    .expect("sheet");
-
     let sem = Service::new(pool.clone(), Some(Arc::new(LocalConceptEmbedder)));
     let stats = sem.index_workspace(ws, 0).await.expect("IndexWorkspace");
     assert!(
-        stats.embedded >= 6,
-        "expected at least 6 embedded docs across fabric sources, got {}",
+        stats.embedded >= 5,
+        "expected at least 5 embedded docs across fabric sources, got {}",
         stats.embedded
     );
 
@@ -121,7 +109,6 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         KIND_MAIL,
         KIND_CALENDAR,
         KIND_ANNOTATION,
-        KIND_SHEET,
     ] {
         assert!(
             st.docs.get(k).copied().unwrap_or(0) >= 1,
@@ -141,13 +128,7 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         })
         .await
         .expect("SearchWorkspace");
-    for k in [
-        KIND_RECORDING,
-        KIND_MAIL,
-        KIND_CALENDAR,
-        KIND_ANNOTATION,
-        KIND_SHEET,
-    ] {
+    for k in [KIND_RECORDING, KIND_MAIL, KIND_CALENDAR, KIND_ANNOTATION] {
         assert!(
             matches.iter().any(|m| m.kind == k),
             "expected SearchWorkspace to include kind {k:?}; got {matches:?}"
@@ -186,7 +167,7 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         "expected Related(calendar) to find matching recordings/pages/mail"
     );
 
-    // Per-source recall privacy settings: mail local_only, sheets disabled,
+    // Per-source recall privacy settings: mail local_only,
     // the page folder "Private" excluded.
     sem.upsert_source_setting(
         ws,
@@ -200,17 +181,6 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
     )
     .await
     .expect("UpsertSourceSetting(mail)");
-    sem.upsert_source_setting(
-        ws,
-        me,
-        SourceSettingInput {
-            source_kind: KIND_SHEET.into(),
-            enabled: false,
-            ..SourceSettingInput::default()
-        },
-    )
-    .await
-    .expect("UpsertSourceSetting(sheet)");
     let page_setting = sem
         .upsert_source_setting(
             ws,
@@ -241,7 +211,7 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         .list_source_settings(ws, me)
         .await
         .expect("ListSourceSettings");
-    assert_eq!(views.len(), 9);
+    assert_eq!(views.len(), 8);
     let mail_view = views
         .iter()
         .find(|v| v.source_kind == KIND_MAIL)
@@ -250,16 +220,8 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         mail_view.local_only && mail_view.enabled && mail_view.docs >= 1,
         "{mail_view:?}"
     );
-    assert!(
-        !views
-            .iter()
-            .find(|v| v.source_kind == KIND_SHEET)
-            .expect("sheet view")
-            .enabled
-    );
-
-    // A cloud-model turn MUST NOT recall mail (local_only), sheets
-    // (disabled), or the page inside the excluded folder Private/.
+    // A cloud-model turn MUST NOT recall mail (local_only) or the page
+    // inside the excluded folder Private/.
     let cloud = sem
         .recall_for_turn(RecallQuery {
             workspace_id: ws,
@@ -277,10 +239,6 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         assert_ne!(
             it.kind, KIND_MAIL,
             "cloud turn must NOT recall local_only mail item: {it:?}"
-        );
-        assert_ne!(
-            it.kind, KIND_SHEET,
-            "cloud turn must NOT recall disabled sheet item: {it:?}"
         );
         assert!(
             !(it.kind == KIND_PAGE && it.id == page.to_string()),
@@ -332,7 +290,8 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         rec.path
     );
     assert!(
-        valid_source_kind(KIND_SHEET)
+        valid_source_kind(KIND_ANNOTATION)
+            && !valid_source_kind("sheet")
             && valid_related_anchor_kind(KIND_SPACE)
             && !valid_related_anchor_kind("x")
     );

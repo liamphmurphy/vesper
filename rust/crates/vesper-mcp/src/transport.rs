@@ -33,8 +33,8 @@ use crate::proxy;
 use crate::tools::codemode::is_allowed_script_tool;
 use crate::tools::{
     ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PROFILE_FULL, RESEARCH_TOOLS,
-    allowed_tools_for_run, is_aside_run, is_eager_tool, is_outside_space_run, profile_eager_code,
-    profile_for, profile_instructions, workflow_tools_for,
+    allowed_tools_for_run, feature_off_message, is_aside_run, is_eager_tool, is_outside_space_run,
+    profile_eager_code, profile_for, profile_instructions, run_feature_off, workflow_tools_for,
 };
 use crate::{Deps, ToolContext};
 
@@ -111,6 +111,11 @@ pub async fn dispatch_tool(
             return Err(McpError::conflict(
                 "the Personal Assistant only works inside chats",
             ));
+        }
+        // A harness may still hold a tool it listed before the person turned
+        // its feature off.
+        if let Some(feature) = run_feature_off(&run, name) {
+            return Err(McpError::conflict(feature_off_message(name, feature)));
         }
 
         match run.purpose.as_str() {
@@ -228,6 +233,9 @@ pub(crate) async fn dispatch_script_tool(
         .get(name)
         .ok_or_else(|| McpError::not_found("no such tool"))?;
 
+    if let Some(feature) = run_feature_off(run, name) {
+        return Err(McpError::conflict(feature_off_message(name, feature)));
+    }
     if !is_allowed_script_tool(tool, run) {
         return Err(McpError::conflict(format!(
             "tools.{name} isn't available in run_script, which can call only the read-only tools search_tools lists; call any other tool directly"

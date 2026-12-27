@@ -763,6 +763,51 @@ impl Workspace {
                 self.show_work(0, w, cx);
             }
         }
+        // Asides asked while Judy worked: "asides-live" while the second turn
+        // runs, "asides-folded" and "asides-open" after it, and
+        // "asides-before" with the same transcript and no asides.
+        if mode.starts_with("asides") {
+            let live = mode == "asides-live";
+            let at = |mins: i64| {
+                now.timestamp()
+                    .checked_sub(jiff::SignedDuration::from_mins(mins))
+                    .unwrap()
+                    .to_string()
+            };
+            let d = &mut self.pages[0];
+            d.page.title = "Release review".into();
+            d.activity = Default::default();
+            d.meta = vec![
+                json!({"id":"u1","role":"user","created_at":at(30),"body_md":"Can you review the release checklist and verify the install tests?"}),
+                json!({"id":"r1","role":"assistant","created_at":at(24),"persona":{"name":"Judy"},"body_md":"Both fixes landed, and the install tests passed on macOS. The release is ready to review."}),
+                json!({"id":"u2","role":"user","created_at":at(12),"body_md":"Now run the Linux install suite and compare launch times."}),
+            ];
+            if !live {
+                d.meta.push(json!({"id":"r2","role":"assistant","created_at":at(2),"persona":{"name":"Judy"},"body_md":"The Linux suite passed. Cold launch is **1.62 s** on Linux and 1.2 s on macOS, so Linux still needs to shed about 120 ms."}));
+            }
+            d.items = d
+                .meta
+                .iter()
+                .filter_map(vesper_app_core::api::parse_chat_message)
+                .collect();
+            if mode != "asides-before" {
+                d.asides = vec![
+                    json!({"id":"a1","title":"Aside: Which checklist items are still open?","state":"idle","created_at":at(27),"last_message_at":at(26),"preview":"Only the notarization step. Everything else on the checklist is checked off."}),
+                    json!({"id":"a2","title":"Aside: How long does the Linux suite usually take?","state":if live {"running"} else {"idle"},"created_at":at(10),"last_message_at":at(9),"preview":if live {serde_json::Value::Null} else {json!("About six minutes on the shared runner, most of it in the Wayland tests.")}}),
+                    json!({"id":"a3","title":"Aside: Is the launch trace from today's build?","state":"idle","created_at":at(8),"last_message_at":at(7),"preview":"Yes. It's from this morning's nightly, commit 4f2c1a9."}),
+                    json!({"id":"a4","title":"Aside: Can you also check the Windows build?","state":"failed","error":"The aside's harness stopped before answering.","created_at":at(6)}),
+                    json!({"id":"t1","title":"Thread on the fixes","state":"idle","anchor_message_id":"r1","created_at":at(5),"preview":"About that fix."}),
+                ];
+            }
+            if mode == "asides-open" {
+                d.open_asides.insert("r2".into());
+            }
+            if live {
+                d.session.as_mut().unwrap().busy = true;
+            }
+            d.rebuild();
+            d.scroll.scroll_to_bottom();
+        }
         if matches!(
             mode,
             "skill" | "skill-locked" | "push-review" | "wisp-draft" | "command-review"

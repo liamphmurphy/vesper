@@ -1,8 +1,8 @@
 # ADR: Slides deck model, persistence, persona review and export
 
-- **Status:** Proposed (needs Liam's approval before any Slides implementation ticket starts)
+- **Status:** Superseded. The Slides app was removed in migration `00301_drop_slides.sql`: no persona tool could create a deck, and presentation files will be previewed in Knowledge instead. Kept because `docs/design/ADR-designs.md` builds on its text model, persistence and export design.
 - **Ticket:** LAZYAGENTS-103 (first ticket of the epic "Slides app: create, present, and export slide decks")
-- **Evidence:** `docs/slides/poc/` (proof of concept), `docs/slides/fixtures/acceptance-deck.json` (shared acceptance deck), `docs/slides/poc/evidence/` (PDF, PPTX, page renders, verification report)
+- **Evidence:** the proof of concept, acceptance deck and render evidence were removed with the app; see the git history before the removal.
 
 ## 1. Context
 

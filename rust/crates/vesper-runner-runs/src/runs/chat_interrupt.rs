@@ -25,6 +25,8 @@ const CHAT_SEGMENT_RESTARTED: &str = "This chat continued in a new session with 
 /// Bounds on what the interruption note quotes from the stopped turn.
 const INTERRUPT_QUOTE_RUNES: usize = 4000;
 const INTERRUPT_MAX_TOOLS: usize = 20;
+/// Bounds how many unanswered messages a turn carries forward.
+const UNANSWERED_MAX_MESSAGES: i64 = 5;
 
 /// Stands for "after every message" when looking up the previous one.
 pub(super) const LAST_USER_SEQ: i64 = i64::MAX;
@@ -334,6 +336,35 @@ pub(super) async fn interrupt_note(
     }
     b.push_str("Answer the new message together with the previous one: carry on from where you were, using what you already found, without redoing finished work or repeating what you wrote. If the new message changes or cancels the earlier request, follow the new message.)\n\n");
     Ok(b)
+}
+
+/// The preamble of a turn whose chat holds messages from the person that no
+/// reply answered: their turn failed, was stopped, or never reached a runner,
+/// so a reused harness session never saw them. "" when the last reply came
+/// after the person's last message. Read before the new message is stored.
+pub(super) async fn unanswered_note(
+    conn: &mut PgConnection,
+    chat: &ChatSession,
+) -> Result<String, AppError> {
+    let msgs = qc::unanswered_chat_user_messages(&mut *conn, chat.id, UNANSWERED_MAX_MESSAGES)
+        .await
+        .map_err(AppError::internal)?;
+    if msgs.is_empty() {
+        return Ok(String::new());
+    }
+    let quoted: Vec<String> = msgs
+        .iter()
+        .map(|m| quote(&clip(&m.body_md, INTERRUPT_QUOTE_RUNES)))
+        .collect();
+    let lead = if msgs.len() == 1 {
+        "Their earlier message:"
+    } else {
+        "Their earlier messages, oldest first:"
+    };
+    Ok(format!(
+        "(Vesper: what the person sent before this got no reply; its turn ended without one. {lead}\n{}\n\nAnswer it together with the new message below. If the new message changes or cancels it, follow the new message.)\n\n",
+        quoted.join("\n\n")
+    ))
 }
 
 /// Tool names in call order, collapsing repeats ("read_page ×3") and capping

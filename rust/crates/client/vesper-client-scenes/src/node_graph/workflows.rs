@@ -114,7 +114,6 @@ fn trigger_short_label(kind: &str) -> &'static str {
 fn action_meta(kind: Option<&str>) -> Option<(&'static str, bool)> {
     match kind? {
         "create_reminder" => Some(("Create Reminder", false)),
-        "append_sheet_row" => Some(("Append Sheet Row", false)),
         "propose_mail_draft" => Some(("Stage Mail Draft", true)),
         "propose_calendar_event" => Some(("Propose Calendar Event", true)),
         "export_knowledge" => Some(("Export Knowledge Note", false)),

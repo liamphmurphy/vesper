@@ -1,6 +1,5 @@
 //! DB-backed HTTP tests for the canvas actions in `routes/canvas_actions.rs`:
-//! comment send, design/deck/doc actions, Library exports, slide themes and
-//! starters.
+//! comment send, design/doc actions and Library exports.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -208,169 +207,7 @@ fn design_body() -> String {
     vesper_knowledge::design::starter("").unwrap()
 }
 
-fn deck_body() -> String {
-    vesper_knowledge::deck::new_deck("Q3 review", "light")
-        .encode()
-        .unwrap()
-}
-
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really an image but it has the signature";
-
-#[tokio::test]
-async fn slide_starters_list_the_catalogue() {
-    let Some(f) = fixture().await else { return };
-    let app = router(f.state.clone());
-    let cookie = sign_in(&app, &f).await;
-    let (st, out) = call(&app, Method::GET, "/api/v1/slide-starters", &cookie, None).await;
-    assert_eq!(st, StatusCode::OK);
-    let starters = out["starters"].as_array().expect("starters array");
-    assert!(!starters.is_empty());
-    for s in starters {
-        assert!(s["key"].as_str().is_some_and(|k| !k.is_empty()), "{s}");
-        assert!(s["name"].is_string() && s["description"].is_string());
-        assert!(s["slide_count"].as_u64().unwrap() > 0);
-        let cover: Value = serde_json::from_str(s["cover"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            cover["slides"].as_array().unwrap().len(),
-            1,
-            "cut to one slide"
-        );
-    }
-}
-
-fn theme(name: &str, accent: &str) -> Value {
-    json!({
-        "name": name,
-        "fonts": { "heading": "serif", "body": "sans" },
-        "colors": {
-            "background": "#101010", "text": "#eeeeee", "heading": "#ffffff",
-            "accent": accent, "accent2": "#00ff88", "muted": "#888888", "surface": "#202020"
-        }
-    })
-}
-
-#[tokio::test]
-async fn slide_themes_create_list_update_delete() {
-    let Some(f) = fixture().await else { return };
-    let app = router(f.state.clone());
-    let cookie = sign_in(&app, &f).await;
-    let url = "/api/v1/slide-themes";
-
-    let (st, created) = call(
-        &app,
-        Method::POST,
-        url,
-        &cookie,
-        Some(theme("Night", "#ff0066")),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{created}");
-    assert_eq!(created["name"], "Night");
-    assert_eq!(
-        created["fonts"],
-        json!({ "heading": "serif", "body": "sans" })
-    );
-    // Colours are stored upper-cased.
-    assert_eq!(created["colors"]["accent"], "#FF0066");
-    assert!(created["updated_at"].is_string());
-    let id = created["id"].as_str().unwrap().to_owned();
-
-    let (st, list) = call(&app, Method::GET, url, &cookie, None).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(list["themes"].as_array().unwrap().len(), 1);
-    assert_eq!(list["themes"][0]["id"], id.as_str());
-
-    // Same name again, and a built-in's name, are conflicts.
-    let (st, dup) = call(
-        &app,
-        Method::POST,
-        url,
-        &cookie,
-        Some(theme("Night", "#112233")),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{dup}");
-    assert_eq!(dup["field"], "name");
-    let (st, _) = call(
-        &app,
-        Method::POST,
-        url,
-        &cookie,
-        Some(theme("light", "#112233")),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    // A bad colour is refused.
-    let (st, bad) = call(&app, Method::POST, url, &cookie, Some(theme("Bad", "#12"))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
-
-    let one = format!("{url}/{id}");
-    let (st, upd) = call(
-        &app,
-        Method::PATCH,
-        &one,
-        &cookie,
-        Some(json!({ "name": "Midnight", "fonts": { "heading": "mono", "body": "mono" } })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{upd}");
-    assert_eq!(upd["name"], "Midnight");
-    assert_eq!(upd["fonts"]["heading"], "mono");
-    assert_eq!(
-        upd["colors"]["accent"], "#FF0066",
-        "unsent colours are kept"
-    );
-
-    let missing = format!("{url}/{}", Uuid::new_v4());
-    let (st, _) = call(
-        &app,
-        Method::PATCH,
-        &missing,
-        &cookie,
-        Some(json!({ "name": "X" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, _) = call(&app, Method::DELETE, &missing, &cookie, None).await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-
-    let (st, _) = call(&app, Method::DELETE, &one, &cookie, None).await;
-    assert_eq!(st, StatusCode::NO_CONTENT);
-    let (_, list) = call(&app, Method::GET, url, &cookie, None).await;
-    assert!(list["themes"].as_array().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn slide_themes_are_private_to_their_owner() {
-    let Some(f) = fixture().await else { return };
-    let app = router(f.state.clone());
-    let cookie = sign_in(&app, &f).await;
-    let bob = other_user(&f.db.pool, f.ws).await;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO deck_themes (workspace_id, user_id, name, fonts, colors) VALUES ($1, $2, 'Bobs', $3, $4) RETURNING id",
-    )
-    .bind(f.ws)
-    .bind(bob)
-    .bind(json!({ "heading": "sans", "body": "sans" }))
-    .bind(json!({
-        "background": "#000000", "text": "#FFFFFF", "heading": "#FFFFFF", "accent": "#FF0000",
-        "accent2": "#00FF00", "muted": "#888888", "surface": "#111111"
-    }))
-    .fetch_one(&f.db.pool)
-    .await
-    .unwrap();
-    let (st, _) = call(
-        &app,
-        Method::DELETE,
-        &format!("/api/v1/slide-themes/{id}"),
-        &cookie,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-    let (_, list) = call(&app, Method::GET, "/api/v1/slide-themes", &cookie, None).await;
-    assert!(list["themes"].as_array().unwrap().is_empty());
-}
 
 #[tokio::test]
 async fn design_duplicate_save_resolve_and_ownership() {
@@ -649,119 +486,6 @@ async fn design_export_is_kept_in_the_library_once_per_content() {
     assert_eq!(n, 3);
 }
 
-/// A stored-entry zip holding just the named (empty) files.
-fn zip_of(names: &[&str]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for name in names {
-        let offset = out.len() as u32;
-        out.extend_from_slice(&[0x50, 0x4b, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        out.extend_from_slice(&[0; 12]); // crc, sizes
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(name.as_bytes());
-        central.extend_from_slice(&[0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        central.extend_from_slice(&[0; 12]);
-        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        central.extend_from_slice(&[0; 12]);
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name.as_bytes());
-    }
-    let start = out.len() as u32;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&[0x50, 0x4b, 5, 6, 0, 0, 0, 0]);
-    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
-    out.extend_from_slice(&start.to_le_bytes());
-    out.extend_from_slice(&[0, 0]);
-    out
-}
-
-#[tokio::test]
-async fn deck_duplicate_and_export() {
-    let Some(f) = fixture().await else { return };
-    let app = router(f.state.clone());
-    let cookie = sign_in(&app, &f).await;
-    let (_, cv) = make_canvas(&f, f.user, "deck", "Q3 review", &deck_body()).await;
-
-    let (st, dup) = call(
-        &app,
-        Method::POST,
-        &format!("/api/v1/slides/{cv}/duplicate"),
-        &cookie,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{dup}");
-    assert_eq!(dup["kind"], "deck");
-    assert_eq!(dup["title"], "Copy of Q3 review");
-    assert_ne!(dup["id"], cv.to_string().as_str());
-
-    let url = format!("/api/v1/slides/{cv}/library");
-    let pdf = upload(&app, &url, &cookie, "Q3 review.pdf", b"%PDF-1.4 x").await;
-    assert_eq!(
-        pdf.status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&pdf.bytes)
-    );
-    let item = pdf.json();
-    assert_eq!(item["content_type"], "application/pdf");
-    assert_eq!(item["filename"], "Q3 review.pdf");
-    assert_eq!(item["detail"], "1 slide");
-    assert_eq!(item["export_source"]["kind"], "slides");
-    assert_eq!(item["export_source"]["status"], "current");
-
-    let pptx = upload(
-        &app,
-        &url,
-        &cookie,
-        "deck.pptx",
-        &zip_of(&["[Content_Types].xml", "ppt/presentation.xml"]),
-    )
-    .await;
-    assert_eq!(
-        pptx.status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&pptx.bytes)
-    );
-    assert_eq!(
-        pptx.json()["content_type"],
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    );
-    assert_eq!(pptx.json()["filename"], "deck.pptx");
-
-    let other_zip = upload(&app, &url, &cookie, "x.zip", &zip_of(&["a.txt"])).await;
-    assert_eq!(other_zip.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Someone else's deck, and a doc, are 404s.
-    let bob = other_user(&f.db.pool, f.ws).await;
-    let (_, theirs) = make_canvas(&f, bob, "deck", "Secret", &deck_body()).await;
-    let (_, doc) = make_canvas(&f, f.user, "text", "A doc", "words").await;
-    for id in [theirs, doc] {
-        let (st, _) = call(
-            &app,
-            Method::POST,
-            &format!("/api/v1/slides/{id}/duplicate"),
-            &cookie,
-            None,
-        )
-        .await;
-        assert_eq!(st, StatusCode::NOT_FOUND);
-        let r = upload(
-            &app,
-            &format!("/api/v1/slides/{id}/library"),
-            &cookie,
-            "x.pdf",
-            b"%PDF-1",
-        )
-        .await;
-        assert_eq!(r.status, StatusCode::NOT_FOUND);
-    }
-}
-
 #[tokio::test]
 async fn doc_library_reviewed_and_wiki() {
     let Some(f) = fixture().await else { return };
@@ -861,7 +585,7 @@ async fn doc_library_reviewed_and_wiki() {
         "{body}"
     );
 
-    // Someone else's document, and a deck, are 404 / 422.
+    // Someone else's document, and a design, are 404 / 422.
     let bob = other_user(&f.db.pool, f.ws).await;
     let (_, theirs) = make_canvas(&f, bob, "text", "Secret", "x").await;
     for tail in ["library", "reviewed", "wiki"] {
@@ -875,12 +599,12 @@ async fn doc_library_reviewed_and_wiki() {
         .await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{tail}");
     }
-    let (_, deck) = make_canvas(&f, f.user, "deck", "A deck", &deck_body()).await;
+    let (_, design) = make_canvas(&f, f.user, "design", "A design", &design_body()).await;
     for tail in ["library", "wiki"] {
         let (st, _) = call(
             &app,
             Method::POST,
-            &format!("/api/v1/docs/{deck}/{tail}"),
+            &format!("/api/v1/docs/{design}/{tail}"),
             &cookie,
             Some(json!({})),
         )

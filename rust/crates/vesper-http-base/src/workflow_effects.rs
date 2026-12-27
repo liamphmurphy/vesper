@@ -1,5 +1,5 @@
 //! Production adapters for the workflow action nodes' effect seams: reminders
-//! and calendar proposals, mail drafts, sheet appends, Custom App SQL and
+//! and calendar proposals, mail drafts, Custom App SQL and
 //! `http_webhook`.
 //!
 //! Each adapter calls the same service function the matching MCP tool or HTTP
@@ -21,13 +21,10 @@ use vesper_comms::mail::service::Service as MailService;
 use vesper_core::error::AppError;
 use vesper_core::httpclient::{SafeClientOptions, SafeHttpError, safe_client};
 use vesper_customapps::customapps::service::Service as CustomAppsService;
-use vesper_knowledge::sheets::{
-    ListWorkbooksFilter, MutateWorkbookInput, Service as SheetsService, SheetOp as KnowledgeOp,
-};
 use vesper_runner::runs::workflow_actions::{
     CreateProposalInput, CreateReminderInput, CreatedItem, CustomAppSqlResult, DraftInput,
-    EffectCausation, SheetOp, WebhookResponse, WebhookSender, WorkflowCalendar, WorkflowCustomApps,
-    WorkflowMail, WorkflowSheet, WorkflowSheets, WorkflowWorkbook,
+    EffectCausation, WebhookResponse, WebhookSender, WorkflowCalendar, WorkflowCustomApps,
+    WorkflowMail,
 };
 
 /// The most of a webhook response read; the engine keeps far less.
@@ -142,93 +139,6 @@ impl WorkflowMail for MailEffects {
                 id: draft.id,
                 title: draft.subject,
             })
-        })
-    }
-}
-
-/// Workbook reads and `set_cell` appends, with the workbook's own optimistic
-/// concurrency (`base_version`).
-pub struct SheetsEffects(pub SheetsService);
-
-impl WorkflowSheets for SheetsEffects {
-    fn list_workbooks<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-    ) -> BoxFuture<'a, Result<Vec<(Uuid, String)>, AppError>> {
-        Box::pin(async move {
-            let list = self
-                .0
-                .list_workbooks(
-                    ws,
-                    user,
-                    &ListWorkbooksFilter {
-                        limit: 200,
-                        ..Default::default()
-                    },
-                )
-                .await?;
-            Ok(list.into_iter().map(|w| (w.id, w.title)).collect())
-        })
-    }
-
-    fn get_workbook<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-        id: Uuid,
-    ) -> BoxFuture<'a, Result<WorkflowWorkbook, AppError>> {
-        Box::pin(async move {
-            let wb = self.0.get_workbook(ws, user, id).await?.workbook;
-            Ok(WorkflowWorkbook {
-                title: wb.title,
-                version: i64::from(wb.version),
-                sheets: wb
-                    .sheets
-                    .into_iter()
-                    .map(|s| WorkflowSheet {
-                        name: s.name,
-                        cell_refs: s.cells.into_keys().collect(),
-                    })
-                    .collect(),
-            })
-        })
-    }
-
-    fn mutate_workbook<'a>(
-        &'a self,
-        ws: Uuid,
-        user: Uuid,
-        causation: &'a EffectCausation,
-        id: Uuid,
-        base_version: i64,
-        ops: Vec<SheetOp>,
-    ) -> BoxFuture<'a, Result<(), AppError>> {
-        Box::pin(async move {
-            note_causation("mutate_workbook", causation);
-            let base_version = i32::try_from(base_version)
-                .map_err(|_| AppError::invalid("base_version", "is out of range"))?;
-            self.0
-                .mutate_workbook(
-                    ws,
-                    user,
-                    id,
-                    MutateWorkbookInput {
-                        base_version,
-                        ops: ops
-                            .into_iter()
-                            .map(|o| KnowledgeOp {
-                                op: o.op,
-                                sheet: o.sheet,
-                                cell: o.cell,
-                                raw: o.raw,
-                                ..Default::default()
-                            })
-                            .collect(),
-                    },
-                )
-                .await?;
-            Ok(())
         })
     }
 }
@@ -483,70 +393,6 @@ mod tests {
             (status.as_str(), body.as_str()),
             ("pending_approval", "Body")
         );
-        db.close().await;
-    }
-
-    #[tokio::test]
-    async fn workflow_effects_sheets_set_cell_respects_base_version() {
-        use vesper_knowledge::sheets::CreateWorkbookInput;
-        let (db, ws, user) = seeded().await;
-        let svc = SheetsService::new(db.pool.clone());
-        let created = svc
-            .create_workbook(
-                ws,
-                user,
-                CreateWorkbookInput {
-                    title: "Budget".into(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("workbook");
-        let sheets = SheetsEffects(svc);
-        let listed = sheets.list_workbooks(ws, user).await.expect("list");
-        assert_eq!(listed, vec![(created.workbook.id, "Budget".to_owned())]);
-
-        let wb = sheets
-            .get_workbook(ws, user, created.workbook.id)
-            .await
-            .expect("get");
-        let sheet = wb.sheets[0].name.clone();
-        let op = || SheetOp {
-            op: "set_cell".into(),
-            sheet: sheet.clone(),
-            cell: "B2".into(),
-            raw: "42".into(),
-        };
-        sheets
-            .mutate_workbook(
-                ws,
-                user,
-                &causation(),
-                created.workbook.id,
-                wb.version,
-                vec![op()],
-            )
-            .await
-            .expect("mutate");
-        let after = sheets
-            .get_workbook(ws, user, created.workbook.id)
-            .await
-            .expect("get after");
-        assert!(after.sheets[0].cell_refs.contains(&"B2".to_owned()));
-        assert!(after.version > wb.version);
-
-        // A stale base_version is refused, not silently merged.
-        let stale = sheets
-            .mutate_workbook(
-                ws,
-                user,
-                &causation(),
-                created.workbook.id,
-                wb.version,
-                vec![op()],
-            )
-            .await;
-        assert!(matches!(stale, Err(AppError::Conflict { .. })), "{stale:?}");
         db.close().await;
     }
 

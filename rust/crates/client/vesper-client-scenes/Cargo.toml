@@ -3,7 +3,7 @@ name = "vesper-client-scenes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Portable activity scenes, persona character rigs, embeds, slides, design engine, and mockup SVG tools."
+description = "Portable activity scenes, persona character rigs, embeds, design engine, and mockup SVG tools."
 
 [dependencies]
 regex = "1"

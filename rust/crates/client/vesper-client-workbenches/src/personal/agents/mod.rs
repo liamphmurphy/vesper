@@ -55,10 +55,10 @@ mod tests {
     #[test]
     fn dispatcher_routes_every_namespace() {
         let wr = pe_agents_call(
-            "war_room.brier_score_text".to_string(),
-            r#"{"score":0.084}"#.to_string(),
+            "war_room.phase_meta".to_string(),
+            r#"{"value":"blind"}"#.to_string(),
         );
-        assert!(wr.contains("0.08"));
+        assert!(wr.contains("Blind Position Papers"));
 
         let ev = pe_agents_call(
             "evals.format_percent".to_string(),

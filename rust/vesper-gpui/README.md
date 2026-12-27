@@ -146,8 +146,8 @@ Choose **Artifacts** to filter by title, summary, type or display ID.
 Choose **Canvas** to browse the 100 most recently changed canvases or start
 a text canvas. Edit Markdown or SVG, preview your draft, then choose **Save
 version** or press ⌘S. **History** lets you review an older version and save
-it as a new one. **Export** writes the current draft. Open decks and designs
-in their visual editors from Canvas or Knowledge.
+it as a new one. **Export** writes the current draft. Open designs
+in their visual editor from Canvas or Knowledge.
 
 Starting a task or evaluation, sending HTTP requests, accepting proposals,
 saving a recording or controlling a desktop can affect the connected server.
@@ -208,8 +208,7 @@ clients using the same account.
   review or merging requires confirmation. A thread reply posts directly
   when you click **Post reply**.
 - **War Room** collects independent opinions from two to six panelists.
-  Pick personas or add temporary guests. Inspect the synthesis, record
-  the decision, and return to the ledger for outcomes and calibration.
+  Pick personas or add temporary guests, then inspect the synthesis.
 
 Open **Settings** with ⌘, or from the app menu. Search the sidebar for a
 section. Chat text and avatar sizes, width, contrast, reduced motion and
@@ -280,7 +279,7 @@ copying, saving a separate page or an explicit choice of version.
 The inspector contains links, properties, queries, version history and
 persona reviews. History compares the first 5,000 characters and restores
 the full version. The graph and Connections use the server network. Bases
-support tables and scalar edits. Dedicated canvas, slide and sheet editors,
+support tables and scalar edits. Dedicated canvas and slide editors,
 folder synchronization and printing are outside this build.
 
 ## Reproduce the checks

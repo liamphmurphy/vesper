@@ -22,7 +22,6 @@ pub(in crate::shell) struct Sheet {
     pub(super) image: Option<std::sync::Arc<RenderImage>>,
     paths: HashMap<usize, (bool, bool)>,
     passages: Vec<usize>,
-    swatches: HashMap<String, Vec<u32>>,
 }
 impl Sheet {
     pub(in crate::shell) fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -103,10 +102,6 @@ impl Sheet {
             vec![default.into()],
             false,
         )
-    }
-    pub(super) fn swatches(mut self, colors: HashMap<String, Vec<u32>>) -> Self {
-        self.swatches = colors;
-        self
     }
     pub(in crate::shell) fn on_cancel(
         mut self,
@@ -303,15 +298,6 @@ impl Workspace {
                         let multi = *multi;
                         group = group.child(
                             tab(format!("option-{i}-{j}"), caption, selected)
-                                .when_some(sh.swatches.get(id), |b, colors| {
-                                    b.child(
-                                        div().flex().rounded_sm().overflow_hidden().children(
-                                            colors
-                                                .iter()
-                                                .map(|c| div().size(px(12.)).bg(gpui::rgb(*c))),
-                                        ),
-                                    )
-                                })
                                 .disabled(sh.busy)
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if let Some((_, Control::Options(_, v, _))) = s

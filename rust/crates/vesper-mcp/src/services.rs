@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::warroom_stores::{CalendarDecisionReminders, WikiDecisionNotes};
 use sqlx::PgPool;
 use vesper_comms::calendar::Service as CalendarService;
 use vesper_comms::connectors::Service as ConnectorsService;
@@ -50,8 +49,6 @@ use vesper_knowledge::semantic::{
     Embedder, HttpEmbedder, LocalConceptEmbedder, Service as SemanticService, SwappableEmbedder,
     default_embedder_for_data_dir,
 };
-use vesper_knowledge::sheets::Service as SheetsService;
-use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::Service as WikiService;
 use vesper_knowledge::wiki::folder_sync::FolderSyncService;
 
@@ -133,8 +130,6 @@ pub struct ApplicationServices {
     pub canvas: Arc<CanvasService>,
     pub docs: Arc<DocsService>,
     pub designs: Arc<DesignsService>,
-    pub slides: Arc<SlidesService>,
-    pub sheets: Arc<SheetsService>,
     pub memory: Arc<MemoryService>,
     pub semantic: Arc<SemanticService>,
     pub home: Arc<HomeService>,
@@ -209,11 +204,6 @@ impl ApplicationServices {
         let canvas = Arc::new(CanvasService::new(pool.clone()));
         let docs = Arc::new(DocsService::new(pool.clone(), None));
         let designs = Arc::new(DesignsService::new(pool.clone(), None));
-        let slides = Arc::new(SlidesService::new(pool.clone(), None));
-
-        let mut sheets_val = SheetsService::new(pool.clone());
-        sheets_val.wiki = Some(wiki_val.clone());
-        let sheets = Arc::new(sheets_val);
 
         let memory = Arc::new(MemoryService::new(pool.clone()));
         let semantic = Arc::new(SemanticService::new(pool.clone(), Some(embedder)));
@@ -293,12 +283,7 @@ impl ApplicationServices {
 
         // Dev domain services
         let github_pr = Arc::new(GitHubPrService::default());
-        let mut war_room_val = WarRoomService::new(pool.clone());
-        war_room_val.decision_notes = Some(Arc::new(WikiDecisionNotes(WikiService::clone(&wiki))));
-        war_room_val.decision_reminders = Some(Arc::new(CalendarDecisionReminders(
-            CalendarService::clone(&calendar),
-        )));
-        let war_room = Arc::new(war_room_val);
+        let war_room = Arc::new(WarRoomService::new(pool.clone()));
         let evals = Arc::new(EvalsService::new(pool.clone()));
         let skill_proposals = Arc::new(SkillProposalsService::new(Some(pool.clone())));
         let snapshot_dir = cfg.data_dir.clone().unwrap_or_default();
@@ -311,8 +296,6 @@ impl ApplicationServices {
             canvas,
             docs,
             designs,
-            slides,
-            sheets,
             memory,
             semantic,
             home,

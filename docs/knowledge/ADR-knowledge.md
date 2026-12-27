@@ -101,8 +101,8 @@ The epic makes one store, keeps people's private writing out of runs, gives page
 
 - **Pages are `artifacts` rows with `type='note'`.** "Page" in the UI and the tools means this. Other artifact types (ADR, spec, design, mockup, report) are unchanged and default to `shared`.
 - **Docs-space text canvases** (a `chat_canvases` row with `kind='text'` whose `chat_sessions.space_id` is the person's `chat_spaces.app='docs'` space) **migrate to pages** (§3.6) and the Docs app becomes a view of the person's pages.
-- **Canvases in ordinary chats stay canvases.** They are a chat's scratch output (text, SVG, slides, designs) and die with the chat. They gain "Save as page", which creates a private page and records `chat_canvases.promoted_artifact_id` (the column `PromoteChatCanvas` already uses).
-- **Personas create and edit documents with the page tools** (§3.8), not `canvas_create`/`canvas_patch`. The canvas tools stay for SVG, slides and designs; `canvas_create kind=text` in a chat is refused with "use create_page" once the page tools ship.
+- **Canvases in ordinary chats stay canvases.** They are a chat's scratch output (text, SVG, designs) and die with the chat. They gain "Save as page", which creates a private page and records `chat_canvases.promoted_artifact_id` (the column `PromoteChatCanvas` already uses).
+- **Personas create and edit documents with the page tools** (§3.8), not `canvas_create`/`canvas_patch`. The canvas tools stay for SVG and designs; `canvas_create kind=text` in a chat is refused with "use create_page" once the page tools ship.
 - A page can have a chat: `artifacts.chat_session_id uuid NULL REFERENCES chat_sessions ON DELETE SET NULL`. Deleting the chat keeps the page.
 
 ### 3.2 Audience (R-A1..R-A7)

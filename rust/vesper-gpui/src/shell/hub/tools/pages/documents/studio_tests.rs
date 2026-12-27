@@ -3,49 +3,51 @@ use crate::shell::hub::{Destination as HubDest, Route};
 use std::{cell::RefCell, rc::Rc};
 
 #[gpui::test]
-fn slides_studio_three_pane_thumbnails_shapes_inline_text_theme_and_presenter(
-    cx: &mut gpui::TestAppContext,
-) {
+fn design_studio_shows_resize_handles_and_commits_inline_text(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext, VisualTestContext};
 
     cx.update(gpui_component::init);
-    let mut deck = sample(Slides);
-    append_page(Slides, &mut deck).unwrap();
-    deck["slides"][0]["notes"] = json!("Opening hook for keynote.");
-    deck["slides"][1]["notes"] = json!("Second slide talking points.");
-    let deck_str = deck.to_string();
+    let design = json!({
+        "schema": 1,
+        "assets": {},
+        "mode": "dark",
+        "links": [],
+        "token_sets": {},
+        "pages": [{
+            "id": "p1",
+            "name": "Welcome",
+            "children": [{
+                "id": "title-1",
+                "type": "text",
+                "name": "Title",
+                "x": 40, "y": 40, "w": 360, "h": 60,
+                "paragraphs": [{"runs": [{"text": "Welcome", "size": 24}]}]
+            }]
+        }]
+    });
+    let design_str = design.to_string();
 
     let mut view = None;
     let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
-        let deck_cl = deck_str.clone();
+        let des_cl = design_str.clone();
         let client = crate::live::documents_fixture(
             cx,
             move |method, path, _body| match (method, path) {
-                (Method::GET, "/api/v1/slides") => json!({
-                    "decks": [{"id": "deck-s1", "title": "Keynote", "chat_id": "chat-s1"}]
+                (Method::GET, "/api/v1/designs") => json!({
+                    "designs": [{"id": "des-s1", "title": "Welcome", "seq": 1}]
                 }),
-                (Method::GET, "/api/v1/slides/deck-s1")
-                | (Method::GET, "/api/v1/canvases/deck-s1") => json!({
-                    "id": "deck-s1",
-                    "title": "Keynote",
-                    "chat_id": "chat-s1",
-                    "kind": "deck",
+                (Method::GET, "/api/v1/designs/des-s1") => json!({
+                    "id": "des-s1",
+                    "title": "Welcome",
+                    "settings": {"direct_edit": false},
                     "seq": 1
                 }),
-                (Method::GET, "/api/v1/chats/chat-s1/canvases/deck-s1") => json!({
-                    "id": "deck-s1",
-                    "title": "Keynote",
-                    "chat_id": "chat-s1",
-                    "kind": "deck",
-                    "seq": 1,
-                    "body": deck_cl.clone(),
+                (Method::GET, "/api/v1/designs/des-s1/versions") => json!({
                     "versions": [{"seq": 1}]
                 }),
-                (Method::GET, "/api/v1/chats/chat-s1/canvases/deck-s1/versions") => json!({
-                    "id": "deck-s1",
+                (Method::GET, "/api/v1/designs/des-s1/versions/1") => json!({
                     "seq": 1,
-                    "body": deck_cl.clone(),
-                    "versions": [{"seq": 1}]
+                    "body": des_cl.clone()
                 }),
                 _ => json!({"chats": [], "messages": [], "has_more": false}),
             },
@@ -64,39 +66,19 @@ fn slides_studio_three_pane_thumbnails_shapes_inline_text_theme_and_presenter(
     let mut ui = VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
 
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/slides/deck-s1", w, cx)));
+    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/designs/des-s1", w, cx)));
     ui.run_until_parked();
 
-    // 1. 3-Pane Studio renders visual slide thumbnails, pan/zoom artboard, and Properties inspector.
+    // The three-pane studio renders the artboard and the Properties inspector.
     assert!(ui.debug_bounds("studio-3pane").is_some());
-    assert!(ui.debug_bounds("slide-thumb-strip").is_some());
-    assert!(ui.debug_bounds("slide-thumb-0").is_some());
-    assert!(ui.debug_bounds("slide-thumb-1").is_some());
     assert!(ui.debug_bounds("studio-artboard").is_some());
     assert!(ui.debug_bounds("studio-props-panel").is_some());
 
-    // 2. Open the 21-shape picker palette and verify it renders.
-    let shapes_btn = ui
-        .debug_bounds("studio-shapes-toggle")
-        .expect("Shapes dropdown toggle");
-    ui.simulate_click(shapes_btn.center(), Default::default());
-    ui.run_until_parked();
-    assert!(ui.debug_bounds("studio-shapes-palette").is_some());
-
-    // 3. Select first text element -> verify all 8 resize handles render -> open inline text editor and commit.
-    let first_el_id = ui.read(|cx| {
-        let s = view.read(cx);
-        let d = s.hub.tools.pages.document.as_ref().unwrap();
-        d.json["slides"][0]["elements"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    });
+    // Selecting a text layer shows all 8 resize handles and opens the inline editor.
     ui.update(|_w, cx| {
         view.update(cx, |ws, cx| {
             let d = ws.hub.tools.pages.document.as_mut().unwrap();
-            d.canvas
-                .select_single(first_el_id.clone(), &d.json, Slides, 0);
+            d.canvas.select_single("title-1".into(), &d.json, 0);
             cx.notify();
         })
     });
@@ -131,7 +113,7 @@ fn slides_studio_three_pane_thumbnails_shapes_inline_text_theme_and_presenter(
                 .unwrap()
                 .editor
                 .clone();
-            ed.update(cx, |s, cx| s.set_value("Updated Keynote Title", w, cx));
+            ed.update(cx, |s, cx| s.set_value("Updated Title", w, cx));
             ws.commit_inline_text_edit(w, cx);
         })
     });
@@ -140,38 +122,7 @@ fn slides_studio_three_pane_thumbnails_shapes_inline_text_theme_and_presenter(
     ui.read(|cx| {
         let s = view.read(cx);
         let d = s.hub.tools.pages.document.as_ref().unwrap();
-        assert!(d.json.to_string().contains("Updated Keynote Title"));
-    });
-
-    // 4. Switch to Theme tab -> verify 7-color Theme Editor and live contrast audit render.
-    let theme_tab = ui
-        .debug_bounds("studio-inspector-Theme")
-        .expect("Theme inspector tab");
-    ui.simulate_click(theme_tab.center(), Default::default());
-    ui.run_until_parked();
-    assert!(ui.debug_bounds("studio-theme-panel").is_some());
-    assert!(ui.debug_bounds("studio-contrast-audit").is_some());
-
-    // 5. Enter Presenter mode -> verify HUD, toggle Speaker Notes drawer (N) & Shortcuts (?), and jump to slide 2.
-    let present_btn = ui.debug_bounds("studio-present").expect("Present button");
-    ui.simulate_click(present_btn.center(), Default::default());
-    ui.run_until_parked();
-    assert!(ui.debug_bounds("studio-presenter").is_some());
-    assert!(ui.debug_bounds("presenter-hud").is_some());
-
-    ui.simulate_keystrokes("n");
-    ui.run_until_parked();
-    assert!(ui.debug_bounds("presenter-notes-drawer").is_some());
-
-    ui.simulate_keystrokes("?");
-    ui.run_until_parked();
-    assert!(ui.debug_bounds("presenter-shortcuts-overlay").is_some());
-
-    ui.simulate_keystrokes("2 enter");
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.hub.tools.pages.document.as_ref().unwrap().index, 1);
+        assert!(d.json.to_string().contains("Updated Title"));
     });
 }
 
@@ -412,7 +363,7 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
     use gpui::{AppContext, VisualTestContext};
 
     cx.update(gpui_component::init);
-    for kind in [HubDest::Slides, HubDest::Designs] {
+    for kind in [HubDest::Designs] {
         let mut view = None;
         let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
             let ws = cx.new(|cx| {
@@ -442,14 +393,11 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
             f32::from(studio.size.height)
         );
 
-        // HIG single-sidebar compliance: Slides/Layers take over the main left sidebar
+        // HIG single-sidebar compliance: Layers take over the main left sidebar
         // instead of adding a duplicate second left bar next to it.
-        let nav_sel = if kind == HubDest::Slides {
-            "slide-thumb-strip"
-        } else {
-            "design-layer-tree"
-        };
-        let nav = ui.debug_bounds(nav_sel).expect("studio nav in sidebar");
+        let nav = ui
+            .debug_bounds("design-layer-tree")
+            .expect("studio nav in sidebar");
         assert!(
             f32::from(nav.origin.x) < 40. && f32::from(nav.origin.x + nav.size.width) <= 230.,
             "{kind:?} nav must live inside the main left sidebar, got {nav:?}"
@@ -476,7 +424,7 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
 
         // Designs artboard aspect ratio must match the actual layout box (wide text banner, not 640x420 letterbox),
         // and all 11 icon tool buttons must render in the toolbar.
-        if kind == HubDest::Designs {
+        {
             let ratio = f32::from(art.size.width) / f32::from(art.size.height).max(1.);
             assert!(
                 ratio > 3.5,
@@ -503,22 +451,13 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
         }
 
         // All inspector tabs stay on a single horizontal row (no wrapped Chat tab).
-        let tab_selectors: &[&'static str] = if kind == HubDest::Slides {
-            &[
-                "studio-inspector-Properties",
-                "studio-inspector-Theme",
-                "studio-inspector-Review",
-                "studio-inspector-Chat",
-            ]
-        } else {
-            &[
-                "studio-inspector-Properties",
-                "studio-inspector-Prototype",
-                "studio-inspector-Inspect",
-                "studio-inspector-Review",
-                "studio-inspector-Chat",
-            ]
-        };
+        let tab_selectors: &[&'static str] = &[
+            "studio-inspector-Properties",
+            "studio-inspector-Prototype",
+            "studio-inspector-Inspect",
+            "studio-inspector-Review",
+            "studio-inspector-Chat",
+        ];
         let first_y = ui
             .debug_bounds(tab_selectors[0])
             .expect("first inspector tab")
@@ -572,7 +511,7 @@ fn duplicate_during_save_survives_refresh_and_history_crosses_saves(cx: &mut gpu
 
     cx.update(gpui_component::init);
     {
-        let kind = HubDest::Slides;
+        let kind = HubDest::Designs;
         let mut view = None;
         let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
             let ws = cx.new(|cx| {
@@ -594,23 +533,29 @@ fn duplicate_during_save_survives_refresh_and_history_crosses_saves(cx: &mut gpu
             view.update(cx, |ws, cx| {
                 let doc = ws.hub.tools.pages.document.as_mut().unwrap();
                 sent = doc.json.clone();
-                sent["slides"][0]["notes"] = json!("First edit");
+                sent["pages"][0]["notes"] = json!("First edit");
                 doc.stage_structure(sent.clone());
                 ws.hub.busy = true;
                 cx.notify()
             })
         });
         ui.run_until_parked();
-        let b = ui.debug_bounds("hub-Dup").unwrap();
-        ui.simulate_click(b.center(), Default::default());
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                let doc = ws.hub.tools.pages.document.as_mut().unwrap();
+                doc.canvas
+                    .select_single("n_5pv1zgeem9".into(), &doc.json, 0);
+                ws.duplicate_selected_layers(w, cx);
+            })
+        });
         ui.run_until_parked();
         ui.update(|w, cx| {
             view.update(cx, |ws, cx| {
                 let doc = ws.hub.tools.pages.document.as_ref().unwrap();
-                assert_eq!(array(&doc.json, "slides").len(), 2);
+                assert_eq!(array(&doc.json["pages"][0], "children").len(), 2);
                 ws.hub.busy = false;
                 ws.accept_version(
-                    (Slides, "fixture".into(), 1, sent.clone()),
+                    (Designs, "fixture".into(), 1, sent.clone()),
                     &json!({"seq":2}),
                     w,
                     cx,
@@ -622,10 +567,10 @@ fn duplicate_during_save_survives_refresh_and_history_crosses_saves(cx: &mut gpu
                 );
                 ws.document_loaded("Document version", w, cx);
                 let doc = ws.hub.tools.pages.document.as_ref().unwrap();
-                assert_eq!(array(&doc.json, "slides").len(), 2);
+                assert_eq!(array(&doc.json["pages"][0], "children").len(), 2);
                 let latest = doc.json.clone();
                 ws.accept_version(
-                    (Slides, "fixture".into(), 2, latest.clone()),
+                    (Designs, "fixture".into(), 2, latest.clone()),
                     &json!({"seq":3}),
                     w,
                     cx,
@@ -636,7 +581,7 @@ fn duplicate_during_save_survives_refresh_and_history_crosses_saves(cx: &mut gpu
                 assert_eq!(doc.json, sent);
                 assert!(doc.dirty());
                 ws.accept_version(
-                    (Slides, "fixture".into(), 3, sent),
+                    (Designs, "fixture".into(), 3, sent),
                     &json!({"seq":4}),
                     w,
                     cx,

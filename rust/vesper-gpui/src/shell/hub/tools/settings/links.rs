@@ -137,7 +137,8 @@ fn run_history_and_media_shortcuts_override_previous_tabs(cx: &mut TestAppContex
             | "/api/v1/chat-spaces"
             | "/api/v1/secrets"
             | "/api/v1/image-engine"
-            | "/api/v1/media/providers" => json!({}),
+            | "/api/v1/media/providers"
+            | "/api/v1/features" => json!({}),
             _ => panic!("Unexpected {path}"),
         }
     });

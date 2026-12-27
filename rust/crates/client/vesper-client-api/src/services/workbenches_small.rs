@@ -2,10 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::generated::domain_schemas::{
-    CommitWarRoomDecisionRequest, EvalRunDetail, EvalRunsResponse, RecordWarRoomOutcomeRequest,
-    WarRoomDecisionEntry,
-};
+use crate::generated::domain_schemas::{EvalRunDetail, EvalRunsResponse};
 use crate::transport::{ApiHttpTransport, ApiSessionConfig, ApiTransportClient, ApiTransportError};
 
 const DEFAULT_TIMEOUT_SECS: f64 = 15.0;
@@ -40,38 +37,6 @@ pub async fn api_war_room_delete_session(
     );
     ApiTransportClient::from_config(config, transport)
         .send_empty::<()>("DELETE", &path, None, DEFAULT_TIMEOUT_SECS)
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_war_room_create_standalone_decision(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    body: CommitWarRoomDecisionRequest,
-) -> Result<WarRoomDecisionEntry, ApiTransportError> {
-    ApiTransportClient::from_config(config, transport)
-        .send_json(
-            "POST",
-            "/api/v1/war-room/decisions",
-            Some(&body),
-            DEFAULT_TIMEOUT_SECS,
-        )
-        .await
-}
-
-#[uniffi::export]
-pub async fn api_war_room_record_outcome(
-    config: ApiSessionConfig,
-    transport: Arc<dyn ApiHttpTransport>,
-    decision_id: String,
-    body: RecordWarRoomOutcomeRequest,
-) -> Result<WarRoomDecisionEntry, ApiTransportError> {
-    let path = format!(
-        "/api/v1/war-room/decisions/{}/outcome",
-        percent_encode_component(&decision_id)
-    );
-    ApiTransportClient::from_config(config, transport)
-        .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
         .await
 }
 

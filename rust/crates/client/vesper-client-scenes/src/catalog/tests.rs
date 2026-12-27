@@ -140,7 +140,7 @@ fn definitions_come_in_catalog_order() {
     let pos = |k: &str| kinds.iter().position(|x| x == k).unwrap();
     // Core, creation, tools, then the feature scenes.
     assert!(pos("video") < pos("image"));
-    assert!(pos("finance-sort") < pos("persona"));
+    assert!(pos("finance") < pos("persona"));
     assert!(pos("script") < pos("mail"));
     assert_eq!(activity_scene_definitions(), activity_scene_definitions());
 }
@@ -284,7 +284,6 @@ fn computed_paths_match_the_swift_catalog() {
         "calendar",
         "M22 11.5H30 M42 11.5H50 M62 11.5H70 M82 11.5H90 M102 11.5H110",
     );
-    has("sheets", "M27 29.5H39 M49 29.5H58 M71 29.5H82 M93 29.5H101");
     has("recall", "M30 34.5C54 34.5 56 28 80 28");
     has("skills", "M42 27.5C52 27.5 52 28 60 28");
     has("machine", "M46 19.8l2.4 2.2-2.4 2.2");

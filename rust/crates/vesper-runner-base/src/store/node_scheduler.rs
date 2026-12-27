@@ -97,6 +97,12 @@ pub struct NodeScheduleRequirements {
     /// capabilities or `disk_stats.cached_repos` entries advertised by nodes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repo_keys: Vec<String>,
+    /// A node a new run should go to when it is eligible, ahead of headroom
+    /// and cache scores but never ahead of a placement tier: an aside's run
+    /// prefers the node its parent's run is on, where it can read the
+    /// parent's checkout. Never a hard filter, so the run doesn't wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_node_id: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -122,6 +128,7 @@ impl Default for NodeScheduleRequirements {
             required_harness: None,
             repo_cached_node_ids: Vec::new(),
             repo_keys: Vec::new(),
+            preferred_node_id: None,
         }
     }
 }
@@ -235,6 +242,17 @@ impl NodeScheduleRequirements {
         let id = node_id.into();
         if !id.trim().is_empty() {
             self.pinned_node_id = Some(id.trim().to_owned());
+        }
+        self
+    }
+
+    /// Prefers `node_id` for a new run (see
+    /// [`NodeScheduleRequirements::preferred_node_id`]).
+    #[must_use]
+    pub fn with_preferred_node(mut self, node_id: impl Into<String>) -> Self {
+        let id = node_id.into();
+        if !id.trim().is_empty() {
+            self.preferred_node_id = Some(id.trim().to_owned());
         }
         self
     }
@@ -1275,6 +1293,11 @@ pub fn evaluate_schedule_outcome(
         return ScheduleOutcome::Unplaced(classify_unplaced_reason(nodes, reqs, now));
     }
 
+    let preferred = |n: &RunnerNode| {
+        reqs.preferred_node_id
+            .as_deref()
+            .is_some_and(|p| n.id.trim() == p.trim())
+    };
     match nodes
         .iter()
         .filter(|n| is_eligible_new_or_failover_peer(n, reqs, now))
@@ -1282,6 +1305,7 @@ pub fn evaluate_schedule_outcome(
         .max_by_key(|(n, score)| {
             (
                 Reverse(reqs.placement.rank(n)),
+                preferred(n),
                 *score,
                 Reverse(n.id.as_str()),
             )
@@ -1370,6 +1394,10 @@ async fn populate_repo_cache_hints(
         || warm_owner_takes_fast_path(lookup.nodes, lookup.assigned_node_id, reqs, lookup.now)
     {
         return Ok(());
+    }
+    // The other soft hint a new run takes from its context.
+    if lookup.assigned_node_id.is_none() {
+        populate_aside_parent_hint(conn, lookup.run_id, reqs).await?;
     }
 
     for k in extract_spec_repo_cache_keys(lookup.resolved_spec) {
@@ -1490,6 +1518,38 @@ async fn populate_repo_cache_hints(
         if url_hit || spec_hit {
             reqs.repo_cached_node_ids.push(trimmed_node.to_owned());
         }
+    }
+    Ok(())
+}
+
+/// Prefers, for an aside's run, the node its parent chat's live run is on:
+/// there the aside can read the parent's checkout. Only a preference; an
+/// aside placed elsewhere reads the snapshot in its prompt instead.
+async fn populate_aside_parent_hint(
+    conn: &mut sqlx::PgConnection,
+    run_id: Uuid,
+    reqs: &mut NodeScheduleRequirements,
+) -> sqlx::Result<()> {
+    if reqs.preferred_node_id.is_some() {
+        return Ok(());
+    }
+    let node: Option<String> = sqlx::query_scalar(
+        r#"SELECT p.assigned_node_id
+           FROM chat_sessions a
+           JOIN chat_sessions pc ON pc.id = a.parent_chat_id
+           JOIN runs p ON p.id = pc.current_run_id
+           WHERE a.current_run_id = $1
+             AND p.id <> $1
+             AND p.assigned_node_id IS NOT NULL
+             AND p.state NOT IN ('completed', 'failed', 'cancelled')
+           LIMIT 1"#,
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
+    if let Some(node) = node.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
+        reqs.preferred_node_id = Some(node);
     }
     Ok(())
 }
@@ -4077,6 +4137,121 @@ mod tests {
         });
         let pick_shed = evaluate_schedule_decision(&[cold, nearly_full], None, &reqs, now).unwrap();
         assert_eq!(pick_shed.node.id, "node-a-cold");
+    }
+
+    #[test]
+    fn preferred_node_wins_initial_placement_only_while_it_is_eligible() {
+        let now = Utc::now();
+        let mut roomy = sample_node("node-a", now);
+        roomy.slot_limit = 4;
+        let mut parent = sample_node("node-b", now);
+        parent.slot_limit = 2;
+        parent.active_slots = 1;
+        let reqs = NodeScheduleRequirements::new().with_preferred_node("node-b");
+        let pick =
+            evaluate_schedule_decision(&[roomy.clone(), parent.clone()], None, &reqs, now).unwrap();
+        assert_eq!(pick.node.id, "node-b", "the preferred node beats headroom");
+        // Full, it is no reason to wait: the run goes to a peer.
+        parent.active_slots = 2;
+        let pick =
+            evaluate_schedule_decision(&[roomy.clone(), parent.clone()], None, &reqs, now).unwrap();
+        assert_eq!(pick.node.id, "node-a");
+        // A warm owner keeps its run whatever the preference says.
+        parent.active_slots = 0;
+        let mut other = sample_node("node-c", now);
+        other.slot_limit = 4;
+        let pick =
+            evaluate_schedule_decision(&[other, parent], Some("node-c"), &reqs, now).unwrap();
+        assert_eq!(pick.node.id, "node-c");
+        assert!(pick.warm_affinity);
+    }
+
+    #[tokio::test]
+    async fn db_aside_run_prefers_its_parents_node_and_falls_back_when_it_cannot_run() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let pool = &db.pool;
+        let (ws, agent) = one_slot_nodes(pool, &["node-a", "node-b", "node-c"]).await;
+        let me = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let run = |state: &'static str, node: Option<&'static str>| async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+                 VALUES ($1, $2, 'managed', $3, '{}'::jsonb, 'claude-code', 'test', 'chat', $4) RETURNING id",
+            )
+            .bind(ws)
+            .bind(agent)
+            .bind(state)
+            .bind(node)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let chat = |run_id: Uuid, parent: Option<Uuid>| async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, parent_chat_id, hidden) \
+                 VALUES ($1, 'Chat', $2, $3, 'claude-code', 'test', $4, 'running', $5, $5 IS NOT NULL) RETURNING id",
+            )
+            .bind(ws)
+            .bind(me.id)
+            .bind(agent)
+            .bind(run_id)
+            .bind(parent)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let pending = |run_id: Uuid| async move {
+            sqlx::query(
+                "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+                 VALUES ($1, 1, 'comment', 'aside', 'pending')",
+            )
+            .bind(run_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        };
+
+        // The parent's reply runs on node-c (its turn isn't pending, so only
+        // the aside's turn is claimable).
+        let parent_run = run("running", Some("node-c")).await;
+        let parent = chat(parent_run, None).await;
+        let aside_run = run("running", None).await;
+        chat(aside_run, Some(parent)).await;
+        pending(aside_run).await;
+        let claimed =
+            claim_turn_for_eligible_node(pool, &NodeScheduleRequirements::new(), None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(claimed.turn.run_id, aside_run);
+        assert_eq!(
+            claimed.decision.node.id, "node-c",
+            "an aside runs beside its parent's checkout, not on lexical node-a"
+        );
+        release_node_turn_slot(pool, "node-c").await.unwrap();
+
+        // With the parent's node draining, the next aside doesn't wait for it.
+        set_node_admin_state(pool, ws, "node-c", "draining")
+            .await
+            .unwrap();
+        let second_run = run("running", None).await;
+        chat(second_run, Some(parent)).await;
+        pending(second_run).await;
+        let claimed =
+            claim_turn_for_eligible_node(pool, &NodeScheduleRequirements::new(), None, None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(claimed.turn.run_id, second_run);
+        assert_ne!(claimed.decision.node.id, "node-c");
+
+        db.close().await;
     }
 
     #[tokio::test]

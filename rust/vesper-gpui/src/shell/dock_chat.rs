@@ -1,5 +1,5 @@
 //! Reusable Docked Companion Chat (`KnowledgeChatInspectorView`, `EditorChatPanelView`,
-//! `DesignsChatPanelView`, and `SheetsChatPanelView` parity) built on GPUI's live
+//! and `DesignsChatPanelView` parity) built on GPUI's live
 //! `Client::conversation` stream and `/api/v1/dock-chats`.
 use super::*;
 use crate::live::{Choices, Intent, Update};
@@ -160,12 +160,8 @@ impl Workspace {
     }
 
     pub(in crate::shell) fn document_dock_host(&self) -> Option<DockHost> {
-        let Some(Route::Page(
-            kind @ (hub::Destination::Slides
-            | hub::Destination::Designs
-            | hub::Destination::Canvases
-            | hub::Destination::Sheets),
-        )) = self.route()
+        let Some(Route::Page(kind @ (hub::Destination::Designs | hub::Destination::Canvases))) =
+            self.route()
         else {
             return None;
         };
@@ -177,7 +173,6 @@ impl Workspace {
         // document ID with a cached title or conversation from another document.
         let metadata = match kind {
             hub::Destination::Designs => self.hub.data("Design"),
-            hub::Destination::Sheets => &self.hub.data("Workbook")["workbook"],
             _ => self.hub.data("Canvas"),
         };
         if metadata["id"] != id {
@@ -193,10 +188,6 @@ impl Workspace {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
                 )
-            }
-            hub::Destination::Sheets => {
-                let wb = &self.hub.data("Workbook")["workbook"];
-                (wb["title"].as_str().unwrap_or("Workbook").to_owned(), None)
             }
             _ => {
                 let meta = self.hub.data("Canvas");
@@ -257,7 +248,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(DockHost::Document {
-            kind,
             doc_id,
             linked_chat_id,
             ..
@@ -265,11 +255,7 @@ impl Workspace {
         else {
             return;
         };
-        let scope = if kind == hub::Destination::Sheets {
-            format!("sheet:{doc_id}")
-        } else {
-            format!("canvas:{doc_id}")
-        };
+        let scope = format!("canvas:{doc_id}");
         let dc = &mut self.doc_chat;
         if dc.scope != scope
             || (!dc.creating && dc.active_chat_id.is_none() && linked_chat_id.is_some())
@@ -411,13 +397,8 @@ impl Workspace {
                         .as_ref()
                         .filter(|id| !id.is_empty())
                         .map_or_else(|| "app:knowledge".into(), |id| format!("page:{id}"))
-        } else if let Some(DockHost::Document { kind, doc_id, .. }) = self.document_dock_host() {
-            let prefix = if kind == hub::Destination::Sheets {
-                "sheet"
-            } else {
-                "canvas"
-            };
-            self.doc_chat.scope == format!("{prefix}:{doc_id}")
+        } else if let Some(DockHost::Document { doc_id, .. }) = self.document_dock_host() {
+            self.doc_chat.scope == format!("canvas:{doc_id}")
         } else {
             false
         }
@@ -826,17 +807,11 @@ impl Workspace {
         if from_editor && self.dock_intervention(false, &raw, w, cx) {
             return;
         }
-        let Some(DockHost::Document {
-            kind,
-            doc_id,
-            title,
-            ..
-        }) = self.document_dock_host()
-        else {
+        let Some(DockHost::Document { kind, doc_id, .. }) = self.document_dock_host() else {
             return;
         };
 
-        let mut prepared = trimmed.to_owned();
+        let prepared = trimmed.to_owned();
         let mut refs = Vec::new();
         match kind {
             hub::Destination::Designs => {
@@ -884,27 +859,8 @@ impl Workspace {
                 }
                 refs.push(ctx);
             }
-            hub::Destination::Slides | hub::Destination::Canvases => {
+            hub::Destination::Canvases => {
                 refs.push(json!({ "id": doc_id, "kind": "canvas" }));
-                if kind == hub::Destination::Slides
-                    && let Some(doc) = self
-                        .hub
-                        .tools
-                        .pages
-                        .document
-                        .as_ref()
-                        .filter(|d| d.kind == hub::Destination::Slides && d.id == doc_id)
-                {
-                    prepared.push_str(&format!(
-                        "\n\n<!-- vesper:slides-context -->\nViewing deck \"{}\" (slide {}).",
-                        title,
-                        doc.index + 1
-                    ));
-                }
-            }
-            hub::Destination::Sheets => {
-                let sheet_ctx = self.sheets_companion_context(&doc_id, &title);
-                prepared.push_str(&sheet_ctx);
             }
             _ => {}
         }
@@ -1136,36 +1092,6 @@ impl Workspace {
                             icon: "link".into(),
                             title: "Add prototype flow".into(),
                             prompt: "Wire interactive prototype transitions between the frames on this page.".into(),
-                        },
-                    ],
-                },
-                hub::Destination::Slides => CcChatDockedWelcome {
-                    where_text: format!("on \u{201C}{title}\u{201D}"),
-                    intro: "Ask for slide edits, speaker notes, tighter copy, or new layouts.".into(),
-                    starters: vec![
-                        CcChatDockedStarter {
-                            id: "notes".into(),
-                            icon: "doc".into(),
-                            title: "Draft speaker notes".into(),
-                            prompt: "Write concise, natural speaker notes for each slide in this deck.".into(),
-                        },
-                        CcChatDockedStarter {
-                            id: "tighten".into(),
-                            icon: "sparkles".into(),
-                            title: "Tighten slide copy".into(),
-                            prompt: "Tighten the headlines and bullets on this slide so every point lands clearly.".into(),
-                        },
-                    ],
-                },
-                hub::Destination::Sheets => CcChatDockedWelcome {
-                    where_text: format!("on \u{201C}{title}\u{201D}"),
-                    intro: "Ask a persona to write formulas, propose cell edits, or add charts.".into(),
-                    starters: vec![
-                        CcChatDockedStarter {
-                            id: "formulas".into(),
-                            icon: "table".into(),
-                            title: "Add summary formulas".into(),
-                            prompt: "Propose summary totals and key ratios for the active sheet.".into(),
                         },
                     ],
                 },

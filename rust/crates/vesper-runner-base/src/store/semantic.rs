@@ -151,33 +151,3 @@ WHERE id = $1 AND workspace_id = $2"#,
     .fetch_optional(db)
     .await
 }
-
-/// A `GetSheetWorkbookForContext` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct GetSheetWorkbookForContextRow {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub title: String,
-    pub description: String,
-    pub sheets_json: serde_json::Value,
-    pub version: i32,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// `GetSheetWorkbookForContext` (`semantic.sql`).
-pub async fn get_sheet_workbook_for_context<'e>(
-    db: impl PgExecutor<'e>,
-    id: Uuid,
-    workspace_id: Uuid,
-) -> sqlx::Result<Option<GetSheetWorkbookForContextRow>> {
-    sqlx::query_as(
-        r#"SELECT id, workspace_id, user_id, title, description, sheets_json, version, updated_at
-FROM sheet_workbooks
-WHERE id = $1 AND workspace_id = $2"#,
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .fetch_optional(db)
-    .await
-}

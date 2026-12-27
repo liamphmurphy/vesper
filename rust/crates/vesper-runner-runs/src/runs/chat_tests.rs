@@ -14,6 +14,7 @@ use super::*;
 use crate::agents::assistant::ASSISTANT_INSTRUCTIONS;
 use crate::personas::service as personas;
 use crate::runs::chat_personas::{MAX_RELAY_LIMIT, persona_mentions};
+use crate::runs::chat_tools::CHAT_TOOLS;
 use crate::store::chat as qc;
 use crate::store::runs as q;
 
@@ -562,6 +563,97 @@ fn unconfigured_cloud_harnesses_hide_vesper_web_search_tool() {
     );
 }
 
+// A feature the workspace turned off leaves the chat on every harness: its
+// tools (a chat's and a Space Coordinator's), its name in the brief, and a
+// segment refreshed in place says which features changed.
+#[test]
+fn optional_features_off_leave_the_chat() {
+    let off = vec![OptionalFeature::Recorder, OptionalFeature::WarRoom];
+    let caps = |features_off: Vec<OptionalFeature>| ChatCaps {
+        code_mode: true,
+        features_off,
+        ..ChatCaps::default()
+    };
+    for h in vesper_harness::agentdef::HARNESSES {
+        let base = Resolved {
+            harness: (*h).to_owned(),
+            ..Resolved::default()
+        };
+        let all_on = chat_spec(&base, &caps(Vec::new()));
+        let some_off = chat_spec(&base, &caps(off.clone()));
+        assert_eq!(all_on.option(OPTION_FEATURES_OFF), "", "{h}");
+        assert_eq!(
+            some_off.option(OPTION_FEATURES_OFF),
+            "recorder,war_room",
+            "{h}"
+        );
+
+        let tools = chat_tools_for(&some_off);
+        let coordinator = coordinator_tools_for(&space_coordinator_spec(&base, &caps(off.clone())));
+        for t in off.iter().flat_map(|f| f.tools()) {
+            assert!(!tools.iter().any(|x| x == t), "{h}: chat lists {t}");
+            assert!(
+                !coordinator.iter().any(|x| x == t),
+                "{h}: coordinator lists {t}"
+            );
+            assert!(
+                chat_tools_for(&all_on).iter().any(|x| x == t),
+                "{h}: {t} missing when on"
+            );
+        }
+        assert!(
+            tools.iter().any(|t| t == "run_eval"),
+            "{h}: a feature that's on stays"
+        );
+        assert!(all_on.instructions.contains("War Room"), "{h}");
+        assert!(
+            !some_off.instructions.contains("War Room"),
+            "{h}: brief names War Room"
+        );
+        assert!(
+            !some_off.instructions.contains("Recordings"),
+            "{h}: brief names Recordings"
+        );
+
+        assert!(
+            same_workspace(&all_on, &some_off) && !same_capabilities(&all_on, &some_off),
+            "{h}: turning a feature off must refresh the segment in place"
+        );
+        let got = refresh_chat_spec(&all_on, &some_off);
+        assert_eq!(got.option(OPTION_FEATURES_OFF), "recorder,war_room", "{h}");
+        let notice = capability_notice(&all_on, &got);
+        assert!(
+            notice.contains("features now off in this workspace: Recorder, War Room"),
+            "{h}: {notice:?}"
+        );
+        let back = refresh_chat_spec(&got, &all_on);
+        assert_eq!(
+            back.option(OPTION_FEATURES_OFF),
+            "",
+            "{h}: refresh kept the old option"
+        );
+        assert!(
+            capability_notice(&got, &back)
+                .contains("features now on in this workspace: Recorder, War Room"),
+            "{h}"
+        );
+    }
+}
+
+// The catalog names real chat tools, so a renamed tool can't silently stay on.
+#[test]
+fn optional_feature_tools_are_chat_tools() {
+    for f in OptionalFeature::ALL {
+        for t in f.tools() {
+            assert!(
+                CHAT_TOOLS.contains(t),
+                "{} names {t}, which isn't a chat tool",
+                f.key()
+            );
+        }
+    }
+}
+
 #[test]
 fn first_line_trims_and_cuts() {
     assert_eq!(
@@ -957,7 +1049,22 @@ async fn chat_first_message_title_and_note() {
         "stored message {msgs:?}"
     );
 
-    // Release the turn, then a second message gets no note.
+    // The turn replies and is released; a second message gets no note.
+    qc::append_chat_message(
+        &e.svc.pool,
+        &qc::AppendChatMessageParams {
+            session_id: chat.id,
+            role: "assistant".into(),
+            body_md: "Here's the plan.".into(),
+            run_id: Some(run),
+            context_refs: serde_json::json!([]),
+            citations: serde_json::json!([]),
+            ..qc::AppendChatMessageParams::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
     e.release(chat.id).await;
     e.post(chat.id, "And then?").await;
     assert_eq!(turn_input().await, "And then?");

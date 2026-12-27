@@ -168,7 +168,13 @@ pub fn install_menu(cx: &mut App) {
         )
         .unwrap()]);
     }
-    cx.set_menus([
+    cx.set_menus(menus(&Default::default()));
+}
+/// The menu bar. Go leaves out the screens of features the workspace turned
+/// off; the shell sets it again when they change.
+pub(in crate::shell) fn menus(features: &super::features::Features) -> Vec<Menu> {
+    use Command::*;
+    vec![
         Menu::new(host::name()).items([
             MenuItem::action("Settings…", Settings),
             MenuItem::action(
@@ -189,7 +195,11 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Close Tab", Close),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        Menu::new("Go").items(routes().map(|r| MenuItem::action(r.name(), Destination(r)))),
+        Menu::new("Go").items(
+            routes()
+                .filter(|&r| features.shows(r))
+                .map(|r| MenuItem::action(r.name(), Destination(r))),
+        ),
         Menu::new("View").items([
             MenuItem::action("Split Pane Right", Split(false)),
             MenuItem::action("Split Pane Down", Split(true)),
@@ -236,7 +246,7 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Show Next Tab", Next),
             MenuItem::action("Show Previous Tab", Previous),
         ]),
-    ]);
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -580,7 +590,8 @@ impl Workspace {
             SearchMessages => {
                 self.searching = !self.searching;
                 if self.searching {
-                    for route in routes() {
+                    let shown: Vec<_> = routes().filter(|&r| self.shows(r)).collect();
+                    for route in shown {
                         self.route_index(route, w, cx);
                     }
                     self.sidebar_open = true;

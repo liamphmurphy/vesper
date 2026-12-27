@@ -360,6 +360,9 @@ struct HarnessProcessInput<'a> {
     /// More directories the sandbox mounts read-write (an isolated
     /// subagent's parent checkout, whose `.git` its worktree writes to).
     extra_rw_dirs: Vec<PathBuf>,
+    /// The parent checkout an aside's turn reads (see [`AsidePlacement`]):
+    /// mounted read-only, with its own `.vesper-run` hidden under bwrap.
+    parent_workspace: Option<&'a Path>,
     /// This turn's private `0700` credential scratch dir (prompt file, SSH
     /// key); mounted read-only into the sandbox.
     turn_scratch: &'a Path,
@@ -374,6 +377,69 @@ struct HarnessProcessInput<'a> {
     subagent: Option<SubagentHarness<'a>>,
     /// Stage timing, for a main turn's `turn_timing` event.
     timer: Option<&'a mut TurnTimer>,
+}
+
+/// An aside's turn placed in its parent's checkout: it runs in `scratch`
+/// (`<parent>/.vesper-run/asides/<run_id>`, where every file the executor
+/// writes lands) and reads `parent`, mounted read-only. Dropping it removes
+/// the scratch folder.
+#[derive(Debug)]
+pub(crate) struct AsidePlacement {
+    pub(crate) parent: PathBuf,
+    pub(crate) scratch: PathBuf,
+}
+
+impl AsidePlacement {
+    /// Creates the scratch folder; `None` (the turn falls back to its own
+    /// workspace) when it can't be made safely inside `parent`.
+    pub(crate) async fn create(parent: &Path, run_id: &str) -> Option<Self> {
+        let rel = crate::turn_common::aside_scratch_rel(run_id);
+        let scratch = parent.join(&rel);
+        // A leftover from a crashed turn is this aside's own; start clean.
+        let placement = Self {
+            parent: parent.to_path_buf(),
+            scratch,
+        };
+        placement.remove();
+        if let Err(err) = fs::create_dir_all(&placement.scratch).await {
+            tracing::warn!(%err, scratch = %placement.scratch.display(), "aside scratch folder; using the aside's own workspace");
+            return None;
+        }
+        placement.is_contained().then_some(placement)
+    }
+
+    /// Whether `scratch` resolves to a folder right under the parent's
+    /// `.vesper-run/asides`, with no link on the way out of it.
+    fn is_contained(&self) -> bool {
+        let root = self.parent.join(crate::turn_common::ASIDE_SCRATCH_ROOT);
+        let (Ok(parent), Ok(root), Ok(scratch)) = (
+            std::fs::canonicalize(&self.parent),
+            std::fs::canonicalize(&root),
+            std::fs::canonicalize(&self.scratch),
+        ) else {
+            return false;
+        };
+        root.strip_prefix(&parent)
+            .is_ok_and(|r| r == Path::new(crate::turn_common::ASIDE_SCRATCH_ROOT))
+            && scratch.parent() == Some(root.as_path())
+    }
+
+    /// Removes the scratch folder, best effort, only when it is where it
+    /// should be.
+    fn remove(&self) {
+        if std::fs::symlink_metadata(&self.scratch).is_err() || !self.is_contained() {
+            return;
+        }
+        if let Err(err) = std::fs::remove_dir_all(&self.scratch) {
+            tracing::warn!(%err, scratch = %self.scratch.display(), "could not remove an aside's scratch folder");
+        }
+    }
+}
+
+impl Drop for AsidePlacement {
+    fn drop(&mut self) {
+        self.remove();
+    }
 }
 
 /// How a subagent job's harness differs from a main turn's.
@@ -421,6 +487,18 @@ impl ProcessTurnExecutor {
 
     fn cache_dir(&self) -> PathBuf {
         self.cfg.data_dir.join("cache")
+    }
+
+    /// The parent's checkout an aside's turn may read: the workspace of
+    /// `spec.parent_workspace_run_id` when it is a real directory on this
+    /// node. `None` runs the turn in its own workspace, as before.
+    fn aside_parent_dir(&self, spec: &PreparedTurnSpec) -> Option<PathBuf> {
+        let parent = crate::turn_common::aside_parent_run(spec)?;
+        let dir = self.workspace_dir_for_run(parent).ok()?;
+        // Never through a link: the workspace dirs are the node's own.
+        std::fs::symlink_metadata(&dir)
+            .is_ok_and(|m| m.is_dir())
+            .then_some(dir)
     }
 
     /// Root `<data_dir>/workspaces` directory holding per-run checkouts.
@@ -656,6 +734,7 @@ impl ProcessTurnExecutor {
             prepare_only,
             workspace_dir,
             extra_rw_dirs,
+            parent_workspace,
             turn_scratch,
             secret_files,
             spec,
@@ -779,10 +858,18 @@ impl ProcessTurnExecutor {
         let mut rw = vec![workspace_dir.to_path_buf()];
         rw.extend(extra_rw_dirs.iter().cloned());
         rw.push(cache_dir.clone());
+        let mut ro = vec![turn_scratch.to_path_buf()];
+        let mut hidden = Vec::new();
+        if let Some(parent) = parent_workspace {
+            // The scratch (`workspace_dir`) sits inside, writable over it.
+            ro.push(parent.to_path_buf());
+            hidden.push(parent.join(".vesper-run"));
+        }
         let binds = SandboxBinds {
             chdir: workspace_dir.to_path_buf(),
             rw,
-            ro: vec![turn_scratch.to_path_buf()],
+            ro,
+            hidden,
         };
         let finish_contained = || async {
             if let Some(hh) = &harness_home {
@@ -839,6 +926,10 @@ impl ProcessTurnExecutor {
                     .and_then(|s| s.policy_token)
                     .unwrap_or_default()
                     .to_string(),
+                read_dirs: parent_workspace
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .into_iter()
+                    .collect(),
                 container_sandbox: true,
                 policy_hook_command: Vec::new(),
                 policy_wait_secs: spec.approval_wait_secs,
@@ -879,21 +970,28 @@ impl ProcessTurnExecutor {
             } else {
                 String::new()
             };
+            let mut system_append = spec.system_append.clone().unwrap_or_else(|| {
+                if subagent.is_some() {
+                    return String::new();
+                }
+                spec.rules_files
+                    .iter()
+                    .find(|file| file.path == vesper_harness::instructions::AGENTS_SECTION_PATH)
+                    .map(|file| adapter.process_rules(&file.content).to_owned())
+                    .unwrap_or_default()
+            });
+            if let Some(parent) = parent_workspace {
+                system_append = crate::turn_common::with_aside_workspace_note(
+                    &system_append,
+                    &parent.to_string_lossy(),
+                );
+            }
             let turn = HarnessTurn {
                 spec: resolved,
                 prompt: spec.prompt.clone(),
                 session_id: spec.resume_session_id.clone().unwrap_or_default(),
                 images: image_attachments,
-                system_append: spec.system_append.clone().unwrap_or_else(|| {
-                    if subagent.is_some() {
-                        return String::new();
-                    }
-                    spec.rules_files
-                        .iter()
-                        .find(|file| file.path == vesper_harness::instructions::AGENTS_SECTION_PATH)
-                        .map(|file| adapter.process_rules(&file.content).to_owned())
-                        .unwrap_or_default()
-                }),
+                system_append,
                 config_tag,
             };
 
@@ -927,6 +1025,7 @@ impl ProcessTurnExecutor {
                     } else {
                         binds.ro.clone()
                     },
+                    hidden: binds.hidden.clone(),
                 };
                 let session_net = &net;
                 let protected = &contained_env;
@@ -1499,6 +1598,7 @@ impl ProcessTurnExecutor {
                     } else {
                         Vec::new()
                     },
+                    parent_workspace: None,
                     turn_scratch: cred_guard.scratch_dir(),
                     secret_files: cred_guard.secret_file_contents(),
                     spec: &sub_spec,
@@ -1805,6 +1905,7 @@ impl ProcessTurnExecutor {
                 chdir: repo_dir.clone(),
                 rw: vec![workspace_dir.clone(), cache_dir.clone()],
                 ro: Vec::new(),
+                hidden: Vec::new(),
             };
             let mut check_env = self.cfg.extra_env.clone();
             check_env.extend(gate_env.clone());
@@ -2660,6 +2761,15 @@ impl ProcessTurnExecutor {
             {
                 return Ok(TurnSettlement::default());
             }
+            // An aside reading its parent's checkout keeps no warm session:
+            // the session would outlive the scratch folder it runs in.
+            let parent_dir = self.aside_parent_dir(&ctx.spec);
+            if parent_dir.is_some() {
+                if prepare_only {
+                    return Ok(TurnSettlement::default());
+                }
+                ctx.spec.instant_chat = false;
+            }
             if !ctx.spec.instant_chat || ctx.cancel.is_cancelled() {
                 self.sessions.invalidate(&ctx.spec.run_id);
             }
@@ -2667,6 +2777,11 @@ impl ProcessTurnExecutor {
                 return Err(NodeError::Cancelled);
             }
             let _workspace_use = self.run_locks.enter(&ctx.spec.run_id).await;
+            // The parent's workspace stays put while the aside reads it.
+            let _parent_use = match crate::turn_common::aside_parent_run(&ctx.spec) {
+                Some(parent) if parent_dir.is_some() => Some(self.run_locks.enter(parent).await),
+                _ => None,
+            };
 
             let mut timer = TurnTimer::start();
             // A contained turn's processes (and its subagent and gate jobs)
@@ -2677,7 +2792,22 @@ impl ProcessTurnExecutor {
             } else {
                 None
             };
-            let workspace_dir = self.workspace_dir_for_run(&ctx.spec.run_id)?;
+            // An aside works in a scratch folder inside its parent's
+            // checkout (removed when the turn ends); any other turn in its
+            // own `<data_dir>/workspaces/<run_id>`.
+            let aside = match &parent_dir {
+                // Checked again now that the parent's lock is held: a release
+                // may have removed it in between, and creating the scratch
+                // folder would bring an empty checkout back.
+                Some(parent) if self.aside_parent_dir(&ctx.spec).is_some() => {
+                    AsidePlacement::create(parent, &ctx.spec.run_id).await
+                }
+                _ => None,
+            };
+            let workspace_dir = match &aside {
+                Some(a) => a.scratch.clone(),
+                None => self.workspace_dir_for_run(&ctx.spec.run_id)?,
+            };
             fs::create_dir_all(&workspace_dir).await?;
 
             let scratch_root = self.scratch_root();
@@ -2763,6 +2893,7 @@ impl ProcessTurnExecutor {
                         prepare_only,
                         workspace_dir: &workspace_dir,
                         extra_rw_dirs: Vec::new(),
+                        parent_workspace: aside.as_ref().map(|a| a.parent.as_path()),
                         turn_scratch: cred_guard.scratch_dir(),
                         secret_files: cred_guard.secret_file_contents(),
                         spec: &ctx.spec,

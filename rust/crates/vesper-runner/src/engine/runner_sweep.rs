@@ -1,7 +1,7 @@
 //! Periodic sweeps: idle chat segments, workspaces of ended runs, and garbage collection.
 //!
-//! Sweeping deck blobs runs in the server's `AppWorkers` blob GC instead
-//! (`bins/vesper/src/workers.rs`), next to `vesper-knowledge`'s slides store.
+//! Sweeping design image blobs runs in the server's `AppWorkers` blob GC instead
+//! (`bins/vesper/src/workers.rs`), next to `vesper-knowledge`'s design images.
 
 use std::collections::HashMap;
 use std::sync::Arc;

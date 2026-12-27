@@ -559,6 +559,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         // `compile` sets these from the run's spec; default-no is microVM.
         isolation: ISOLATION_MICROVM.to_owned(),
         approval_wait_secs: 0,
+        // `compile` sets it for an aside whose parent's run is live.
+        parent_workspace_run_id: None,
     }
 }
 
@@ -1453,6 +1455,13 @@ impl TurnCompiler {
         // resolved with: the node writes them into the harness config.
         spec.mcp_servers = prepared_mcp_servers(&resolved_spec);
         spec.harness_options = prepared_harness_options(&resolved_spec);
+        // An aside reads the checkout its parent chat's run is working in.
+        if let Some(chat) = chat_session.as_ref() {
+            spec.parent_workspace_run_id = self
+                .aside_parent_workspace_run(chat, input.run_id, &spec.backend)
+                .await?
+                .map(|id| id.to_string());
+        }
         // Where the turn runs comes only from the run's frozen spec; a node
         // refuses a turn whose isolation doesn't match its own.
         if let Some(run) = loaded_run.as_ref() {
@@ -2069,6 +2078,38 @@ impl TurnCompiler {
         }
 
         Ok((digests, note))
+    }
+
+    /// The run whose workspace an aside's turn may read: its parent chat's
+    /// current run while that run is live, when the turn's harness reads
+    /// files with tools of its own (Local has only Vesper MCP, so its asides
+    /// keep the branch-diff snapshot). `None` for every other turn.
+    async fn aside_parent_workspace_run(
+        &self,
+        chat: &ChatSession,
+        own_run_id: Uuid,
+        harness: &str,
+    ) -> Result<Option<Uuid>, TurnCompileError> {
+        let Some(parent_id) = chat.parent_chat_id else {
+            return Ok(None);
+        };
+        if !vesper_harness::agentdef::caps_of(harness).native_file_tools {
+            return Ok(None);
+        }
+        let Some(parent) = qc::get_chat_session(&self.pool, parent_id, chat.workspace_id)
+            .await
+            .map_err(db)?
+        else {
+            return Ok(None);
+        };
+        let Some(run_id) = parent.current_run_id.filter(|id| *id != own_run_id) else {
+            return Ok(None);
+        };
+        let live = qs::get_run(&self.pool, run_id, chat.workspace_id)
+            .await
+            .map_err(db)?
+            .is_some_and(|run| !matches!(run.state.as_str(), "completed" | "failed" | "cancelled"));
+        Ok(live.then_some(run_id))
     }
 
     async fn add_chat_references(

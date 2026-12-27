@@ -61,6 +61,14 @@ impl Route {
             Self::Page(p) => p.name(),
         }
     }
+    /// The optional feature this screen belongs to, by its server key.
+    pub(super) fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::War => Some(super::features::WAR_ROOM),
+            Self::Page(p) => p.feature(),
+            _ => None,
+        }
+    }
     pub(super) fn icon(self) -> Glyph {
         match self {
             Self::Home => Glyph::House,
@@ -733,7 +741,7 @@ impl Workspace {
                         }
                     }
                     Err(e) => {
-                        if action.starts_with("workflows/") || (action.starts_with("sheets/") && action.contains("/apply?reviewed_version=")) {
+                        if action.starts_with("workflows/") {
                             ws.refresh_hub(w,cx);
                         }
                         ws.hub.notice = Some(e.into());
@@ -861,15 +869,13 @@ impl Workspace {
                     self.doc_inspector_open = true;
                 }
             }
-            ("apps", Some(kind @ ("slides" | "designs" | "sheets")))
-                if parts.clone().next().is_none() =>
-            {
+            ("apps", Some(kind @ "designs")) if parts.clone().next().is_none() => {
                 self.open_knowledge_kind(kind, w, cx)
             }
             ("" | "home", _) | ("apps", None) if parts.clone().next().is_none() => {
                 self.show_route(Route::Home, w, cx)
             }
-            ("apps" | "present", Some("slides" | "designs")) => {
+            ("apps" | "present", Some("designs")) => {
                 self.tool_link(path, w, cx);
                 if let Some(brief) = brief_or_outline
                     && self.has_doc_inspector()
@@ -883,13 +889,6 @@ impl Workspace {
                     self.tool_link(&format!("/canvases/{cid}"), w, cx);
                 } else {
                     self.open_knowledge_kind("canvas", w, cx);
-                }
-            }
-            ("apps", Some("sheets")) => {
-                if let Some(wid) = parts.next().filter(|s| valid(s)) {
-                    self.tool_link(&format!("/sheets/{wid}"), w, cx);
-                } else {
-                    self.open_knowledge_kind("sheet", w, cx);
                 }
             }
             ("chat" | "chats", None)
@@ -1050,7 +1049,7 @@ impl Workspace {
         } else {
             Route::Home
         };
-        if matches!(r, Route::Page(Destination::Slides | Destination::Designs))
+        if matches!(r, Route::Page(Destination::Designs))
             && let Some(studio_nav) = self.studio_sidebar(cx)
         {
             return stack()

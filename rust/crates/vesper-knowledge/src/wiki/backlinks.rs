@@ -84,7 +84,6 @@ pub(crate) fn stub_artifact(
         persona_paused: false,
         chat_session_id: None,
         canvas_id: None,
-        sheet_workbook_id: None,
     }
 }
 

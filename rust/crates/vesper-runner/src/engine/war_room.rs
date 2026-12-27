@@ -1,7 +1,7 @@
 //! War Room deliberation runner, together with the narrow Postgres session/entry/synthesis
 //! operations of the `warroom` package (`ClaimQueuedSession`, `RecoverStuckSessions`,
 //! `RunDeliberation`, `CreateSession`, `EnqueueDeliberation`, `GetSession`) so deliberations
-//! execute end-to-end against Postgres without waiting for the full `warroom` HTTP/decision-ledger
+//! execute end-to-end against Postgres without waiting for the full `warroom` HTTP
 //! service to be ported.
 //!
 //! Partial port note:

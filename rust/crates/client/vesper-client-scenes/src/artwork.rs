@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn every_shared_kind_but_generic_work_has_distinct_moving_art() {
         let kinds = fixture_kinds();
-        assert_eq!(kinds.len(), 71);
+        assert_eq!(kinds.len(), 69);
         let mut seen = HashSet::new();
         for kind in &kinds {
             if kind == "thinking" {

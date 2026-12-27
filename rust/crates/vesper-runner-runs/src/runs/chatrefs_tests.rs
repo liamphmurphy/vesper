@@ -115,18 +115,6 @@ async fn resolve_chat_refs_context_fabric_sources() {
     .fetch_one(p)
     .await
     .unwrap();
-    let sheet: Uuid = sqlx::query_scalar(
-        "INSERT INTO sheet_workbooks (workspace_id, user_id, title, description, sheets_json)
-         VALUES ($1, $2, 'Travel Expenses', 'Q4 flights', $3)
-         RETURNING id",
-    )
-    .bind(ws)
-    .bind(me)
-    .bind(json!([{"name":"Flights","rows":[["Date","Amount"],["2026-11-30","$412"]]}]))
-    .fetch_one(p)
-    .await
-    .unwrap();
-
     let docs = e
         .resolve(
             Uuid::nil(),
@@ -135,12 +123,11 @@ async fn resolve_chat_refs_context_fabric_sources() {
                 r#ref("mail", mail),
                 r#ref("calendar", cal),
                 r#ref("annotation", annot),
-                r#ref("sheet", sheet),
             ],
         )
         .await
         .unwrap();
-    assert_eq!(docs.len(), 5);
+    assert_eq!(docs.len(), 4);
     assert!(
         docs[0].body.contains("Sidebar cleanup agreed."),
         "recording ref missing summary: {:?}",
@@ -167,12 +154,6 @@ async fn resolve_chat_refs_context_fabric_sources() {
         "annotation ref missing quote: {:?}",
         docs[3].body
     );
-    assert!(
-        docs[4].body.contains("Travel Expenses"),
-        "sheet ref missing workbook content: {:?}",
-        docs[4].body
-    );
-    assert!(docs[4].body.contains("```json"), "{:?}", docs[4].body);
 }
 
 #[tokio::test]

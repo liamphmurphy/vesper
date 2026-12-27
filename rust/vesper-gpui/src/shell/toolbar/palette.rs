@@ -126,7 +126,6 @@ fn remote(v: &Value) -> Option<Hit> {
         _ if field("kind") == "mail" => ("Mail", format!("/mail?log={id}")),
         _ if field("kind") == "calendar" => ("Calendar", format!("/calendar?event={id}")),
         _ if field("kind") == "annotation" => ("Highlight", format!("/library?annotation={id}")),
-        _ if field("kind") == "sheet" => ("Sheet", format!("/sheets/{id}")),
         "page" => ("Knowledge", format!("/knowledge/{id}")),
         "chat" => ("Chats", format!("/chat/{id}")),
         "library" => ("Library", format!("/library/{id}")),
@@ -464,7 +463,7 @@ impl Workspace {
                 }
             }
             if scope == Scope::All {
-                for r in routes() {
+                for r in routes().filter(|&r| self.shows(r)) {
                     if matches(r.name()) {
                         rows.push(Hit::new(
                             r.name(),
@@ -821,7 +820,6 @@ fn search_includes_existing_tool_types() {
         ("mail", "/mail?log="),
         ("calendar", "/calendar?event="),
         ("annotation", "/library?annotation="),
-        ("sheet", "/sheets/"),
         ("chat", "/chat/"),
         ("page", "/knowledge/"),
         ("library", "/library?item="),

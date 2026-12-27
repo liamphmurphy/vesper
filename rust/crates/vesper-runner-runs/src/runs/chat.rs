@@ -27,9 +27,9 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
-    OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS, OPTION_VESPER_WEB_SEARCH,
-    OPTION_WEB_SEARCH, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source, caps_of, code_mode_on,
-    mode_for,
+    OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS,
+    OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope,
+    SECRETS_MCP_NAME, Source, caps_of, code_mode_on, features_off, mode_for,
 };
 
 mod preparation;
@@ -38,7 +38,9 @@ use super::chat_checklists;
 use super::chat_compact::{
     HANDOFF_FETCH_CHARS, HANDOFF_ROWS, effective_chat_auto_rollover_with_workspace, handoff_message,
 };
-use super::chat_interrupt::{LAST_USER_SEQ, interrupt_note, replaced_turn_note, stop_chat_turn};
+use super::chat_interrupt::{
+    LAST_USER_SEQ, interrupt_note, replaced_turn_note, stop_chat_turn, unanswered_note,
+};
 use super::chat_personas::{chat_speaker_id, relay_limit_in, route_human_message};
 use super::chat_tools::chat_tools_for;
 use super::coordinator_spec::{coordinator_tools_for, is_coordinator_chat, space_coordinator_spec};
@@ -118,6 +120,10 @@ pub struct ChatCaps {
     /// personal-assistant errands. A coding persona answers without code
     /// there; moving the chat into a Space gives the next segment its code.
     pub outside_space: bool,
+    /// The optional features the chat's workspace has turned off: their
+    /// tools and guidance stay out of the chat. Empty means none are off,
+    /// which is what runs that aren't a person's chat get.
+    pub features_off: Vec<OptionalFeature>,
 }
 
 impl ChatCaps {
@@ -247,11 +253,16 @@ pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
     } else if caps.code_mode {
         opts.insert(OPTION_CODE_MODE.to_owned(), "true".to_owned());
     }
+    if !caps.features_off.is_empty() {
+        let keys: Vec<&str> = caps.features_off.iter().map(|f| f.key()).collect();
+        opts.insert(OPTION_FEATURES_OFF.to_owned(), keys.join(","));
+    }
     r.harness_options = opts;
     r.repository = None;
     r.fallbacks = Vec::new(); // A chat segment never switches harness or model implicitly.
     // Every chat is the Personal Assistant, whichever agent it was started with.
-    r.instructions = assistant_instructions_for(coding, caps.images, inline_images);
+    r.instructions =
+        assistant_instructions_for(coding, caps.images, inline_images, &caps.features_off);
     r
 }
 
@@ -262,17 +273,21 @@ pub(crate) async fn chat_caps(
     conn: &mut PgConnection,
     chat: &ChatSession,
 ) -> Result<ChatCaps, AppError> {
+    // The workspace's choice, not the persona's: it holds for every chat.
+    let features_off = super::features::workspace_features_off(conn, chat.workspace_id).await?;
     if chat.parent_chat_id.is_some() {
         // None of the persona's capabilities: no shell, images, connectors
         // or secrets, whatever the persona answering the parent may use.
         return Ok(ChatCaps {
             aside: true,
+            features_off,
             ..ChatCaps::default()
         });
     }
     let code_mode_only = ChatCaps {
         code_mode: true,
         outside_space: chat.space_id.is_none(),
+        features_off: features_off.clone(),
         ..ChatCaps::default()
     };
     let Some(id) = chat_speaker_id(chat) else {
@@ -335,6 +350,7 @@ pub(crate) async fn chat_caps(
         code_mode: p.code_mode,
         vesper_web_search,
         outside_space: chat.space_id.is_none(),
+        features_off,
     })
 }
 
@@ -438,10 +454,11 @@ fn same_workspace(a: &Resolved, b: &Resolved) -> bool {
 
 /// The harness options a chat's capabilities set that a segment can change
 /// between turns: each invocation reads them afresh.
-const REFRESHED_OPTIONS: [&str; 3] = [
+const REFRESHED_OPTIONS: [&str; 4] = [
     OPTION_WEB_SEARCH,
     OPTION_VESPER_WEB_SEARCH,
     OPTION_CODE_MODE,
+    OPTION_FEATURES_OFF,
 ];
 
 /// The segment's spec with `want`'s capabilities and instructions, keeping
@@ -531,6 +548,27 @@ fn capability_changes(before: &Resolved, after: &Resolved) -> Vec<String> {
             .to_owned(),
         );
     }
+    let (was_off, now_off) = (features_off(before), features_off(after));
+    let names = |fs: &[OptionalFeature], other: &[OptionalFeature]| -> Vec<&str> {
+        fs.iter()
+            .filter(|f| !other.contains(f))
+            .map(|f| f.name())
+            .collect()
+    };
+    let turned_off = names(&now_off, &was_off);
+    if !turned_off.is_empty() {
+        changes.push(format!(
+            "features now off in this workspace: {}",
+            turned_off.join(", ")
+        ));
+    }
+    let turned_on = names(&was_off, &now_off);
+    if !turned_on.is_empty() {
+        changes.push(format!(
+            "features now on in this workspace: {}",
+            turned_on.join(", ")
+        ));
+    }
     changes
 }
 
@@ -614,6 +652,7 @@ fn same_capabilities(a: &Resolved, b: &Resolved) -> bool {
             OPTION_WEB_SEARCH,
             OPTION_ASIDE,
             OPTION_CODE_MODE,
+            OPTION_FEATURES_OFF,
         ]
         .iter()
         .map(|k| r.option(k).to_owned())
@@ -785,7 +824,7 @@ pub struct EvalTurnHandle {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatContextRef {
     /// artifact, section, ticket, page, canvas, recording, mail, calendar,
-    /// annotation or sheet
+    /// or annotation
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid>,
@@ -1448,9 +1487,14 @@ impl Service {
                 note = interrupt_note(conn, &chat, LAST_USER_SEQ, None, None).await?;
             }
             prompt = note + &prompt;
-        } else if chat.interrupt_message_id.is_some() {
-            // Left by a stop or failure that never resumed it.
-            chat = one(qc::set_chat_interrupt(&mut *conn, None, chat.id).await)?;
+        } else {
+            if chat.interrupt_message_id.is_some() {
+                // Left by a stop or failure that never resumed it.
+                chat = one(qc::set_chat_interrupt(&mut *conn, None, chat.id).await)?;
+            }
+            // A turn that ended without a reply may never have reached the
+            // harness, whose reused session then lacks the message.
+            prompt = unanswered_note(conn, &chat).await? + &prompt;
         }
         if input.research {
             prompt = format!("{RESEARCH_PLAN_NOTE}{prompt}");

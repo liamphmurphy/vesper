@@ -218,6 +218,15 @@ fn build_config(
         if scope_denied(spec, "repo:write") {
             deny.extend(strs(&["Bash(git push:*)", "Bash(gh pr create:*)"]));
         }
+        // A read dir's `.vesper-run` holds its own run's private files (its
+        // MCP config carries that run's bearer token), so the file tools
+        // never open it. `//` marks an absolute path in Claude's rules.
+        for dir in &ws.read_dirs {
+            deny.push(format!(
+                "Read(/{}/.vesper-run/**)",
+                dir.trim_end_matches('/')
+            ));
+        }
     }
 
     let mcp_file = config_path(&t.config_tag, "mcp.json");
@@ -267,9 +276,16 @@ fn mcp_config(servers: &BTreeMap<String, McpEntry>) -> Result<Vec<u8>, HarnessEr
     Ok(serde_json::to_vec_pretty(&json!({"mcpServers": entries}))?)
 }
 
-/// The flags both invocations end with: tool rules, partial messages, resume,
-/// appended instructions and effort.
-fn append_common_flags(argv: &mut Vec<String>, c: &ClaudeConfig, t: &Turn) {
+/// The flags both invocations end with: extra readable directories, tool
+/// rules, partial messages, resume, appended instructions and effort.
+fn append_common_flags(argv: &mut Vec<String>, ws: &Workspace, c: &ClaudeConfig, t: &Turn) {
+    // Read dirs (an aside's view of its parent's checkout) widen what the file
+    // tools may open; a read-only turn's deny rules still refuse every edit.
+    // One flag per directory: `--add-dir` is variadic and would otherwise eat
+    // whatever follows it.
+    for dir in &ws.read_dirs {
+        argv.push(format!("--add-dir={dir}"));
+    }
     if !c.allow.is_empty() {
         argv.extend(["--allowedTools".to_string(), c.allow.join(",")]);
     }
@@ -337,7 +353,7 @@ impl ClaudeCode {
         // host's, and a user-level "agent", plugins or permissions would
         // replace this run's tools and prompt. Login isn't a setting source.
         argv.extend(args(&["--setting-sources", "project,local"]));
-        append_common_flags(&mut argv, &c, t);
+        append_common_flags(&mut argv, ws, &c, t);
         // Stdio sessions deliver text through on_text_delta even when a
         // conversational turn deliberately exposes no tools.
         if c.no_tools {
@@ -386,7 +402,7 @@ impl Harness for ClaudeCode {
         argv.extend(["--settings".to_string(), c.settings_file.clone()]);
         // Skip the host's user settings (see `stdio_invocation`).
         argv.extend(args(&["--setting-sources", "project,local"]));
-        append_common_flags(&mut argv, &c, t);
+        append_common_flags(&mut argv, ws, &c, t);
         let inline = t.inline_images();
         if !inline.is_empty() {
             let mut input = serde_json::to_vec(&user_message(&t.prompt, &inline))?;

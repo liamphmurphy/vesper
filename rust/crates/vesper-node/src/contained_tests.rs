@@ -121,6 +121,44 @@ fn bwrap_layout_binds_only_grants_and_isolates_net_and_pids() {
     assert!(!joined.contains("--bind /data /data"));
 }
 
+/// An aside reads its parent's checkout and writes only its scratch inside
+/// it: Landlock and Seatbelt grants add up, so the parent is read-only and
+/// the nested scratch read-write; bubblewrap mounts the scratch over it.
+#[test]
+fn aside_policy_reads_the_parent_and_writes_only_its_nested_scratch() {
+    let parent = PathBuf::from("/data/workspaces/p1");
+    let scratch = parent.join(".vesper-run/asides/a1");
+    let launch = ContainedLaunch {
+        roots: vec![],
+        ro: vec!["/data/scratch/t1".into(), parent.clone()],
+        rw: vec![scratch.clone(), "/data/cache/runs/a1".into()],
+        net: ContainedNet::default(),
+        home: None,
+        home_dir: None,
+        chdir: scratch.clone(),
+    };
+    let p = policy_for(&launch);
+    assert!(p.ro.contains(&parent), "{:?}", p.ro);
+    assert!(p.rw.contains(&scratch), "{:?}", p.rw);
+    assert!(
+        !p.rw.iter().any(|w| parent.starts_with(w)),
+        "nothing grants writes on the parent: {:?}",
+        p.rw
+    );
+    let argv = bwrap_argv(
+        "bwrap".into(),
+        &launch,
+        Path::new("/opt/v/vesper-contained-exec"),
+        vec!["claude".into()],
+    )
+    .join(" ");
+    let pos = |needle: &str| argv.find(needle).unwrap_or(usize::MAX);
+    let ro = pos("--ro-bind /data/workspaces/p1 /data/workspaces/p1");
+    let rw = pos("--bind /data/workspaces/p1/.vesper-run/asides/a1 ");
+    assert!(ro < rw && rw != usize::MAX, "{argv}");
+    assert!(argv.contains("--chdir /data/workspaces/p1/.vesper-run/asides/a1 --"));
+}
+
 #[test]
 fn policy_includes_bridge_dir_and_ports() {
     let launch = ContainedLaunch {

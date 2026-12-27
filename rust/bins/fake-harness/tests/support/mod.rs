@@ -50,10 +50,6 @@ fn tool_result(name: &str, args: &serde_like::Value) -> String {
         "request_approval" => {
             r#"{"state":"pending","n":1.50,"note":"a<b&c>","big":12345678901234567890}"#
         }
-        "canvas_list" => {
-            r#"{"canvases":[{"kind":"doc","canvas_id":"doc-1"},{"kind":"deck","canvas_id":"deck-1"}]}"#
-        }
-        "canvas_read" => r#"{"version":3,"body":"{\"slides\":[{\"id\":\"s1\"},{\"id\":\"s2\"}]}"}"#,
         "design_list" => r#"{"designs":[{"canvas_id":"design-1","version":4}]}"#,
         "design_outline" => {
             r#"{"pages":[{"children":[{"id":"f1","type":"frame","children":[{"id":"t1","type":"text","name":"Title"},{"id":"b1","type":"shape","name":"Button"},{"id":"t2","type":"text","name":"Body"}]}]}]}"#

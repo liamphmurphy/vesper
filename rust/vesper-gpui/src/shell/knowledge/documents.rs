@@ -47,6 +47,7 @@ impl Workspace {
     pub(super) fn note_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
         let editable = self.knowledge.editable();
+        let folders = self.feature_on(crate::shell::features::FOLDER_SYNC);
         let generation = self.knowledge.generation;
         tool("Knowledge actions", Glyph::Ellipsis).dropdown_menu_with_anchor(
             Anchor::TopRight,
@@ -65,7 +66,7 @@ impl Workspace {
                     ("Vault imports…", 10),
                     ("Refresh", 5),
                 ] {
-                    if !editable && matches!(command, 1 | 3 | 6..=8) {
+                    if !editable && matches!(command, 1 | 3 | 6..=8) || !folders && command == 9 {
                         continue;
                     }
                     let owner = owner.clone();

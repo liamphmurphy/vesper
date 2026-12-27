@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use sqlx::PgConnection;
-use vesper_harness::agentdef::{OPTION_SPACE_COORDINATOR, Resolved};
+use vesper_harness::agentdef::{OPTION_SPACE_COORDINATOR, Resolved, tool_off};
 
 use super::chat::{ChatCaps, chat_spec};
 use super::chat_tools::{CHAT_TOOLS, without_code_mode_tools};
@@ -72,9 +72,13 @@ pub static COORDINATOR_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 
 /// The MCP surface of a Space Coordinator run with `spec`:
 /// [`COORDINATOR_TOOLS`], less Code Mode's tools when its persona turned
-/// Code Mode off.
+/// Code Mode off, and less the tools of optional features the workspace
+/// turned off.
 pub fn coordinator_tools_for(spec: &Resolved) -> Vec<String> {
     without_code_mode_tools(&COORDINATOR_TOOLS, spec)
+        .into_iter()
+        .filter(|name| !tool_off(spec, name))
+        .collect()
 }
 
 /// Freezes an orchestration-only Space Coordinator run's capabilities. Even

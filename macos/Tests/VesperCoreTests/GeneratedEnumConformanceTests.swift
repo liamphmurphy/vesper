@@ -13,7 +13,6 @@ struct GeneratedEnumConformanceTests {
         #expect(KnPrintStyle.allCases == [.clean, .editorial, .compact, .technical])
         #expect(KeTableAlignment.allCases == [.none, .left, .center, .right])
         #expect(KlPropertyType.allCases == [.text, .number, .bool, .date, .list])
-        #expect(SlDash.allCases == [.solid, .dash, .dot, .dashDot, .longDash])
         #expect(NgGateKind.allCases == [.approval, .humanReply, .mockupReview])
         #expect(OqActionCategory.allCases == [.capture, .chat, .calendar, .places])
         #expect(

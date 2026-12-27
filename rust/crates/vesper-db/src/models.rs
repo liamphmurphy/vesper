@@ -202,7 +202,6 @@ pub struct Artifact {
     pub persona_paused: bool,
     pub chat_session_id: Option<Uuid>,
     pub canvas_id: Option<Uuid>,
-    pub sheet_workbook_id: Option<Uuid>,
 }
 
 /// A `auth_profiles` row.
@@ -1199,69 +1198,11 @@ pub struct DbStudioSavedQuery {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A `decision_ledger_entries` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DecisionLedgerEntry {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub war_room_session_id: Option<Uuid>,
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub decision_summary: String,
-    pub chosen_option: String,
-    pub alternatives_json: serde_json::Value,
-    pub confidence_pct: i32,
-    pub kill_criteria: String,
-    pub dissent_summary: String,
-    pub knowledge_artifact_id: Option<Uuid>,
-    pub knowledge_path: String,
-    pub reminder_id: Option<Uuid>,
-    pub review_interval_days: i32,
-    pub review_due_at: DateTime<Utc>,
-    pub status: String,
-    pub outcome: String,
-    pub outcome_score: Option<f64>,
-    pub outcome_notes: String,
-    pub prescient_persona_ids: Vec<Uuid>,
-    pub reviewed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// A `deck_assets` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DeckAsset {
-    pub canvas_id: Uuid,
-    pub id: String,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub blob_key: String,
-    pub mime: String,
-    pub width: i32,
-    pub height: i32,
-    pub size_bytes: i64,
-    pub created_at: DateTime<Utc>,
-}
-
 /// A `deck_blob_sweep` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct DeckBlobSweep {
     pub blob_key: String,
     pub queued_at: DateTime<Utc>,
-}
-
-/// A `deck_themes` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct DeckTheme {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub name: String,
-    pub fonts: serde_json::Value,
-    pub colors: serde_json::Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
 }
 
 /// A `design_assets` row.
@@ -3330,99 +3271,6 @@ pub struct SemanticSourceSetting {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A `sheet_base_bindings` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct SheetBaseBinding {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub workbook_id: Uuid,
-    pub sheet_name: String,
-    pub base_id: Option<Uuid>,
-    pub base_name: String,
-    pub query_json: serde_json::Value,
-    pub columns_json: serde_json::Value,
-    pub two_way: bool,
-    pub last_synced_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// A `sheet_charts` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct SheetChart {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub workbook_id: Uuid,
-    pub sheet_name: String,
-    pub title: String,
-    pub chart_type: String,
-    pub range_a1: String,
-    pub category_col: String,
-    pub value_cols_json: serde_json::Value,
-    pub options_json: serde_json::Value,
-    pub position: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// A `sheet_data_feeds` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct SheetDataFeed {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub workbook_id: Uuid,
-    pub sheet_name: String,
-    pub name: String,
-    pub kind: String,
-    pub http_request_id: Option<Uuid>,
-    pub json_path: String,
-    pub dedup_columns_json: serde_json::Value,
-    pub category_rules_json: serde_json::Value,
-    pub auto_categorize_local: bool,
-    pub schedule_minutes: i32,
-    pub last_run_at: Option<DateTime<Utc>>,
-    pub last_status: String,
-    pub last_error: String,
-    pub rows_imported: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// A `sheet_proposals` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct SheetProposal {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub workbook_id: Uuid,
-    pub user_id: Uuid,
-    pub session_id: Option<Uuid>,
-    pub persona_id: Option<Uuid>,
-    pub summary: String,
-    pub ops_json: serde_json::Value,
-    pub status: String,
-    pub base_version: i32,
-    pub created_at: DateTime<Utc>,
-    pub decided_at: Option<DateTime<Utc>>,
-}
-
-/// A `sheet_workbooks` row.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct SheetWorkbook {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub description: String,
-    pub sheets_json: serde_json::Value,
-    pub version: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// A `sign_ins` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct SignIn {
@@ -3994,6 +3842,7 @@ pub struct Workspace {
     pub subagent_tier_models: serde_json::Value,
     pub default_auto_rollover_tokens: Option<i64>,
     pub vm_deps_config: serde_json::Value,
+    pub enabled_features: Vec<String>,
 }
 
 /// A column as generated: (name, Postgres type, nullable).
@@ -4014,7 +3863,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("artifact_reads", &[("id", "uuid", false), ("version_id", "uuid", false), ("section_id", "uuid", true), ("agent_id", "uuid", false), ("run_id", "uuid", true), ("read_at", "timestamptz", false)]),
     ("artifact_sections", &[("id", "uuid", false), ("version_id", "uuid", false), ("position", "int4", false), ("level", "int4", false), ("anchor", "text", false), ("heading", "text", false)]),
     ("artifact_versions", &[("id", "uuid", false), ("artifact_id", "uuid", false), ("seq", "int4", false), ("label", "text", false), ("body_md", "text", true), ("blob_key", "text", true), ("filename", "text", true), ("content_type", "text", false), ("size_bytes", "int8", false), ("note", "text", false), ("created_by_type", "text", false), ("created_by_id", "uuid", false), ("created_at", "timestamptz", false), ("state", "text", false), ("based_on_version_id", "uuid", true), ("decided_by_id", "uuid", true), ("decided_at", "timestamptz", true), ("review_state", "text", true), ("reviewed_by_user_id", "uuid", true), ("reviewed_at", "timestamptz", true), ("review_note", "text", false), ("review_pins", "jsonb", false), ("properties", "jsonb", false), ("changes", "jsonb", false), ("source_canvas_version_id", "uuid", true), ("review_snapshot_key", "text", true), ("review_snapshot_renderer", "text", true), ("review_snapshot_sha256", "text", true), ("word_count", "int4", false)]),
-    ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true), ("sheet_workbook_id", "uuid", true)]),
+    ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true)]),
     ("auth_profiles", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("display_name", "text", false), ("kind", "text", false), ("source", "text", false), ("access_mode", "text", false), ("config", "jsonb", false), ("secret_id", "uuid", true), ("egress_allow", "_text", false), ("discovered_from", "text", true), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("automation_events", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("trigger_id", "uuid", false), ("workflow_run_id", "uuid", true), ("event_kind", "text", false), ("dedup_key", "text", false), ("causation_depth", "int4", false), ("origin_run_id", "uuid", true), ("status", "text", false), ("detail", "text", false), ("payload_json", "jsonb", false), ("created_at", "timestamptz", false)]),
     ("automation_outbox", &[("id", "int8", false), ("kind", "text", false), ("source_id", "uuid", false), ("enqueued_at", "timestamptz", false), ("detail", "text", false)]),
@@ -4073,10 +3922,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("custom_apps", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("slug", "text", false), ("name", "text", false), ("description", "text", false), ("icon", "text", false), ("space_id", "uuid", true), ("current_seq", "int4", false), ("manifest", "jsonb", false), ("capabilities", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("mounts", "jsonb", false)]),
     ("db_studio_connections", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("driver", "text", false), ("host_label", "text", false), ("database_name", "text", false), ("read_only_default", "bool", false), ("dsn_nonce", "bytea", true), ("dsn_ciphertext", "bytea", true), ("sqlite_path", "text", false), ("color", "text", false), ("last_connected_at", "timestamptz", true), ("last_error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("db_studio_saved_queries", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("connection_key", "text", false), ("title", "text", false), ("description", "text", false), ("sql_text", "text", false), ("last_run_ms", "int4", false), ("last_row_count", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("decision_ledger_entries", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("war_room_session_id", "uuid", true), ("space_id", "uuid", true), ("title", "text", false), ("decision_summary", "text", false), ("chosen_option", "text", false), ("alternatives_json", "jsonb", false), ("confidence_pct", "int4", false), ("kill_criteria", "text", false), ("dissent_summary", "text", false), ("knowledge_artifact_id", "uuid", true), ("knowledge_path", "text", false), ("reminder_id", "uuid", true), ("review_interval_days", "int4", false), ("review_due_at", "timestamptz", false), ("status", "text", false), ("outcome", "text", false), ("outcome_score", "float8", true), ("outcome_notes", "text", false), ("prescient_persona_ids", "_uuid", false), ("reviewed_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("deck_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("deck_blob_sweep", &[("blob_key", "text", false), ("queued_at", "timestamptz", false)]),
-    ("deck_themes", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("fonts", "jsonb", false), ("colors", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("design_assets", &[("canvas_id", "uuid", false), ("id", "text", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("blob_key", "text", false), ("mime", "text", false), ("width", "int4", false), ("height", "int4", false), ("size_bytes", "int8", false), ("created_at", "timestamptz", false)]),
     ("design_proposals", &[("id", "uuid", false), ("canvas_id", "uuid", false), ("chat_id", "uuid", true), ("run_id", "uuid", true), ("agent_id", "uuid", false), ("base_seq", "int4", false), ("summary", "text", false), ("ops", "jsonb", false), ("status", "text", false), ("decisions", "jsonb", false), ("result_seq", "int4", true), ("created_at", "timestamptz", false), ("resolved_at", "timestamptz", true), ("turn_id", "uuid", true)]),
     ("design_settings", &[("canvas_id", "uuid", false), ("direct_edit", "bool", false), ("persona_paused", "bool", false), ("updated_at", "timestamptz", false)]),
@@ -4190,11 +4036,6 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("secrets", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("grants_scope", "text", true), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("last_used_at", "timestamptz", true)]),
     ("semantic_embeddings", &[("workspace_id", "uuid", false), ("source_kind", "text", false), ("source_id", "uuid", false), ("chunk_index", "int4", false), ("owner_user_id", "uuid", true), ("audience", "text", false), ("persona_id", "uuid", true), ("space_id", "uuid", true), ("memory_type", "text", false), ("title", "text", false), ("path", "text", false), ("snippet", "text", false), ("content_hash", "text", false), ("model", "text", false), ("dim", "int4", false), ("vector_f16", "bytea", false), ("source_updated", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("semantic_source_settings", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("source_kind", "text", false), ("enabled", "bool", false), ("local_only", "bool", false), ("excluded_folders", "_text", false), ("updated_at", "timestamptz", false)]),
-    ("sheet_base_bindings", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("workbook_id", "uuid", false), ("sheet_name", "text", false), ("base_id", "uuid", true), ("base_name", "text", false), ("query_json", "jsonb", false), ("columns_json", "jsonb", false), ("two_way", "bool", false), ("last_synced_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("sheet_charts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("workbook_id", "uuid", false), ("sheet_name", "text", false), ("title", "text", false), ("chart_type", "text", false), ("range_a1", "text", false), ("category_col", "text", false), ("value_cols_json", "jsonb", false), ("options_json", "jsonb", false), ("position", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("sheet_data_feeds", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("workbook_id", "uuid", false), ("sheet_name", "text", false), ("name", "text", false), ("kind", "text", false), ("http_request_id", "uuid", true), ("json_path", "text", false), ("dedup_columns_json", "jsonb", false), ("category_rules_json", "jsonb", false), ("auto_categorize_local", "bool", false), ("schedule_minutes", "int4", false), ("last_run_at", "timestamptz", true), ("last_status", "text", false), ("last_error", "text", false), ("rows_imported", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("sheet_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("workbook_id", "uuid", false), ("user_id", "uuid", false), ("session_id", "uuid", true), ("persona_id", "uuid", true), ("summary", "text", false), ("ops_json", "jsonb", false), ("status", "text", false), ("base_version", "int4", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true)]),
-    ("sheet_workbooks", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("space_id", "uuid", true), ("title", "text", false), ("description", "text", false), ("sheets_json", "jsonb", false), ("version", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("sign_ins", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("provider", "text", false), ("status", "text", false), ("url", "text", false), ("user_code", "text", false), ("pasted_code", "text", true), ("error", "text", false), ("runner_id", "text", true), ("requested_by", "uuid", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("expires_at", "timestamptz", false), ("github_workflow", "bool", false)]),
     ("skill_mining_jobs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", true), ("run_id", "uuid", true), ("turn_id", "uuid", true), ("persona_id", "uuid", true), ("space_id", "uuid", true), ("harness", "text", false), ("model", "text", false), ("local_only", "bool", false), ("source_kind", "text", false), ("source_event_id", "text", false), ("status", "text", false), ("skip_reason", "text", false), ("proposal_id", "uuid", true), ("payload", "jsonb", false), ("run_after", "timestamptz", false), ("attempts", "int4", false), ("last_error", "text", false), ("created_at", "timestamptz", false), ("started_at", "timestamptz", true), ("finished_at", "timestamptz", true)]),
     ("skill_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", true), ("kind", "text", false), ("scope", "text", false), ("target_id", "text", false), ("name", "text", false), ("description", "text", false), ("body", "text", false), ("rationale", "text", false), ("replaces_skill", "text", false), ("guard_status", "text", false), ("guard_findings", "_text", false), ("resolved_skill_count", "int4", false), ("max_skills", "int4", false), ("status", "text", false), ("created_at", "timestamptz", false), ("resolved_at", "timestamptz", true), ("source_kind", "text", false), ("source_run_id", "uuid", true), ("source_turn_id", "uuid", true), ("source_event_id", "text", false), ("evidence_summary", "text", false), ("fingerprint", "text", false), ("model_used", "text", false), ("reject_reason", "text", false)]),
@@ -4227,5 +4068,5 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("workflow_triggers", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("workflow_id", "uuid", false), ("space_id", "uuid", true), ("name", "text", false), ("kind", "text", false), ("filter_json", "jsonb", false), ("enabled", "bool", false), ("cooldown_seconds", "int4", false), ("max_runs_per_hour", "int4", false), ("webhook_secret_hash", "text", false), ("last_fired_at", "timestamptz", true), ("run_count", "int4", false), ("last_error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("capability_profile", "text", false)]),
     ("workflows", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("description", "text", false), ("draft", "jsonb", false), ("published", "jsonb", true), ("published_version", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("workspace_media_defaults", &[("workspace_id", "uuid", false), ("capability", "text", false), ("provider_id", "text", false), ("updated_at", "timestamptz", false)]),
-    ("workspaces", &[("id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("host_folder_workspaces", "bool", false), ("image_engine", "text", false), ("max_concurrent_subagents", "int4", false), ("subagent_tier_routing", "bool", false), ("subagent_tier_models", "jsonb", false), ("default_auto_rollover_tokens", "int8", true), ("vm_deps_config", "jsonb", false)]),
+    ("workspaces", &[("id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("host_folder_workspaces", "bool", false), ("image_engine", "text", false), ("max_concurrent_subagents", "int4", false), ("subagent_tier_routing", "bool", false), ("subagent_tier_models", "jsonb", false), ("default_auto_rollover_tokens", "int8", true), ("vm_deps_config", "jsonb", false), ("enabled_features", "_text", false)]),
 ];

@@ -776,11 +776,6 @@ pub fn count_words(text: &str) -> String {
     plural(n, "word")
 }
 
-/// "14 slides" for `n` of `noun`.
-pub fn count_of(n: usize, noun: &str) -> String {
-    plural(n, noun)
-}
-
 // ---- Content sniffing ----
 
 enum Sig {

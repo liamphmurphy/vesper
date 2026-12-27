@@ -417,6 +417,55 @@ pub fn settled_session_id(res: &TurnResult, resumed: Option<&String>) -> Option<
     }
 }
 
+/// Where, inside the parent's workspace, an aside's turns get scratch
+/// folders of their own (one per aside run). `.vesper-run/` is git-excluded
+/// in every checkout a node prepares, so nothing here counts as work.
+pub const ASIDE_SCRATCH_ROOT: &str = ".vesper-run/asides";
+
+/// The workspace run an aside's turn reads (`spec.parent_workspace_run_id`),
+/// when it names another run by a single safe path segment.
+pub fn aside_parent_run(spec: &PreparedTurnSpec) -> Option<&str> {
+    let parent = spec.parent_workspace_run_id.as_deref()?.trim();
+    let single_segment = |id: &str| {
+        !id.is_empty()
+            && id != "."
+            && id != ".."
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    (single_segment(parent) && single_segment(spec.run_id.trim()) && parent != spec.run_id.trim())
+        .then_some(parent)
+}
+
+/// An aside's scratch folder, relative to its parent's workspace root:
+/// `.vesper-run/asides/<run_id>`. `run_id` must be a single safe segment
+/// (see [`aside_parent_run`]).
+pub fn aside_scratch_rel(run_id: &str) -> String {
+    format!("{ASIDE_SCRATCH_ROOT}/{}", run_id.trim())
+}
+
+/// What an aside's harness is told when its parent's workspace is attached
+/// (`parent_dir`, as the harness sees it). Every adapter honours
+/// `system_append`, so both executors append this there.
+pub fn aside_workspace_note(parent_dir: &str) -> String {
+    format!(
+        "The main conversation's workspace is attached read-only at `{parent_dir}`: read its \
+         files with your file tools to answer. You can't change anything in it. Your working \
+         directory is a scratch folder inside it."
+    )
+}
+
+/// `system_append` with [`aside_workspace_note`] added on a line of its own.
+pub fn with_aside_workspace_note(system_append: &str, parent_dir: &str) -> String {
+    let note = aside_workspace_note(parent_dir);
+    if system_append.trim().is_empty() {
+        note
+    } else {
+        format!("{}\n\n{note}", system_append.trim_end())
+    }
+}
+
 /// The blob key of a turn's transcript.
 pub fn transcript_key(run_id: &str, turn_id: &str, seq: i32) -> String {
     if seq > 0 {
@@ -798,5 +847,37 @@ mod tests {
     fn transcript_key_prefers_seq() {
         assert_eq!(transcript_key("r", "t", 7), "runs/r/turn-007.jsonl");
         assert_eq!(transcript_key("r", "t", 0), "runs/r/turns/t.jsonl");
+    }
+
+    #[test]
+    fn aside_parent_run_needs_another_run_named_by_one_safe_segment() {
+        let spec = |run: &str, parent: Option<&str>| PreparedTurnSpec {
+            run_id: run.into(),
+            parent_workspace_run_id: parent.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(aside_parent_run(&spec("a-1", Some("p-1"))), Some("p-1"));
+        for bad in [
+            None,
+            Some(""),
+            Some("a-1"),
+            Some(".."),
+            Some("p/1"),
+            Some("../p"),
+        ] {
+            assert_eq!(aside_parent_run(&spec("a-1", bad)), None, "{bad:?}");
+        }
+        assert_eq!(aside_parent_run(&spec("../a", Some("p-1"))), None);
+        assert_eq!(aside_scratch_rel("a-1"), ".vesper-run/asides/a-1");
+        let note = with_aside_workspace_note("Be brief.", "/workspace");
+        assert!(note.starts_with("Be brief.\n\n"), "{note}");
+        assert!(
+            note.contains("attached read-only at `/workspace`"),
+            "{note}"
+        );
+        assert_eq!(
+            with_aside_workspace_note("", "/w"),
+            aside_workspace_note("/w")
+        );
     }
 }

@@ -220,7 +220,6 @@ fn count_words_ignores_markdown_marks() {
     ] {
         assert_eq!(count_words(text), want, "{text:?}");
     }
-    assert_eq!(count_of(14, "slide"), "14 slides");
 }
 
 #[test]

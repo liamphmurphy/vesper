@@ -5,8 +5,8 @@ import VesperClient
 
 /// Parsed payload for a fenced rich block embedded inside a Knowledge or Doc markdown document.
 ///
-/// Reuses Chat's exact spec parsers plus Knowledge's native `base` / `sheet-range` / `sheet-chart`
-/// embeds, excluding chat-turn-only interactive prompts (`ask`, `choices`, `workflow-run`, etc.).
+/// Reuses Chat's exact spec parsers plus Knowledge's native `base`
+/// embed, excluding chat-turn-only interactive prompts (`ask`, `choices`, `workflow-run`, etc.).
 public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
     case richBlock(ChatRichBlock)
     case embedded(EmbeddedBlockKind)
@@ -28,8 +28,6 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
     case tabs(ChatTabsSpec)
     case details(ChatDetailsSpec)
     case base
-    case sheetRange
-    case sheetChart
     case invalid(kind: String, error: String)
 
     public var errorMessage: String? {
@@ -67,8 +65,6 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
         case .tabs: "Tabs"
         case .details: "Details"
         case .base: "Base"
-        case .sheetRange: "Sheet Range"
-        case .sheetChart: "Sheet Chart"
         case .invalid(let kind, _): kind
         }
     }
@@ -84,7 +80,7 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
             case .app: "app.dashed"
             case .mockup: "rectangle.on.rectangle"
             }
-        case .chart, .sheetChart: "chart.bar.xaxis"
+        case .chart: "chart.bar.xaxis"
         case .stats: "number.square"
         case .diff: "plus.forwardslash.minus"
         case .compare: "tablecells"
@@ -94,7 +90,7 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
         case .graph: "circle.hexagongrid"
         case .plot: "waveform.path.ecg"
         case .map: "map"
-        case .dataTable, .sheetRange: "tablecells"
+        case .dataTable: "tablecells"
         case .codeGroup: "curlybraces"
         case .kv: "list.bullet.rectangle"
         case .jsonTree: "curlybraces.square"
@@ -204,8 +200,6 @@ public struct KnowledgeRichBlockModel: Sendable, Equatable, Hashable, Identifiab
 
         switch word {
         case "base": return .base
-        case "sheet-range": return .sheetRange
-        case "sheet-chart": return .sheetChart
         default: break
         }
 

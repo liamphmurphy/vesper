@@ -477,7 +477,6 @@ impl Workspace {
                 cx,
             ),
             "welcome" => self.connect_step(i, w, cx),
-            "slides" => self.slide_format(w, cx),
             "apps" => self.create_custom_app(w, cx),
             "designs" => self.organize_design(w, cx),
             "export" => self.export_studio("Release planning".into(), w, cx),

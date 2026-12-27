@@ -1,5 +1,4 @@
-//! Self-contained shape geometry generator for Designs `.shape` nodes
-//! (parity with `SlideShapeGeometry` in `SlideSchemaAndGeometry.swift`).
+//! Self-contained shape geometry generator for Designs `.shape` nodes.
 
 use std::f64::consts::PI;
 

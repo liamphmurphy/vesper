@@ -15,9 +15,7 @@ fn minimal_two_page_pdf() -> Vec<u8> {
 }
 
 #[gpui::test]
-fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors(
-    cx: &mut gpui::TestAppContext,
-) {
+fn knowledge_opens_designs_canvases_and_pdfs_in_native_gpui_editors(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext, VisualTestContext};
 
     cx.update(gpui_component::init);
@@ -27,14 +25,6 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
         let client = crate::live::documents_fixture(
             cx,
             |method, path, _body| match (method, path) {
-                (Method::GET, "/api/v1/knowledge/pages/page-deck") => json!({
-                    "id": "page-deck",
-                    "kind": "deck",
-                    "canvas_id": "deck-1",
-                    "title": "Launch Deck",
-                    "path": "Decks/Launch Deck",
-                    "version_id": "v1"
-                }),
                 (Method::GET, "/api/v1/knowledge/pages/page-design") => json!({
                     "id": "page-design",
                     "kind": "design",
@@ -49,14 +39,6 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                     "canvas_id": "canvas-1",
                     "title": "Architecture Draft",
                     "path": "Canvases/Architecture Draft",
-                    "version_id": "v1"
-                }),
-                (Method::GET, "/api/v1/knowledge/pages/page-sheet") => json!({
-                    "id": "page-sheet",
-                    "kind": "sheet",
-                    "sheet_workbook_id": "wb-1",
-                    "title": "Q4 Forecast",
-                    "path": "Sheets/Q4 Forecast",
                     "version_id": "v1"
                 }),
                 (Method::GET, "/api/v1/knowledge/pages/page-pdf") => json!({
@@ -74,35 +56,13 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                         "title": "Manual.pdf"
                     }]
                 }),
-                (Method::GET, "/api/v1/slides") => json!({
-                    "decks": [{"id": "deck-1", "title": "Launch Deck", "chat_id": "chat-d1"}]
-                }),
-                (Method::GET, "/api/v1/canvases/deck-1") => json!({
-                    "id": "deck-1",
-                    "title": "Launch Deck",
-                    "chat_id": "chat-d1",
-                    "kind": "slides",
-                    "current_seq": 1
-                }),
-                (Method::GET, "/api/v1/chats/chat-d1/canvases/deck-1/versions") => {
-                    json!({ "versions": [{"seq": 1}] })
-                }
-                (Method::GET, "/api/v1/chats/chat-d1/canvases/deck-1") => json!({
-                    "id":"deck-1",
-                    "seq": 1,
-                    "body": serde_json::to_string(&json!({
-                        "v": 1,
-                        "theme": "dark",
-                        "size": {"w": 1600, "h": 900},
-                        "slides": [{"id": "s1", "layout": "title", "elements": []}]
-                    })).unwrap()
-                }),
                 (Method::GET, "/api/v1/designs") => json!({
                     "designs": [{"id": "design-1", "title": "Checkout Flow"}]
                 }),
                 (Method::GET, "/api/v1/designs/design-1") => json!({
                     "id": "design-1",
                     "title": "Checkout Flow",
+                    "chat_id": "chat-d1",
                     "seq": 1
                 }),
                 (Method::GET, "/api/v1/designs/design-1/versions") => {
@@ -133,26 +93,6 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                     "seq": 1,
                     "body": "# Architecture Draft\n\nLive canvas content."
                 }),
-                (Method::GET, "/api/v1/sheets") => json!({
-                    "workbooks": [{"id": "wb-1", "title": "Q4 Forecast", "version": 1}]
-                }),
-                (Method::POST,"/api/v1/sheets/wb-1/mutate")=>json!({"workbook":{"id":"wb-1","title":"Q4 Forecast","version":2,"sheets":[{"id":"sh-1","name":"Forecast","cells":{"A1":{"raw":"Changed"},"B1":{"raw":"=40+2"}}}]}}),
-                (Method::GET, "/api/v1/sheets/wb-1") => json!({
-                    "workbook": {
-                        "id": "wb-1",
-                        "title": "Q4 Forecast",
-                        "version": 1,
-                        "sheets": [{
-                            "id": "sh-1",
-                            "name": "Forecast",
-                            "cells": {
-                                "A1": {"raw": "Revenue", "display": "Revenue"},
-                                "B1": {"raw": "=40+2", "display": "42"}
-                            }
-                        }]
-                    }
-                }),
-                (Method::GET, "/api/v1/sheets/wb-1/proposals") => json!({ "proposals": [] }),
                 _ => json!({}),
             },
             move |_asset_id| pdf_bytes.clone(),
@@ -170,36 +110,27 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
     let mut ui = VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
 
-    // 1. Knowledge Deck page -> native Slides editor + prefilled Companion Chat brief.
+    // 1. Knowledge Design page -> native Designs editor + prefilled Companion Chat brief.
     ui.update(|w, cx| {
         view.update(cx, |ws, cx| {
-            ws.hub_open("/knowledge/page-deck?brief=Ship%20launch%20slides", w, cx);
+            ws.hub_open("/knowledge/page-design?brief=Ship%20checkout%20flow", w, cx);
         })
     });
     ui.run_until_parked();
     ui.read(|cx| {
         let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Slides)));
-        assert_eq!(s.selected(HubDest::Slides), "deck-1");
+        assert_eq!(s.route(), Some(Route::Page(HubDest::Designs)));
+        assert_eq!(s.selected(HubDest::Designs), "design-1");
         assert_eq!(s.doc_chat.active_chat_id.as_deref(), Some("chat-d1"));
         assert_eq!(
             s.doc_chat.composer.read(cx).value().as_ref(),
-            "Ship launch slides"
+            "Ship checkout flow"
         );
         assert!(s.doc_inspector_open);
     });
     assert!(ui.debug_bounds("document-docked-chat").is_some());
 
-    // 2. Knowledge Design page -> native Designs editor.
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-design", w, cx)));
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Designs)));
-        assert_eq!(s.selected(HubDest::Designs), "design-1");
-    });
-
-    // 3. Knowledge Canvas page -> native Canvases editor.
+    // 2. Knowledge Canvas page -> native Canvases editor.
     ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-canvas", w, cx)));
     ui.run_until_parked();
     ui.read(|cx| {
@@ -208,21 +139,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
         assert_eq!(s.selected(HubDest::Canvases), "canvas-1");
     });
 
-    // 4. Knowledge Sheet page -> native GPUI Sheets workbook editor (with formula bar).
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-sheet", w, cx)));
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Sheets)));
-        assert_eq!(s.selected(HubDest::Sheets), "wb-1");
-    });
-    assert!(ui.debug_bounds("native-sheets-editor").is_some());
-
-    let formula = ui.update(|w, cx| view.update(cx, |ws, cx| ws.exercise_sheet_drafts(w, cx)));
-    ui.run_until_parked();
-    ui.read(|cx| assert_eq!(formula.read(cx).value().as_ref(), "B1 in progress"));
-
-    // 5. Knowledge standalone PDF page -> native inline PDF viewer inside Knowledge.
+    // 3. Knowledge standalone PDF page -> native inline PDF viewer inside Knowledge.
     ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-pdf", w, cx)));
     ui.run_until_parked();
     ui.read(|cx| {
@@ -240,7 +157,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
     });
     assert!(ui.debug_bounds("native-pdf-viewer").is_some());
 
-    // 6. Direct /pdf?src=...&page=2 -> in-tab native PDF viewer opened at page 2.
+    // 4. Direct /pdf?src=...&page=2 -> in-tab native PDF viewer opened at page 2.
     ui.update(|w, cx| {
         view.update(cx, |ws, cx| {
             ws.hub_open(
@@ -299,9 +216,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
 }
 
 #[gpui::test]
-fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
-    cx: &mut gpui::TestAppContext,
-) {
+fn start_pages_switch_kinds_and_create_designs_canvases_and_docs(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext, VisualTestContext};
 
     cx.update(gpui_component::init);
@@ -318,19 +233,8 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
                         .push((method.clone(), path.to_owned(), body.clone()));
                 }
                 match (method, path) {
-                    (Method::GET, "/api/v1/slide-starters") => json!({
-                        "starters": [{"key": "pitch", "name": "Pitch Deck", "slide_count": 6}]
-                    }),
                     (Method::GET, "/api/v1/canvases") => json!({
                         "canvases": [{"id": "cv-existing", "title": "Existing Canvas", "kind": "markdown"}]
-                    }),
-                    (Method::GET, "/api/v1/sheets") => json!({
-                        "workbooks": [{"id": "wb-existing", "title": "Existing Sheet", "version": 1}]
-                    }),
-                    (Method::POST, "/api/v1/slides") => json!({
-                        "id": "deck-created",
-                        "canvas_id": "deck-created",
-                        "title": "Q1 Kickoff"
                     }),
                     (Method::POST, "/api/v1/designs") => json!({
                         "id": "design-created",
@@ -340,20 +244,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
                     (Method::POST, "/api/v1/canvases") => json!({
                         "canvas": {"id": "canvas-created", "title": "RFC Draft"}
                     }),
-                    (Method::POST, "/api/v1/sheets") => json!({
-                        "workbook": {"id": "wb-created", "title": "Team Budget", "version": 1}
-                    }),
-                    (Method::GET, "/api/v1/sheets/wb-created") => json!({
-                        "workbook": {
-                            "id": "wb-created",
-                            "title": "Team Budget",
-                            "version": 1,
-                            "sheets": [{"id": "s1", "name": "Budget", "cells": {}}]
-                        }
-                    }),
-                    (Method::GET, "/api/v1/sheets/wb-created/proposals") => {
-                        json!({ "proposals": [] })
-                    }
                     _ => json!({"rows": [], "has_more": false, "nodes": [], "links": []}),
                 }
             },
@@ -380,33 +270,6 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
     });
     ui.run_until_parked();
     assert!(ui.debug_bounds("knowledge-kind-start").is_some());
-
-    // Switch to Decks Start Page via UI click and create a deck with a brief.
-    let decks_tab = ui.debug_bounds("kn-kind-Decks").expect("Decks kind button");
-    ui.simulate_click(decks_tab.center(), Default::default());
-    ui.run_until_parked();
-    ui.update(|w, cx| {
-        view.update(cx, |ws, cx| {
-            ws.knowledge.home.deck_title.update(cx, |s, cx| {
-                s.set_value(
-                    "Build a 6-slide customer launch keynote covering roadmap and pricing",
-                    w,
-                    cx,
-                )
-            });
-        })
-    });
-    ui.run_until_parked();
-    let new_deck_btn = ui
-        .debug_bounds("kn-start-new-deck")
-        .expect("New deck button");
-    ui.simulate_click(new_deck_btn.center(), Default::default());
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Slides)));
-        assert_eq!(s.selected(HubDest::Slides), "deck-created");
-    });
 
     // Open Designs Start Page and create a design.
     ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge?kind=design", w, cx)));
@@ -463,36 +326,11 @@ fn start_pages_switch_kinds_and_create_decks_designs_canvases_sheets_and_docs(
         );
     });
 
-    // Open Sheets Start Page and create a workbook -> lands in Native Sheets editor.
-    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge?kind=sheet", w, cx)));
-    ui.run_until_parked();
-    let new_sheet_btn = ui
-        .debug_bounds("kn-start-new-sheet")
-        .expect("New sheet button");
-    ui.simulate_click(new_sheet_btn.center(), Default::default());
-    ui.run_until_parked();
-    ui.read(|cx| {
-        let s = view.read(cx);
-        assert_eq!(s.route(), Some(Route::Page(HubDest::Sheets)));
-        assert_eq!(s.selected(HubDest::Sheets), "wb-created");
-    });
-    assert!(ui.debug_bounds("native-sheets-editor").is_some());
-
     let writes = recorded.borrow();
     assert!(
         writes
             .iter()
-            .any(|(m, p, _)| *m == Method::POST && p == "/api/v1/slides")
-    );
-    assert!(
-        writes
-            .iter()
             .any(|(m, p, _)| *m == Method::POST && p == "/api/v1/designs")
-    );
-    assert!(
-        writes
-            .iter()
-            .any(|(m, p, _)| *m == Method::POST && p == "/api/v1/sheets")
     );
 }
 

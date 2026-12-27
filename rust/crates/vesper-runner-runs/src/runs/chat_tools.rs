@@ -1,6 +1,6 @@
 //! The chat MCP surface.
 
-use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space};
+use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space, tool_off};
 
 /// The whole MCP surface of a chat run: workspace context, Knowledge,
 /// memory, canvases, designs, custom apps, and wiki notes (`write_note`,
@@ -44,9 +44,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "mail_move_messages", "mail_list_rules", "mail_create_rule", "mail_delete_rule",
     "mail_triage_log", "mail_undo_move", "mail_clear_triage_log", "list_reader_annotations",
     "create_reader_annotation", "list_retention_cards", "create_retention_cards",
-    "record_retention_review", "sheet_list", "sheet_read", "sheet_create", "sheet_propose_edits",
-    "sheet_evaluate_formula", "sheet_bind_base", "sheet_import_file", "sheet_add_chart",
-    "sheet_query_pivot", "list_calendar_events", "find_free_slots", "propose_calendar_event",
+    "record_retention_review", "list_calendar_events", "find_free_slots", "propose_calendar_event",
     "list_saved_places", "save_place", "list_reminders", "create_reminder", "complete_reminder",
     "list_recordings", "read_recording", "search_transcripts", "update_recording_notes",
     "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers",
@@ -56,8 +54,8 @@ pub const CHAT_TOOLS: &[&str] = &[
     "run_eval", "compare_eval_runs", "list_triggers", "propose_trigger", "test_trigger",
     "search_workspace", "recall_context", "list_folder_syncs", "sync_folder_now", "get_pr_diff",
     "get_pr_review_guide", "list_pr_checks", "propose_pr_review", "draft_pr_thread_reply",
-    "start_war_room", "get_war_room_synthesis", "record_decision_outcome",
-    "list_due_decision_reviews", "codegraph_blast_radius", "codegraph_package_deps",
+    "start_war_room", "get_war_room_synthesis", "codegraph_blast_radius",
+    "codegraph_package_deps",
     "db_inspect_schema", "db_run_readonly_query", "web_search", "fetch_url", "check_ui",
     "list_messaging_bridges", "send_channel_notification", "list_turn_checkpoints",
     "propose_skill", "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
@@ -124,8 +122,9 @@ pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`] for where the
 /// chat is ([`chat_tool_in_place`]), less Code Mode's tools when its persona
 /// turned Code Mode off, less [`HOST_HIDDEN_CHAT_TOOLS`] on host or
-/// contained, and less `web_search` on harnesses with native web search when
-/// no Vesper search backend is configured.
+/// contained, less `web_search` on harnesses with native web search when
+/// no Vesper search backend is configured, and less the tools of optional
+/// features the workspace turned off ([`tool_off`]).
 pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
     let host = crate::execution::is_host_class(spec.option(crate::execution::OPTION_ISOLATION));
     let hide_vesper_web_search = vesper_harness::agentdef::caps_of(&spec.harness).native_web_search
@@ -136,6 +135,7 @@ pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
         .filter(|name| chat_tool_in_place(name, outside_space))
         .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
         .filter(|name| !hide_vesper_web_search || name != "web_search")
+        .filter(|name| !tool_off(spec, name))
         .collect()
 }
 

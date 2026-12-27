@@ -86,7 +86,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "properties": {
                 "slug": {
                     "type": "string",
-                    "description": "URL slug (lowercase letters, digits, hyphens, 1-48 chars, e.g. finance). Reserved: docs, slides, designs, new."
+                    "description": "URL slug (lowercase letters, digits, hyphens, 1-48 chars, e.g. finance). Reserved: docs, designs, new."
                 },
                 "name": {
                     "type": "string",

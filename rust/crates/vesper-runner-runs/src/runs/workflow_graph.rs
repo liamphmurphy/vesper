@@ -79,9 +79,8 @@ pub const VALID_CONDITION_OPS: [&str; 6] = [
 ];
 
 /// Every supported deterministic `action_kind` on an action node.
-pub const VALID_ACTION_KINDS: [&str; 7] = [
+pub const VALID_ACTION_KINDS: [&str; 6] = [
     "create_reminder",
-    "append_sheet_row",
     "propose_mail_draft",
     "propose_calendar_event",
     "export_knowledge",
@@ -90,14 +89,13 @@ pub const VALID_ACTION_KINDS: [&str; 7] = [
 ];
 
 /// Opt-in cross-app tool scopes available to workflow agent steps.
-pub const VALID_WORKFLOW_TOOL_SCOPES: [&str; 9] = [
+pub const VALID_WORKFLOW_TOOL_SCOPES: [&str; 8] = [
     "knowledge",
     "workspace_search",
     "calendar",
     "reminders",
     "mail_read",
     "recordings",
-    "sheets",
     "custom_apps",
     "connectors",
 ];
@@ -958,15 +956,6 @@ fn validate_action_node(
         "create_reminder" => {
             if param("title").is_empty() && c.title.trim().is_empty() {
                 issue(issues, &n.id, "Give the reminder a title".to_owned());
-            }
-        }
-        "append_sheet_row" => {
-            if param("workbook_id").is_empty() && param("workbook_title").is_empty() {
-                issue(
-                    issues,
-                    &n.id,
-                    "Specify workbook_id or workbook_title for append_sheet_row".to_owned(),
-                );
             }
         }
         "propose_mail_draft" => {

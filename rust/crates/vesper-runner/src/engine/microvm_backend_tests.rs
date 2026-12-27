@@ -422,6 +422,28 @@ async fn clock_sync_gives_up_on_a_hung_guest() {
     );
 }
 
+/// An aside joins its parent's VM only while it is up, and asking never
+/// boots one.
+#[tokio::test]
+async fn has_live_vm_never_boots_a_vm() {
+    let drv = ok_driver();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = test_cfg(drv.clone(), tmp.path());
+    cfg.warm_ttl = Duration::from_millis(120);
+    let b = MicroVm::new(cfg);
+    assert!(!b.has_live_vm("r1").await);
+    assert!(drv.vms().is_empty(), "asking booted a VM");
+    run_true(&b, "r1").await;
+    assert!(b.has_live_vm("r1").await);
+    assert!(!b.has_live_vm("r2").await);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline && b.has_live_vm("r1").await {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(!b.has_live_vm("r1").await, "a stopped VM isn't live");
+    assert_eq!(drv.vms().len(), 1);
+}
+
 #[tokio::test]
 async fn balloon_and_warm_ttl() {
     let drv = ok_driver();
