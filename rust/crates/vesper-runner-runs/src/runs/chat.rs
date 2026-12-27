@@ -38,7 +38,9 @@ use super::chat_checklists;
 use super::chat_compact::{
     HANDOFF_FETCH_CHARS, HANDOFF_ROWS, effective_chat_auto_rollover_with_workspace, handoff_message,
 };
-use super::chat_interrupt::{LAST_USER_SEQ, interrupt_note, replaced_turn_note, stop_chat_turn};
+use super::chat_interrupt::{
+    LAST_USER_SEQ, interrupt_note, replaced_turn_note, stop_chat_turn, unanswered_note,
+};
 use super::chat_personas::{chat_speaker_id, relay_limit_in, route_human_message};
 use super::chat_tools::chat_tools_for;
 use super::coordinator_spec::{coordinator_tools_for, is_coordinator_chat, space_coordinator_spec};
@@ -1485,9 +1487,14 @@ impl Service {
                 note = interrupt_note(conn, &chat, LAST_USER_SEQ, None, None).await?;
             }
             prompt = note + &prompt;
-        } else if chat.interrupt_message_id.is_some() {
-            // Left by a stop or failure that never resumed it.
-            chat = one(qc::set_chat_interrupt(&mut *conn, None, chat.id).await)?;
+        } else {
+            if chat.interrupt_message_id.is_some() {
+                // Left by a stop or failure that never resumed it.
+                chat = one(qc::set_chat_interrupt(&mut *conn, None, chat.id).await)?;
+            }
+            // A turn that ended without a reply may never have reached the
+            // harness, whose reused session then lacks the message.
+            prompt = unanswered_note(conn, &chat).await? + &prompt;
         }
         if input.research {
             prompt = format!("{RESEARCH_PLAN_NOTE}{prompt}");
