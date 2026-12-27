@@ -231,11 +231,7 @@ fn evict_if_full(map: &mut HashMap<Uuid, TurnAutoState>, keep: Uuid) {
     if map.len() < MAX_CACHED_TURNS || map.contains_key(&keep) {
         return;
     }
-    if let Some(oldest) = map
-        .iter()
-        .min_by_key(|(_, v)| v.last_seq)
-        .map(|(k, _)| *k)
-    {
+    if let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_seq).map(|(k, _)| *k) {
         map.remove(&oldest);
     }
 }
@@ -424,11 +420,9 @@ fn redact_value(val: Value) -> Value {
     match val {
         Value::String(s) => Value::String(redact_command_secrets(&s)),
         Value::Array(items) => Value::Array(items.into_iter().map(redact_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(k, v)| (k, redact_value(v)))
-                .collect(),
-        ),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, redact_value(v))).collect())
+        }
         other => other,
     }
 }
@@ -437,7 +431,11 @@ fn redact_value(val: Value) -> Value {
 #[must_use]
 pub fn build_classifier_prompt(req: &ClassifierRequest) -> String {
     let intent = if req.user_intent.chars().count() > MAX_USER_INTENT_CHARS {
-        let prefix: String = req.user_intent.chars().take(MAX_USER_INTENT_CHARS).collect();
+        let prefix: String = req
+            .user_intent
+            .chars()
+            .take(MAX_USER_INTENT_CHARS)
+            .collect();
         format!("{prefix}…")
     } else if req.user_intent.trim().is_empty() {
         "(not provided)".to_owned()
@@ -722,7 +720,10 @@ mod tests {
             "{\"decision\":\"allow\"} trailing text",
             "{\"verdict\":\"allow\"}",
         ] {
-            assert!(parse_classifier_response(bad).is_err(), "should fail: {bad}");
+            assert!(
+                parse_classifier_response(bad).is_err(),
+                "should fail: {bad}"
+            );
         }
     }
 
@@ -730,8 +731,12 @@ mod tests {
     fn turn_cache_enforces_exact_match_and_budget() {
         let cache = AutoTurnCache::default();
         let turn = Uuid::new_v4();
-        let h1 = AutoTurnCache::call_hash(&json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}}));
-        let h2 = AutoTurnCache::call_hash(&json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}}));
+        let h1 = AutoTurnCache::call_hash(
+            &json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}}),
+        );
+        let h2 = AutoTurnCache::call_hash(
+            &json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}}),
+        );
         assert!(!cache.is_cached_allow(turn, &h1));
         cache.record_allow(turn, h1);
         assert!(cache.is_cached_allow(turn, &h1));
@@ -765,7 +770,11 @@ mod tests {
             project_dir: Some("/Users/me/code/app".into()),
         };
         let prompt = build_classifier_prompt(&req);
-        assert!(prompt.contains("<trusted_user_request>\nRun the API test suite\n</trusted_user_request>"));
+        assert!(
+            prompt.contains(
+                "<trusted_user_request>\nRun the API test suite\n</trusted_user_request>"
+            )
+        );
         assert!(prompt.contains("<vesper_risk_flags>network</vesper_risk_flags>"));
         assert!(prompt.contains("alice:[REDACTED]"));
         assert!(!prompt.contains("hunter2"));

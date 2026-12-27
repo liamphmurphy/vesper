@@ -28,9 +28,7 @@ use tokio_util::sync::CancellationToken;
 use vesper_harness::agentdef::{OPTION_NO_TOOLS, Resolved};
 use vesper_harness::core::{Turn, Workspace};
 use vesper_harness::registry;
-use vesper_harness::session::{
-    PersistentSession, PolicyDecision, SessionCallbacks, SessionIo,
-};
+use vesper_harness::session::{PersistentSession, PolicyDecision, SessionCallbacks, SessionIo};
 use vesper_node_proto::{ClassifyToolRequest, ClassifyToolResult, PreparedCredentialBundle};
 
 use crate::credentials::ZeroizingCredentialGuard;
@@ -117,13 +115,12 @@ impl ClassifierSessionPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.retain(|_, v| v.parked.elapsed() < CLASSIFIER_IDLE_TTL);
-        map.remove(key).filter(|_| true).and_then(|mut entry| {
-            if entry.is_usable() {
-                Some(entry)
-            } else {
-                None
-            }
-        })
+        if let Some(mut entry) = map.remove(key)
+            && entry.is_usable()
+        {
+            return Some(entry);
+        }
+        None
     }
 
     fn park(&self, key: PoolKey, mut entry: WarmClassifier) {
@@ -238,17 +235,13 @@ impl ClassifierSessionPool {
         };
 
         if entry.is_none() {
-            entry = Some(
-                spawn_classifier_session(cfg, driver, req, &turn, cancel.clone()).await?,
-            );
+            entry = Some(spawn_classifier_session(cfg, driver, req, &turn, cancel.clone()).await?);
         }
-        let mut warm = entry.ok_or_else(|| NodeError::Protocol("classifier session missing".into()))?;
+        let mut warm =
+            entry.ok_or_else(|| NodeError::Protocol("classifier session missing".into()))?;
 
         if adapter.capabilities().live_selection {
-            let _ = warm
-                .session
-                .prepare_model(cancel.clone(), &turn.spec)
-                .await;
+            let _ = warm.session.prepare_model(cancel.clone(), &turn.spec).await;
         }
 
         let cb = deny_all_callbacks();
@@ -283,7 +276,9 @@ impl ClassifierSessionPool {
             }
             Err(err) => {
                 let _ = warm.session.close().await;
-                Err(NodeError::Protocol(format!("classifier turn failed: {err}")))
+                Err(NodeError::Protocol(format!(
+                    "classifier turn failed: {err}"
+                )))
             }
         }
     }
@@ -432,9 +427,9 @@ async fn spawn_classifier_session(
         .stderr(Stdio::null());
     configure_agent_command(&mut cmd, &launch_env);
 
-    let mut child = cmd.spawn().map_err(|e| {
-        NodeError::Protocol(format!("spawn classifier {}: {e}", argv[0]))
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| NodeError::Protocol(format!("spawn classifier {}: {e}", argv[0])))?;
     let stdin = child
         .stdin
         .take()

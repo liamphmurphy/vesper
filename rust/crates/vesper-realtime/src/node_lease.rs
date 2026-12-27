@@ -3323,6 +3323,12 @@ mod tests {
         coord.unregister_node("node-c");
         let dc_res = task.await.unwrap();
         assert!(!dc_res.ok);
-        assert!(dc_res.error.as_deref().unwrap_or("").contains("disconnected"));
+        assert!(
+            dc_res
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("disconnected")
+        );
     }
 }

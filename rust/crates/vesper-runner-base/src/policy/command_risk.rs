@@ -753,7 +753,12 @@ pub fn touches_sensitive_path(tool: &str, input: &Map<String, Value>) -> bool {
     if tool == "apply_patch" {
         let patch = ["input", "patch", "command"]
             .into_iter()
-            .find_map(|k| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .find_map(|k| {
+                input
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("");
         for line in patch.lines() {
             let line = line.trim();
@@ -1006,7 +1011,10 @@ mod tests {
             "/etc/sudoers",
             "~/.zshrc",
         ] {
-            assert!(is_sensitive_path(sensitive), "expected sensitive: {sensitive}");
+            assert!(
+                is_sensitive_path(sensitive),
+                "expected sensitive: {sensitive}"
+            );
         }
         for safe in [
             "/Users/me/code/app/src/main.rs",
@@ -1027,6 +1035,9 @@ mod tests {
             "Bash",
             &bash("security find-generic-password -s foo")
         ));
-        assert!(!touches_sensitive_path("Bash", &bash("cargo test -p vesper")));
+        assert!(!touches_sensitive_path(
+            "Bash",
+            &bash("cargo test -p vesper")
+        ));
     }
 }

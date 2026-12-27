@@ -135,6 +135,16 @@ pub struct Caps {
         deserialize_with = "null_default"
     )]
     pub native_file_tools: bool,
+    /// Runs against a configured local-model HTTP endpoint rather than an
+    /// external CLI binary, so control-plane features (such as automatic tool
+    /// classification) can call the local model directly in-process without
+    /// spawning a sidecar CLI session.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "null_default"
+    )]
+    pub local_model_transport: bool,
 }
 
 /// Bounds a Vesper MCP tool call on the CLI harnesses.
@@ -219,6 +229,7 @@ pub fn caps_of(harness: &str) -> Caps {
             resume: true,
             reports_context_tokens: true,
             mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
+            local_model_transport: true,
             ..Caps::default()
         },
         _ => Caps::default(),

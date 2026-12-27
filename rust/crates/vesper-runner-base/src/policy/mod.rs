@@ -16,6 +16,6 @@ pub use tool::{
 };
 pub use tool_classifier::{
     AutoTurnCache, CLASSIFIER_TIMEOUT, ClassifierCardMeta, ClassifierPreference, ClassifierRequest,
-    ClassifierVerdict, MAX_CLASSIFIER_CALLS_PER_TURN, MAX_CLASSIFIER_COMMAND_CHARS,
-    Stage1Decision, ToolClassifierBackend,
+    ClassifierVerdict, MAX_CLASSIFIER_CALLS_PER_TURN, MAX_CLASSIFIER_COMMAND_CHARS, Stage1Decision,
+    ToolClassifierBackend,
 };

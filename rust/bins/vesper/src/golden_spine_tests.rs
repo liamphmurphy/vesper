@@ -791,9 +791,7 @@ impl TurnExecutor for LoopbackGitTurnExecutor {
         req: vesper_node_proto::ClassifyToolRequest,
         cancel: CancellationToken,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a,
-        >,
+        Box<dyn std::future::Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a>,
     > {
         self.inner.classify_tool(req, cancel)
     }

@@ -1013,11 +1013,20 @@ fn turn(inv: Inv) {
                 };
                 let (out, err) = combined_output(
                     "sh",
-                    &["-c", &format!("printf '%s' \"$1\" | {hook}"), "sh", &payload],
+                    &[
+                        "-c",
+                        &format!("printf '%s' \"$1\" | {hook}"),
+                        "sh",
+                        &payload,
+                    ],
                     None,
                 );
                 let out_s = go_string(&out);
-                (err.is_none() && !out_s.contains("\"deny\""), err.is_none(), out_s)
+                (
+                    err.is_none() && !out_s.contains("\"deny\""),
+                    err.is_none(),
+                    out_s,
+                )
             };
             answer = if !ok {
                 format!("policy=error:{detail}")

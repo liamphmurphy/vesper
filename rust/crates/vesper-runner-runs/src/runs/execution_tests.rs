@@ -2603,7 +2603,11 @@ async fn host_auto_approval_pipeline_and_mid_turn_downgrade() {
     let d = policy
         .check_tool(
             &caller,
-            &check("Bash", json!({"command": "echo downgrade-me > out.txt"}), 60),
+            &check(
+                "Bash",
+                json!({"command": "echo downgrade-me > out.txt"}),
+                60,
+            ),
         )
         .await
         .unwrap();

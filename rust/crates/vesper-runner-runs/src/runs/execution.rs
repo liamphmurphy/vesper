@@ -24,8 +24,8 @@ use super::chat_personas::{chat_speaker_id, owner_personas};
 use super::coordinator::sync_coordinator_child_state;
 use super::{PURPOSE_CHAT, Service, TERMINAL, event};
 use crate::execution::{
-    APPROVAL_AUTO, APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_CONTAINED, BACKEND_HOST, BACKEND_MICROVM,
-    MARKER_HOST_REFUSED_LOCKED, MARKER_SWITCHED_TO_MICROVM, OPTION_HOST_APPROVALS,
+    APPROVAL_AUTO, APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_CONTAINED, BACKEND_HOST,
+    BACKEND_MICROVM, MARKER_HOST_REFUSED_LOCKED, MARKER_SWITCHED_TO_MICROVM, OPTION_HOST_APPROVALS,
     OPTION_HOST_NODE, OPTION_ISOLATION, SEGMENT_REASON_BACKEND_CHANGED, is_host_class,
     marker_following_space_default, marker_ran_in_microvm_instead, marker_switched_to_contained,
     marker_switched_to_contained_approved, marker_switched_to_host,

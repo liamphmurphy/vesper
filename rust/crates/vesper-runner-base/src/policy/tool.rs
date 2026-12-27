@@ -826,9 +826,7 @@ impl ToolPolicyService {
                 || (!yolo && host_needs_approval(&scopes)))
         {
             let empty_allows = Value::Array(Vec::new());
-            let allows = chat_host
-                .as_ref()
-                .map_or(&empty_allows, |(_, _, a, _)| a);
+            let allows = chat_host.as_ref().map_or(&empty_allows, |(_, _, a, _)| a);
             let mut host_auto_approved = false;
             let mut classifier_meta: Option<ClassifierCardMeta> = None;
 
@@ -876,9 +874,7 @@ impl ToolPolicyService {
                         .fetch_optional(&self.pool)
                         .await?;
                         let turn_id = active_turn.as_ref().map(|(id, _)| *id);
-                        let user_intent = active_turn
-                            .map(|(_, msg)| msg)
-                            .unwrap_or_default();
+                        let user_intent = active_turn.map(|(_, msg)| msg).unwrap_or_default();
                         let turn_key = turn_id.unwrap_or(run.id);
                         let call_hash = AutoTurnCache::call_hash(&detail);
                         if self
@@ -918,9 +914,7 @@ impl ToolPolicyService {
                                 turn_id,
                                 harness: run.harness.clone(),
                                 run_model: run.model.clone(),
-                                local_only: chat_host
-                                    .as_ref()
-                                    .is_some_and(|(_, _, _, lo)| *lo),
+                                local_only: chat_host.as_ref().is_some_and(|(_, _, _, lo)| *lo),
                                 backend: run_isolation(&run.resolved_spec).to_owned(),
                                 user_intent,
                                 tool: check.tool.clone(),
@@ -1308,12 +1302,13 @@ impl ToolPolicyService {
             "tool": tool,
             "summary": summary,
         });
-        let _ =
-            sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
-                .bind(run_id)
-                .bind(&payload)
-                .execute(&self.pool)
-                .await;
+        let _ = sqlx::query(
+            "INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)",
+        )
+        .bind(run_id)
+        .bind(&payload)
+        .execute(&self.pool)
+        .await;
     }
 
     async fn record_tool_auto_approved(
@@ -1335,12 +1330,13 @@ impl ToolPolicyService {
         if let Some(m) = model.filter(|s| !s.is_empty()) {
             payload["model"] = Value::String(m.to_owned());
         }
-        let _ =
-            sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
-                .bind(run_id)
-                .bind(&payload)
-                .execute(&self.pool)
-                .await;
+        let _ = sqlx::query(
+            "INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)",
+        )
+        .bind(run_id)
+        .bind(&payload)
+        .execute(&self.pool)
+        .await;
     }
 
     #[allow(clippy::too_many_arguments)]

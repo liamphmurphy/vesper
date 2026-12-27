@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_harness::agentdef::{EXPLORER_AGENT, HARNESS_LOCAL, HARNESSES, SUBAGENT_TIER_FAST};
+use vesper_harness::agentdef::{EXPLORER_AGENT, HARNESSES, SUBAGENT_TIER_FAST, caps_of};
 use vesper_node_proto::{ClassifyToolRequest, PreparedCredentialBundle};
 use vesper_realtime::node_lease::NodeLeaseCoordinator;
 use vesper_runner_base::chatmodels::{
@@ -203,9 +203,13 @@ impl ControlPlaneToolClassifier {
             pool: self.pool.clone(),
             secret_box: self.current_secret_box(),
         });
-        if let Err(err) =
-            populate_harness_credentials_into(Some(&reader), req.workspace_id, harness, &mut credentials)
-                .await
+        if let Err(err) = populate_harness_credentials_into(
+            Some(&reader),
+            req.workspace_id,
+            harness,
+            &mut credentials,
+        )
+        .await
         {
             tracing::debug!(err = %err, harness, "classifier credential lookup failed");
         }
@@ -222,40 +226,46 @@ impl ControlPlaneToolClassifier {
             credentials,
         };
 
-        Some(match self.node_leases.classify_tool(&node_id, rpc_req, self.timeout).await {
-            Ok(res) if res.ok => {
-                let used = if res.model_used.trim().is_empty() {
-                    model
-                } else {
-                    res.model_used
-                };
-                verdict_from_raw(&res.response_text, &used)
-            }
-            Ok(res) => {
-                let err = res
-                    .error
-                    .unwrap_or_else(|| "Tool classifier returned an error".to_owned());
-                let verdict_kind = if err.to_ascii_lowercase().contains("timed out") {
-                    "timeout"
-                } else {
-                    "error"
-                };
-                let used = if res.model_used.trim().is_empty() {
-                    model
-                } else {
-                    res.model_used
-                };
-                ClassifierVerdict::escalate(verdict_kind, err, used)
-            }
-            Err(err) => {
-                tracing::debug!(err = %err, node_id = %node_id, "node tool classifier RPC failed");
-                ClassifierVerdict::escalate(
-                    "unavailable",
-                    "Runner node tool classifier unavailable",
-                    model,
-                )
-            }
-        })
+        Some(
+            match self
+                .node_leases
+                .classify_tool(&node_id, rpc_req, self.timeout)
+                .await
+            {
+                Ok(res) if res.ok => {
+                    let used = if res.model_used.trim().is_empty() {
+                        model
+                    } else {
+                        res.model_used
+                    };
+                    verdict_from_raw(&res.response_text, &used)
+                }
+                Ok(res) => {
+                    let err = res
+                        .error
+                        .unwrap_or_else(|| "Tool classifier returned an error".to_owned());
+                    let verdict_kind = if err.to_ascii_lowercase().contains("timed out") {
+                        "timeout"
+                    } else {
+                        "error"
+                    };
+                    let used = if res.model_used.trim().is_empty() {
+                        model
+                    } else {
+                        res.model_used
+                    };
+                    ClassifierVerdict::escalate(verdict_kind, err, used)
+                }
+                Err(err) => {
+                    tracing::debug!(err = %err, node_id = %node_id, "node tool classifier RPC failed");
+                    ClassifierVerdict::escalate(
+                        "unavailable",
+                        "Runner node tool classifier unavailable",
+                        model,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -280,9 +290,9 @@ impl ToolClassifierBackend for ControlPlaneToolClassifier {
         req: &'a ClassifierRequest,
     ) -> Pin<Box<dyn Future<Output = ClassifierVerdict> + Send + 'a>> {
         Box::pin(async move {
-            // `local_only` chats and the `local` harness strictly use Path A
-            // (never route tool inputs to cloud harness CLIs).
-            if req.local_only || req.harness.trim() == HARNESS_LOCAL {
+            // `local_only` chats and local-model harnesses strictly use Path A
+            // (never route tool inputs to external CLI harnesses).
+            if req.local_only || caps_of(req.harness.trim()).local_model_transport {
                 return self.classify_local(req).await.unwrap_or_else(|| {
                     ClassifierVerdict::escalate(
                         "unavailable",
@@ -405,7 +415,10 @@ mod tests {
             lo_verdict,
             ClassifierVerdict::Escalate { ref verdict, .. } if verdict == "unavailable"
         ));
-        assert!(handle.rx.try_recv().is_err(), "local_only must not use Path B");
+        assert!(
+            handle.rx.try_recv().is_err(),
+            "local_only must not use Path B"
+        );
 
         // 2. Path B happy-path allow.
         let leases_bg = Arc::clone(&leases);
