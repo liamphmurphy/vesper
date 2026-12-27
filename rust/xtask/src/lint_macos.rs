@@ -15,8 +15,10 @@ use regex::Regex;
 /// after Wave 3 runtime slimming, Wave 4 mirror collapses, and moving domain
 /// `Codable` DTOs to `domain-api-schemas.yaml` it is ~59,762 LOC; after deleting
 /// pure forwarders to Rust exports and generated-conformance duplicates it is ~56,868 LOC; after
-/// handing domain and opted-in OpenAPI records to Rust instead of mirroring them it is ~49,243 LOC.
-pub const VESPER_CORE_MAX_LOC: usize = 49_300;
+/// handing domain and opted-in OpenAPI records to Rust instead of mirroring them it is ~49,243 LOC;
+/// after deleting the Swift nothing reaches since the GPUI cutover (the old SwiftUI screens' logic)
+/// it is ~25,849 LOC.
+pub const VESPER_CORE_MAX_LOC: usize = 25_900;
 
 /// Files under `macos/Sources/VesperCore/` allowed to reference `URLSession`
 /// (byte-transport pipe, TLS pinning, process health check, backup/update transfer).
