@@ -117,7 +117,7 @@ fn field<'a>(obj: &'a Value, key: &str) -> &'a str {
 fn list<'a>(obj: &'a Value, key: &str) -> &'a [Value] {
     obj[key].as_array().map_or(&[], Vec::as_slice)
 }
-fn valid(id: &str) -> bool {
+pub(super) fn valid(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
@@ -643,6 +643,26 @@ impl Workspace {
     }
     pub(super) fn show_threads(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(Threads, w, cx)
+    }
+    /// Opens Threads on one aside of chat `page`, as its transcript row links.
+    pub(super) fn open_thread(
+        &mut self,
+        page: usize,
+        id: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.nav.current() != page || !valid(&id) {
+            return;
+        }
+        self.open_panel(Threads, w, cx);
+        let r = &mut self.pages[page].review;
+        if r.panel != Threads || r.sending {
+            return;
+        }
+        r.select_thread(Some(id), w, cx);
+        self.refresh_inspector(page, w, cx);
+        cx.notify();
     }
     /// The Work pane is beside chat `i`, so its rail can mark what it shows.
     pub(super) fn work_visible(&self, i: usize) -> bool {
