@@ -2212,6 +2212,13 @@ pub struct PrGateCheckSpec {
     /// `ci` for a check only CI runs.
     #[serde(default, rename = "where")]
     pub run_where: String,
+    /// Globs (path sets expanded): the check doesn't apply when every changed
+    /// path matches one (`skip_if_only:` in `.vesper/gates.yaml`).
+    #[serde(default)]
+    pub skip_if_only: Vec<String>,
+    /// Globs: when set, the check applies only if a changed path matches one.
+    #[serde(default)]
+    pub when_changed: Vec<String>,
 }
 
 /// Why `check` is left to CI instead of run here, if it is: it is `where:
@@ -2268,6 +2275,21 @@ pub fn deferred_gate_receipt(check: &PrGateCheckSpec, reason: &str) -> serde_jso
         "exit_code": serde_json::Value::Null,
         "duration_ms": 0,
         "output": format!("deferred to CI: {reason}"),
+    })
+}
+
+/// The receipt for a check the change doesn't touch (its `skip_if_only` or
+/// `when_changed` paths), which passes without running.
+pub fn not_applicable_gate_receipt(check: &PrGateCheckSpec, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": check.name,
+        "command": check.command,
+        "passed": true,
+        "status": "skipped",
+        "outcome": "not_applicable",
+        "exit_code": serde_json::Value::Null,
+        "duration_ms": 0,
+        "output": format!("skipped: {reason}"),
     })
 }
 
@@ -2484,6 +2506,7 @@ pub fn parse_checks_from_gates_yaml_filtered(
                 needs,
                 ci_job: text("ci_job"),
                 run_where: text("where"),
+                ..PrGateCheckSpec::default()
             });
         }
         if saw_any {

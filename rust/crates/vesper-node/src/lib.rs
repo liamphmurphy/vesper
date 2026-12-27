@@ -39,8 +39,8 @@ pub use error::NodeError;
 pub use executor::{
     ContextTracker, MAX_GATE_CHECK_OUTPUT_BYTES, NodeSandboxMode, PrGateCheckSpec,
     PrGateJobPayload, PushStageJobPayload, SubagentJobPayload, deferred_gate_receipt,
-    gate_check_deferral, parse_checks_from_gates_yaml, parse_checks_from_gates_yaml_filtered,
-    stored_run_event,
+    gate_check_deferral, not_applicable_gate_receipt, parse_checks_from_gates_yaml,
+    parse_checks_from_gates_yaml_filtered, stored_run_event,
 };
 pub use git::{
     DEFAULT_GIT_AUTHOR_EMAIL, DEFAULT_GIT_AUTHOR_NAME, IsolatedSubagentWorktree,

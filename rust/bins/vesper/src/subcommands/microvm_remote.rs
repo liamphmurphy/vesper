@@ -25,7 +25,7 @@ use vesper_harness::login_files::is_login_file;
 use vesper_node::turn_code::TurnCode;
 use vesper_node::{
     MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload, deferred_gate_receipt,
-    gate_check_deferral, parse_checks_from_gates_yaml_filtered, zeroize_bundle, zeroize_string,
+    gate_check_deferral, not_applicable_gate_receipt, zeroize_bundle, zeroize_string,
 };
 use vesper_node_proto::{PreparedTurnSpec, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::backend::{Backend, ExecSpec, shell_quote};
@@ -700,6 +700,385 @@ pub(super) async fn push_zero_db_checkpoint_on(
     out
 }
 
+/// The argv a gate command or capability probe runs as in the guest. Not a
+/// login shell (`sh -lc`, as on host nodes, where it loads the person's
+/// toolchains): the image's Debian `/etc/profile` resets a non-root `PATH`,
+/// dropping the run's Nix profile (`~/.nix-profile/bin`), so `cargo` and the
+/// rest of the space's packages went missing. The backend's `PATH` already
+/// has everything the agent's own turn had.
+fn guest_shell_argv(command: &str) -> Vec<String> {
+    vec!["sh".to_string(), "-c".to_string(), command.to_string()]
+}
+
+const GATE_CONFIG_MARKER: &str = "--vesper-gate-config--";
+const GATE_CHANGED_MARKER: &str = "--vesper-gate-changed--";
+const GATE_END_MARKER: &str = "--vesper-gate-end--";
+
+/// Prints the base branch's `.vesper/gates.yaml` and the paths the checkout
+/// changes from where it left that branch (committed, uncommitted and
+/// untracked), between markers. The base is `origin`'s default branch,
+/// fetched when the proxy can, else the clone's own `origin/HEAD`. Prints
+/// nothing it can't work out.
+fn gate_context_script(dir: &str) -> String {
+    format!(
+        "cd -- {} 2>/dev/null || exit 0\n\
+         [ -d .git ] || exit 0\n\
+         tip=\n\
+         base_branch=$(git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\\(.*\\)\\tHEAD$|\\1|p' | head -n 1)\n\
+         if [ -n \"$base_branch\" ] && git fetch -q --no-tags origin \"refs/heads/$base_branch\" 2>/dev/null; then\n\
+           tip=$(git rev-parse -q --verify 'FETCH_HEAD^{{commit}}' || true)\n\
+         fi\n\
+         [ -n \"$tip\" ] || tip=$(git rev-parse -q --verify 'refs/remotes/origin/HEAD^{{commit}}' || true)\n\
+         [ -n \"$tip\" ] || exit 0\n\
+         echo '{GATE_CONFIG_MARKER}'\n\
+         if [ -n \"$(git ls-tree \"$tip\" -- .vesper/gates.yaml)\" ]; then\n\
+           git show \"$tip:.vesper/gates.yaml\"\n\
+         elif [ -n \"$(git ls-tree \"$tip\" -- .vesper/gates.yml)\" ]; then\n\
+           git show \"$tip:.vesper/gates.yml\"\n\
+         fi\n\
+         echo '{GATE_CHANGED_MARKER}'\n\
+         base=$(git merge-base \"$tip\" HEAD) || exit 0\n\
+         git -c core.quotepath=off diff --name-only \"$base\" --\n\
+         git -c core.quotepath=off ls-files --others --exclude-standard\n\
+         echo '{GATE_END_MARKER}'\n",
+        shell_quote(dir)
+    )
+}
+
+/// What [`gate_context_script`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct GateContext {
+    /// The base branch's gate config, when it has one.
+    pub base_config: Option<String>,
+    /// The paths the checkout changes from its base; `None` when unknown, so
+    /// every check runs.
+    pub changed: Option<Vec<String>>,
+}
+
+impl GateContext {
+    /// Why `check` doesn't apply to this change, when its `skip_if_only` or
+    /// `when_changed` paths rule it out (as `command_matches_changed` decides
+    /// for the control plane's gates).
+    fn not_applicable(&self, check: &vesper_node::PrGateCheckSpec) -> Option<String> {
+        let changed = self.changed.as_deref()?;
+        let cmd = vesper_runner::prgates::config::CommandSpec {
+            skip_if_only: check.skip_if_only.clone(),
+            when_changed: check.when_changed.clone(),
+            ..Default::default()
+        };
+        (!vesper_runner::prgates::config::command_matches_changed(&cmd, changed))
+            .then(|| "the change touches none of the paths it checks".to_string())
+    }
+}
+
+pub(super) fn parse_gate_context(out: &str) -> GateContext {
+    let Some((_, after_config)) = out.split_once(&format!("{GATE_CONFIG_MARKER}\n")) else {
+        return GateContext::default();
+    };
+    let (config, after_changed) = after_config
+        .split_once(&format!("{GATE_CHANGED_MARKER}\n"))
+        .unwrap_or((after_config, ""));
+    let config = config.trim_end_matches('\n');
+    let changed = after_changed.split_once(GATE_END_MARKER).map(|(paths, _)| {
+        let mut seen = HashSet::new();
+        paths
+            .lines()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && seen.insert(*p))
+            .map(ToOwned::to_owned)
+            .collect()
+    });
+    GateContext {
+        base_config: (!config.trim().is_empty()).then(|| config.to_string()),
+        changed,
+    }
+}
+
+/// Executes a zero-DB `PrGate` job inside the run's guest VM, mirroring
+/// `ProcessTurnExecutor::execute_pr_gate_job`.
+pub(super) async fn execute_pr_gate_job_on(
+    backend: &dyn Backend,
+    req: TurnJobRequest,
+    cancel: CancellationToken,
+) -> TurnJobResult {
+    let payload: PrGateJobPayload = match serde_json::from_value(req.payload.clone()) {
+        Ok(p) => p,
+        Err(err) => {
+            return gate_fail_result(&req, format!("invalid pr_gate job payload: {err}"));
+        }
+    };
+
+    let repo_dir = match payload
+        .directory
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && *d != ".")
+    {
+        Some(dir) => match checkout_dir(dir) {
+            Some(d) => d,
+            None => {
+                return gate_fail_result(
+                    &req,
+                    format!("unsafe gate directory outside workspace: {dir:?}"),
+                );
+            }
+        },
+        None => String::new(),
+    };
+
+    let sensitive: Vec<String> = payload.env.values().cloned().collect();
+    let redact_map = redact_env(&sensitive);
+    let gate_env: HashMap<String, String> = payload.env.into_iter().collect();
+
+    // Inference runs on the control plane; the guest only supplies the files.
+    if payload.op.as_deref() == Some("infer") {
+        let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+        let script = format!(
+            "cd -- {} || exit 1\npython3 -c {}\n",
+            shell_quote(cd_target),
+            shell_quote(&vesper_node::infer_scan::scan_script())
+        );
+        return match git_step_on(
+            backend,
+            &cancel,
+            &req.run_id,
+            "vesper-pr-gate-infer",
+            script,
+            HashMap::new(),
+        )
+        .await
+        {
+            Ok((0, out)) => {
+                match out
+                    .trim()
+                    .lines()
+                    .next_back()
+                    .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .filter(|v| v.get("infer_files").is_some())
+                {
+                    Some(result) => TurnJobResult {
+                        job_id: req.job_id,
+                        run_id: req.run_id,
+                        kind: TurnJobKind::PrGate,
+                        ok: true,
+                        result,
+                        error: None,
+                    },
+                    None => gate_fail_result(&req, "infer scan returned no files".into()),
+                }
+            }
+            Ok((code, out)) => gate_fail_result(
+                &req,
+                format!(
+                    "infer scan exited {code}: {}",
+                    redact(out.trim(), &redact_map)
+                ),
+            ),
+            Err(err) => gate_fail_result(&req, redact(&err, &redact_map)),
+        };
+    }
+
+    let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+    let context = match git_step_on(
+        backend,
+        &cancel,
+        &req.run_id,
+        "vesper-pr-gate-context",
+        gate_context_script(cd_target),
+        HashMap::new(),
+    )
+    .await
+    {
+        Ok((0, out)) => parse_gate_context(&out),
+        Ok(_) | Err(_) => GateContext::default(),
+    };
+    let checks = if payload.checks.is_empty() {
+        // The base branch's gates, never the branch's own copy: a branch
+        // could otherwise weaken the gates it is checked against.
+        context
+            .base_config
+            .as_deref()
+            .and_then(|raw| vesper_runner::prgates::config::parse_yaml(raw.as_bytes()).ok())
+            .map(|cfg| {
+                crate::workers::gate_checks_from_config(&cfg, &payload.disabled_gates, None)
+                    .into_iter()
+                    .filter_map(|c| serde_json::from_value(c).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        payload.checks
+    };
+
+    let mut receipts = Vec::new();
+    let mut failed_names = Vec::new();
+    let mut probed = HashMap::new();
+
+    if payload.clean_worktree {
+        let started = Instant::now();
+        let script = format!(
+            "cd -- {} && git status --porcelain --ignore-submodules=dirty",
+            shell_quote(cd_target)
+        );
+        let spec = ExecSpec {
+            name: "vesper-pr-gate-clean".to_string(),
+            argv: vec!["sh".to_string(), "-c".to_string(), script],
+            env: gate_env.clone(),
+            dir: String::new(),
+            files: HashMap::new(),
+            networks: Vec::new(),
+        };
+        match exec_capture(
+            backend,
+            &cancel,
+            &req.run_id,
+            spec,
+            Some(GIT_STEP_TIMEOUT_SECS),
+        )
+        .await
+        {
+            Ok(out) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                let code = out.code;
+                // Only stdout is porcelain: git warns on stderr (an unreadable
+                // `lost+found/` at the VM disk's root, say) on a clean tree.
+                let dirty: Vec<String> = if code == 0 {
+                    filter_dirty_worktree_lines(&out.stdout)
+                        .into_iter()
+                        .map(ToOwned::to_owned)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let passed = code == 0 && dirty.is_empty();
+                if !passed {
+                    failed_names.push("clean_worktree".to_string());
+                }
+                let output = if code == 0 {
+                    dirty.join("\n")
+                } else {
+                    redact(out.combined().trim(), &redact_map)
+                };
+                receipts.push(serde_json::json!({
+                    "name": "clean_worktree",
+                    "passed": passed,
+                    "exit_code": code,
+                    "duration_ms": duration_ms,
+                    "output": output,
+                }));
+            }
+            Err(err) => {
+                if cancel.is_cancelled() {
+                    return gate_fail_result(&req, "cancelled".to_string());
+                }
+                return gate_fail_result(&req, redact(&err.to_string(), &redact_map));
+            }
+        }
+    }
+
+    for check in checks {
+        if cancel.is_cancelled() {
+            return gate_fail_result(&req, "cancelled".to_string());
+        }
+        if let Some(reason) = context.not_applicable(&check) {
+            receipts.push(not_applicable_gate_receipt(&check, &reason));
+            continue;
+        }
+        let deferral = gate_check_deferral(&check, &mut probed, |script| {
+            let spec = ExecSpec {
+                name: format!("vesper-pr-gate-probe-{}", req.job_id),
+                argv: guest_shell_argv(script),
+                env: gate_env.clone(),
+                dir: repo_dir.clone(),
+                files: HashMap::new(),
+                networks: Vec::new(),
+            };
+            let (cancel, run_id) = (&cancel, &req.run_id);
+            async move {
+                match exec_capture(backend, cancel, run_id, spec, Some(15)).await {
+                    Ok(out) => (Some(out.code), out.combined()),
+                    Err(_) => (None, String::new()),
+                }
+            }
+        })
+        .await;
+        if let Some(reason) = deferral {
+            receipts.push(deferred_gate_receipt(&check, &reason));
+            continue;
+        }
+        let started = Instant::now();
+        let timeout_secs = check
+            .timeout_secs
+            .or(payload.timeout_secs)
+            .filter(|&s| s > 0);
+        let spec = ExecSpec {
+            name: format!("vesper-pr-gate-{}", req.job_id),
+            argv: guest_shell_argv(&check.command),
+            env: gate_env.clone(),
+            dir: repo_dir.clone(),
+            files: HashMap::new(),
+            networks: Vec::new(),
+        };
+        match exec_capture(backend, &cancel, &req.run_id, spec, timeout_secs)
+            .await
+            .map(|out| (out.code, out.combined()))
+        {
+            Ok((code, out)) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                let passed = code == 0;
+                if !passed {
+                    failed_names.push(check.name.clone());
+                }
+                let mut combined = redact(&out, &redact_map);
+                if combined.len() > MAX_GATE_CHECK_OUTPUT_BYTES {
+                    combined.truncate(combined.floor_char_boundary(MAX_GATE_CHECK_OUTPUT_BYTES));
+                }
+                receipts.push(serde_json::json!({
+                    "name": check.name,
+                    "command": check.command,
+                    "passed": passed,
+                    "exit_code": code,
+                    "duration_ms": duration_ms,
+                    "output": if code == 124 && combined.trim().is_empty() {
+                        "check timed out".to_string()
+                    } else {
+                        combined.trim().to_string()
+                    },
+                }));
+            }
+            Err(_) if cancel.is_cancelled() => {
+                return gate_fail_result(&req, "cancelled".to_string());
+            }
+            Err(err) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                failed_names.push(check.name.clone());
+                receipts.push(serde_json::json!({
+                    "name": check.name,
+                    "command": check.command,
+                    "passed": false,
+                    "exit_code": serde_json::Value::Null,
+                    "duration_ms": duration_ms,
+                    "output": redact(&err.to_string(), &redact_map),
+                }));
+            }
+        }
+    }
+
+    let all_passed = failed_names.is_empty();
+    let error = (!all_passed).then(|| format!("PR gates failed: {}", failed_names.join(", ")));
+    TurnJobResult {
+        job_id: req.job_id,
+        run_id: req.run_id,
+        kind: TurnJobKind::PrGate,
+        ok: all_passed,
+        result: serde_json::json!({
+            "passed": all_passed,
+            "checks": receipts,
+        }),
+        error,
+    }
+}
+
 /// Executes a zero-DB `PushStage` job: reads the branch's commit and staged
 /// review in the guest, bundles the commits there with no credential, and
 /// pushes the bundle from this host to the request's staging ref on the
@@ -1046,270 +1425,13 @@ impl MicroVmNodeTurnExecutor {
         push_zero_db_checkpoint_on(self.mv.as_ref(), cancel, spec, git_env, sensitive).await
     }
 
-    /// Executes a zero-DB `PrGate` job inside the run's guest VM, mirroring
-    /// `ProcessTurnExecutor::execute_pr_gate_job`.
+    /// Executes a zero-DB `PrGate` job (see [`execute_pr_gate_job_on`]).
     pub(super) async fn execute_pr_gate_job(
         &self,
         req: TurnJobRequest,
         cancel: CancellationToken,
     ) -> TurnJobResult {
-        let payload: PrGateJobPayload = match serde_json::from_value(req.payload.clone()) {
-            Ok(p) => p,
-            Err(err) => {
-                return gate_fail_result(&req, format!("invalid pr_gate job payload: {err}"));
-            }
-        };
-
-        let repo_dir = match payload
-            .directory
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty() && *d != ".")
-        {
-            Some(dir) => match checkout_dir(dir) {
-                Some(d) => d,
-                None => {
-                    return gate_fail_result(
-                        &req,
-                        format!("unsafe gate directory outside workspace: {dir:?}"),
-                    );
-                }
-            },
-            None => String::new(),
-        };
-
-        let sensitive: Vec<String> = payload.env.values().cloned().collect();
-        let redact_map = redact_env(&sensitive);
-        let gate_env: HashMap<String, String> = payload.env.into_iter().collect();
-
-        // Inference runs on the control plane; the guest only supplies the files.
-        if payload.op.as_deref() == Some("infer") {
-            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
-            let script = format!(
-                "cd -- {} || exit 1\npython3 -c {}\n",
-                shell_quote(cd_target),
-                shell_quote(&vesper_node::infer_scan::scan_script())
-            );
-            return match self
-                .git_step(
-                    &cancel,
-                    &req.run_id,
-                    "vesper-pr-gate-infer",
-                    script,
-                    HashMap::new(),
-                )
-                .await
-            {
-                Ok((0, out)) => {
-                    match out
-                        .trim()
-                        .lines()
-                        .next_back()
-                        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                        .filter(|v| v.get("infer_files").is_some())
-                    {
-                        Some(result) => TurnJobResult {
-                            job_id: req.job_id,
-                            run_id: req.run_id,
-                            kind: TurnJobKind::PrGate,
-                            ok: true,
-                            result,
-                            error: None,
-                        },
-                        None => gate_fail_result(&req, "infer scan returned no files".into()),
-                    }
-                }
-                Ok((code, out)) => gate_fail_result(
-                    &req,
-                    format!(
-                        "infer scan exited {code}: {}",
-                        redact(out.trim(), &redact_map)
-                    ),
-                ),
-                Err(err) => gate_fail_result(&req, redact(&err, &redact_map)),
-            };
-        }
-
-        let checks = if payload.checks.is_empty() {
-            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
-            let read_script = format!(
-                "cd -- {} 2>/dev/null || exit 0\n\
-                 if [ -f .vesper/gates.yaml ]; then cat .vesper/gates.yaml\n\
-                 elif [ -f .vesper/gates.yml ]; then cat .vesper/gates.yml\n\
-                 fi\n",
-                shell_quote(cd_target)
-            );
-            match self
-                .git_step(
-                    &cancel,
-                    &req.run_id,
-                    "vesper-pr-gate-config",
-                    read_script,
-                    HashMap::new(),
-                )
-                .await
-            {
-                Ok((0, raw)) => {
-                    parse_checks_from_gates_yaml_filtered(&raw, &payload.disabled_gates)
-                }
-                Ok(_) | Err(_) => Vec::new(),
-            }
-        } else {
-            payload.checks
-        };
-
-        let mut receipts = Vec::new();
-        let mut failed_names = Vec::new();
-        let mut probed = HashMap::new();
-
-        if payload.clean_worktree {
-            let started = Instant::now();
-            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
-            let script = format!(
-                "cd -- {} && git status --porcelain --ignore-submodules=dirty",
-                shell_quote(cd_target)
-            );
-            match self
-                .git_step(
-                    &cancel,
-                    &req.run_id,
-                    "vesper-pr-gate-clean",
-                    script,
-                    gate_env.clone(),
-                )
-                .await
-            {
-                Ok((code, out)) => {
-                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    let dirty = if code == 0 {
-                        filter_dirty_worktree_lines(&out)
-                    } else {
-                        Vec::new()
-                    };
-                    let passed = code == 0 && dirty.is_empty();
-                    if !passed {
-                        failed_names.push("clean_worktree".to_string());
-                    }
-                    let output = if code == 0 {
-                        dirty.join("\n")
-                    } else {
-                        redact(out.trim(), &redact_map)
-                    };
-                    receipts.push(serde_json::json!({
-                        "name": "clean_worktree",
-                        "passed": passed,
-                        "exit_code": code,
-                        "duration_ms": duration_ms,
-                        "output": output,
-                    }));
-                }
-                Err(err) => {
-                    if cancel.is_cancelled() {
-                        return gate_fail_result(&req, "cancelled".to_string());
-                    }
-                    return gate_fail_result(&req, redact(&err, &redact_map));
-                }
-            }
-        }
-
-        for check in checks {
-            if cancel.is_cancelled() {
-                return gate_fail_result(&req, "cancelled".to_string());
-            }
-            let deferral = gate_check_deferral(&check, &mut probed, |script| {
-                let spec = ExecSpec {
-                    name: format!("vesper-pr-gate-probe-{}", req.job_id),
-                    argv: vec!["sh".to_string(), "-lc".to_string(), script.to_string()],
-                    env: gate_env.clone(),
-                    dir: repo_dir.clone(),
-                    files: HashMap::new(),
-                    networks: Vec::new(),
-                };
-                let (cancel, run_id) = (&cancel, &req.run_id);
-                async move {
-                    match self.run_exec_capture(cancel, run_id, spec, Some(15)).await {
-                        Ok((code, out)) => (Some(code), out),
-                        Err(_) => (None, String::new()),
-                    }
-                }
-            })
-            .await;
-            if let Some(reason) = deferral {
-                receipts.push(deferred_gate_receipt(&check, &reason));
-                continue;
-            }
-            let started = Instant::now();
-            let timeout_secs = check
-                .timeout_secs
-                .or(payload.timeout_secs)
-                .filter(|&s| s > 0);
-            let spec = ExecSpec {
-                name: format!("vesper-pr-gate-{}", req.job_id),
-                argv: vec!["sh".to_string(), "-lc".to_string(), check.command.clone()],
-                env: gate_env.clone(),
-                dir: repo_dir.clone(),
-                files: HashMap::new(),
-                networks: Vec::new(),
-            };
-            match self
-                .run_exec_capture(&cancel, &req.run_id, spec, timeout_secs)
-                .await
-            {
-                Ok((code, out)) => {
-                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    let passed = code == 0;
-                    if !passed {
-                        failed_names.push(check.name.clone());
-                    }
-                    let mut combined = redact(&out, &redact_map);
-                    if combined.len() > MAX_GATE_CHECK_OUTPUT_BYTES {
-                        combined
-                            .truncate(combined.floor_char_boundary(MAX_GATE_CHECK_OUTPUT_BYTES));
-                    }
-                    receipts.push(serde_json::json!({
-                        "name": check.name,
-                        "command": check.command,
-                        "passed": passed,
-                        "exit_code": code,
-                        "duration_ms": duration_ms,
-                        "output": if code == 124 && combined.trim().is_empty() {
-                            "check timed out".to_string()
-                        } else {
-                            combined.trim().to_string()
-                        },
-                    }));
-                }
-                Err(_) if cancel.is_cancelled() => {
-                    return gate_fail_result(&req, "cancelled".to_string());
-                }
-                Err(err) => {
-                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    failed_names.push(check.name.clone());
-                    receipts.push(serde_json::json!({
-                        "name": check.name,
-                        "command": check.command,
-                        "passed": false,
-                        "exit_code": serde_json::Value::Null,
-                        "duration_ms": duration_ms,
-                        "output": redact(&err.to_string(), &redact_map),
-                    }));
-                }
-            }
-        }
-
-        let all_passed = failed_names.is_empty();
-        let error = (!all_passed).then(|| format!("PR gates failed: {}", failed_names.join(", ")));
-        TurnJobResult {
-            job_id: req.job_id,
-            run_id: req.run_id,
-            kind: TurnJobKind::PrGate,
-            ok: all_passed,
-            result: serde_json::json!({
-                "passed": all_passed,
-                "checks": receipts,
-            }),
-            error,
-        }
+        execute_pr_gate_job_on(self.mv.as_ref(), req, cancel).await
     }
 
     /// Executes a zero-DB `PushStage` job (see [`execute_push_stage_job_on`]).
@@ -1441,8 +1563,23 @@ mod tests {
         let origin = root.join("origin.git");
         sh_in(
             root,
-            "git init -q --bare origin.git && git -C origin.git symbolic-ref HEAD refs/heads/main",
+            "git init -q --bare origin.git && git -C origin.git symbolic-ref HEAD refs/heads/main && \
+             git init -q -b main seed0 && cd seed0 && echo one > a.txt && git add a.txt && \
+             git commit -qm one && git push -q ../origin.git main",
         );
+        guest_checkout_from(root, &origin.to_string_lossy())
+    }
+
+    /// [`guest_checkout`] of an existing `origin`, in a new run workspace.
+    fn guest_checkout_from(
+        root: &std::path::Path,
+        origin: &str,
+    ) -> (
+        vesper_runner::engine::backend::Fake,
+        String,
+        std::path::PathBuf,
+        String,
+    ) {
         let fake = vesper_runner::engine::backend::Fake::new(root.join("runs"));
         let run_id = uuid::Uuid::new_v4().to_string();
         let ws = std::path::PathBuf::from(fake.workspace_dir(&run_id));
@@ -1450,10 +1587,8 @@ mod tests {
         sh_in(
             &ws,
             &format!(
-                "git init -q -b main app && cd app && echo one > a.txt && git add a.txt && \
-                 git commit -qm one && git remote add origin {origin} && git push -q origin main && \
-                 git fetch -q origin && git config remote.origin.pushurl {blocked}",
-                origin = shell_quote(&origin.to_string_lossy()),
+                "git clone -q {origin} app && cd app && git config remote.origin.pushurl {blocked}",
+                origin = shell_quote(origin),
                 blocked = shell_quote(&root.join("read-only-proxy").to_string_lossy()),
             ),
         );
@@ -1463,7 +1598,7 @@ mod tests {
             &app,
             "if git push -q origin HEAD:refs/heads/probe 2>/dev/null; then exit 1; fi",
         );
-        (fake, run_id, app, origin.to_string_lossy().into_owned())
+        (fake, run_id, app, origin.to_string())
     }
 
     /// Records the base once and reports it with the pushed work branches.
@@ -1708,6 +1843,226 @@ mod tests {
                 .unwrap_or_default()
                 .contains("no commits GitHub doesn't already have")
         );
+    }
+
+    fn gate_request(run_id: &str, payload: serde_json::Value) -> TurnJobRequest {
+        TurnJobRequest {
+            job_id: uuid::Uuid::new_v4().to_string(),
+            run_id: run_id.to_string(),
+            turn_id: None,
+            kind: TurnJobKind::PrGate,
+            isolation: String::new(),
+            payload,
+        }
+    }
+
+    fn receipt<'a>(res: &'a TurnJobResult, name: &str) -> &'a serde_json::Value {
+        res.result["checks"]
+            .as_array()
+            .and_then(|c| c.iter().find(|r| r["name"] == name))
+            .unwrap_or_else(|| panic!("no {name} receipt in {}", res.result))
+    }
+
+    /// git's warnings on stderr aren't dirty files: the microVM disk's root
+    /// `lost+found/` can't be read, and `git status` says so on every run.
+    #[tokio::test]
+    async fn clean_worktree_ignores_git_warnings_on_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake, run_id, app, _) = guest_checkout(tmp.path());
+        let lost = app.join("lost+found");
+        std::fs::create_dir(&lost).unwrap();
+        std::fs::set_permissions(&lost, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let warned = std::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&app)
+            .output()
+            .unwrap();
+        let payload =
+            serde_json::json!({ "op": "run", "directory": "app", "clean_worktree": true });
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        std::fs::set_permissions(&lost, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            String::from_utf8_lossy(&warned.stderr).contains("lost+found"),
+            "the repro needs git to warn on stderr"
+        );
+        assert_eq!(
+            receipt(&res, "clean_worktree")["passed"],
+            true,
+            "{}",
+            res.result
+        );
+        assert!(res.ok);
+
+        // A real change still fails it.
+        sh_in(&app, "echo dirty >> a.txt");
+        let payload =
+            serde_json::json!({ "op": "run", "directory": "app", "clean_worktree": true });
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        let clean = receipt(&res, "clean_worktree");
+        assert_eq!(clean["passed"], false);
+        assert_eq!(clean["output"], " M a.txt");
+    }
+
+    /// Gate commands keep the PATH the turn had. A login shell re-reads
+    /// `/etc/profile`, which on the guest image resets a non-root PATH and
+    /// drops the run's Nix profile (`cargo: command not found`); here a
+    /// profile that does the same stands in for it.
+    #[tokio::test]
+    async fn gate_commands_keep_the_turn_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake, run_id, _, _) = guest_checkout(tmp.path());
+        let home = tmp.path().join("home");
+        let tools = tmp.path().join("nix-profile-bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(home.join(".profile"), "PATH=/usr/bin:/bin\nexport PATH\n").unwrap();
+        std::fs::write(
+            home.join(".bash_profile"),
+            "PATH=/usr/bin:/bin\nexport PATH\n",
+        )
+        .unwrap();
+        let tool = tools.join("vesper-gate-tool");
+        std::fs::write(&tool, "#!/bin/sh\necho tool-ran\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", tools.display());
+        let payload = serde_json::json!({
+            "op": "run",
+            "directory": "app",
+            "env": { "HOME": home, "PATH": path },
+            "checks": [{ "name": "uses-tool", "command": "vesper-gate-tool" }],
+        });
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        let check = receipt(&res, "uses-tool");
+        assert_eq!(check["passed"], true, "{check}");
+        assert_eq!(check["output"], "tool-ran");
+    }
+
+    /// A check whose `skip_if_only` paths cover the whole change doesn't run,
+    /// whether it came from the control plane or the base branch's
+    /// `.vesper/gates.yaml`. A branch's own edits to that file don't count.
+    #[tokio::test]
+    async fn gates_skip_checks_the_change_does_not_touch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_, _, _, origin) = guest_checkout(tmp.path());
+        // The base branch's gates, pushed from a scratch clone.
+        sh_in(
+            tmp.path(),
+            &format!(
+                "git clone -q {origin} seed && cd seed && mkdir -p .vesper && cat > .vesper/gates.yaml <<'YAML'
+version: 2
+paths:
+  server-only:
+    - \"server/**\"
+checks:
+  - id: mac-build
+    gate: build
+    run: echo mac-ran
+    skip_if_only: [server-only]
+  - id: server-tests
+    gate: tests
+    run: echo server-ran
+YAML
+git add -A && git commit -qm gates && git push -q origin main",
+                origin = shell_quote(&origin)
+            ),
+        );
+        let (fake, run_id, app, _) = guest_checkout_from(tmp.path(), &origin);
+        sh_in(
+            &app,
+            "git checkout -qb feat/server && mkdir server && echo x > server/main.rs && \
+             git add -A && git commit -qm server",
+        );
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(
+                &run_id,
+                serde_json::json!({ "op": "run", "directory": "app" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(res.ok, "{}", res.result);
+        let mac = receipt(&res, "mac-build");
+        assert_eq!(mac["status"], "skipped", "{mac}");
+        assert_eq!(mac["outcome"], "not_applicable");
+        assert_eq!(receipt(&res, "server-tests")["output"], "server-ran");
+
+        // The control plane's checks carry the globs and skip the same way.
+        let payload = serde_json::json!({
+            "op": "run",
+            "directory": "app",
+            "checks": [
+                { "name": "mac-build", "command": "echo mac-ran", "skip_if_only": ["server/**"] },
+                { "name": "everything", "command": "echo ran", "skip_if_only": ["docs/**"] },
+            ],
+        });
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(receipt(&res, "mac-build")["status"], "skipped");
+        assert_eq!(receipt(&res, "everything")["output"], "ran");
+
+        // Weakening the gates on the branch changes nothing: the base's apply,
+        // and the change now touches more than server code, so mac-build runs.
+        sh_in(
+            &app,
+            "printf 'version: 2\\nchecks: []\\n' > .vesper/gates.yaml && git commit -qam weaken",
+        );
+        let res = execute_pr_gate_job_on(
+            &fake,
+            gate_request(
+                &run_id,
+                serde_json::json!({ "op": "run", "directory": "app" }),
+            ),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(
+            receipt(&res, "mac-build")["output"],
+            "mac-ran",
+            "{}",
+            res.result
+        );
+        assert_eq!(receipt(&res, "server-tests")["output"], "server-ran");
+    }
+
+    #[test]
+    fn gate_context_parses_config_and_changed_paths() {
+        let out = format!(
+            "{GATE_CONFIG_MARKER}\nversion: 2\n{GATE_CHANGED_MARKER}\na.rs\nb/c.rs\na.rs\n{GATE_END_MARKER}\n"
+        );
+        assert_eq!(
+            parse_gate_context(&out),
+            GateContext {
+                base_config: Some("version: 2".into()),
+                changed: Some(vec!["a.rs".into(), "b/c.rs".into()]),
+            }
+        );
+        // No base: nothing known, so every check runs.
+        assert_eq!(parse_gate_context(""), GateContext::default());
+        // A base without gates whose diff couldn't be read.
+        let out = format!("{GATE_CONFIG_MARKER}\n{GATE_CHANGED_MARKER}\n");
+        assert_eq!(parse_gate_context(&out), GateContext::default());
     }
 
     #[test]

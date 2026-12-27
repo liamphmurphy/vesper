@@ -2459,6 +2459,60 @@ fn extract_pr_gate_policy_controls(op: &str, params: &Value) -> (bool, Vec<Strin
     (clean_worktree, disabled_gates)
 }
 
+/// A repository's gate commands as Node Link `PrGateCheckSpec`s, in gate
+/// order, leaving out `disabled_gates`. Each runs from its `dir`, else
+/// `base_dir`. Shared with a zero-DB node's fallback read of the base
+/// branch's `.vesper/gates.yaml`.
+pub(crate) fn gate_checks_from_config(
+    cfg: &vesper_runner::prgates::config::RepoConfig,
+    disabled_gates: &[String],
+    base_dir: Option<&str>,
+) -> Vec<Value> {
+    let mut checks = Vec::new();
+    for (group, specs) in [
+        ("build", &cfg.commands.build),
+        ("lint", &cfg.commands.lint),
+        ("tests", &cfg.commands.tests),
+        ("codegen", &cfg.commands.codegen),
+    ] {
+        if disabled_gates.iter().any(|g| g == group) {
+            continue;
+        }
+        for (idx, cmd) in specs.iter().enumerate() {
+            let run_cmd = cmd.run.trim();
+            if run_cmd.is_empty() {
+                continue;
+            }
+            let name = if cmd.name.trim().is_empty() {
+                format!("{group}-{}", idx + 1)
+            } else {
+                cmd.name.trim().to_owned()
+            };
+            let effective_dir = if !cmd.dir.trim().is_empty() && cmd.dir.trim() != "." {
+                Some(cmd.dir.trim())
+            } else {
+                base_dir
+            };
+            let command = match effective_dir {
+                Some(d) => format!("cd {d} && {run_cmd}"),
+                None => run_cmd.to_owned(),
+            };
+            let timeout_secs = u64::try_from(cmd.timeout_seconds).ok().filter(|&s| s > 0);
+            checks.push(json!({
+                "name": name,
+                "command": command,
+                "timeout_secs": timeout_secs,
+                "needs": cmd.needs,
+                "ci_job": cmd.ci_job.trim(),
+                "where": cmd.run_where.trim(),
+                "skip_if_only": cmd.skip_if_only,
+                "when_changed": cmd.when_changed,
+            }));
+        }
+    }
+    checks
+}
+
 async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> Value {
     if let Some(checks) = params.get("checks").and_then(Value::as_array)
         && !checks.is_empty()
@@ -2484,45 +2538,7 @@ async fn build_pr_gate_job_payload(pool: &PgPool, op: &str, params: &Value) -> V
         && let Ok(Some(pol)) = get_repository_push_policy(pool, uid, repo).await
     {
         let cfg = parse_repo_config_json(&pol.gate_config);
-        for (group, specs) in [
-            ("build", &cfg.commands.build),
-            ("lint", &cfg.commands.lint),
-            ("tests", &cfg.commands.tests),
-            ("codegen", &cfg.commands.codegen),
-        ] {
-            if disabled_gates.iter().any(|g| g == group) {
-                continue;
-            }
-            for (idx, cmd) in specs.iter().enumerate() {
-                let run_cmd = cmd.run.trim();
-                if run_cmd.is_empty() {
-                    continue;
-                }
-                let name = if cmd.name.trim().is_empty() {
-                    format!("{group}-{}", idx + 1)
-                } else {
-                    cmd.name.trim().to_owned()
-                };
-                let effective_dir = if !cmd.dir.trim().is_empty() && cmd.dir.trim() != "." {
-                    Some(cmd.dir.trim())
-                } else {
-                    base_dir
-                };
-                let command = match effective_dir {
-                    Some(d) => format!("cd {d} && {run_cmd}"),
-                    None => run_cmd.to_owned(),
-                };
-                let timeout_secs = u64::try_from(cmd.timeout_seconds).ok().filter(|&s| s > 0);
-                checks.push(json!({
-                    "name": name,
-                    "command": command,
-                    "timeout_secs": timeout_secs,
-                    "needs": cmd.needs,
-                    "ci_job": cmd.ci_job.trim(),
-                    "where": cmd.run_where.trim(),
-                }));
-            }
-        }
+        checks = gate_checks_from_config(&cfg, &disabled_gates, base_dir);
     }
 
     json!({
