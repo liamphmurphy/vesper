@@ -107,6 +107,11 @@ jobs:
           docker run --rm --entrypoint /usr/local/bin/cloud-hypervisor vesper-runner:smoke --version
           docker run --rm --entrypoint /usr/local/bin/firecracker vesper-runner:smoke --version
           docker run --rm --entrypoint bwrap vesper-runner:smoke --version
+          # Code Mode's run_script starts vesper-sandbox from beside the server
+          # binary; prove it ships and runs a script in the runtime image.
+          test "$(echo '{"type":"init","code":"return 1 + 1;","tools":[]}' \
+            | docker run --rm -i --entrypoint /usr/local/bin/vesper-sandbox vesper:smoke)" \
+            = '{"type":"done","value":"2"}'
           # The harness CLIs come from agent-base and start for the runner's user.
           for cli in claude codex agy; do
             docker run --rm --entrypoint sh -e HOME=/tmp vesper-runner:smoke -c "${cli} --version"

@@ -92,6 +92,9 @@ pass "both Dockerfiles avoid COPY rust/target and BuildKit-only COPY --chmod"
 # Control-plane Dockerfile invariants
 assert_grep '^FROM debian:bookworm-slim' "${VESPER_DOCKERFILE}" "vesper.Dockerfile uses debian:bookworm-slim runtime"
 assert_grep 'cargo build --manifest-path rust/Cargo\.toml --release -p vesper --bin vesper' "${VESPER_DOCKERFILE}" "vesper.Dockerfile builds release vesper binary"
+# Code Mode (run_script) starts vesper-sandbox from beside the server binary.
+assert_grep '-p vesper-sandbox --bin vesper-sandbox' "${VESPER_DOCKERFILE}" "vesper.Dockerfile builds the vesper-sandbox Code Mode sidecar"
+assert_grep '^COPY --from=builder /out/vesper-sandbox /usr/local/bin/vesper-sandbox$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile ships vesper-sandbox beside /usr/local/bin/vesper"
 assert_grep '^USER 65532:65532$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile runs as non-root 65532:65532"
 assert_grep '^EXPOSE 8000$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile exposes port 8000"
 assert_grep 'API_ADDR=0\.0\.0\.0:8000' "${VESPER_DOCKERFILE}" "vesper.Dockerfile sets API_ADDR=0.0.0.0:8000"

@@ -130,8 +130,9 @@ COPY rust/xtask ./rust/xtask
 RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vesper-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vesper-cargo-target-${TARGETARCH},target=/src/rust/target,sharing=locked \
-    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked \
- && install -Dm0755 rust/target/release/vesper /out/vesper
+    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p vesper-sandbox --bin vesper-sandbox --locked \
+ && install -Dm0755 rust/target/release/vesper /out/vesper \
+ && install -Dm0755 rust/target/release/vesper-sandbox /out/vesper-sandbox
 
 FROM agent-base AS runtime
 
