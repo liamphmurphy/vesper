@@ -310,6 +310,8 @@ impl ProcessTurnExecutorConfig {
 #[derive(Debug, Clone)]
 pub struct ProcessTurnExecutor {
     sessions: crate::instant::SessionPool,
+    /// Each chat's git SSH key while a turn or its warm CLI uses it.
+    session_ssh: crate::credentials::SessionSshRegistry,
     cfg: ProcessTurnExecutorConfig,
     blobs: Option<Arc<NodeCasBlobClient>>,
     /// Runs with a live `contained` turn on this node (count of turns): its
@@ -319,17 +321,22 @@ pub struct ProcessTurnExecutor {
     run_locks: crate::workspace_cleanup::RunWorkspaceLocks,
 }
 
-struct ChatChild(tokio::process::Child);
+/// A warm session's process, and the SSH key folder its `GIT_SSH_COMMAND`
+/// names, dropped after the process is ended (fields drop in order).
+struct ChatChild {
+    child: tokio::process::Child,
+    _ssh: Option<Arc<crate::credentials::SessionSshFiles>>,
+}
 
 impl crate::instant::SessionGuard for ChatChild {
     fn alive(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(None))
+        matches!(self.child.try_wait(), Ok(None))
     }
 }
 
 impl Drop for ChatChild {
     fn drop(&mut self) {
-        kill_group_remnants(self.0.id());
+        kill_group_remnants(self.child.id());
     }
 }
 
@@ -363,9 +370,13 @@ struct HarnessProcessInput<'a> {
     /// The parent checkout an aside's turn reads (see [`AsidePlacement`]):
     /// mounted read-only, with its own `.vesper-run` hidden under bwrap.
     parent_workspace: Option<&'a Path>,
-    /// This turn's private `0700` credential scratch dir (prompt file, SSH
-    /// key); mounted read-only into the sandbox.
+    /// This turn's private `0700` credential scratch dir (prompt file, and
+    /// the SSH key unless `session_ssh` has it); mounted read-only into the
+    /// sandbox.
     turn_scratch: &'a Path,
+    /// The chat's SSH key folder for a turn whose CLI may stay warm
+    /// (instead of the key in `turn_scratch`); the warm process holds it.
+    session_ssh: Option<&'a Arc<crate::credentials::SessionSshFiles>>,
     /// Credential file contents to redact from output.
     secret_files: &'a [String],
     spec: &'a PreparedTurnSpec,
@@ -458,6 +469,7 @@ impl ProcessTurnExecutor {
             contained_runs: Arc::default(),
             run_locks: Default::default(),
             sessions: Default::default(),
+            session_ssh: Default::default(),
         };
         crate::sandbox::make_process_undumpable();
         exec.sweep_stale_turn_scratch();
@@ -736,6 +748,7 @@ impl ProcessTurnExecutor {
             extra_rw_dirs,
             parent_workspace,
             turn_scratch,
+            session_ssh,
             secret_files,
             spec,
             launch_env_base,
@@ -859,6 +872,7 @@ impl ProcessTurnExecutor {
         rw.extend(extra_rw_dirs.iter().cloned());
         rw.push(cache_dir.clone());
         let mut ro = vec![turn_scratch.to_path_buf()];
+        ro.extend(session_ssh.map(|ssh| ssh.dir().to_path_buf()));
         let mut hidden = Vec::new();
         if let Some(parent) = parent_workspace {
             // The scratch (`workspace_dir`) sits inside, writable over it.
@@ -1020,8 +1034,13 @@ impl ProcessTurnExecutor {
                 let session_binds = SandboxBinds {
                     chdir: binds.chdir.clone(),
                     rw: binds.rw.clone(),
+                    // A process that may outlive this turn sees only what
+                    // outlives it too.
                     ro: if reusable {
-                        Vec::new()
+                        session_ssh
+                            .map(|ssh| ssh.dir().to_path_buf())
+                            .into_iter()
+                            .collect()
                     } else {
                         binds.ro.clone()
                     },
@@ -1060,12 +1079,15 @@ impl ProcessTurnExecutor {
                             .stdout(Stdio::piped())
                             .stderr(Stdio::null());
                         configure_agent_command(&mut cmd, &env);
-                        let mut child = ChatChild(cmd.spawn()?);
+                        let mut child = ChatChild {
+                            child: cmd.spawn()?,
+                            _ssh: session_ssh.cloned(),
+                        };
                         let io = vesper_harness::session::SessionIo {
-                            stdin: Box::new(child.0.stdin.take().ok_or_else(|| {
+                            stdin: Box::new(child.child.stdin.take().ok_or_else(|| {
                                 NodeError::Protocol("missing session stdin".into())
                             })?),
-                            stdout: Box::new(child.0.stdout.take().ok_or_else(|| {
+                            stdout: Box::new(child.child.stdout.take().ok_or_else(|| {
                                 NodeError::Protocol("missing session stdout".into())
                             })?),
                         };
@@ -1600,6 +1622,7 @@ impl ProcessTurnExecutor {
                     },
                     parent_workspace: None,
                     turn_scratch: cred_guard.scratch_dir(),
+                    session_ssh: None,
                     secret_files: cred_guard.secret_file_contents(),
                     spec: &sub_spec,
                     launch_env_base: cred_guard.env(),
@@ -2817,12 +2840,29 @@ impl ProcessTurnExecutor {
                 email: git_author_email,
             } = GitAuthor::from_bundle(&cred_bundle);
 
-            let cred_guard = ZeroizingCredentialGuard::materialize_for_workspace(
-                &scratch_root,
-                Some(&workspace_dir),
-                &ctx.spec.env,
-                cred_bundle,
-            )?;
+            // A CLI that may stay warm for the next turn keeps the env it
+            // starts with, so its SSH key must outlive this turn.
+            let may_stay_warm = ctx.spec.instant_chat
+                && self.cfg.custom_command.is_none()
+                && self.mode_for(&ctx.spec.isolation, &ctx.spec.run_id)
+                    != NodeSandboxMode::Contained;
+            let cred_guard = if may_stay_warm {
+                ZeroizingCredentialGuard::materialize_for_warm_session(
+                    &scratch_root,
+                    Some(&workspace_dir),
+                    &ctx.spec.env,
+                    cred_bundle,
+                    &self.session_ssh,
+                    &ctx.spec.run_id,
+                )?
+            } else {
+                ZeroizingCredentialGuard::materialize_for_workspace(
+                    &scratch_root,
+                    Some(&workspace_dir),
+                    &ctx.spec.env,
+                    cred_bundle,
+                )?
+            };
 
             let use_host_ssh = should_use_host_ssh(
                 &ctx.spec.isolation,
@@ -2895,6 +2935,7 @@ impl ProcessTurnExecutor {
                         extra_rw_dirs: Vec::new(),
                         parent_workspace: aside.as_ref().map(|a| a.parent.as_path()),
                         turn_scratch: cred_guard.scratch_dir(),
+                        session_ssh: cred_guard.session_ssh(),
                         secret_files: cred_guard.secret_file_contents(),
                         spec: &ctx.spec,
                         launch_env_base: cred_guard.env(),
