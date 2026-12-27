@@ -77,8 +77,15 @@ impl Terminal {
     pub(super) fn show_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.visible {
             self.visible = true;
-            self.previous = w.focused(cx);
+            if w.window_handle() == self.parent_window {
+                self.previous = w.focused(cx);
+            }
             cx.emit(LayoutChanged);
+        }
+        if self.is_windowed() && self.window.is_none_or(|h| w.window_handle() != h.into()) {
+            self.pending_picker = true;
+            self.ensure_window(w, cx);
+            return;
         }
         self.act(TerminalAction::Picker, w, cx);
     }
@@ -258,13 +265,20 @@ impl Terminal {
         let result = launch.and_then(|s| self.tabs.open(s).map_err(|e| format!("{e:#}")));
         if !self.visible {
             self.visible = true;
-            self.previous = w.focused(cx);
+            if w.window_handle() == self.parent_window {
+                self.previous = w.focused(cx);
+            }
             cx.emit(LayoutChanged);
         }
         self.error = result.as_ref().err().cloned();
         if result.is_ok() {
             self.panel = None;
-            self.present(w, cx);
+            if self.is_windowed() && self.window.is_none_or(|h| w.window_handle() != h.into()) {
+                self.ensure_window(w, cx);
+                cx.notify();
+            } else {
+                self.present(w, cx);
+            }
         } else {
             cx.notify();
         }

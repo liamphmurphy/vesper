@@ -192,8 +192,9 @@ impl Terminal {
                 t.name = Some(p.name);
             }
             self.maximized = false;
+            let dock = p.layout.dock;
             self.preferences.layout.apply_profile(p.layout);
-            cx.emit(LayoutChanged);
+            self.place(dock, w, cx);
         }
     }
 }

@@ -13,6 +13,11 @@ use vesper_transport::{AuthConfig, Profile};
 pub(super) struct OpenWorkspaces(Vec<WeakEntity<Workspace>>);
 impl Global for OpenWorkspaces {}
 impl Workspace {
+    pub(super) fn open_workspace_count(cx: &App) -> usize {
+        cx.try_global::<OpenWorkspaces>()
+            .map(|w| w.0.iter().filter(|e| e.upgrade().is_some()).count())
+            .unwrap_or(1)
+    }
     pub(super) fn register_workspace(cx: &mut Context<Self>) {
         let workspace = cx.weak_entity();
         let registry = cx.default_global::<OpenWorkspaces>();
@@ -260,7 +265,7 @@ impl Workspace {
             {
                 return false;
             }
-            if cx.windows().len() > 1 {
+            if Workspace::open_workspace_count(cx) > 1 {
                 return true;
             }
             !request_close("last-window", cx)

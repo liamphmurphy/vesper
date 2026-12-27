@@ -37,11 +37,28 @@ impl Terminal {
     }
 
     pub(in crate::shell) fn place(&mut self, dock: Dock, w: &mut Window, cx: &mut Context<Self>) {
-        self.preferences.layout.dock = dock;
+        let was_windowed = self.is_windowed();
+        self.preferences.layout.set_dock(dock);
         self.drag = None;
         self.maximized = false;
         self.panel = None;
-        if !self.visible {
+        if dock == Dock::Window {
+            if !self.visible {
+                self.toggle(w, cx);
+            } else {
+                cx.emit(LayoutChanged);
+                self.ensure_window(w, cx);
+                cx.notify();
+            }
+            return;
+        }
+        if was_windowed && self.is_detached() {
+            self.visible = true;
+            self.close_window_async(cx);
+            self.reattach_parent_async(cx);
+            cx.emit(LayoutChanged);
+            cx.notify();
+        } else if !self.visible {
             self.toggle(w, cx);
         } else {
             self.take_focus(w, cx);
@@ -58,6 +75,7 @@ impl Terminal {
             Dock::Left => Glyph::PanelLeft,
             Dock::Right => Glyph::PanelRight,
             Dock::Floating => Glyph::PictureInPicture2,
+            Dock::Window => Glyph::ExternalLink,
         };
         tool("Terminal position", style::icon(glyph, style::BLUE, 16.))
             .w(px(28.))
@@ -171,7 +189,9 @@ impl Terminal {
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.drag.take() {
-            self.preferences.layout = drag.candidate.unwrap_or(drag.original);
+            let next = drag.candidate.unwrap_or(drag.original);
+            self.preferences.layout = next;
+            self.preferences.layout.set_dock(next.dock);
             cx.emit(LayoutChanged);
             cx.notify();
         }
@@ -193,6 +213,7 @@ impl Terminal {
                 (1, -1),
                 (1, 1),
             ],
+            Dock::Window => &[],
         };
         edges
             .iter()
@@ -263,7 +284,7 @@ impl Terminal {
                 .bg(rgb(style::BLUE).opacity(0.18))
                 .rounded_lg(),
         );
-        for target in Dock::ALL {
+        for target in Dock::DOCKED {
             if area.effective(target) != target {
                 continue;
             }
@@ -271,7 +292,7 @@ impl Terminal {
                 Dock::Bottom => (area.width / 2., area.height - 28.),
                 Dock::Left => (58., area.height / 2.),
                 Dock::Right => (area.width - 58., area.height / 2.),
-                Dock::Floating => (area.width / 2., area.height / 2.),
+                Dock::Floating | Dock::Window => (area.width / 2., area.height / 2.),
             };
             preview = preview.child(
                 div()
@@ -325,13 +346,13 @@ impl Workspace {
         match area.effective(layout.dock) {
             Dock::Left | Dock::Right => (width - rect.width, height),
             Dock::Bottom => (width, height - rect.height),
-            Dock::Floating => (width, height),
+            Dock::Floating | Dock::Window => (width, height),
         }
     }
 
     pub(in crate::shell) fn with_terminal(&self, workspace: Div, cx: &App) -> Div {
         let term = self.terminal.read(cx);
-        if !term.visible {
+        if !term.visible || term.preferences.layout.dock == Dock::Window {
             return workspace;
         }
         let area = term.area();
@@ -365,7 +386,7 @@ impl Workspace {
                 Dock::Right => frame
                     .child(workspace)
                     .child(panel.h_full().w(px(rect.width))),
-                Dock::Floating => frame.child(workspace).child(
+                Dock::Floating | Dock::Window => frame.child(workspace).child(
                     positioned(rect)
                         .occlude()
                         .rounded(px(14.))

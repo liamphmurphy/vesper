@@ -193,11 +193,26 @@ fn host_terminal_sizes_survive_constraints_and_round_trip_independently() {
     assert_eq!(layout.frame(wide).height, 320.);
     layout.dock = Dock::Floating;
     assert_eq!(layout.frame(wide), original);
+    layout.set_dock(Dock::Right);
+    layout.set_dock(Dock::Window);
+    assert_eq!(layout.dock, Dock::Window);
+    assert_eq!(layout.last_dock(), Dock::Right);
+    assert_eq!(small.effective(Dock::Window), Dock::Window);
+    let screen = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+    let small_frame = crate::desktop::Frame::from(WindowBounds::Windowed(Bounds::new(
+        point(px(40.), px(40.)),
+        size(px(300.), px(200.)),
+    )));
+    let fitted = small_frame.fit_min(screen, 420., 280.).unwrap();
+    assert_eq!(fitted.size, size(px(420.), px(280.)));
+    layout.window = Some(small_frame);
     let encoded = serde_json::to_string(&prefs).unwrap();
     assert_eq!(
         serde_json::from_str::<Preferences>(&encoded).unwrap(),
         prefs
     );
+    prefs.layout.reset(wide);
+    assert!(prefs.layout.window.is_none());
 }
 
 #[gpui::test]
@@ -393,4 +408,293 @@ fn terminal_targets_account_change_never_redirects_remote_input(cx: &mut TestApp
         });
     })
     .unwrap();
+}
+
+#[gpui::test]
+fn host_terminal_separate_window_preserves_shell_and_guards_close(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(825.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.inspector = false;
+            ws.navigate(0, w, cx);
+            ws.terminal.update(cx, |term, _| {
+                term.launch = Some(HostShell {
+                    shell: "/bin/sh".into(),
+                    home: home.path().into(),
+                    cwd: home.path().into(),
+                });
+            });
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let term = cx.read(|cx| ws.read(cx).terminal.clone());
+    let mut main_ui = VisualTestContext::from_window(handle.into(), cx);
+    let toggle = if cfg!(target_os = "macos") {
+        "ctrl-\\"
+    } else {
+        "ctrl-alt-\\"
+    };
+
+    // Start with a chat draft and a running docked shell.
+    main_ui.simulate_keystrokes("d r a f t");
+    main_ui.simulate_keystrokes(toggle);
+    assert!(main_ui.debug_bounds("host-terminal").is_some());
+    let shell_id = cx.read(|cx| term.read(cx).tabs.current().unwrap().focus);
+    main_ui.simulate_keystrokes("e c h o space k e e p m e enter");
+    cx.read(|cx| {
+        let session = term.read(cx).tabs.sessions.get(shell_id).unwrap();
+        let start = Instant::now();
+        while !session.inspect(vesper_terminal::text).contains("keepme") {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // Pop out into a separate window without dropping the shell or scrollback.
+    main_ui.update(|w, cx| {
+        term.update(cx, |t, cx| t.place(Dock::Window, w, cx));
+    });
+    main_ui.run_until_parked();
+    let term_handle = cx
+        .read(|cx| term.read(cx).window_handle())
+        .expect("separate terminal window should open");
+    assert!(main_ui.debug_bounds("host-terminal").is_none());
+    assert_eq!(
+        cx.read(|cx| term.read(cx).tabs.current().unwrap().focus),
+        shell_id
+    );
+
+    let mut term_ui = VisualTestContext::from_window(term_handle.into(), cx);
+    term_ui.run_until_parked();
+    assert!(term_ui.debug_bounds("terminal-window-root").is_some());
+    assert!(term_ui.debug_bounds("dock-terminal").is_some());
+    assert!(term_ui.debug_bounds("terminal-window-drag").is_some());
+    assert!(term_ui.debug_bounds("host-resize").is_none());
+    assert!(term_ui.debug_bounds("move-terminal").is_none());
+
+    // Typing inside the standalone window drives the same live PTY.
+    term_ui.simulate_keystrokes("e c h o space w i n o k enter");
+    cx.read(|cx| {
+        let session = term.read(cx).tabs.sessions.get(shell_id).unwrap();
+        let start = Instant::now();
+        while !session.inspect(vesper_terminal::text).contains("winok") {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(session.inspect(vesper_terminal::text).contains("keepme"));
+        assert_eq!(
+            ws.read(cx).pages[0].editor.read(cx).value().to_string(),
+            "draft"
+        );
+    });
+
+    // Text scale changes in the parent workspace propagate to the terminal window.
+    main_ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            s.command(toolbar::Command::InterfaceScale(1), w, cx)
+        });
+    });
+    term_ui.run_until_parked();
+    let scaled_rem = term_ui.update(|w, _| w.rem_size());
+    assert!(
+        scaled_rem > px(16.),
+        "expected terminal window rem_size to scale up, got {scaled_rem:?}"
+    );
+
+    // Requesting close while a shell is running opens the close guard instead of killing it.
+    let allow_close = term_ui.update(|w, cx| term.update(cx, |t, cx| t.should_close_window(w, cx)));
+    assert!(!allow_close);
+    term_ui.run_until_parked();
+    assert!(
+        term_ui
+            .debug_bounds("terminal-close-window-confirm")
+            .is_some()
+    );
+
+    // Choosing "Dock in Vesper" returns the same live PTY to the workspace pane.
+    let dock_btn = term_ui.debug_bounds("dock-in-vesper").unwrap().center();
+    term_ui.simulate_click(dock_btn, Modifiers::default());
+    term_ui.run_until_parked();
+    main_ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert_eq!(t.preferences.layout.dock, Dock::Bottom);
+        assert!(t.visible);
+        assert!(t.window_handle().is_none());
+        assert_eq!(t.tabs.current().unwrap().focus, shell_id);
+        assert_eq!(
+            t.tabs.sessions.get(shell_id).unwrap().status(),
+            Status::Running
+        );
+    });
+    assert!(main_ui.debug_bounds("host-terminal").is_some());
+
+    // Pop out again, toggle hide from inside the window (keeps shell alive), then reopen.
+    main_ui.update(|w, cx| {
+        term.update(cx, |t, cx| t.invoke(Shortcut::Window, w, cx));
+    });
+    main_ui.run_until_parked();
+    let term_handle = cx.read(|cx| term.read(cx).window_handle()).unwrap();
+    let mut term_ui = VisualTestContext::from_window(term_handle.into(), cx);
+    term_ui.run_until_parked();
+    term_ui.simulate_keystrokes(toggle);
+    term_ui.run_until_parked();
+    main_ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert!(!t.visible);
+        assert!(t.window_handle().is_none());
+        assert_eq!(
+            t.tabs.sessions.get(shell_id).unwrap().status(),
+            Status::Running
+        );
+    });
+
+    // Reopen via toggle from parent, trigger close guard, and confirm "Stop & close".
+    main_ui.simulate_keystrokes(toggle);
+    main_ui.run_until_parked();
+    let term_handle = cx.read(|cx| term.read(cx).window_handle()).unwrap();
+    let mut term_ui = VisualTestContext::from_window(term_handle.into(), cx);
+    term_ui.run_until_parked();
+    assert!(!term_ui.update(|w, cx| term.update(cx, |t, cx| t.should_close_window(w, cx))));
+    term_ui.run_until_parked();
+    let stop_btn = term_ui.debug_bounds("stop-and-close").unwrap().center();
+    term_ui.simulate_click(stop_btn, Modifiers::default());
+    term_ui.run_until_parked();
+    main_ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert!(!t.visible);
+        assert!(t.window_handle().is_none());
+        assert!(t.tabs.items().is_empty());
+        assert_eq!(t.tabs.running_all(), 0);
+    });
+}
+
+#[gpui::test]
+fn host_terminal_window_closes_on_account_switch_and_parent_close(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1024.), px(760.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.terminal.update(cx, |t, _| {
+                t.launch = Some(HostShell {
+                    shell: "/bin/sh".into(),
+                    home: home.path().into(),
+                    cwd: home.path().into(),
+                });
+            });
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let term = cx.read(|cx| ws.read(cx).terminal.clone());
+    let mut main_ui = VisualTestContext::from_window(handle.into(), cx);
+
+    // Open a remote session in a separate window, then switch accounts (service(None)).
+    main_ui.update(|w, cx| {
+        term.update(cx, |t, cx| {
+            t.tabs
+                .open(vesper_terminal::Launch::Remote {
+                    label: "VM · window".into(),
+                    connect: std::sync::Arc::new(|io| {
+                        io.connected();
+                        Ok(())
+                    }),
+                })
+                .unwrap();
+            t.place(Dock::Window, w, cx);
+        });
+    });
+    main_ui.run_until_parked();
+    assert!(cx.read(|cx| term.read(cx).window_handle().is_some()));
+
+    main_ui.update(|w, cx| {
+        term.update(cx, |t, cx| t.service(None, w, cx));
+    });
+    main_ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert!(!t.visible);
+        assert!(t.window_handle().is_none());
+    });
+
+    // Reopen local shell in separate window, then close parent workspace window:
+    // OpenWorkspaces counts only workspaces, and closing parent closes the terminal window too.
+    main_ui.update(|w, cx| {
+        term.update(cx, |t, cx| t.place(Dock::Window, w, cx));
+    });
+    main_ui.run_until_parked();
+    assert!(cx.read(|cx| term.read(cx).window_handle().is_some()));
+    assert_eq!(cx.read(Workspace::open_workspace_count), 1);
+
+    main_ui.update(|w, cx| {
+        ws.update(cx, |s, cx| s.command(toolbar::Command::CloseWindow, w, cx));
+    });
+    main_ui.run_until_parked();
+    assert!(cx.read(|cx| term.read(cx).window_handle().is_none()));
+}
+
+#[gpui::test]
+fn host_terminal_window_profile_and_idle_close_skip_confirmation(cx: &mut TestAppContext) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let home = tempfile::tempdir().unwrap();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1024.), px(760.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.terminal.update(cx, |t, _| {
+                t.preferences.profiles.push(
+                    serde_json::from_value(serde_json::json!({
+                        "name": "Windowed",
+                        "shortcut": "ctrl-alt-7",
+                        "layout": {"dock": "Window"},
+                        "directory": home.path().canonicalize().unwrap(),
+                        "shell": "/bin/sh",
+                        "command": "exit 0",
+                        "ssh": "",
+                        "desktop": null
+                    }))
+                    .unwrap(),
+                );
+            });
+            ws.navigate(0, w, cx);
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let term = cx.read(|cx| view.unwrap().read(cx).terminal.clone());
+    let mut main_ui = VisualTestContext::from_window(handle.into(), cx);
+
+    main_ui.simulate_keystrokes("ctrl-alt-7");
+    main_ui.run_until_parked();
+    let term_handle = cx
+        .read(|cx| term.read(cx).window_handle())
+        .expect("profile with Dock::Window should open separate window");
+    let mut term_ui = VisualTestContext::from_window(term_handle.into(), cx);
+
+    // Wait for `exit 0` shell to finish, then confirm close succeeds immediately without prompting.
+    let start = Instant::now();
+    while cx.read(|cx| term.read(cx).tabs.running_all() > 0) {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let allow_close = term_ui.update(|w, cx| term.update(cx, |t, cx| t.should_close_window(w, cx)));
+    assert!(allow_close);
+    assert!(cx.read(|cx| term.read(cx).panel.is_none()));
+    assert!(cx.read(|cx| !term.read(cx).visible));
 }
