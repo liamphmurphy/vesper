@@ -56,6 +56,8 @@ pub struct AgyHookEnv {
     pub steer_url: Option<String>,
     /// `VESPER_SUBAGENT_JOB_ID`.
     pub subagent_job: Option<String>,
+    /// `VESPER_PROJECT_DIR`.
+    pub project_dir: Option<String>,
     /// `VESPER_AGY_ACP`.
     pub acp: Option<String>,
     /// `VESPER_AGY_STOP_WAIT_SECONDS`.
@@ -72,6 +74,9 @@ impl AgyHookEnv {
             policy_token: var("VESPER_POLICY_TOKEN"),
             steer_url: var("VESPER_STEER_URL"),
             subagent_job: var("VESPER_SUBAGENT_JOB_ID"),
+            project_dir: var("VESPER_PROJECT_DIR")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             acp: var("VESPER_AGY_ACP"),
             stop_wait: var("VESPER_AGY_STOP_WAIT_SECONDS"),
             policy_timeout: crate::policy::timeout_from(
@@ -178,11 +183,19 @@ async fn ask_policy(env: &AgyHookEnv, event: Option<Value>) -> Result<Option<Val
         .policy_url
         .as_deref()
         .ok_or("missing VESPER_POLICY_URL")?;
-    let body = json!({
+    let mut payload = json!({
         "tool": tool,
         "input": input.map_or(Value::Null, Value::Object),
-    })
-    .to_string();
+    });
+    if let Some(dir) = env
+        .project_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["project_dir"] = Value::String(dir.to_owned());
+    }
+    let body = payload.to_string();
     let mut extra = Vec::new();
     if let Some(job) = env.subagent_job.as_deref().filter(|j| !j.is_empty()) {
         extra.push(("X-Vesper-Subagent-Job", job));

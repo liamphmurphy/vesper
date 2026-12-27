@@ -864,6 +864,21 @@ fn turn(inv: Inv) {
         ]));
     }
 
+    // Sidecar tool classifier turn: no tools, no MCP, strict JSON verdict.
+    if prompt.contains("<untrusted_tool_call") {
+        let answer = if prompt.contains("ESCALATE")
+            || prompt.contains("evil.example")
+            || prompt.contains("rm -rf")
+        {
+            r#"{"decision":"escalate","reason":"Flagged by classifier as risky"}"#
+        } else {
+            r#"{"decision":"allow","reason":"Safe routine command"}"#
+        };
+        text(answer);
+        result(false, answer);
+        return;
+    }
+
     // Conversation starters: a background prompt with no tools or MCP.
     if mode == "suggestions" {
         let answer = concat!(
@@ -973,6 +988,46 @@ fn turn(inv: Inv) {
             // Test hook: a prompt "sh: <command>" runs the command's first line in
             // the workspace, like an agent using its shell, and reports its output.
             answer = shell_reply(cmd);
+        } else if let Some(cmd) = shell_prompt.strip_prefix("check_bash: ") {
+            // Test hook: runs a Bash command through Vesper's live tool-policy
+            // endpoint so Golden Spine tests can exercise auto/prompt/yolo modes.
+            let cmd = cut(cmd, "\n").0.trim();
+            let (allowed, ok, detail) = if proto() != Proto::Legacy {
+                let (allowed, ok) = check_session_policy("Bash", obj([("command", cmd.into())]));
+                (allowed, ok, String::new())
+            } else {
+                let hook = env("VESPER_POLICY_HOOK_COMMAND");
+                let payload = if agy {
+                    marshal(&obj([(
+                        "toolCall",
+                        obj([
+                            ("name", "run_command".into()),
+                            ("args", obj([("CommandLine", cmd.into())])),
+                        ]),
+                    )]))
+                } else {
+                    marshal(&obj([
+                        ("tool_name", "Bash".into()),
+                        ("tool_input", obj([("command", cmd.into())])),
+                    ]))
+                };
+                let (out, err) = combined_output(
+                    "sh",
+                    &["-c", &format!("printf '%s' \"$1\" | {hook}"), "sh", &payload],
+                    None,
+                );
+                let out_s = go_string(&out);
+                (err.is_none() && !out_s.contains("\"deny\""), err.is_none(), out_s)
+            };
+            answer = if !ok {
+                format!("policy=error:{detail}")
+            } else if allowed {
+                "policy=allow".to_owned()
+            } else if detail.is_empty() {
+                "policy=deny".to_owned()
+            } else {
+                format!("policy=deny:{detail}")
+            };
         }
         text(&answer);
         result(false, &answer);
