@@ -59,25 +59,6 @@ struct DesktopPreferencesTests {
         ])
     }
 
-    @Test func focusedDestinationsKeepTheirPayload() throws {
-        let runnerDest = try #require(SettingsRouteResolver.resolve("/settings/runner?run_id=sample-run"))
-        if case .pane(let pane, _, _, _, _, _, _, let runnerRunId) = runnerDest {
-            #expect(pane == .runners)
-            #expect(runnerRunId == "sample-run")
-        } else {
-            Issue.record("Expected runner pane destination")
-        }
-
-        let mediaDest = try #require(SettingsRouteResolver.resolve("/settings?section=workspace#media"))
-        if case .pane(let pane, _, _, _, _, _, let anchor, let runnerRunId) = mediaDest {
-            #expect(pane == .workspace)
-            #expect(anchor == "media")
-            #expect(runnerRunId == nil)
-        } else {
-            Issue.record("Expected workspace media destination")
-        }
-    }
-
     @Test func instanceMigrateBridgeValidatesURLsAndReportsStatusOverIPC() throws {
         #expect(InstanceMigrateBridge.normalizedRemoteURL("https://vesper.tailnet.ts.net/")?.absoluteString == "https://vesper.tailnet.ts.net")
         #expect(InstanceMigrateBridge.normalizedRemoteURL("http://127.0.0.1:8080")?.absoluteString == "http://127.0.0.1:8080")

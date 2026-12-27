@@ -65,7 +65,7 @@ final class WispWatchBridge: NSObject, WCSessionDelegate {
                 guard router.wispDraftRequest == nil else {
                     return WispWatchReply(error: "Finish the open draft on iPhone first.")
                 }
-                let input = try WispDraftInput.make(prompt: text, personaID: nil,
+                let input = try API.DraftWispBody.make(prompt: text, personaID: nil,
                                                      timezone: TimeZone.current.identifier, retry: nil)
                 router.openWisps()
                 router.wispDraftRequest = WispDraftRequest(prompt: input.prompt)

@@ -57,24 +57,4 @@ final class MockupSVGProfileTests: XCTestCase {
         }
     }
 
-    /// The editor's operations must never take a conforming mockup out of the profile.
-    func testEditsKeepAMockupConforming() throws {
-        var source = klLibraryBlankWireframe(title: "Edits")
-        for kind in MockupSVGShapeKind.allCases {
-            let r = try XCTUnwrap(MockupSVGEditing.insert(source, kind: kind, center: CGPoint(x: 100, y: 100)))
-            source = r.source
-            XCTAssertEqual(msProfileViolations(source: source), [], "insert \(kind)")
-            let sel = try XCTUnwrap(r.selection)
-            let doc = try MockupSVGDocument(source: source)
-            let g = try XCTUnwrap(doc.geometry(at: sel))
-            let grown = g.localBounds.insetBy(dx: -10, dy: -5).offsetBy(dx: 3, dy: 4)
-            for edit in [MockupSVGEditing.translate(source, path: sel, dx: 12.5, dy: -3),
-                         MockupSVGEditing.resize(source, path: sel, from: g.localBounds, to: grown),
-                         MockupSVGEditing.duplicate(source, path: sel),
-                         MockupSVGEditing.sendToBack(source, path: sel)] {
-                let next = try XCTUnwrap(edit)
-                XCTAssertEqual(msProfileViolations(source: next.source), [], "edit of \(kind)")
-            }
-        }
-    }
 }

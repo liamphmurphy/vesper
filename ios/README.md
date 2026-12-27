@@ -43,7 +43,7 @@ Pairings made before the share extension existed carry over: the first launch mo
 - Open Vesper on the paired Watch to read Wisp status and review specific run approvals. Decisions go through the authenticated iPhone connection using their original Needs You IDs. Other decisions can be reviewed in Needs You on iPhone.
 - Add the Wisps complication from the Watch face editor. It shows aggregate counts from the last update and opens the Watch app. Decision details are fetched when you open Vesper on Watch.
 
-The focused contract and Watch message tests run on macOS with `ios/Tests/test-wisps.sh`.
+The Watch message tests run on macOS with `ios/Tests/test-wisps.sh`; the Wisp feed, draft and release rules are tested in `macos/Tests/VesperCoreTests/CompanionWispsTests.swift`.
 
 ## Direct APNs Push Notifications & Live Activities (paid Apple Developer Program)
 With a paid Apple Developer Program account, the Vesper server signs HTTP/2 requests directly with your `.p8` APNs Auth Key (encrypted at rest via `SECRETS_KEY`, with no third-party push relay):

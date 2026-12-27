@@ -1,4 +1,7 @@
 use super::*;
+use vesper_client_chat::chat::wisps::{
+    wp_is_finished, wp_needs_you, wp_status_label, wp_verdict_label,
+};
 #[cfg(test)]
 mod tests;
 mod view;
@@ -62,42 +65,22 @@ pub(super) fn title(wisp: &Value) -> &str {
 }
 
 pub(super) fn needs_you(wisp: &Value) -> bool {
-    matches!(
-        field(wisp, "status"),
-        "paused_needs_you" | "awaiting_approval"
-    )
+    wp_needs_you(field(wisp, "status").to_owned())
 }
 
 fn finished(wisp: &Value) -> bool {
-    matches!(field(wisp, "status"), "done" | "stopped" | "failed")
+    wp_is_finished(field(wisp, "status").to_owned())
 }
 
-pub(super) fn status(wisp: &Value) -> &'static str {
-    match field(wisp, "status") {
-        "paused_needs_you" if wisp["last_verdict"] == "blocked" => "Blocked",
-        "waiting_wake" => "Watching",
-        "running_worker" => "Running",
-        "verifying" => "Verifying",
-        "countdown_next" => "Waiting",
-        "paused_user" => "Asleep",
-        "paused_needs_you" | "awaiting_approval" => "Needs you",
-        "stopping" => "Stopping",
-        "stopped" => "Stopped",
-        "done" => "Done",
-        "failed" => "Failed",
-        _ => "Status unavailable",
-    }
+pub(super) fn status(wisp: &Value) -> String {
+    wp_status_label(
+        field(wisp, "status").to_owned(),
+        wisp["last_verdict"].as_str().map(str::to_owned),
+    )
 }
 
-fn verdict(value: &str) -> Option<&'static str> {
-    match value {
-        "quiet" => Some("Quiet"),
-        "notify" => Some("Update"),
-        "needs_you" => Some("Needs you"),
-        "done" => Some("Done"),
-        "blocked" => Some("Blocked"),
-        _ => None,
-    }
+fn verdict(value: &str) -> Option<String> {
+    wp_verdict_label(value.to_owned())
 }
 
 fn local_time(text: &str) -> Option<String> {

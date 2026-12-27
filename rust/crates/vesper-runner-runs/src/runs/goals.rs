@@ -2910,6 +2910,36 @@ pub fn countdown_deadline(auto_continue_sec: i32) -> Option<chrono::DateTime<Utc
 mod tests {
     use super::*;
 
+    /// `protocol/wisps` holds what `/wisps` and `/chats/{id}/goal` send, and the iPhone's Swift
+    /// tests decode the same files with the generated API types. Reading each file into the
+    /// server's own view types and writing it back unchanged proves the fixture is exactly the
+    /// server's shape, so the Swift side is tested against what the server really sends.
+    #[test]
+    fn wisp_protocol_fixtures_are_the_server_shape() {
+        fn round_trip<T: serde::de::DeserializeOwned + Serialize>(name: &str) {
+            let path = format!(
+                "{}/../../../protocol/wisps/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let fixture: Value = serde_json::from_str(&text).expect("fixture is JSON");
+            let typed: T = serde_json::from_value(fixture.clone())
+                .unwrap_or_else(|e| panic!("{name} is not what the server sends: {e}"));
+            assert_eq!(
+                serde_json::to_value(typed).expect("serializes"),
+                fixture,
+                "{name} has fields the server would not send, or lacks ones it would"
+            );
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct WispFeed {
+            wisps: Vec<GoalRunView>,
+        }
+        round_trip::<WispFeed>("feed.json");
+        round_trip::<GoalStateBundle>("chat-goal.json");
+    }
+
     #[test]
     fn brief_hash_normalizes_case_and_whitespace() {
         let a = normalize_brief_hash("Fix   clippy at  sync/plan.rs:88\n");
