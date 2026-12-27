@@ -86,6 +86,24 @@ pub fn cc_chat_exec_backend(raw: String) -> CcChatExecBackend {
     }
 }
 
+/// How host and contained tool calls are approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CcHostApprovalMode {
+    Prompt,
+    Auto,
+    Yolo,
+}
+
+/// Parses the API's `HostApprovalMode` ("auto" / "yolo"; anything else is prompt).
+#[uniffi::export]
+pub fn cc_host_approval_mode(raw: String) -> CcHostApprovalMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => CcHostApprovalMode::Auto,
+        "yolo" => CcHostApprovalMode::Yolo,
+        _ => CcHostApprovalMode::Prompt,
+    }
+}
+
 /// A chat's execution settings, as the header reads them.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatExecInput {
@@ -101,6 +119,9 @@ pub struct CcChatExecInput {
     pub host_allow_labels: Vec<String>,
     /// Host tool calls run without asking (approval mode `yolo`).
     pub allow_all: bool,
+    /// Explicit host approval mode (`prompt`, `auto`, `yolo`); overrides `allow_all` when set.
+    #[uniffi(default = None)]
+    pub approval_mode: Option<CcHostApprovalMode>,
 }
 
 /// The header pill for where the next turn runs.
@@ -129,8 +150,15 @@ pub fn cc_chat_exec_pill(input: CcChatExecInput) -> CcChatExecPill {
         || kind.to_owned(),
         |n| format!("{kind} · {}", node_name(Some(n))),
     );
-    if input.allow_all {
-        label.push_str(" · Allow all");
+    let mode = input.approval_mode.unwrap_or(if input.allow_all {
+        CcHostApprovalMode::Yolo
+    } else {
+        CcHostApprovalMode::Prompt
+    });
+    match mode {
+        CcHostApprovalMode::Yolo => label.push_str(" · Allow all"),
+        CcHostApprovalMode::Auto => label.push_str(" · Auto"),
+        CcHostApprovalMode::Prompt => {}
     }
     CcChatExecPill {
         label,
@@ -237,6 +265,7 @@ mod tests {
             host_node_name: None,
             host_allow_labels: vec![],
             allow_all: false,
+            approval_mode: None,
         }
     }
 
@@ -292,6 +321,9 @@ mod tests {
             cc_chat_exec_pill(i.clone()).label,
             "Host · This Mac · Allow all"
         );
+        i.approval_mode = Some(CcHostApprovalMode::Auto);
+        assert_eq!(cc_chat_exec_pill(i.clone()).label, "Host · This Mac · Auto");
+        i.approval_mode = None;
         i.host_node_name = None;
         assert_eq!(cc_chat_exec_pill(i.clone()).label, "Host · Allow all");
         i.allow_all = false;

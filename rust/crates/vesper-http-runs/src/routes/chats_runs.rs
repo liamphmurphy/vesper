@@ -890,6 +890,16 @@ struct ApprovalDto {
     /// The model that wrote it.
     #[serde(skip_serializing_if = "Option::is_none")]
     explanation_model: Option<String>,
+    /// Why auto-approval escalated this card (`escalate`, `timeout`, `error`,
+    /// `unavailable`, `deterministic`); absent when not escalated by auto mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classifier_verdict: Option<String>,
+    /// Short reason from the auto-approval gate or classifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classifier_reason: Option<String>,
+    /// Model that produced `classifier_verdict` when Stage 2 ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classifier_model: Option<String>,
     /// The persona's own description of the tool call (`description` in
     /// its input), if it gave one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2299,6 +2309,10 @@ fn to_approval(ap: &ApprovalRequest, dir: &ActorDirectory) -> ApprovalDto {
             .then(|| ap.explanation.clone()),
         explanation_model: (ap.explanation_state == "ready" && !ap.explanation_model.is_empty())
             .then(|| ap.explanation_model.clone()),
+        classifier_verdict: (!ap.classifier_verdict.is_empty())
+            .then(|| ap.classifier_verdict.clone()),
+        classifier_reason: (!ap.classifier_reason.is_empty()).then(|| ap.classifier_reason.clone()),
+        classifier_model: (!ap.classifier_model.is_empty()).then(|| ap.classifier_model.clone()),
         agent_note,
         risk_summary: ap.risk_summary.clone(),
         state: ap.state.clone(),
@@ -5017,6 +5031,9 @@ mod approval_wire_tests {
             explanation_model: String::new(),
             explanation_state: "none".into(),
             explanation_claimed_at: None,
+            classifier_verdict: String::new(),
+            classifier_reason: String::new(),
+            classifier_model: String::new(),
         }
     }
 
@@ -5035,6 +5052,9 @@ mod approval_wire_tests {
             explanation: "Deletes Homebrew's download cache.".into(),
             explanation_model: "claude-haiku-5-5".into(),
             explanation_state: "ready".into(),
+            classifier_verdict: "escalate".into(),
+            classifier_reason: "Deletes files outside the project directory".into(),
+            classifier_model: "claude-haiku-5-5".into(),
             ..chat_approval(
                 "Run on your Mac: rm -rf ~/Library/Caches/Homebrew",
                 serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm -rf ~/Library/Caches/Homebrew", "description": "Free up disk space"}}),
@@ -5063,6 +5083,15 @@ mod approval_wire_tests {
         assert_eq!(explained.agent_note.as_deref(), Some("Free up disk space"));
         assert_eq!(
             explained.explanation_model.as_deref(),
+            Some("claude-haiku-5-5")
+        );
+        assert_eq!(explained.classifier_verdict.as_deref(), Some("escalate"));
+        assert_eq!(
+            explained.classifier_reason.as_deref(),
+            Some("Deletes files outside the project directory")
+        );
+        assert_eq!(
+            explained.classifier_model.as_deref(),
             Some("claude-haiku-5-5")
         );
         assert_eq!(to_approval(&cases[0], &dir).explanation, None);

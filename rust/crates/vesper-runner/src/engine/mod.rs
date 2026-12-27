@@ -74,6 +74,7 @@ pub mod terminal_shared;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod testenv;
+pub mod tool_classifier;
 pub mod turn_checkpoint;
 pub mod turn_compiler;
 pub mod usage_checks;

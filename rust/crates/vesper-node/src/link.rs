@@ -30,8 +30,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_node_proto::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED,
-    NODE_FEATURE_REFRESHED_LOGINS, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
+    ClassifyToolRequest, ClassifyToolResult, ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
+    ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED, NODE_FEATURE_REFRESHED_LOGINS,
+    NODE_FEATURE_TOOL_CLASSIFIER, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
     NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState, NodeResourceStats,
     NodeSandboxKind, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
     RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
@@ -743,6 +744,7 @@ enum InternalMsg {
     JobResult(TurnJobResult),
     NodeJobEvent(NodeJobEvent),
     NodeJobResult(NodeJobResult),
+    ClassifyToolResult(ClassifyToolResult),
     WorkloadStatus(ClientFrame),
     TunnelText(ClientFrame),
     /// A tunnel data frame; the permit (if any) is released once the frame is written to the
@@ -1063,11 +1065,16 @@ impl SessionState {
     }
 }
 
+/// Concurrent sidecar tool classification calls permitted on one node,
+/// independent of turn `slot_limit` so a blocked turn never deadlocks.
+pub const MAX_CONCURRENT_CLASSIFIER_CALLS: usize = 4;
+
 /// Outbound WebSocket Node Link client connecting Plane 2 compute runners to Plane 1.
 pub struct NodeLinkClient {
     config: NodeLinkConfig,
     ws_url: Url,
     executor: Arc<dyn TurnExecutor>,
+    classifier_semaphore: Arc<tokio::sync::Semaphore>,
     workloads: WorkloadRegistry,
     workload_handler: Option<Arc<dyn WorkloadHandler>>,
     job_registry: NodeJobRegistry,
@@ -1093,6 +1100,9 @@ impl NodeLinkClient {
             config: cfg,
             ws_url,
             executor,
+            classifier_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_CLASSIFIER_CALLS,
+            )),
             workloads: WorkloadRegistry::new(),
             workload_handler: None,
             job_registry: NodeJobRegistry::new(),
@@ -1167,6 +1177,11 @@ impl NodeLinkClient {
         }
         if !caps.iter().any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK) {
             caps.push(NODE_FEATURE_TURN_COMPLETE_ACK.to_string());
+        }
+        if self.executor.supports_tool_classifier()
+            && !caps.iter().any(|c| c == NODE_FEATURE_TOOL_CLASSIFIER)
+        {
+            caps.push(NODE_FEATURE_TOOL_CLASSIFIER.to_string());
         }
         caps
     }
@@ -1802,7 +1817,53 @@ impl NodeLinkClient {
                 Ok(())
             }
             ServerFrame::PolicyDecision { .. } => Ok(()),
+            ServerFrame::ClassifyTool(req) => {
+                self.spawn_classify_tool(req, internal_tx, session_cancel);
+                Ok(())
+            }
         }
+    }
+
+    fn spawn_classify_tool(
+        &self,
+        req: ClassifyToolRequest,
+        internal_tx: &mpsc::UnboundedSender<InternalMsg>,
+        session_cancel: &CancellationToken,
+    ) {
+        let executor = Arc::clone(&self.executor);
+        let semaphore = Arc::clone(&self.classifier_semaphore);
+        let tx = internal_tx.clone();
+        let cancel = session_cancel.child_token();
+        tokio::spawn(async move {
+            let permit = tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = tx.send(InternalMsg::ClassifyToolResult(ClassifyToolResult {
+                        request_id: req.request_id,
+                        ok: false,
+                        response_text: String::new(),
+                        model_used: req.model,
+                        error: Some("node session cancelled".to_owned()),
+                    }));
+                    return;
+                }
+                p = semaphore.acquire_owned() => match p {
+                    Ok(p) => p,
+                    Err(_) => {
+                        let _ = tx.send(InternalMsg::ClassifyToolResult(ClassifyToolResult {
+                            request_id: req.request_id,
+                            ok: false,
+                            response_text: String::new(),
+                            model_used: req.model,
+                            error: Some("classifier semaphore closed".to_owned()),
+                        }));
+                        return;
+                    }
+                }
+            };
+            let res = executor.classify_tool(req, cancel).await;
+            drop(permit);
+            let _ = tx.send(InternalMsg::ClassifyToolResult(res));
+        });
     }
 
     fn spawn_node_job(
@@ -2141,6 +2202,7 @@ fn drain_offline_internal_msgs(
                     .push_back(ClientFrame::NodeJobResult(res));
                 state.sync_gauges();
             }
+            InternalMsg::ClassifyToolResult(_) => {}
             InternalMsg::Embedded(req) => state
                 .pending_settlements
                 .push_back(ClientFrame::EmbeddedTurnRequest(req)),
@@ -2202,6 +2264,9 @@ where
                 .pending_settlements
                 .push_back(ClientFrame::NodeJobResult(res));
             flush_pending_settlements(ws_write, state).await
+        }
+        InternalMsg::ClassifyToolResult(res) => {
+            send_client_frame(ws_write, &ClientFrame::ClassifyToolResult(res)).await
         }
         InternalMsg::Embedded(req) => {
             send_client_frame(ws_write, &ClientFrame::EmbeddedTurnRequest(req)).await

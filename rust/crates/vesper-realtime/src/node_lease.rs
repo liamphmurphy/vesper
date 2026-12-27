@@ -14,13 +14,15 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use serde_json::value::RawValue;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
+use vesper_node_proto::harness_caps::harness_compatible;
 use vesper_node_proto::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS,
-    MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_REFRESHED_LOGINS, NODE_FEATURE_TURN_COMPLETE_ACK,
-    NodeAdminState, NodeDiskStats, NodePowerState, NodeResourceStats, NodeSandboxKind,
-    PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
+    ClassifyToolRequest, ClassifyToolResult, ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
+    DEFAULT_NODE_LEASE_TTL_SECS, MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_REFRESHED_LOGINS,
+    NODE_FEATURE_TOOL_CLASSIFIER, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
+    NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
+    RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
@@ -603,6 +605,8 @@ struct State {
     takeovers: HashMap<String, VecDeque<Instant>>,
     /// Active turn leases keyed by `turn_id`.
     leases: HashMap<String, ActiveTurnLease>,
+    /// In-flight sidecar tool classification RPCs keyed by `request_id`.
+    pending_classifications: HashMap<String, (String, oneshot::Sender<ClassifyToolResult>)>,
 }
 
 /// Thread-safe Plane 1 coordinator for connected Plane 2 compute runner nodes.
@@ -732,6 +736,11 @@ impl NodeLeaseCoordinator {
             let replaced_live = guard.nodes.contains_key(&node_id);
             recent_takeovers = record_takeover(&mut guard.takeovers, &node_id, replaced_live);
             if let Some(old_entry) = guard.nodes.remove(&node_id) {
+                fail_pending_classifications_for_node(
+                    &mut guard.pending_classifications,
+                    &node_id,
+                    "runner node reconnected",
+                );
                 for old_turn_id in old_entry.leased_turns {
                     let still_held = guard.leases.get(&old_turn_id).is_some_and(|l| {
                         reported_set.contains(&(l.turn_id.as_str(), l.lease_id.as_str()))
@@ -800,6 +809,7 @@ impl NodeLeaseCoordinator {
             features: vec![
                 NODE_FEATURE_TURN_COMPLETE_ACK.to_owned(),
                 NODE_FEATURE_REFRESHED_LOGINS.to_owned(),
+                NODE_FEATURE_TOOL_CLASSIFIER.to_owned(),
             ],
         };
 
@@ -928,6 +938,126 @@ impl NodeLeaseCoordinator {
             .get(node_id)
             .map(|e| e.tx.clone())
             .ok_or_else(|| NodeLeaseError::NodeNotConnected(node_id.to_owned()))
+    }
+
+    /// Returns the connected node currently holding an active turn lease for `run_id`.
+    #[must_use]
+    pub fn active_turn_node_id(&self, run_id: &str) -> Option<String> {
+        let guard = self.lock();
+        guard
+            .leases
+            .values()
+            .find(|l| l.run_id == run_id && guard.nodes.contains_key(&l.node_id))
+            .map(|l| l.node_id.clone())
+    }
+
+    /// Selects the best connected node in `workspace_id` supporting
+    /// [`NODE_FEATURE_TOOL_CLASSIFIER`] for `harness`, preferring the node
+    /// currently executing `preferred_run_id`.
+    #[must_use]
+    pub fn pick_tool_classifier_node(
+        &self,
+        workspace_id: Uuid,
+        preferred_run_id: &str,
+        harness: &str,
+    ) -> Option<String> {
+        let guard = self.lock();
+        let eligible = |entry: &ConnectedNodeEntry| {
+            entry.workspace_id == workspace_id
+                && entry.admin_state == NodeAdminState::Active
+                && entry
+                    .capabilities
+                    .iter()
+                    .any(|c| c == NODE_FEATURE_TOOL_CLASSIFIER)
+                && harness_compatible(&entry.capabilities, harness)
+        };
+        if let Some(lease) = guard.leases.values().find(|l| l.run_id == preferred_run_id)
+            && let Some(entry) = guard.nodes.get(&lease.node_id)
+            && eligible(entry)
+        {
+            return Some(entry.node_id.clone());
+        }
+        let mut candidates: Vec<&ConnectedNodeEntry> = guard
+            .nodes
+            .values()
+            .filter(|e| e.pinned_chat_id.is_none() && eligible(e))
+            .collect();
+        candidates.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        candidates.first().map(|e| e.node_id.clone())
+    }
+
+    /// Sends [`ServerFrame::ClassifyTool`] to `node_id` and awaits the matching
+    /// [`ClientFrame::ClassifyToolResult`] up to `timeout`. Cleans up on drop,
+    /// timeout, or node disconnect.
+    pub async fn classify_tool(
+        &self,
+        node_id: &str,
+        req: ClassifyToolRequest,
+        timeout: Duration,
+    ) -> Result<ClassifyToolResult, NodeLeaseError> {
+        let request_id = req.request_id.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self.lock();
+            if !guard.nodes.contains_key(node_id) {
+                return Err(NodeLeaseError::NodeNotConnected(node_id.to_owned()));
+            }
+            guard
+                .pending_classifications
+                .insert(request_id.clone(), (node_id.to_owned(), tx));
+        }
+
+        struct PendingClassifyGuard<'a> {
+            coord: &'a NodeLeaseCoordinator,
+            request_id: String,
+        }
+        impl Drop for PendingClassifyGuard<'_> {
+            fn drop(&mut self) {
+                self.coord
+                    .lock()
+                    .pending_classifications
+                    .remove(&self.request_id);
+            }
+        }
+        let _guard = PendingClassifyGuard {
+            coord: self,
+            request_id: request_id.clone(),
+        };
+
+        self.send_server_frame(node_id, ServerFrame::ClassifyTool(req))
+            .await?;
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(_)) => Err(NodeLeaseError::ChannelClosed(node_id.to_owned())),
+            Err(_) => Ok(ClassifyToolResult {
+                request_id,
+                ok: false,
+                response_text: String::new(),
+                model_used: String::new(),
+                error: Some("tool classifier timed out".to_owned()),
+            }),
+        }
+    }
+
+    /// Completes an in-flight tool classification request from `node_id`.
+    /// Ignores unknown or cross-node spoofed request ids.
+    pub fn complete_classify_tool(&self, node_id: &str, result: ClassifyToolResult) -> bool {
+        let tx = {
+            let mut guard = self.lock();
+            let owned = guard
+                .pending_classifications
+                .get(&result.request_id)
+                .is_some_and(|(owner, _)| owner == node_id);
+            if !owned {
+                return false;
+            }
+            guard
+                .pending_classifications
+                .remove(&result.request_id)
+                .map(|(_, tx)| tx)
+        };
+        tx.is_some_and(|tx| tx.send(result).is_ok())
     }
 
     /// Unregisters a connected node unconditionally, releasing and returning all
@@ -1925,7 +2055,35 @@ fn insert_adopted_lease(
     Ok(turn_id)
 }
 
+fn fail_pending_classifications_for_node(
+    pending: &mut HashMap<String, (String, oneshot::Sender<ClassifyToolResult>)>,
+    node_id: &str,
+    reason: &str,
+) {
+    let ids: Vec<String> = pending
+        .iter()
+        .filter(|(_, (owner, _))| owner == node_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        if let Some((_, tx)) = pending.remove(&id) {
+            let _ = tx.send(ClassifyToolResult {
+                request_id: id,
+                ok: false,
+                response_text: String::new(),
+                model_used: String::new(),
+                error: Some(reason.to_owned()),
+            });
+        }
+    }
+}
+
 fn release_entry_turns(guard: &mut State, entry: ConnectedNodeEntry) -> Vec<OrphanedNodeTurn> {
+    fail_pending_classifications_for_node(
+        &mut guard.pending_classifications,
+        &entry.node_id,
+        "runner node disconnected",
+    );
     let mut orphaned = Vec::with_capacity(entry.leased_turns.len());
     for turn_id in entry.leased_turns {
         if let Some(removed) = guard.leases.remove(&turn_id) {
@@ -3079,5 +3237,98 @@ mod tests {
         // Disconnecting the node drops the rest.
         let _ = coord.unregister_node("node-a");
         assert!(!coord.node_lease_grants_blob("node-a", &hinted));
+    }
+
+    #[tokio::test]
+    async fn classify_tool_rpc_routes_and_fails_closed_on_disconnect_or_spoof() {
+        let coord = Arc::new(NodeLeaseCoordinator::new());
+        let ws_id = Uuid::now_v7();
+        let mut reg = sample_reg("node-c", ws_id);
+        reg.capabilities = vec![
+            NODE_FEATURE_TOOL_CLASSIFIER.to_owned(),
+            vesper_node_proto::harness_caps::harness_capability("claude-code"),
+        ];
+        let mut handle = coord.register_node(reg).unwrap();
+        assert_eq!(
+            coord.pick_tool_classifier_node(ws_id, "run-1", "claude-code"),
+            Some("node-c".to_owned())
+        );
+
+        let req = ClassifyToolRequest {
+            request_id: "req-ok".into(),
+            run_id: "run-1".into(),
+            harness: "claude-code".into(),
+            model: "haiku".into(),
+            effort: "low".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            timeout_ms: 2_000,
+            credentials: Default::default(),
+        };
+        let coord_bg = Arc::clone(&coord);
+        let task = tokio::spawn(async move {
+            coord_bg
+                .classify_tool("node-c", req, Duration::from_secs(2))
+                .await
+                .unwrap()
+        });
+        let Some(ServerFrame::ClassifyTool(got)) = handle.rx.recv().await else {
+            panic!("expected ClassifyTool");
+        };
+        // Cross-node spoof is rejected.
+        assert!(!coord.complete_classify_tool(
+            "other-node",
+            ClassifyToolResult {
+                request_id: got.request_id.clone(),
+                ok: true,
+                response_text: "spoof".into(),
+                model_used: "m".into(),
+                error: None,
+            }
+        ));
+        assert!(coord.complete_classify_tool(
+            "node-c",
+            ClassifyToolResult {
+                request_id: got.request_id,
+                ok: true,
+                response_text: r#"{"decision":"allow","reason":"ok"}"#.into(),
+                model_used: "haiku".into(),
+                error: None,
+            }
+        ));
+        let res = task.await.unwrap();
+        assert!(res.ok);
+        assert_eq!(res.model_used, "haiku");
+
+        // Disconnect fails pending call immediately.
+        let req2 = ClassifyToolRequest {
+            request_id: "req-dc".into(),
+            run_id: "run-1".into(),
+            harness: "claude-code".into(),
+            model: "haiku".into(),
+            effort: "low".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            timeout_ms: 5_000,
+            credentials: Default::default(),
+        };
+        let coord_bg = Arc::clone(&coord);
+        let task = tokio::spawn(async move {
+            coord_bg
+                .classify_tool("node-c", req2, Duration::from_secs(5))
+                .await
+                .unwrap()
+        });
+        let _ = handle.rx.recv().await.unwrap();
+        coord.unregister_node("node-c");
+        let dc_res = task.await.unwrap();
+        assert!(!dc_res.ok);
+        assert!(
+            dc_res
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("disconnected")
+        );
     }
 }

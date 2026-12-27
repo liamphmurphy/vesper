@@ -1328,6 +1328,22 @@ fn parse_event_window(
                 } else if let Some(notice) = parse_runner_notice(state, payload, at) {
                     runner_notices.retain(|n| n.id != notice.id);
                     runner_notices.push(notice);
+                } else if state == "checking_tool" {
+                    let tool = json_str(payload, "tool").map(str::trim).unwrap_or("");
+                    let detail = if tool.is_empty() {
+                        "Checking tool…".to_string()
+                    } else {
+                        format!("Checking {tool}…")
+                    };
+                    active_phase = Some(TaActivePhase::Thinking {
+                        detail: Some(detail),
+                    });
+                } else if state == "tool_auto_approved" {
+                    if let Some(TaActivePhase::Thinking { detail: Some(d) }) = &active_phase
+                        && d.starts_with("Checking ")
+                    {
+                        active_phase = Some(TaActivePhase::Thinking { detail: None });
+                    }
                 } else if state == "activity" {
                     let phase = json_str(payload, "phase").unwrap_or("");
                     if phase == "thinking" {

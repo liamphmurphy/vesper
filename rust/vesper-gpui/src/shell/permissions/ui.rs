@@ -35,6 +35,7 @@ impl Card {
             InChat => "Allow matching calls in this chat",
             AllInChat => "Allow all in this chat",
             WithPrompts => "Run with prompts",
+            WithAuto => "Run with Auto (AI review)",
             Unrestricted => "Run with all tools allowed",
             Always if self.kind == Kind::Secret => "Always allow reads",
             Always => "Always allow this tool",
@@ -54,7 +55,7 @@ impl Card {
             Once => "Allow once",
             InChat => "Allow matching",
             AllInChat => "Allow all",
-            WithPrompts | Unrestricted => "Change environment",
+            WithPrompts | WithAuto | Unrestricted => "Change environment",
             Always => "Always allow",
             Deny => self.label(choice),
         }
@@ -107,6 +108,7 @@ impl Card {
             Always if self.kind == Kind::Secret => "Allow this request and future GET and HEAD requests with this secret without prompting, beyond this chat.".into(),
             Always => "Allow this connector tool now and in future chats without prompting, even with different arguments.".into(),
             WithPrompts => "Switch this chat’s execution environment and ask before tool changes. The next turn may start immediately.".into(),
+            WithAuto => "Switch this chat’s execution environment and let Auto mode approve safe routine calls while escalating risky or uncertain ones. Installs and sudo always ask. The next turn may start immediately.".into(),
             Unrestricted => "Switch this chat’s execution environment and allow tools including installs without asking. Sudo still asks. The next turn may start immediately.".into(),
             Once if self.data["command_kind"] == "sudo" => "Confirm you already ran the command yourself. Vesper will report it as completed.".into(),
             _ => "Allow this one request only.".into(),
@@ -195,6 +197,29 @@ impl Card {
                         "AI explanation ({}) · {s}",
                         field(v, "explanation_model")
                     ));
+                }
+                let verdict = v["classifier_verdict"].as_str().unwrap_or("");
+                let c_reason = v["classifier_reason"].as_str().unwrap_or("");
+                let c_model = v["classifier_model"].as_str().unwrap_or("");
+                if !verdict.is_empty() || !c_reason.is_empty() {
+                    let prefix = match verdict {
+                        "escalate" => "Auto review escalated",
+                        "timeout" => "Auto review timed out",
+                        "error" => "Auto review failed",
+                        "unavailable" => "Auto review unavailable",
+                        "deterministic" => "Always asks in Auto mode",
+                        _ => "Auto review",
+                    };
+                    let head = if c_model.is_empty() {
+                        prefix.to_owned()
+                    } else {
+                        format!("{prefix} ({c_model})")
+                    };
+                    if c_reason.is_empty() {
+                        lines.push(head);
+                    } else {
+                        lines.push(format!("{head} · {c_reason}"));
+                    }
                 }
                 let detail = format!("{:#}", v["action_detail"]);
                 if let Some(s) = v["action_preview"]
@@ -331,7 +356,7 @@ impl Workspace {
                         )
                     })
                     .child(div().flex_1());
-                let more = [InChat, AllInChat, Unrestricted, Always]
+                let more = [InChat, AllInChat, WithAuto, Unrestricted, Always]
                     .into_iter()
                     .filter(|c| card.post(&p.chat, *c).is_some())
                     .collect::<Vec<_>>();
@@ -560,7 +585,15 @@ fn confirmations_ask_about_the_grant_and_name_it_on_the_button() {
     let sudo = card("sudo");
     assert_eq!(sudo.question(Once), "Mark this command as run?");
     assert_eq!(sudo.grant(Once), "Mark as run");
-    for choice in [Once, InChat, AllInChat, WithPrompts, Unrestricted, Always] {
+    for choice in [
+        Once,
+        InChat,
+        AllInChat,
+        WithPrompts,
+        WithAuto,
+        Unrestricted,
+        Always,
+    ] {
         assert_ne!(host.grant(choice), "Confirm");
     }
 }
@@ -581,6 +614,11 @@ fn permission_keeps_multiline_command_separate_from_risk_and_scope() {
     assert!(card.context().contains("Runs local code"));
     assert!(card.summary("Judy").contains("Workspace"));
     assert!(!card.context().contains("tool_input"));
+    card.data["classifier_verdict"] = serde_json::json!("escalate");
+    card.data["classifier_reason"] = serde_json::json!("Sends data to external URL");
+    card.data["classifier_model"] = serde_json::json!("claude-haiku");
+    let ctx = card.context();
+    assert!(ctx.contains("Auto review escalated (claude-haiku) · Sends data to external URL"));
     card.kind = Kind::Secret;
     assert_eq!(card.command(), None);
 }

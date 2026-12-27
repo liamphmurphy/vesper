@@ -1306,6 +1306,54 @@ impl CodexPersistentSession {
 }
 
 impl PersistentSession for CodexPersistentSession {
+    fn supports_clean_reset(&self) -> bool {
+        true
+    }
+
+    fn reset_context<'a>(
+        &'a mut self,
+        cancel: CancellationToken,
+        turn: &'a Turn,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async move {
+            if !self.alive {
+                return Err(HarnessError::ClosedPipe);
+            }
+            let req_id = self.next_id;
+            self.next_id += 1;
+            let mut clean_turn = turn.clone();
+            clean_turn.session_id.clear();
+            let (_, mut req) = thread_open_request(&self.ws, &clean_turn);
+            req["id"] = Value::from(req_id);
+            if let Err(e) = send(&self.w, "thread/start", &req).await {
+                let _ = self.shutdown().await;
+                return Err(e);
+            }
+            while let Some(line) = self.reader.next(&cancel).await? {
+                match classify(&line) {
+                    Incoming::Response { id, result, error } if id == req_id => {
+                        if let Some(e) = error {
+                            return Err(rpc_failure("thread/start", &e));
+                        }
+                        let tid = thread_id_of(result).ok_or_else(|| {
+                            HarnessError::Protocol(
+                                "codex thread/start response missing thread id".into(),
+                            )
+                        })?;
+                        self.ctrl.set_thread(&tid);
+                        self.thread_id = tid;
+                        self.baseline = Usage::default();
+                        return Ok(());
+                    }
+                    Incoming::Response { id, error, .. } => self.ctrl.resolve(id, error),
+                    _ => {}
+                }
+            }
+            self.alive = false;
+            Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into())
+        })
+    }
+
     fn run_turn<'a>(
         &'a mut self,
         cancel: CancellationToken,

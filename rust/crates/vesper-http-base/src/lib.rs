@@ -103,6 +103,7 @@ pub struct AppState {
     pub codegraph: Option<Arc<vesper_runner::codegraph::Explorer>>,
     /// Workspace secret encryption box (`SECRETS_KEY`).
     pub secret_box: Option<Arc<SecretBox>>,
+    classifier_secret_box: Arc<std::sync::RwLock<Option<Arc<SecretBox>>>>,
     /// Pre-synthesized and streaming speech broker.
     pub speech_broker: Arc<vesper_comms::speech::Broker>,
     /// The design worker's `(url, token)` when the app supervisor started it;
@@ -193,7 +194,19 @@ impl AppState {
         configure: impl FnOnce(&mut RunsService),
     ) -> Self {
         let version: Arc<str> = version.into();
-        let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), configure));
+        let node_leases = Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default());
+        let classifier_secret_box = Arc::new(std::sync::RwLock::new(None));
+        let tool_classifier = Arc::new(
+            vesper_runner::engine::tool_classifier::ControlPlaneToolClassifier::new(
+                pool.clone(),
+                Arc::clone(&node_leases),
+                Arc::clone(&classifier_secret_box),
+            ),
+        );
+        let runs = Arc::new(runs_service(pool.clone(), Arc::clone(&blobs), |runs| {
+            runs.tool_classifier = Some(tool_classifier);
+            configure(runs);
+        }));
         let services = vesper_mcp::ensure_eval_executor(
             Arc::new(ApplicationServices::new(
                 ApplicationServicesConfig::new(pool.clone()).with_blobs(Some(Arc::clone(&blobs))),
@@ -219,7 +232,6 @@ impl AppState {
             ("postgres".to_owned(), Arc::new(pool.clone())),
             ("s3".to_owned(), Arc::clone(&blobs) as Arc<dyn Pinger>),
         ];
-        let node_leases = Arc::new(vesper_realtime::node_lease::NodeLeaseCoordinator::default());
         let node_jobs = Arc::new(vesper_realtime::node_jobs::NodeJobDispatcher::new(
             Arc::clone(&node_leases),
         ));
@@ -246,6 +258,7 @@ impl AppState {
             usage: None,
             codegraph: None,
             secret_box: None,
+            classifier_secret_box,
             speech_broker: Arc::new(vesper_comms::speech::Broker::default()),
             design_worker: None,
             pdf_fonts_dir: None,
@@ -367,6 +380,10 @@ impl AppState {
     #[must_use]
     pub fn with_secret_box(mut self, secret_box: Arc<SecretBox>) -> Self {
         self.secret_box = Some(Arc::clone(&secret_box));
+        *self
+            .classifier_secret_box
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&secret_box));
         let pool = self.pool.clone();
         let public_url = Arc::clone(&self.public_url);
         let has_mail_override = self.mail.is_some();

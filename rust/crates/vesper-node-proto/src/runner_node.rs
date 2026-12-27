@@ -175,6 +175,11 @@ pub const NODE_FEATURE_PREPARE_CHAT: &str = "prepare_chat";
 /// plane saves [`ClientFrame::RefreshedLogins`]. Without it a node sends
 /// rotated logins only with a settled turn's `TurnComplete`, as before.
 pub const NODE_FEATURE_REFRESHED_LOGINS: &str = "refreshed_logins";
+/// Feature advertised in [`ServerFrame::Welcome::features`] and node
+/// capabilities when both sides support [`ServerFrame::ClassifyTool`] /
+/// [`ClientFrame::ClassifyToolResult`] on a sidecar lane independent of
+/// turn `slot_limit`.
+pub const NODE_FEATURE_TOOL_CLASSIFIER: &str = "tool_classifier";
 
 /// Extra `running_leases` entries a node may report beyond its `slot_limit`
 /// (turns still waiting for their completion ack); the control plane ignores
@@ -1011,6 +1016,51 @@ pub enum EmbeddedTurnOperation {
     Job { job_id: String, kind: TurnJobKind },
 }
 
+/// Control-plane-to-node request to classify a host tool call on a dedicated
+/// tool-less sidecar lane independent of turn `slot_limit`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyToolRequest {
+    pub request_id: String,
+    pub run_id: String,
+    pub harness: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    pub system_prompt: String,
+    pub user_prompt: String,
+    #[serde(default)]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub credentials: PreparedCredentialBundle,
+}
+
+impl fmt::Debug for ClassifyToolRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClassifyToolRequest")
+            .field("request_id", &self.request_id)
+            .field("run_id", &self.run_id)
+            .field("harness", &self.harness)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("credentials", &self.credentials)
+            .finish()
+    }
+}
+
+/// Node-to-control-plane response for [`ClassifyToolRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyToolResult {
+    pub request_id: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub response_text: String,
+    #[serde(default)]
+    pub model_used: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Frames sent from a compute runner node (`vesper runner`) to `vesper serve`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1162,6 +1212,7 @@ pub enum ClientFrame {
         request_id: String,
         decision: RunnerPolicyDecision,
     },
+    ClassifyToolResult(ClassifyToolResult),
 }
 
 /// Frames sent from `vesper serve` Control Plane to a compute runner node.
@@ -1245,6 +1296,8 @@ pub enum ServerFrame {
         turn_id: String,
         lease_id: String,
     },
+    /// Sidecar tool safety classification for `host_approval_mode = "auto"`.
+    ClassifyTool(ClassifyToolRequest),
 }
 
 impl ServerFrame {
@@ -1271,6 +1324,7 @@ impl ServerFrame {
             Self::UpdateConfig { .. } => "update_config",
             Self::PolicyDecision { .. } => "policy_decision",
             Self::TurnCompleteAck { .. } => "turn_complete_ack",
+            Self::ClassifyTool(_) => "classify_tool",
         }
     }
 }
@@ -2107,5 +2161,43 @@ mod lease_protocol_tests {
             "job:read_workspace_file"
         );
         assert_eq!(NodeJobKind::K8sSnapshot.capability(), "job:k8s_snapshot");
+    }
+
+    #[test]
+    fn classify_tool_frames_roundtrip_and_redact_credentials() {
+        let mut creds = PreparedCredentialBundle::default();
+        creds
+            .env
+            .insert("ANTHROPIC_API_KEY".into(), "sk-ant-super-secret".into());
+        let req = ClassifyToolRequest {
+            request_id: "req-1".into(),
+            run_id: "run-1".into(),
+            harness: "claude-code".into(),
+            model: "claude-haiku".into(),
+            effort: "low".into(),
+            system_prompt: "classify".into(),
+            user_prompt: "ls".into(),
+            timeout_ms: 7_000,
+            credentials: creds,
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("sk-ant-super-secret"), "{dbg}");
+
+        let frame = ServerFrame::ClassifyTool(req.clone());
+        assert_eq!(frame.kind_name(), "classify_tool");
+        let encoded = serde_json::to_string(&frame).unwrap();
+        let decoded: ServerFrame = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, frame);
+
+        let res = ClientFrame::ClassifyToolResult(ClassifyToolResult {
+            request_id: "req-1".into(),
+            ok: true,
+            response_text: r#"{"decision":"allow","reason":"safe"}"#.into(),
+            model_used: "claude-haiku".into(),
+            error: None,
+        });
+        let encoded = serde_json::to_string(&res).unwrap();
+        let decoded: ClientFrame = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, res);
     }
 }

@@ -55,6 +55,18 @@ impl<C: ControlJobs> TurnExecutor for HostControlExecutor<C> {
         self.inner.return_refreshed_logins(logins);
     }
 
+    fn supports_tool_classifier(&self) -> bool {
+        self.inner.supports_tool_classifier()
+    }
+
+    fn classify_tool<'a>(
+        &'a self,
+        req: vesper_node_proto::ClassifyToolRequest,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a>> {
+        self.inner.classify_tool(req, cancel)
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         self.inner.execute_turn(ctx)
     }

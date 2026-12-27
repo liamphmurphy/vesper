@@ -166,6 +166,29 @@ pub trait TurnExecutor: Send + Sync + 'static {
         Box::pin(async { Ok(TurnSettlement::default()) })
     }
 
+    /// Whether this executor supports sidecar tool safety classification
+    /// ([`vesper_node_proto::NODE_FEATURE_TOOL_CLASSIFIER`]).
+    fn supports_tool_classifier(&self) -> bool {
+        false
+    }
+
+    /// Runs a tool-less sidecar classification request independent of turn `slot_limit`.
+    fn classify_tool<'a>(
+        &'a self,
+        req: vesper_node_proto::ClassifyToolRequest,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            vesper_node_proto::ClassifyToolResult {
+                request_id: req.request_id,
+                ok: false,
+                response_text: String::new(),
+                model_used: req.model,
+                error: Some("tool classifier not supported by this executor".to_string()),
+            }
+        })
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a>;
 
     fn execute_turn_job<'a>(
@@ -310,6 +333,7 @@ impl ProcessTurnExecutorConfig {
 #[derive(Debug, Clone)]
 pub struct ProcessTurnExecutor {
     sessions: crate::instant::SessionPool,
+    classifier: crate::classifier::ClassifierSessionPool,
     /// Each chat's git SSH key while a turn or its warm CLI uses it.
     session_ssh: crate::credentials::SessionSshRegistry,
     cfg: ProcessTurnExecutorConfig,
@@ -469,6 +493,7 @@ impl ProcessTurnExecutor {
             contained_runs: Arc::default(),
             run_locks: Default::default(),
             sessions: Default::default(),
+            classifier: Default::default(),
             session_ssh: Default::default(),
         };
         crate::sandbox::make_process_undumpable();
@@ -3074,6 +3099,19 @@ impl ProcessTurnExecutor {
 impl TurnExecutor for ProcessTurnExecutor {
     fn clear_idle_sessions(&self) {
         self.sessions.clear();
+        self.classifier.clear();
+    }
+
+    fn supports_tool_classifier(&self) -> bool {
+        true
+    }
+
+    fn classify_tool<'a>(
+        &'a self,
+        req: vesper_node_proto::ClassifyToolRequest,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a>> {
+        Box::pin(async move { self.classifier.classify(&self.cfg, req, cancel).await })
     }
 
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {

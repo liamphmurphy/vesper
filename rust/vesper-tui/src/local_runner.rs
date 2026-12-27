@@ -289,6 +289,18 @@ impl TurnExecutor for LocalTuiTurnExecutor {
         self.inner.clear_idle_sessions();
     }
 
+    fn supports_tool_classifier(&self) -> bool {
+        self.inner.supports_tool_classifier()
+    }
+
+    fn classify_tool<'a>(
+        &'a self,
+        req: vesper_node_proto::ClassifyToolRequest,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a>> {
+        self.inner.classify_tool(req, cancel)
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         Box::pin(async move {
             if let Err(reason) = self.authorize_turn(&ctx).await {

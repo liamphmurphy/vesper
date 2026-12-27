@@ -152,6 +152,17 @@ impl Workspace {
                 Some("Waiting for your decision".into()),
                 false,
             )
+        } else if let Some((_, tool)) = live.and_then(|r| {
+            r.checking_tool
+                .as_ref()
+                .filter(|(seq, _)| Some(*seq) == r.active)
+        }) {
+            let label = if tool.trim().is_empty() {
+                "Checking tool…".to_owned()
+            } else {
+                format!("Checking {tool}…")
+            };
+            (Phase::Wait, Some(label), false)
         } else if a.tool_running() {
             // The rail's running step says what.
             (Phase::Tools, None, false)

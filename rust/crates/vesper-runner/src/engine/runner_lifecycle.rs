@@ -809,7 +809,12 @@ impl Runner {
             let caller = Arc::clone(&caller);
             let spec = spec.clone();
             Box::pin(async move {
-                let check = ToolCheck { tool, input, wait };
+                let check = ToolCheck {
+                    tool,
+                    input,
+                    project_dir: None,
+                    wait,
+                };
                 let d = match &spec {
                     Some(spec) => svc.check_tool_with_spec(&caller, spec, &check).await,
                     None => svc.check_tool(&caller, &check).await,

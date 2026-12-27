@@ -2039,6 +2039,18 @@ async fn handle_node_text_frame(
             );
             true
         }
+        ClientFrame::ClassifyToolResult(res) => {
+            if !state
+                .node_leases
+                .complete_classify_tool(authed_node_id, res)
+            {
+                tracing::debug!(
+                    node_id = %authed_node_id,
+                    "ignored late or unknown classify_tool_result"
+                );
+            }
+            true
+        }
     }
 }
 

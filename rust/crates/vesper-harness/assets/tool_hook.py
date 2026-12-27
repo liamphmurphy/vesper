@@ -20,9 +20,13 @@ def main():
         job_id = os.environ.get("VESPER_SUBAGENT_JOB_ID", "")
         if job_id:
             headers["X-Vesper-Subagent-Job"] = job_id
+        payload = {"tool": event["tool_name"], "input": event.get("tool_input", {})}
+        project_dir = os.environ.get("VESPER_PROJECT_DIR", "").strip()
+        if project_dir:
+            payload["project_dir"] = project_dir
         request = urllib.request.Request(
             os.environ["VESPER_POLICY_URL"],
-            data=json.dumps({"tool": event["tool_name"], "input": event.get("tool_input", {})}).encode(),
+            data=json.dumps(payload).encode(),
             headers=headers,
             method="POST",
         )
