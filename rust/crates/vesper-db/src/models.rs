@@ -3842,6 +3842,7 @@ pub struct Workspace {
     pub subagent_tier_models: serde_json::Value,
     pub default_auto_rollover_tokens: Option<i64>,
     pub vm_deps_config: serde_json::Value,
+    pub enabled_features: Vec<String>,
 }
 
 /// A column as generated: (name, Postgres type, nullable).
@@ -4067,5 +4068,5 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("workflow_triggers", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("workflow_id", "uuid", false), ("space_id", "uuid", true), ("name", "text", false), ("kind", "text", false), ("filter_json", "jsonb", false), ("enabled", "bool", false), ("cooldown_seconds", "int4", false), ("max_runs_per_hour", "int4", false), ("webhook_secret_hash", "text", false), ("last_fired_at", "timestamptz", true), ("run_count", "int4", false), ("last_error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("capability_profile", "text", false)]),
     ("workflows", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("description", "text", false), ("draft", "jsonb", false), ("published", "jsonb", true), ("published_version", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("workspace_media_defaults", &[("workspace_id", "uuid", false), ("capability", "text", false), ("provider_id", "text", false), ("updated_at", "timestamptz", false)]),
-    ("workspaces", &[("id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("host_folder_workspaces", "bool", false), ("image_engine", "text", false), ("max_concurrent_subagents", "int4", false), ("subagent_tier_routing", "bool", false), ("subagent_tier_models", "jsonb", false), ("default_auto_rollover_tokens", "int8", true), ("vm_deps_config", "jsonb", false)]),
+    ("workspaces", &[("id", "uuid", false), ("name", "text", false), ("slug", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("host_folder_workspaces", "bool", false), ("image_engine", "text", false), ("max_concurrent_subagents", "int4", false), ("subagent_tier_routing", "bool", false), ("subagent_tier_models", "jsonb", false), ("default_auto_rollover_tokens", "int8", true), ("vm_deps_config", "jsonb", false), ("enabled_features", "_text", false)]),
 ];

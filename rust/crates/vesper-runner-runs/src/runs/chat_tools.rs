@@ -1,6 +1,6 @@
 //! The chat MCP surface.
 
-use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space};
+use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space, tool_off};
 
 /// The whole MCP surface of a chat run: workspace context, Knowledge,
 /// memory, canvases, designs, custom apps, and wiki notes (`write_note`,
@@ -122,8 +122,9 @@ pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`] for where the
 /// chat is ([`chat_tool_in_place`]), less Code Mode's tools when its persona
 /// turned Code Mode off, less [`HOST_HIDDEN_CHAT_TOOLS`] on host or
-/// contained, and less `web_search` on harnesses with native web search when
-/// no Vesper search backend is configured.
+/// contained, less `web_search` on harnesses with native web search when
+/// no Vesper search backend is configured, and less the tools of optional
+/// features the workspace turned off ([`tool_off`]).
 pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
     let host = crate::execution::is_host_class(spec.option(crate::execution::OPTION_ISOLATION));
     let hide_vesper_web_search = vesper_harness::agentdef::caps_of(&spec.harness).native_web_search
@@ -134,6 +135,7 @@ pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
         .filter(|name| chat_tool_in_place(name, outside_space))
         .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
         .filter(|name| !hide_vesper_web_search || name != "web_search")
+        .filter(|name| !tool_off(spec, name))
         .collect()
 }
 

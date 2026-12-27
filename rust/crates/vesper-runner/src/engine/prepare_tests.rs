@@ -7,6 +7,7 @@ use std::process::Command;
 
 use super::*;
 use crate::store::runner::SecretsForRunRow;
+use vesper_harness::agentdef::OptionalFeature;
 use vesper_harness::agentdef::ResolvedScope;
 use vesper_harness::agentdef::Source;
 
@@ -666,9 +667,22 @@ fn section_report(md: &str) -> String {
 /// 2026-12-23: persona style text and memory, a memory index at its byte
 /// budget, space instructions and other personas.
 fn rendered_chat(harness: &str, coding: bool, person: bool) -> String {
+    rendered_chat_with(harness, coding, person, &[]).0
+}
+
+/// [`rendered_chat`] in a workspace with optional features `off` off, with
+/// the skills the chat is given.
+fn rendered_chat_with(
+    harness: &str,
+    coding: bool,
+    person: bool,
+    off: &[OptionalFeature],
+) -> (String, Vec<Skill>) {
     use super::super::turn_compiler::execution_note;
     use crate::agents::assistant::assistant_instructions_for;
-    use vesper_harness::agentdef::{OPTION_CODE_MODE, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH};
+    use vesper_harness::agentdef::{
+        OPTION_CODE_MODE, OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH,
+    };
 
     let scopes: &[(&str, Mode)] = if coding {
         &[("repo:read", Mode::Allowed), ("repo:write", Mode::Allowed)]
@@ -683,9 +697,14 @@ fn rendered_chat(harness: &str, coding: bool, person: bool) -> String {
     ] {
         s.harness_options.insert(k.into(), v.into());
     }
+    if !off.is_empty() {
+        let keys: Vec<&str> = off.iter().map(|f| f.key()).collect();
+        s.harness_options
+            .insert(OPTION_FEATURES_OFF.into(), keys.join(","));
+    }
     let line =
         |n: usize, what: &str| format!("- {what} {n}: {}\n", "a detail worth keeping ".repeat(4));
-    s.instructions = assistant_instructions_for(coding, true, harness == HARNESS_CODEX);
+    s.instructions = assistant_instructions_for(coding, true, harness == HARNESS_CODEX, off);
     for section in [
         ASSISTANT_RECOMMEND_SECTION,
         ASSISTANT_RICH_REPLIES_SECTION,
@@ -738,7 +757,64 @@ fn rendered_chat(harness: &str, coding: bool, person: bool) -> String {
         Some("Liam's MacBook Pro"),
     );
     md += &note;
-    md
+    (md, s.skills)
+}
+
+// A feature the workspace turned off isn't named anywhere a chat reads (its
+// rendered prompt, its skills' descriptions and bodies) on any harness,
+// coding or not; with every feature on, the guided tools are all there.
+#[test]
+fn rendered_chats_leave_out_optional_features_that_are_off() {
+    let everything = |harness: &str, coding: bool, off: &[OptionalFeature]| {
+        let (mut text, skills) = rendered_chat_with(harness, coding, false, off);
+        for k in skills {
+            text.push_str(&k.description);
+            text.push_str(&k.body);
+        }
+        text
+    };
+    for harness in [
+        HARNESS_CLAUDE_CODE,
+        HARNESS_CODEX,
+        HARNESS_ANTIGRAVITY,
+        HARNESS_LOCAL,
+    ] {
+        for coding in [false, true] {
+            let on = everything(harness, coding, &[]);
+            for t in [
+                "list_reader_annotations",
+                "list_retention_cards",
+                "list_recordings",
+                "list_eval_suites",
+                "list_folder_syncs",
+                "propose_trigger",
+                "start_war_room",
+                "k8s_snapshot",
+            ] {
+                assert!(
+                    on.contains(t),
+                    "{harness} coding={coding}: {t} isn't guided"
+                );
+            }
+            for f in OptionalFeature::ALL {
+                let text = everything(harness, coding, &[f]);
+                for t in f.tools() {
+                    assert!(
+                        !text.contains(t),
+                        "{harness} coding={coding}: {} is off but {t} is named",
+                        f.key()
+                    );
+                }
+            }
+            let bare = everything(harness, coding, &OptionalFeature::ALL);
+            assert!(
+                bare.contains(
+                    "skill before using the browser, Calendar, Reminders and Places, Mail,"
+                ),
+                "{harness} coding={coding}: the pointer lost its always-on families"
+            );
+        }
+    }
 }
 
 // Chat prompts stay inside the layered-instructions budgets (Decisions/

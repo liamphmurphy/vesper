@@ -11,14 +11,14 @@
 
 use std::sync::LazyLock;
 
-use vesper_harness::agentdef::Skill;
+use vesper_harness::agentdef::{OptionalFeature, Skill};
 
 use super::assistant::{
     ASSISTANT_AUDIO_SECTION, ASSISTANT_CANVAS_SECTION, ASSISTANT_CUSTOM_APPS_SECTION,
     ASSISTANT_KNOWLEDGE_DETAIL_SECTION, ASSISTANT_PDF_SECTION, ASSISTANT_PERSONA_CHARACTER_SECTION,
     ASSISTANT_PLAYGROUND_SECTION, ASSISTANT_PR_GATES_SECTION, ASSISTANT_SVG_SECTION,
-    ASSISTANT_VIDEO_SECTION, ASSISTANT_VISUAL_BLOCKS_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
-    ASSISTANT_WORKSPACE_TOOLS_SECTION,
+    ASSISTANT_VIDEO_SECTION, ASSISTANT_VISUAL_BLOCKS_SECTION, feature_on, workflow_build_section,
+    workspace_tools_section,
 };
 
 /// Specifies every rich reply block (run, estimate, statblock, …). The
@@ -91,13 +91,20 @@ pub static SKILL_PDFS: LazyLock<Skill> = LazyLock::new(|| {
     )
 });
 
-pub static SKILL_WORKFLOW_EDITING: LazyLock<Skill> = LazyLock::new(|| {
+/// The workflow-building playbook. With Event triggers off it neither
+/// mentions them nor names their tools.
+fn workflow_editing_skill(off: &[OptionalFeature]) -> Skill {
+    let description = if off.contains(&OptionalFeature::Triggers) {
+        "Read before building or changing one of the person's workflows (list_workflows, read_workflow, propose_workflow_edit): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps."
+    } else {
+        "Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps."
+    };
     assistant_skill(
         "vesper-workflow-editing",
-        "Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps.",
-        ASSISTANT_WORKFLOW_BUILD_SECTION,
+        description,
+        &workflow_build_section(off),
     )
-});
+}
 
 pub static SKILL_SVG_IMAGES: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
@@ -114,6 +121,20 @@ pub static SKILL_RICH_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
         RICH_BLOCKS_PLAYBOOK,
     )
 });
+
+/// How a quiz card ties into saved flashcards: only true while the
+/// workspace has Flashcards and Learn on.
+const QUIZ_SAVED_CARDS_SENTENCE: &str = " Give a card's `cardId` (from create_retention_cards or list_retention_cards) and the rating is logged to its FSRS schedule; without one, the card offers to add itself to `deck`.";
+
+/// The rich blocks playbook for a chat whose workspace has `off` off: with
+/// Flashcards and Learn off, a quiz is practice in the chat alone.
+fn rich_blocks_skill(off: &[OptionalFeature]) -> Skill {
+    let mut skill = (*SKILL_RICH_BLOCKS).clone();
+    if !feature_on(Some(OptionalFeature::Learning), off) {
+        skill.body = skill.body.replacen(QUIZ_SAVED_CARDS_SENTENCE, "", 1);
+    }
+    skill
+}
 
 pub static SKILL_PERSONA_CHARACTER: LazyLock<Skill> = LazyLock::new(|| {
     assistant_skill(
@@ -149,32 +170,66 @@ pub static SKILL_KNOWLEDGE: LazyLock<Skill> = LazyLock::new(|| {
     )
 });
 
-pub static SKILL_WORKSPACE_TOOLS: LazyLock<Skill> = LazyLock::new(|| {
+/// What the `vesper-workspace-tools` description names, each with the
+/// optional feature it needs (`None`: always there).
+const WORKSPACE_TOOL_SKILL_FAMILIES: [(&str, Option<OptionalFeature>); 12] = [
+    ("Browser Co-Pilot", None),
+    ("Deep Reader", Some(OptionalFeature::Reader)),
+    ("FSRS flashcards", Some(OptionalFeature::Learning)),
+    ("Calendar/Reminders/Places", None),
+    ("Meeting Recordings", Some(OptionalFeature::Recorder)),
+    ("Mail Client", None),
+    ("Agent Eval Lab", Some(OptionalFeature::Evals)),
+    ("Event Triggers", Some(OptionalFeature::Triggers)),
+    ("GitHub PR Review Workbench", None),
+    ("War Room", Some(OptionalFeature::WarRoom)),
+    ("CodeGraph/Database Studio", None),
+    ("Skill Curator", None),
+];
+
+/// The workspace tools playbook for a chat whose workspace has `off` off:
+/// neither its description nor its body names them.
+fn workspace_tools_skill(off: &[OptionalFeature]) -> Skill {
+    let names: Vec<&str> = WORKSPACE_TOOL_SKILL_FAMILIES
+        .iter()
+        .filter(|(_, f)| feature_on(*f, off))
+        .map(|(name, _)| *name)
+        .collect();
+    let listed = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{}, or {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
+    };
     assistant_skill(
         "vesper-workspace-tools",
-        "Read before using Browser Co-Pilot, Deep Reader/FSRS flashcards, Calendar/Reminders/Places, Meeting Recordings, Mail Client, Agent Eval Lab, Event Triggers, GitHub PR Review Workbench, War Room, CodeGraph/Database Studio, or Skill Curator tools.",
-        ASSISTANT_WORKSPACE_TOOLS_SECTION,
+        &format!("Read before using {listed} tools."),
+        &workspace_tools_section(off),
     )
-});
+}
 
 /// The playbooks a chat gets as skills: `coding` is whether it may write
 /// and run code, `workflows` whether its persona may build workflows, `svg`
-/// whether it may draw SVG images.
-pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> {
+/// whether it may draw SVG images, and `off` the optional features its
+/// workspace turned off (their playbooks and mentions are left out).
+pub fn assistant_skills(
+    coding: bool,
+    workflows: bool,
+    svg: bool,
+    off: &[OptionalFeature],
+) -> Vec<Skill> {
     let mut out: Vec<Skill> = [
         &SKILL_CANVASES,
         &SKILL_CUSTOM_APPS,
         &SKILL_KNOWLEDGE,
         &SKILL_PDFS,
         &SKILL_PERSONA_CHARACTER,
-        &SKILL_RICH_BLOCKS,
-        &SKILL_UI_COMPOSITION,
-        &SKILL_VISUAL_BLOCKS,
-        &SKILL_WORKSPACE_TOOLS,
     ]
     .into_iter()
     .map(|s| (**s).clone())
     .collect();
+    out.push(rich_blocks_skill(off));
+    out.extend([&SKILL_UI_COMPOSITION, &SKILL_VISUAL_BLOCKS].map(|s| (**s).clone()));
+    out.push(workspace_tools_skill(off));
     if coding {
         out.extend(
             [
@@ -187,7 +242,7 @@ pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> 
         );
     }
     if workflows {
-        out.push((*SKILL_WORKFLOW_EDITING).clone());
+        out.push(workflow_editing_skill(off));
     }
     if svg {
         out.push((*SKILL_SVG_IMAGES).clone());
@@ -279,10 +334,22 @@ mod tests {
         }
     }
 
+    // With Flashcards and Learn off, a quiz isn't tied to saved cards; the
+    // sentence that says so must still be the playbook's, or it'd stay in.
+    #[test]
+    fn agents_rich_blocks_skill_drops_saved_cards_with_learning_off() {
+        assert!(RICH_BLOCKS_PLAYBOOK.contains(QUIZ_SAVED_CARDS_SENTENCE));
+        let on = rich_blocks_skill(&[OptionalFeature::Recorder]);
+        assert!(on.body.contains("create_retention_cards"));
+        let off = rich_blocks_skill(&[OptionalFeature::Learning]);
+        assert!(!off.body.contains("retention_cards"), "{}", off.body);
+        assert!(off.body.contains("#### quiz:"));
+    }
+
     #[test]
     fn agents_rich_blocks_skill_is_offered_to_every_chat() {
         for (coding, workflows, svg) in [(false, false, false), (true, true, true)] {
-            let found = assistant_skills(coding, workflows, svg)
+            let found = assistant_skills(coding, workflows, svg, &[])
                 .into_iter()
                 .any(|s| s.name == "vesper-rich-blocks" && s.body == RICH_BLOCKS_PLAYBOOK.trim());
             assert!(
@@ -295,7 +362,7 @@ mod tests {
     #[test]
     fn agents_assistant_skills_by_capability() {
         let names = |c, w, s| -> Vec<String> {
-            assistant_skills(c, w, s)
+            assistant_skills(c, w, s, &[])
                 .into_iter()
                 .map(|k| k.name)
                 .collect()
@@ -327,7 +394,7 @@ mod tests {
         );
         // Every skill passes agentdef's own validation.
         let mut spec = super::super::service::default_spec();
-        spec.skills = assistant_skills(true, true, true);
+        spec.skills = assistant_skills(true, true, true, &[]);
         spec.normalize().unwrap();
     }
 }

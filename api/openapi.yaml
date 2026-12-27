@@ -1027,6 +1027,53 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /features:
+    get:
+      operationId: listFeatures
+      summary: Optional features and whether each is on
+      description: |
+        Built-in tools a workspace turns on in Settings → Features. A feature
+        that is off is hidden in the app, its tools leave every chat's tool
+        list and its guidance leaves the prompt, starting with each chat's next
+        message. Its data, and anything it already runs (a trigger, a folder
+        sync), stays. Listed in the order Settings shows them.
+      tags: [workspace]
+      responses:
+        "200":
+          description: Every optional feature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceFeatures" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /features/{key}:
+    put:
+      operationId: setFeature
+      summary: Turn an optional feature on or off
+      tags: [workspace]
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/WorkspaceFeatureKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Every optional feature, after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceFeatures" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /image-engine:
     get:
       operationId: getImageEngine
@@ -9643,6 +9690,23 @@ components:
         heartbeat_at: { type: string, format: date-time, description: "Last heartbeat timestamp; absent for enrolled Node Link runners that have not heartbeated yet" }
         host_workspaces_dir: { type: string, description: "Where this runner keeps host-folder workspaces (RUNNER_HOST_WORKSPACES_DIR); absent when it has none" }
         slot_limit: { type: integer, description: "A temporary cap below max_concurrent (PUT /runner/slot-limit); absent when none" }
+    WorkspaceFeatureKey:
+      type: string
+      enum: [reader, learning, recorder, http, triggers, folder_sync, war_room, clusters, evals]
+    WorkspaceFeatures:
+      type: object
+      required: [features]
+      properties:
+        features:
+          type: array
+          items:
+            type: object
+            required: [key, name, description, enabled]
+            properties:
+              key: { $ref: "#/components/schemas/WorkspaceFeatureKey" }
+              name: { type: string, description: "What Settings calls it" }
+              description: { type: string, description: "One line on what it gives the person" }
+              enabled: { type: boolean }
     ImageEngineSettings:
       type: object
       required: [engine, options]

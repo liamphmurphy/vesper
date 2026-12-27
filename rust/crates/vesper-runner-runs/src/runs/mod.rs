@@ -33,6 +33,7 @@ pub mod control_plane;
 pub mod coordinator;
 pub mod coordinator_spec;
 pub mod execution;
+pub mod features;
 pub mod files;
 pub mod goal_wakes;
 pub mod goals;

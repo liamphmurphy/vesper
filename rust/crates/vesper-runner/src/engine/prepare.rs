@@ -16,7 +16,7 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, Resolved, Skill,
-    is_eval_spec, mode_for, outside_space,
+    features_off, is_eval_spec, mode_for, outside_space,
 };
 use vesper_harness::gocompat::go_quote;
 use vesper_harness::instructions::{
@@ -1193,7 +1193,12 @@ pub(crate) async fn chat_instructions(
 /// the generated grammar card heads `vesper-ui-composition` rather than
 /// riding in every turn's instructions.
 pub(crate) fn chat_skills(spec: &Resolved, workflows: bool, svg: bool) -> Vec<Skill> {
-    let mut skills = assistant_skills(allowed_scope(spec, "repo:write"), workflows, svg);
+    let mut skills = assistant_skills(
+        allowed_scope(spec, "repo:write"),
+        workflows,
+        svg,
+        &features_off(spec),
+    );
     if let Some(card) = super::turn_compiler::composition::schema_card(&spec.harness)
         && let Some(ui) = skills
             .iter_mut()

@@ -1099,6 +1099,44 @@ pub async fn set_workspace_image_engine<'e>(
     Ok(())
 }
 
+/// The keys of the optional features a workspace has on
+/// (`workspaces.enabled_features`), or `None` for an unknown workspace.
+pub async fn workspace_enabled_features<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<Option<Vec<String>>> {
+    sqlx::query_scalar("SELECT enabled_features FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// Turns one optional feature on or off in a single statement, so two
+/// toggles at once can't lose each other's change. Returns the keys now on,
+/// or `None` for an unknown workspace.
+pub async fn set_workspace_feature_enabled<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    key: &str,
+    enabled: bool,
+) -> sqlx::Result<Option<Vec<String>>> {
+    sqlx::query_scalar(
+        "UPDATE workspaces
+SET enabled_features = CASE
+      WHEN $3 THEN array_append(array_remove(enabled_features, $2), $2)
+      ELSE array_remove(enabled_features, $2)
+    END,
+    updated_at = now()
+WHERE id = $1
+RETURNING enabled_features",
+    )
+    .bind(id)
+    .bind(key)
+    .bind(enabled)
+    .fetch_optional(db)
+    .await
+}
+
 /// Parameters of [`set_workspace_runner_settings`]; `None` keeps a setting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetWorkspaceRunnerSettingsParams {
