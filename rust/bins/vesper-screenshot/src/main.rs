@@ -33,7 +33,7 @@ Examples:
 ";
 
 /// Matches `PLAYWRIGHT_VERSION` in `deploy/agent-base/Dockerfile`.
-const PLAYWRIGHT_VERSION: &str = "1.66.0";
+const PLAYWRIGHT_VERSION: &str = "1.66.1";
 
 /// Where the VM image keeps the Chromium it ships for `screenshot`.
 const IMAGE_BROWSER_DIR: &str = "/opt/vesper/browsers";

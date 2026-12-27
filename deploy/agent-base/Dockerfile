@@ -5,7 +5,7 @@
 # install nixpkgs#protobuf).
 FROM nixos/nix:2.36.0 AS nix
 
-FROM node:26-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 
 # ffmpeg, numpy and Pillow let a coding chat render videos with code (chat
 # videos encode H.264 MP4s); python3-venv lets it install anything else it
@@ -81,7 +81,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 
 # Browser system libraries are installed once in the image. Browser revisions
 # follow each project's Playwright lockfile and live in the persistent cache.
-ARG PLAYWRIGHT_VERSION=1.66.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install-deps chromium
 
 # `screenshot` (rust/bins/vesper-screenshot) needs a browser in every run, whatever
