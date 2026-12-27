@@ -1168,3 +1168,81 @@ async fn node_turn_records_the_skills_its_tool_calls_read() {
     );
     e.finish().await;
 }
+
+/// Settling either an unanchored aside or an anchored thread bumps the parent
+/// chat's revision so clients watching the parent refetch `/asides` right away.
+#[tokio::test]
+async fn settling_aside_and_anchored_thread_bumps_parent_chat_revision() {
+    let Some(e) = setup().await else { return };
+    let (_parent_ctx, _parent_turn, parent_id) = running_chat(&e, "codex").await;
+    let anchor_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM chat_messages WHERE session_id = $1 ORDER BY seq LIMIT 1",
+    )
+    .bind(parent_id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let revision = |id: Uuid| {
+        let pool = e.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i32>("SELECT revision FROM chat_sessions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    for (label, anchor) in [("aside", None), ("thread", Some(anchor_id))] {
+        let child = e
+            .runs
+            .start_chat_aside(
+                e.ws,
+                e.me,
+                parent_id,
+                &format!("question ({label})"),
+                anchor,
+            )
+            .await
+            .unwrap();
+        let child_run = child.current_run_id.expect("child run");
+        sqlx::query("UPDATE runs SET state = 'running' WHERE id = $1")
+            .bind(child_run)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let child_turn: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(child_run)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(child_turn)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+
+        let before = revision(parent_id).await;
+        settle_node_chat_turn(
+            &e.pool,
+            e.runs.clone(),
+            NodeChatTurn {
+                run_id: child_run,
+                workspace_id: e.ws,
+                turn_id: child_turn,
+                final_text: format!("answer ({label})"),
+                ..Default::default()
+            },
+            NodeSettleDeps::default(),
+        )
+        .await
+        .unwrap();
+        let after = revision(parent_id).await;
+        assert!(
+            after > before,
+            "{label}: parent revision should advance on settlement ({before} -> {after})"
+        );
+    }
+
+    e.finish().await;
+}

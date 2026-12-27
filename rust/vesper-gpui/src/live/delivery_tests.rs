@@ -625,3 +625,202 @@ async fn failed_preparation_recovers_and_only_the_matching_chat_id_reaches_creat
         json!({"persona_id":"iris","prepared_chat_id":"iris-session"})
     );
 }
+
+#[tokio::test]
+async fn observe_emits_context_changed_on_chat_updated_without_interrupting_stream() {
+    use vesper_client_store::sse_monitors::sse::se_parse_sse_line;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let body =
+            r#"{"id":"chat","title":"Demo","state":"running","current_run_id":"run","revision":1}"#;
+        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let _ = socket.set_nonblocking(false);
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut input = BufReader::new(&socket);
+                    let mut line = String::new();
+                    while input.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" {
+                            break;
+                        }
+                        line.clear();
+                    }
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let http = VesperHttpClient::new(format!("http://{addr}"), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (sse_tx, sse_rx) = tokio::sync::broadcast::channel(16);
+    let mut hints = sse_rx.resubscribe();
+    let (events_tx, events_rx) = async_channel::unbounded();
+    let mut online = true;
+    {
+        let observer = observe_with_grace(
+            &app,
+            "chat",
+            sse_rx,
+            &events_tx,
+            &mut online,
+            Duration::from_secs(2),
+            &mut hints,
+        );
+        tokio::pin!(observer);
+
+        // An update for another chat must not trigger a context refresh.
+        let other =
+            se_parse_sse_line(r#"data: {"type":"chat.updated","ids":["other"]}"#.into()).unwrap();
+        sse_tx.send(SseEvent::Server(Box::new(other))).unwrap();
+        let unexpected = tokio::select! {
+            _ = &mut observer => panic!("observer exited while turn was running"),
+            res = timeout(Duration::from_millis(350), async {
+                loop {
+                    match events_rx.recv().await {
+                        Ok(Update::Title(_)) => continue,
+                        other => break other,
+                    }
+                }
+            }) => res,
+        };
+        assert!(
+            unexpected.is_err(),
+            "unrelated chat.updated must not emit ContextChanged"
+        );
+
+        // When an aside finishes, end_aside emits chat.updated for the parent chat.
+        let matching =
+            se_parse_sse_line(r#"data: {"type":"chat.updated","ids":["chat"]}"#.into()).unwrap();
+        sse_tx.send(SseEvent::Server(Box::new(matching))).unwrap();
+        let got = tokio::select! {
+            _ = &mut observer => panic!("observer exited on chat.updated"),
+            res = timeout(Duration::from_secs(2), async {
+                loop {
+                    match events_rx.recv().await.unwrap() {
+                        Update::Title(_) => continue,
+                        other => break other,
+                    }
+                }
+            }) => res.expect("ContextChanged should fire after chat.updated"),
+        };
+        assert!(matches!(got, Update::ContextChanged));
+
+        // Streaming deltas keep flowing uninterrupted on the same observation.
+        let frame = json!({"type":"chat.delta","chat_id":"chat","run_id":"run","turn_id":"turn","seq":1,"delta":"still streaming"});
+        let delta = se_parse_sse_line(format!("data: {frame}")).unwrap();
+        sse_tx.send(SseEvent::Server(Box::new(delta))).unwrap();
+        let next = tokio::select! {
+            _ = &mut observer => panic!("observer exited during stream"),
+            res = timeout(Duration::from_secs(1), async {
+                loop {
+                    match events_rx.recv().await.unwrap() {
+                        Update::Title(_) => continue,
+                        other => break other,
+                    }
+                }
+            }) => res.expect("delta should still arrive"),
+        };
+        assert!(matches!(next, Update::Text(d) if d.delta == "still streaming"));
+
+        drop(events_rx);
+        let _ = timeout(Duration::from_millis(200), observer).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn observe_emits_context_changed_when_polled_revision_advances() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut polls = 0usize;
+        while !stop_srv.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let _ = socket.set_nonblocking(false);
+                    let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut input = BufReader::new(&socket);
+                    let mut line = String::new();
+                    while input.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" {
+                            break;
+                        }
+                        line.clear();
+                    }
+                    polls += 1;
+                    let rev = if polls == 1 { 2 } else { 3 };
+                    let body = format!(
+                        r#"{{"id":"chat","title":"Demo","state":"running","current_run_id":"run","revision":{rev}}}"#
+                    );
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let http = VesperHttpClient::new(format!("http://{addr}"), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (_sse_tx, sse_rx) = tokio::sync::broadcast::channel(16);
+    let mut hints = sse_rx.resubscribe();
+    let (events_tx, events_rx) = async_channel::unbounded();
+    let mut online = true;
+    {
+        let observer = observe_with_grace(
+            &app,
+            "chat",
+            sse_rx,
+            &events_tx,
+            &mut online,
+            Duration::from_secs(2),
+            &mut hints,
+        );
+        tokio::pin!(observer);
+
+        let got = tokio::select! {
+            _ = &mut observer => panic!("observer exited while turn was running"),
+            res = timeout(Duration::from_secs(3), async {
+                loop {
+                    match events_rx.recv().await.unwrap() {
+                        Update::Title(_) => continue,
+                        other => break other,
+                    }
+                }
+            }) => res.expect("polled revision change should emit ContextChanged"),
+        };
+        assert!(matches!(got, Update::ContextChanged));
+
+        drop(events_rx);
+        let _ = timeout(Duration::from_millis(200), observer).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+}

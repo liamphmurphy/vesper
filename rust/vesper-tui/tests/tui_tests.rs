@@ -152,6 +152,7 @@ fn picker_fuzzy_search_switch_chat_and_settings() {
         model: Some("sonnet".to_string()),
         repository_url: Some("https://github.com/liamphmurphy/vesper.git".to_string()),
         active_run_id: None,
+        revision: None,
     });
     app.chats.push(ChatSummary {
         id: "chat-2".to_string(),
@@ -163,6 +164,7 @@ fn picker_fuzzy_search_switch_chat_and_settings() {
         model: None,
         repository_url: None,
         active_run_id: None,
+        revision: None,
     });
     app.personas.push(PersonaSummary {
         id: "p-1".to_string(),
@@ -237,6 +239,7 @@ fn streaming_deltas_tool_activity_cancel_and_testbackend_snapshots() {
         model: Some("neon".to_string()),
         repository_url: Some("https://github.com/liamphmurphy/vesper.git".to_string()),
         active_run_id: None,
+        revision: None,
     };
     app.set_active_chat(
         chat,
@@ -368,6 +371,7 @@ fn push_approval_choices_ask_workflow_drawer_and_osc52() {
         model: None,
         repository_url: None,
         active_run_id: None,
+        revision: None,
     };
     app.set_active_chat(
         chat,
@@ -499,6 +503,7 @@ fn atelier_mouse_clicks_and_scroll_wheel_across_panes() {
             model: Some("neon".to_string()),
             repository_url: Some("https://github.com/liamphmurphy/vesper.git".to_string()),
             active_run_id: None,
+            revision: None,
         },
         ChatSummary {
             id: "chat-2".to_string(),
@@ -510,6 +515,7 @@ fn atelier_mouse_clicks_and_scroll_wheel_across_panes() {
             model: None,
             repository_url: None,
             active_run_id: None,
+            revision: None,
         },
     ];
     app.personas.push(PersonaSummary {
@@ -708,6 +714,7 @@ fn atelier_command_palette_alt_jump_and_inline_choices_click() {
             model: None,
             repository_url: None,
             active_run_id: None,
+            revision: None,
         },
         ChatSummary {
             id: "c-2".to_string(),
@@ -719,6 +726,7 @@ fn atelier_command_palette_alt_jump_and_inline_choices_click() {
             model: None,
             repository_url: None,
             active_run_id: None,
+            revision: None,
         },
     ];
     app.set_active_chat(

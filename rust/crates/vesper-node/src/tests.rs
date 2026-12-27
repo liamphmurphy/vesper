@@ -198,6 +198,76 @@ fn zeroizing_credential_guard_enforces_permissions_and_zeroes_bytes_on_drop() {
     );
 }
 
+/// A warm-session turn's SSH key lives outside the turn's scratch dir, is
+/// shared with the chat's next turn while anything holds it, gets new files
+/// when it changes, and is zeroed and removed once nothing holds it.
+#[test]
+fn warm_session_ssh_key_outlives_the_turn_only_while_held() {
+    use crate::credentials::SessionSshRegistry;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let scratch_root = tmp.path().join("scratch");
+    let registry = SessionSshRegistry::default();
+    let bundle = |key: &str| PreparedCredentialBundle {
+        ssh_private_key: Some(key.to_string()),
+        known_hosts: Some("github.com ssh-ed25519 AAAAfixture\n".to_string()),
+        ..Default::default()
+    };
+    let turn = |key: &str| {
+        ZeroizingCredentialGuard::materialize_for_warm_session(
+            &scratch_root,
+            None,
+            &BTreeMap::new(),
+            bundle(key),
+            &registry,
+            "run-1",
+        )
+        .expect("materialize")
+    };
+
+    let first = turn("warm-key-one");
+    let ssh = Arc::clone(first.session_ssh().expect("session ssh files"));
+    let key_path = first.ssh_private_key_path().expect("key").to_path_buf();
+    assert!(key_path.starts_with(ssh.dir()));
+    assert!(!key_path.starts_with(first.scratch_dir()));
+    assert!(first.known_hosts_path().expect("kh").starts_with(ssh.dir()));
+    let ssh_cmd = first.env()["GIT_SSH_COMMAND"].clone();
+    assert!(ssh_cmd.contains("StrictHostKeyChecking=yes"), "{ssh_cmd}");
+    assert!(
+        first
+            .secret_file_contents()
+            .iter()
+            .any(|c| c == "warm-key-one"),
+        "the key is still redacted"
+    );
+    drop(first);
+    assert_eq!(
+        std::fs::read_to_string(&key_path).expect("held key survives the turn"),
+        "warm-key-one\n"
+    );
+
+    // The next turn with the same key names the same path.
+    let second = turn("warm-key-one");
+    assert_eq!(second.env()["GIT_SSH_COMMAND"], ssh_cmd);
+    drop(second);
+
+    // A changed key gets new files; the old ones stay only while held.
+    let rotated = turn("warm-key-two");
+    let rotated_key = rotated.ssh_private_key_path().expect("key").to_path_buf();
+    assert_ne!(rotated_key, key_path);
+    assert_ne!(rotated.env()["GIT_SSH_COMMAND"], ssh_cmd);
+    assert!(key_path.exists());
+    drop(ssh);
+    assert!(!key_path.exists(), "released when the warm session lets go");
+    drop(rotated);
+    let left: Vec<_> = std::fs::read_dir(&scratch_root)
+        .expect("scratch root")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 #[test]
 fn credential_guard_git_ssh_command_handles_spaces_in_scratch_path() {
     use std::io::Write as _;
@@ -3096,6 +3166,111 @@ async fn aside_harness_gets_the_parent_as_a_read_dir_and_a_note() {
         "{\"parent\":true}"
     );
     assert!(!scratch.exists());
+}
+
+/// A host chat with a git SSH key keeps its CLI warm between turns: the key
+/// sits in a folder the warm session owns, which outlives each turn but not
+/// the session.
+#[tokio::test]
+async fn host_chat_with_an_ssh_key_reuses_its_warm_session() {
+    let _env_guard = ENV_TEST_RWLOCK.read().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // A bidirectional Claude Code stand-in. Only a reused process can answer
+    // "answer 2"; each answer says whether `GIT_SSH_COMMAND`'s key is there.
+    let fake_claude = tmp.path().join("fake-claude.sh");
+    std::fs::write(
+        &fake_claude,
+        r#"#!/bin/sh
+eval "set -- $GIT_SSH_COMMAND"
+key=$3
+n=0
+while read -r line; do
+    case "$line" in
+    *'"control_request"'*)
+        id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+        printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success"}}\n' "$id"
+        continue ;;
+    esac
+    n=$((n + 1))
+    if [ -r "$key" ]; then k=ok; else k=missing; fi
+    text="answer $n pid=$$ key=$k"
+    printf '{"type":"assistant","session_id":"test-session","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$text"
+    printf '{"type":"result","subtype":"success","session_id":"test-session","result":"%s"}\n' "$text"
+done
+"#,
+    )
+    .expect("write fake claude");
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let data_dir = tmp.path().join("data");
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig {
+            data_dir: data_dir.clone(),
+            binary_overrides: BTreeMap::from([("claude".to_string(), fake_claude)]),
+            custom_command: None,
+            sandbox_mode: NodeSandboxMode::Process,
+            extra_env: BTreeMap::new(),
+        },
+        None,
+    );
+    let turn = |seq: i32| PreparedTurnSpec {
+        turn_id: format!("turn-warm-{seq}"),
+        run_id: "run-warm-ssh".into(),
+        workspace_id: "ws-warm".into(),
+        chat_id: Some("chat-warm".into()),
+        seq,
+        backend: "claude-code".into(),
+        prompt: format!("question {seq}"),
+        resume_session_id: (seq > 1).then(|| "test-session".to_string()),
+        mcp_url: Some("http://127.0.0.1:9/mcp".into()),
+        mcp_token: Some("warm-token-123456".into()),
+        instant_chat: true,
+        timeout_secs: Some(20),
+        credentials: PreparedCredentialBundle {
+            ssh_private_key: Some("warm-session-ssh-key-fixture\n".into()),
+            known_hosts: Some("github.com ssh-ed25519 AAAAfixture\n".into()),
+            ..PreparedCredentialBundle::default()
+        },
+        ..PreparedTurnSpec::default()
+    };
+    let session_mode = |events: &[RunnerTurnEvent]| {
+        events.iter().find_map(|e| match e {
+            RunnerTurnEvent::RunEvent { payload, .. } if payload["state"] == "turn_timing" => {
+                payload["session_mode"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+    };
+    let scratch_dirs = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(data_dir.join("scratch"))
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+
+    let (first, events) = run_command_turn(&exec, turn(1)).await;
+    let first = first.expect("first turn").final_text;
+    assert!(
+        first.starts_with("answer 1 ") && first.ends_with(" key=ok"),
+        "{first}"
+    );
+    assert_eq!(session_mode(&events).as_deref(), Some("opened"));
+    let pid = first.split_whitespace().nth(2).expect("pid").to_owned();
+
+    let (second, events) = run_command_turn(&exec, turn(2)).await;
+    let second = second.expect("second turn").final_text;
+    assert_eq!(
+        second,
+        format!("answer 2 {pid} key=ok"),
+        "same process, key still there"
+    );
+    assert_eq!(session_mode(&events).as_deref(), Some("reused"));
+
+    // Parked, the session keeps only its own key folder; ending the session
+    // zeroes and removes it.
+    let parked = scratch_dirs();
+    assert_eq!(parked.len(), 1, "{parked:?}");
+    assert!(parked[0].join("ssh_private_key").exists());
+    exec.clear_idle_sessions();
+    assert!(scratch_dirs().is_empty(), "{:?}", scratch_dirs());
 }
 
 fn list_tree(root: &std::path::Path) -> Vec<String> {

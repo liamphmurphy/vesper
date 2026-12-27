@@ -141,8 +141,28 @@ fn layout(meta: &[Value], asides: &[Value], live: bool) -> Layout {
         .into_iter()
         .map(|g| (g.reply_id, ordered(g.indices)))
         .collect();
-    let live = if live && since.is_some() {
-        ordered(cs_asides_in_window_indices(inputs, since, None))
+    let live = if live {
+        if since.is_some() {
+            ordered(cs_asides_in_window_indices(inputs, since, None))
+        } else if meta.is_empty() {
+            // Turn 1 of a brand-new chat has no persisted messages in `meta`
+            // until settlement; every generic aside belongs to the live turn.
+            let mut out: Vec<usize> = asides
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| {
+                    a["anchor_message_id"]
+                        .as_str()
+                        .is_none_or(|s| s.trim().is_empty())
+                        && a["second_opinion"].as_bool() != Some(true)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            out.sort_by_key(|i| epoch(&asides[*i]));
+            out
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };

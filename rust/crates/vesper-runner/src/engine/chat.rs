@@ -1334,7 +1334,7 @@ async fn settle_chat_turn(
         end_chat_segment(&mut *conn, settled_chat, "Eval turn finished.", "eval_done").await?;
         return Ok(out);
     }
-    if chat.parent_chat_id.is_some() {
+    if let Some(parent_id) = chat.parent_chat_id {
         // A thread waits for the person's next reply, like a chat, but hands
         // nothing on to other personas.
         if chat.anchor_message_id.is_some() {
@@ -1343,6 +1343,11 @@ async fn settle_chat_turn(
                     .await
                     .map_err(db)?;
             }
+            // Tell the parent chat's clients (e.g. Threads inspector) that the
+            // thread or second opinion finished replying.
+            qc::bump_chat_revision(&mut *conn, parent_id)
+                .await
+                .map_err(db)?;
             return Ok(out);
         }
         // An aside answers one question: it hands nothing on and keeps no

@@ -245,3 +245,150 @@ fn open_thread_shows_that_aside_in_threads(cx: &mut TestAppContext) {
     assert!(ui.debug_bounds("threads-back").is_some());
     assert!(ui.debug_bounds("inspector-rail-Threads").is_some());
 }
+
+#[gpui::test]
+fn live_aside_updates_in_place_when_context_changes_during_running_turn(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let aside_running = Rc::new(std::cell::Cell::new(true));
+    let aside_flag = aside_running.clone();
+    let gets = Rc::new(RefCell::new(Vec::new()));
+    let log = gets.clone();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(900.)), |w, cx| {
+        let (client, _) = crate::live::review_fixture_with(cx, move |path| {
+            log.borrow_mut().push(path.to_owned());
+            if path.ends_with("/parent/asides") {
+                asides(aside_flag.get())
+            } else if path.starts_with("/api/v1/chats/a3/messages") {
+                if aside_flag.get() {
+                    json!({"messages":[
+                        {"id":"q","role":"user","body_md":"Which suite is slowest?"}
+                    ]})
+                } else {
+                    json!({"messages":[
+                        {"id":"q","role":"user","body_md":"Which suite is slowest?"},
+                        {"id":"a","role":"assistant","body_md":"The **install** suite, by far."}
+                    ]})
+                }
+            } else {
+                json!({})
+            }
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            let d = &mut ws.pages[0];
+            d.existing = Some("parent".into());
+            d.meta = transcript(true);
+            d.items = d
+                .meta
+                .iter()
+                .filter_map(vesper_app_core::api::parse_chat_message)
+                .collect();
+            let mut session = Session::fixture();
+            session.busy = true;
+            d.session = Some(session);
+            d.rebuild();
+            ws.refresh_context(0, w, cx);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let view = view.unwrap();
+
+    // Initially the aside is answering while the main turn runs.
+    assert!(ui.debug_bounds("asides-running").is_some());
+    assert!(ui.debug_bounds("aside-card-a3").is_some());
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        let a3 = d.asides.iter().find(|a| a["id"] == "a3").unwrap();
+        assert_eq!(d.aside_content(a3).status, CsAsideStatus::Answering);
+    });
+
+    // The aside finishes on the server while the main turn is still running;
+    // ContextChanged refetches `/asides` and loads the full markdown answer.
+    aside_running.set(false);
+    gets.borrow_mut().clear();
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            ws.receive(0, crate::live::Update::ContextChanged, w, cx);
+        });
+    });
+    ui.run_until_parked();
+
+    assert!(
+        gets.borrow()
+            .iter()
+            .any(|p| p == "/api/v1/chats/parent/asides"),
+        "ContextChanged must refetch /asides"
+    );
+    assert!(
+        gets.borrow()
+            .iter()
+            .any(|p| p == "/api/v1/chats/a3/messages?limit=10"),
+        "finished live aside must refetch its full messages"
+    );
+    assert!(ui.debug_bounds("asides-running").is_none());
+    assert!(ui.debug_bounds("aside-card-a3").is_some());
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert!(d.session.as_ref().is_some_and(|s| s.busy));
+        let a3 = d.asides.iter().find(|a| a["id"] == "a3").unwrap();
+        assert_eq!(
+            d.aside_content(a3).status,
+            CsAsideStatus::Answered {
+                body: "The **install** suite, by far.".into()
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn first_turn_new_chat_shows_live_aside_before_settlement(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(900.)), |w, cx| {
+        let (client, _) = crate::live::review_fixture_with(cx, |path| {
+            if path.ends_with("/fresh/asides") {
+                json!({"asides":[
+                    {"id":"a1","title":"Aside: Quick check","state":"running","created_at":"2026-12-20T10:00:05Z"},
+                    {"id":"t1","title":"Thread","state":"idle","anchor_message_id":"m1","created_at":"2026-12-20T10:00:06Z"},
+                    {"id":"s1","title":"Second opinion","state":"idle","second_opinion":true,"created_at":"2026-12-20T10:00:07Z"}
+                ]})
+            } else {
+                json!({})
+            }
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            let d = &mut ws.pages[0];
+            d.existing = Some("fresh".into());
+            let mut session = Session::fixture();
+            session.busy = true;
+            d.session = Some(session);
+            d.rebuild();
+            ws.refresh_context(0, w, cx);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let view = view.unwrap();
+
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert!(d.meta.is_empty());
+        assert_eq!(d.live_asides(), vec![0]);
+    });
+    assert!(ui.debug_bounds("aside-card-a1").is_some());
+    assert!(ui.debug_bounds("aside-card-t1").is_none());
+    assert!(ui.debug_bounds("aside-card-s1").is_none());
+}
