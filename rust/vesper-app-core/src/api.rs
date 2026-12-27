@@ -33,6 +33,8 @@ pub struct ChatSummary {
     pub repository_url: Option<String>,
     #[serde(default)]
     pub active_run_id: Option<String>,
+    #[serde(default)]
+    pub revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +234,7 @@ impl VesperApi {
             model: model.map(str::to_string),
             repository_url: repository_url.map(str::to_string),
             active_run_id: None,
+            revision: None,
         }))
     }
 
@@ -637,6 +640,7 @@ pub fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
             .or_else(|| v.get("run_id"))
             .and_then(Value::as_str)
             .map(str::to_string),
+        revision: v.get("revision").and_then(Value::as_i64),
     })
 }
 
@@ -682,11 +686,12 @@ mod tests {
     fn chat_message_wire_contract() {
         assert_eq!(message_payload("hello"), json!({"body":"hello"}));
         let mut chat = json!({"id":"chat","space":{"id":"lab"},"persona":{"id":"p","name":"Nova"},
-            "state":"running","current_run_id":"run"});
+            "state":"running","current_run_id":"run","revision":4});
         let response = json!({"chat":chat,"message":{"run_id":"run","body_md":"hello"}});
         assert_eq!(posted_run_id(&response).as_deref(), Some("run"));
         let summary = parse_chat_summary(chat.clone()).unwrap();
         assert_eq!(summary.active_run_id.as_deref(), Some("run"));
+        assert_eq!(summary.revision, Some(4));
         assert_eq!(summary.persona_name.as_deref(), Some("Nova"));
         assert_eq!(summary.space_id.as_deref(), Some("lab"));
         chat["state"] = json!("idle");
