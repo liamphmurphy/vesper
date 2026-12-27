@@ -316,8 +316,8 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::register_workspace(cx);
-        let terminal = cx.new(|cx| terminal::Terminal::new(window, cx));
         let owner = cx.weak_entity();
+        let terminal = cx.new(|cx| terminal::Terminal::new(owner.clone(), window, cx));
         let handle = window.window_handle();
         let terminal_keys = cx.intercept_keystrokes(move |e, w, cx| {
             if w.window_handle() == handle {
@@ -326,6 +326,11 @@ impl Workspace {
         });
         cx.subscribe(&terminal, |_, _, _: &terminal::LayoutChanged, cx| {
             cx.notify()
+        })
+        .detach();
+        let owned_terminal = terminal.clone();
+        cx.on_release(move |_, cx| {
+            owned_terminal.update(cx, |t, cx| t.close_window_async(cx));
         })
         .detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));

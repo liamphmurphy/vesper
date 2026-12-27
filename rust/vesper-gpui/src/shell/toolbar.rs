@@ -18,7 +18,7 @@ struct DockTarget {
 
 #[derive(Clone, Copy, PartialEq, Action)]
 #[action(namespace = vesper, no_json)]
-enum Command {
+pub(in crate::shell) enum Command {
     New,
     Close,
     Duplicate,
@@ -447,7 +447,12 @@ impl Workspace {
         .on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
     }
 
-    fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn command(
+        &mut self,
+        command: Command,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use Command::*;
         match command {
             HostTerminal(action) => {
@@ -491,7 +496,14 @@ impl Workspace {
                 if host::managed() {
                     self.preferences_request(serde_json::json!({"patch":{"appearance":{"textSize":size}}}), cx);
                 } else {
-                    w.set_rem_size(px(16. * sh_set_text_size_scale(size.clone()) as f32));
+                    let font = px(16. * sh_set_text_size_scale(size.clone()) as f32);
+                    w.set_rem_size(font);
+                    let mode = if super::palette::dark() {
+                        gpui_component::ThemeMode::Dark
+                    } else {
+                        gpui_component::ThemeMode::Light
+                    };
+                    terminal::Terminal::sync_window_appearance(&self.terminal, mode, font, cx);
                     self.desktop.local_appearance["textSize"] = Value::String(size);
                     cx.notify();
                 }
@@ -529,8 +541,9 @@ impl Workspace {
             NewWindow => return self.new_window(None,w,cx),
             CloseWindow => {
                 if self.recording_safe_to_close(cx) && self.flush_desktop(cx)
-                    && (cx.windows().len() > 1 || !host::request_close("last-window", cx))
+                    && (Self::open_workspace_count(cx) > 1 || !host::request_close("last-window", cx))
                 {
+                    self.terminal.update(cx, |t, cx| t.close_window_async(cx));
                     w.remove_window()
                 }
                 return;
