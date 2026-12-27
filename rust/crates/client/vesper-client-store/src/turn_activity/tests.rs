@@ -968,3 +968,64 @@ fn turn_tier_classifier_separates_pure_chat_grounded_and_real_work() {
         TaTurnTier::RealWork
     );
 }
+
+#[test]
+fn checking_tool_and_tool_auto_approved_lifecycle_stay_calm() {
+    let since = "2026-12-04T10:00:00Z";
+    let during_check = vec![ev(
+        1,
+        "lifecycle",
+        &at_s(1),
+        json!({"state": "checking_tool", "tool": "Bash"}),
+    )];
+    let checking = ta_fold_turn_activity(
+        during_check.clone(),
+        Some(since.to_string()),
+        None,
+        parse_rfc3339(&at_s(2)).unwrap(),
+    );
+    assert_eq!(
+        checking.active_phase,
+        Some(TaActivePhase::Thinking {
+            detail: Some("Checking Bash…".to_string()),
+        })
+    );
+    assert_eq!(checking.tool_call_count, 0);
+    assert!(
+        checking
+            .steps
+            .iter()
+            .all(|s| s.kind.as_deref() == Some("thinking"))
+    );
+
+    let mut after_allow = during_check;
+    after_allow.push(ev(
+        2,
+        "lifecycle",
+        &at_s(2),
+        json!({
+            "state": "tool_auto_approved",
+            "tool": "Bash",
+            "stage": "classifier",
+            "reason": "Runs project unit tests.",
+            "model": "claude-haiku-4-5"
+        }),
+    ));
+    let allowed = ta_fold_turn_activity(
+        after_allow,
+        Some(since.to_string()),
+        None,
+        parse_rfc3339(&at_s(3)).unwrap(),
+    );
+    assert_eq!(
+        allowed.active_phase,
+        Some(TaActivePhase::Thinking { detail: None })
+    );
+    assert_eq!(allowed.tool_call_count, 0);
+    assert!(
+        allowed
+            .steps
+            .iter()
+            .all(|s| s.kind.as_deref() == Some("thinking"))
+    );
+}

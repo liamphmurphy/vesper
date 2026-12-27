@@ -667,6 +667,35 @@ impl Workspace {
         );
     }
 
+    fn update_execution_approval_mode(
+        &mut self,
+        i: usize,
+        chat: &str,
+        mode: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages[i].mutating = true;
+        self.request(
+            Method::PUT,
+            format!("/api/v1/chats/{chat}/execution"),
+            Some(json!({ "approval_mode": mode })),
+            w,
+            cx,
+            move |this, result, w, cx| {
+                let d = &mut this.pages[i];
+                d.mutating = false;
+                match result {
+                    Ok(v) => {
+                        d.execution = v;
+                        this.refresh_context(i, w, cx);
+                    }
+                    Err(e) => d.notice = Some(e.into()),
+                }
+            },
+        );
+    }
+
     pub(super) fn execution_menu(
         &self,
         i: usize,
@@ -676,17 +705,32 @@ impl Workspace {
         let doc = &self.pages[i];
         let weak = cx.weak_entity();
         let locked = doc.execution["locked"] == true;
-        let title = match current {
-            "microvm" => "microVM",
-            other => other,
+        let approval_mode = doc.execution["approval_mode"]
+            .as_str()
+            .unwrap_or("prompt")
+            .to_owned();
+        let host_class = matches!(current, "host" | "contained");
+        let chat_id = doc.existing.clone();
+        let mut title = match current {
+            "microvm" => "microVM".to_owned(),
+            "contained" => "Sandboxed".to_owned(),
+            "host" => "Host".to_owned(),
+            other => other.to_owned(),
         };
+        if host_class {
+            match approval_mode.as_str() {
+                "auto" => title.push_str(" · Auto"),
+                "yolo" => title.push_str(" · Allow all"),
+                _ => {}
+            }
+        }
         Button::new("execution")
             .small()
             .rounded(px(12.))
-            .label(title.to_owned())
-            .tooltip("Execution for the next turn")
+            .label(title)
+            .tooltip("Execution and tool approvals")
             .disabled(doc.mutating || doc.archived || doc.existing.is_none())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, w, cx| {
                 for (label, backend) in [
                     ("Space default", "default"),
                     ("microVM", "microvm"),
@@ -704,6 +748,31 @@ impl Workspace {
                                 });
                             }),
                     );
+                }
+                if host_class && let Some(chat) = chat_id.clone() {
+                    let view = weak.clone();
+                    let active_mode = approval_mode.clone();
+                    menu = menu.submenu("Tool approvals", w, cx, move |mut sub, _, _| {
+                        for (label, mode) in [
+                            ("Ask before changes", "prompt"),
+                            ("Auto (AI review)", "auto"),
+                            ("Allow all", "yolo"),
+                        ] {
+                            let view = view.clone();
+                            let chat = chat.clone();
+                            let text = if active_mode == mode {
+                                format!("✓ {label}")
+                            } else {
+                                label.to_owned()
+                            };
+                            sub = sub.item(PopupMenuItem::new(text).on_click(move |_, w, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.update_execution_approval_mode(i, &chat, mode, w, cx);
+                                });
+                            }));
+                        }
+                        sub
+                    });
                 }
                 menu
             })

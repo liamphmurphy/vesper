@@ -21,7 +21,8 @@ public enum ChatExecutionDisplay {
                         spaceDefault: ccChatExecBackend(raw: exec.spaceDefault.rawValue), locked: exec.locked,
                         hostNodeName: exec.hostNode.map { $0.name },
                         hostAllowLabels: exec.hostToolAllows.map { $0.label },
-                        allowAll: exec.approvalMode == .yolo)
+                        allowAll: exec.approvalMode == .yolo,
+                        approvalMode: ccHostApprovalMode(raw: exec.approvalMode.rawValue))
     }
 
     /// The header pill for where the next turn runs.

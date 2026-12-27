@@ -448,6 +448,7 @@ impl Advanced {
                 "Ask before changes".into(),
                 cx,
             ))
+            .child(pick("host_approval_mode", "auto", "Auto".into(), cx))
             .child(pick("host_approval_mode", "yolo", "Allow all".into(), cx));
         let label = if locked {
             "✓ Never allow host in this space"
@@ -560,6 +561,13 @@ mod tests {
             assert_eq!(
                 payload(Space, &sp, options, "A", "", "").unwrap(),
                 json!({"host_locked":true,"default_backend":"microvm"})
+            );
+            let mut options = defaults(&sp);
+            options["host_node_id"] = json!("");
+            options["host_approval_mode"] = json!("auto");
+            assert_eq!(
+                payload(Space, &sp, options, "A", "", "").unwrap(),
+                json!({"host_node_id":"","host_approval_mode":"auto"})
             );
             let mut options = defaults(&sp);
             options["host_node_id"] = json!("");

@@ -389,3 +389,111 @@ fn sticky_quiet_follows_three_turn_tiers() {
     assert_eq!(tier(&act), TaTurnTier::PureChat);
     assert!(act.thread_has_real_work());
 }
+
+#[test]
+fn auto_approval_lifecycle_updates_checking_state_and_attaches_step_audit() {
+    let mut run = Run::default();
+    run.ingest(&json!({
+        "run": {"state": "running"},
+        "turns": [{
+            "seq": 1,
+            "started_at": "2026-12-27T08:00:00Z",
+            "status": "running",
+            "process_started_at": "2026-12-27T08:00:01Z"
+        }],
+        "events": [
+            {
+                "seq": 1,
+                "turn_seq": 1,
+                "type": "lifecycle",
+                "at": "2026-12-27T08:00:02Z",
+                "payload": {"state": "checking_tool", "tool": "Bash"}
+            }
+        ]
+    }));
+    assert_eq!(run.checking_tool, Some((1, "Bash".to_string())));
+
+    // Case 1: `tool_auto_approved` arrives before `tool_call` (pre-tool hook path).
+    run.ingest(&json!({
+        "run": {"state": "running"},
+        "turns": [{
+            "seq": 1,
+            "started_at": "2026-12-27T08:00:00Z",
+            "status": "running",
+            "process_started_at": "2026-12-27T08:00:01Z"
+        }],
+        "events": [
+            {
+                "seq": 2,
+                "turn_seq": 1,
+                "type": "lifecycle",
+                "at": "2026-12-27T08:00:03Z",
+                "payload": {
+                    "state": "tool_auto_approved",
+                    "tool": "Bash",
+                    "stage": "classifier",
+                    "reason": "Runs cargo test inside the repo.",
+                    "model": "claude-haiku-4-5"
+                }
+            },
+            {
+                "seq": 3,
+                "turn_seq": 1,
+                "type": "tool_call",
+                "at": "2026-12-27T08:00:04Z",
+                "payload": {"id": "call-1", "tool": "Bash", "input": {"command": "cargo test"}}
+            }
+        ]
+    }));
+    assert_eq!(run.checking_tool, None);
+    let step1 = &run.turns[&1][0];
+    assert_eq!(
+        step1.auto_approval,
+        Some(steps::AutoApproval {
+            stage: "classifier".into(),
+            reason: "Runs cargo test inside the repo.".into(),
+            model: Some("claude-haiku-4-5".into()),
+        })
+    );
+
+    // Case 2: `tool_auto_approved` arrives after `tool_call` (in-flight approval path).
+    run.ingest(&json!({
+        "run": {"state": "running"},
+        "turns": [{
+            "seq": 1,
+            "started_at": "2026-12-27T08:00:00Z",
+            "status": "running",
+            "process_started_at": "2026-12-27T08:00:01Z"
+        }],
+        "events": [
+            {
+                "seq": 4,
+                "turn_seq": 1,
+                "type": "tool_call",
+                "at": "2026-12-27T08:00:05Z",
+                "payload": {"id": "call-2", "tool": "Edit", "input": {"file_path": "src/lib.rs"}}
+            },
+            {
+                "seq": 5,
+                "turn_seq": 1,
+                "type": "lifecycle",
+                "at": "2026-12-27T08:00:06Z",
+                "payload": {
+                    "state": "tool_auto_approved",
+                    "tool": "Edit",
+                    "stage": "deterministic",
+                    "reason": "In-project edit inside project_dir."
+                }
+            }
+        ]
+    }));
+    let step2 = &run.turns[&1][1];
+    assert_eq!(
+        step2.auto_approval,
+        Some(steps::AutoApproval {
+            stage: "deterministic".into(),
+            reason: "In-project edit inside project_dir.".into(),
+            model: None,
+        })
+    );
+}

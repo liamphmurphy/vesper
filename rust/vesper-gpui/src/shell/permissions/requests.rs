@@ -17,6 +17,7 @@ pub(super) enum Choice {
     InChat,
     AllInChat,
     WithPrompts,
+    WithAuto,
     Unrestricted,
     Always,
 }
@@ -123,14 +124,14 @@ impl Card {
                 }
                 let body = match choice {
                     Deny => json!({"decision":"decline"}),
-                    WithPrompts | Unrestricted
+                    WithPrompts | WithAuto | Unrestricted
                         if matches!(v["backend"].as_str(), Some("host" | "contained"))
                             && v["reason"].is_string() =>
                     {
-                        let mode = if choice == WithPrompts {
-                            "prompt"
-                        } else {
-                            "yolo"
+                        let mode = match choice {
+                            WithPrompts => "prompt",
+                            WithAuto => "auto",
+                            _ => "yolo",
                         };
                         json!({"decision":"approve","approval_mode":mode})
                     }
@@ -271,6 +272,10 @@ mod tests {
             (
                 WithPrompts,
                 json!({"decision":"approve","approval_mode":"prompt"}),
+            ),
+            (
+                WithAuto,
+                json!({"decision":"approve","approval_mode":"auto"}),
             ),
             (
                 Unrestricted,

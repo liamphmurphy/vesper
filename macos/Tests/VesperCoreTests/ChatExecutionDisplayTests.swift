@@ -27,6 +27,9 @@ final class ChatExecutionDisplayTests: XCTestCase {
         exec.hostNode = API.HostNode(hostname: "m", id: "1", name: "This Mac", online: true, os: "darwin")
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac")
 
+        exec.approvalMode = .auto
+        XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac · Auto")
+
         exec.approvalMode = .yolo
         XCTAssertEqual(ChatExecutionDisplay.pill(for: exec).label, "Host · This Mac · Allow all")
     }

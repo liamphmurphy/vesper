@@ -6,7 +6,7 @@ use super::*;
 use gpui_component::Selectable;
 use gpui_kit_assets::IconName as Glyph;
 use std::ops::Range;
-use style::{BLUE, LINE, RED, SOFT, SUNKEN, icon};
+use style::{BLUE, GREEN, LINE, POSITIVE, RED, SOFT, SUNKEN, icon};
 
 /// Taller than the rail's in-place detail: the pane is there to read it.
 const OUTPUT_HEIGHT: f32 = 480.;
@@ -311,6 +311,26 @@ impl Workspace {
             .mt(px(6.))
             .text_color(rgb(TEXT))
             .child(subject_text);
+        let auto_badge = step.auto_approval.as_ref().map(|info| {
+            let mut label = if info.reason.is_empty() {
+                "Auto-approved".to_owned()
+            } else {
+                format!("Auto-approved · {}", info.reason)
+            };
+            if let Some(model) = info.model.as_deref().filter(|m| !m.is_empty()) {
+                label.push_str(&format!(" · {model}"));
+            }
+            div()
+                .debug_selector(|| "work-step-auto-approved".into())
+                .mt(px(6.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(POSITIVE))
+                .text_size(px(12.))
+                .text_color(rgb(GREEN))
+                .child(label)
+        });
         let scene = running
             .then(|| a.stage.view(i, &step.scene.kind, still))
             .flatten();
@@ -330,7 +350,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().child(head).children(heading).child(subject))
+            .child(
+                div()
+                    .child(head)
+                    .children(heading)
+                    .child(subject)
+                    .children(auto_badge),
+            )
             .children(scene.map(|scene| div().flex().justify_center().child(scene)))
             .child(
                 div()

@@ -15,6 +15,9 @@ pub(in crate::shell) struct Run {
     pub queued: bool,
     pub queued_since: Option<jiff::Timestamp>,
     pub reply: Option<(u64, TaStatusInfo)>,
+    /// Transient Stage 2 classifier review state (`(turn_seq, tool_name)`).
+    pub checking_tool: Option<(u64, String)>,
+    pending_auto: HashMap<u64, Vec<(String, AutoApproval)>>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
     pending: HashMap<u64, String>,
@@ -28,6 +31,13 @@ pub(in crate::shell) struct Run {
 pub(in crate::shell) struct Note {
     pub first_step: usize,
     pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct AutoApproval {
+    pub stage: String,
+    pub reason: String,
+    pub model: Option<String>,
 }
 
 pub(in crate::shell) struct Step {
@@ -47,6 +57,8 @@ pub(in crate::shell) struct Step {
     pub(super) output: String,
     /// Lines added and removed, when the call says.
     pub(super) changed: Option<(usize, usize)>,
+    /// Audit metadata when `host_approval_mode = "auto"` approved this step.
+    pub(super) auto_approval: Option<AutoApproval>,
     pub scene: TaStatusInfo,
     pub done: Option<bool>,
 }
@@ -328,6 +340,7 @@ impl Step {
                 )
             }),
             changed: (verb == Verb::Edit).then(|| changed_lines(input)).flatten(),
+            auto_approval: None,
             memory: None,
             started: None,
             ended: None,
@@ -536,11 +549,69 @@ impl Run {
                 Some("lifecycle") if p["state"] == "reply_block" => {
                     self.reply = Some((turn, reply_scene(p["kind"].as_str().unwrap_or(""))));
                 }
+                Some("lifecycle") if p["state"] == "checking_tool" => {
+                    self.checking_tool = Some((turn, short(p, &["tool"])));
+                }
+                Some("lifecycle") if p["state"] == "tool_auto_approved" => {
+                    if self.checking_tool.as_ref().is_some_and(|c| c.0 == turn) {
+                        self.checking_tool = None;
+                    }
+                    let tool = short(p, &["tool"]);
+                    let info = AutoApproval {
+                        stage: short(p, &["stage"]),
+                        reason: short(p, &["reason"]),
+                        model: p["model"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                    };
+                    let attached = self
+                        .turns
+                        .get_mut(&turn)
+                        .and_then(|calls| {
+                            calls.iter_mut().rev().find(|s| {
+                                s.auto_approval.is_none()
+                                    && s.done.is_none()
+                                    && s.tool.eq_ignore_ascii_case(&tool)
+                            })
+                        })
+                        .map(|step| {
+                            step.auto_approval = Some(info.clone());
+                        })
+                        .is_some();
+                    if !attached {
+                        self.pending_auto
+                            .entry(turn)
+                            .or_default()
+                            .push((tool, info));
+                    }
+                }
+                Some("lifecycle")
+                    if matches!(
+                        p["state"].as_str(),
+                        Some("waiting_approval" | "approval_resolved")
+                    ) =>
+                {
+                    if self.checking_tool.as_ref().is_some_and(|c| c.0 == turn) {
+                        self.checking_tool = None;
+                    }
+                }
                 Some("tool_call") => {
                     if self.reply.as_ref().is_some_and(|r| r.0 == turn) {
                         self.reply = None;
                     }
+                    if self.checking_tool.as_ref().is_some_and(|c| c.0 == turn) {
+                        self.checking_tool = None;
+                    }
                     let mut step = Step::new(p);
+                    if let Some(queue) = self.pending_auto.get_mut(&turn)
+                        && let Some(pos) = queue
+                            .iter()
+                            .position(|(t, _)| t.eq_ignore_ascii_case(&step.tool))
+                    {
+                        step.auto_approval = Some(queue.remove(pos).1);
+                    }
                     step.started = at;
                     if matches!(
                         step.tool.as_str(),
