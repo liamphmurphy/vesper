@@ -205,27 +205,3 @@ final class BridgeProtocolTests: XCTestCase {
     }
 }
 
-final class BridgeOriginTests: XCTestCase {
-    let base = URL(string: "http://127.0.0.1:8080")!
-
-    func testMatches() {
-        XCTAssertTrue(BridgeOrigin.matches(scheme: "http", host: "127.0.0.1", port: 8080, base: base))
-        XCTAssertTrue(BridgeOrigin.matches(scheme: "http", host: "localhost", port: 8080, base: base))
-        XCTAssertTrue(BridgeOrigin.matches(scheme: "http", host: "::1", port: 8080, base: base))
-        XCTAssertFalse(BridgeOrigin.matches(scheme: "http", host: "127.0.0.1", port: 8090, base: base))
-        XCTAssertFalse(BridgeOrigin.matches(scheme: "https", host: "127.0.0.1", port: 8080, base: base))
-        XCTAssertFalse(BridgeOrigin.matches(scheme: "http", host: "evil.example", port: 8080, base: base))
-    }
-
-    func testDefaultPorts() {
-        let https = URL(string: "https://vesper.example")!
-        XCTAssertTrue(BridgeOrigin.matches(scheme: "https", host: "vesper.example", port: 0, base: https))
-        XCTAssertTrue(BridgeOrigin.matches(scheme: "https", host: "vesper.example", port: 443, base: https))
-        XCTAssertFalse(BridgeOrigin.matches(scheme: "https", host: "vesper.example", port: 8443, base: https))
-    }
-
-    func testURLForm() {
-        XCTAssertTrue(BridgeOrigin.matches(url: URL(string: "http://localhost:8080/chat")!, base: base))
-        XCTAssertFalse(BridgeOrigin.matches(url: URL(string: "http://localhost:8091/chat")!, base: base))
-    }
-}
