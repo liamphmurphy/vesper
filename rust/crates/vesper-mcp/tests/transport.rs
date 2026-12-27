@@ -1272,3 +1272,43 @@ printf '{"type":"done","value":"{\\"called\\":true,\\"wait_received\\":true,\\"w
         "expected started + finished script events, got {script_events}"
     );
 }
+
+/// A server image without `vesper-sandbox` failed every `run_script` call, and
+/// the model was only ever told "internal error". It must hear the cause and
+/// that it can fall back to ordinary tool calls.
+#[tokio::test]
+async fn run_script_names_a_sandbox_that_did_not_start() {
+    let Some(env) = TestEnv::new().await else {
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let missing = tmp.path().join("vesper-sandbox");
+    let app = router(
+        env.deps()
+            .with_sandbox_bin(missing.to_string_lossy().to_string()),
+    );
+    let (_chat, run_id, chat_tok) = env.start_running_chat().await;
+    env.set_run_spec(run_id, &spec_with_opts(&[(OPTION_CODE_MODE, "true")], &[]))
+        .await;
+
+    let (status, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&chat_tok),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "run_script", "arguments": { "code": "return 1 + 1;" } }
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], true);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert_ne!(text, "internal error");
+    assert!(text.contains("sandbox didn't start"), "got: {text}");
+    assert!(text.contains("ordinary tool calls"), "got: {text}");
+}

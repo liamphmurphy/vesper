@@ -154,6 +154,15 @@ async fn record_script_event(
     }
 }
 
+/// What a chat is told when the sandbox can't start. The fault is this
+/// server's environment, not the script, so the model gets the cause and a
+/// fallback rather than the bare "internal error" an `Internal` turns into.
+fn sandbox_start_error(cause: &str) -> McpError {
+    McpError::conflict(format!(
+        "Code Mode's sandbox didn't start on this server ({cause}). Make the same lookups as ordinary tool calls instead."
+    ))
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct RunScriptIn {
     #[serde(default)]
@@ -314,7 +323,10 @@ async fn run_script_tool(ctx: ToolContext, args: Value) -> Result<Value, McpErro
                 cm::CodeModeError::Cancelled => {
                     Err(McpError::conflict("the request was cancelled"))
                 }
-                cm::CodeModeError::Start(msg) => Err(McpError::internal(msg)),
+                cm::CodeModeError::Start(msg) => {
+                    tracing::error!(run = %run.id, err = %msg, "run_script sandbox did not start");
+                    Err(sandbox_start_error(&msg))
+                }
             };
         }
     };
@@ -546,6 +558,16 @@ pub fn register(reg: &mut ToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sandbox_that_did_not_start_reaches_the_model_with_its_cause() {
+        let msg = sandbox_start_error("vesper-sandbox binary not found").mcp_message();
+        assert_ne!(msg, "internal error");
+        assert!(
+            msg.contains("vesper-sandbox binary not found"),
+            "got: {msg}"
+        );
+    }
 
     #[test]
     fn script_signature_formats_required_optional_enums_and_arrays() {
