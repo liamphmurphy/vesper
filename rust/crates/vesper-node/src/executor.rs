@@ -2291,6 +2291,11 @@ pub struct PrGateJobPayload {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct PushStageJobPayload {
+    /// The push request's repository, as the control plane stored it. A
+    /// microVM node pushes from the host to this URL, never to the guest's
+    /// `origin`, which the agent can rewrite.
+    #[serde(default)]
+    pub repo_url: Option<String>,
     #[serde(default)]
     pub branch: String,
     #[serde(default)]

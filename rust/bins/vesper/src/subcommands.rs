@@ -1155,64 +1155,9 @@ impl MicroVmNodeTurnExecutor {
         spec: vesper_runner::engine::backend::ExecSpec,
         timeout_secs: Option<u64>,
     ) -> Result<(i32, String), vesper_node::NodeError> {
-        use tokio::io::AsyncReadExt as _;
-
-        let proc = Backend::start(self.mv.as_ref(), cancel, run_id, spec)
+        microvm_remote::exec_capture(self.mv.as_ref(), cancel, run_id, spec, timeout_secs)
             .await
-            .map_err(vesper_node::NodeError::Io)?;
-        let stdout = proc.take_stdout();
-        let stderr = proc.take_stderr();
-
-        let out_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(r) = stdout {
-                let _ = r.take(64 * 1024).read_to_end(&mut buf).await;
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        });
-        let err_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(r) = stderr {
-                let _ = r.take(64 * 1024).read_to_end(&mut buf).await;
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        });
-
-        let code = if let Some(secs) = timeout_secs.filter(|&s| s > 0) {
-            tokio::select! {
-                () = cancel.cancelled() => {
-                    let _ = proc.kill();
-                    proc.close();
-                    return Err(vesper_node::NodeError::Cancelled);
-                }
-                () = tokio::time::sleep(Duration::from_secs(secs)) => {
-                    let _ = proc.kill();
-                    proc.close();
-                    124
-                }
-                res = proc.wait() => res.map_err(vesper_node::NodeError::Io)?,
-            }
-        } else {
-            tokio::select! {
-                () = cancel.cancelled() => {
-                    let _ = proc.kill();
-                    proc.close();
-                    return Err(vesper_node::NodeError::Cancelled);
-                }
-                res = proc.wait() => res.map_err(vesper_node::NodeError::Io)?,
-            }
-        };
-        proc.close();
-
-        let mut combined = out_task.await.unwrap_or_default();
-        let err_txt = err_task.await.unwrap_or_default();
-        if !err_txt.trim().is_empty() {
-            if !combined.is_empty() && !combined.ends_with('\n') {
-                combined.push('\n');
-            }
-            combined.push_str(&err_txt);
-        }
-        Ok((code, combined))
+            .map(|out| (out.code, out.combined()))
     }
 }
 
