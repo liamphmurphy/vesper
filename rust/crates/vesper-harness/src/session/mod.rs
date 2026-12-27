@@ -202,6 +202,30 @@ pub trait PersistentSession: Send {
         Box::pin(async { Ok(()) })
     }
 
+    /// Whether this persistent session can start a fresh, empty conversation
+    /// context for the next turn without restarting its child process.
+    /// - Codex: `thread/start` opens a new thread on the same `app-server`.
+    /// - Antigravity: `session/new` opens a new session on the same `acp` process.
+    /// - Local: sends `stateless: true` to skip history on the next turn.
+    /// - Claude Code: returns `false` (clean context uses a 0-turn standby process).
+    fn supports_clean_reset(&self) -> bool {
+        false
+    }
+
+    /// Resets the session to a fresh, empty conversation context before the
+    /// next turn. Only called when [`Self::supports_clean_reset`] returns `true`.
+    fn reset_context<'a>(
+        &'a mut self,
+        _cancel: CancellationToken,
+        _turn: &'a Turn,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async {
+            Err(HarnessError::Protocol(
+                "session does not support clean context reset".into(),
+            ))
+        })
+    }
+
     /// Sends one turn over the open session and returns once it finishes.
     /// `&mut self` rules out concurrent turns on one session.
     fn run_turn<'a>(

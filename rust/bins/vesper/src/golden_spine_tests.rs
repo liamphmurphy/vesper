@@ -782,6 +782,22 @@ impl TurnExecutor for LoopbackGitTurnExecutor {
         self.inner.clear_idle_sessions();
     }
 
+    fn supports_tool_classifier(&self) -> bool {
+        self.inner.supports_tool_classifier()
+    }
+
+    fn classify_tool<'a>(
+        &'a self,
+        req: vesper_node_proto::ClassifyToolRequest,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = vesper_node_proto::ClassifyToolResult> + Send + 'a,
+        >,
+    > {
+        self.inner.classify_tool(req, cancel)
+    }
+
     fn prepare_chat<'a>(
         &'a self,
         ctx: TurnExecutionContext,

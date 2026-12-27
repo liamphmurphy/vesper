@@ -1071,6 +1071,7 @@ struct AgyPersistent {
     initialize: Duration,
     conn: Conn,
     ctrl: Arc<AgyControl>,
+    cwd: String,
     sid: String,
     no_tools: bool,
     prices: PriceTable,
@@ -1160,6 +1161,59 @@ impl PersistentSession for AgyPersistent {
         Some(self.initialize)
     }
 
+    fn supports_clean_reset(&self) -> bool {
+        true
+    }
+
+    fn reset_context<'a>(
+        &'a mut self,
+        cancel: CancellationToken,
+        _turn: &'a Turn,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async move {
+            if !self.alive() {
+                return Err(HarnessError::ClosedPipe);
+            }
+            let resp = self
+                .conn
+                .call(
+                    &cancel,
+                    &SessionCallbacks::default(),
+                    "session/new",
+                    json!({"cwd": self.cwd, "mcpServers": []}),
+                )
+                .await;
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    self.mark_dead();
+                    return Err(e);
+                }
+            };
+            if let Some(e) = resp.error {
+                return Err(HarnessError::Protocol(format!(
+                    "agy session/new: {}",
+                    e.message
+                )));
+            }
+            let sid = resp
+                .result
+                .as_object()
+                .and_then(|m| m.get("sessionId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    HarnessError::Protocol("agy session/new response missing sessionId".into())
+                })?
+                .to_owned();
+            self.ctrl.set_session(&sid);
+            self.sid = sid;
+            self.last_model.clear();
+            self.last_effort.clear();
+            Ok(())
+        })
+    }
+
     fn prepare_model<'a>(
         &'a mut self,
         cancel: CancellationToken,
@@ -1235,6 +1289,7 @@ impl PersistentSessionHarness for Antigravity {
                 initialize: Duration::ZERO,
                 conn,
                 ctrl,
+                cwd: ws.dir.clone(),
                 sid: String::new(),
                 no_tools: option_on(&turn.spec, OPTION_NO_TOOLS),
                 prices: self.prices.clone(),

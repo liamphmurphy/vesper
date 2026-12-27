@@ -108,6 +108,8 @@ struct IncomingCommand {
     id: String,
     #[serde(default)]
     allow: bool,
+    #[serde(default)]
+    stateless: bool,
     #[serde(deserialize_with = "null_default")]
     reason: String,
 }
@@ -116,6 +118,7 @@ struct TurnCommand {
     prompt: String,
     system_append: String,
     model: String,
+    stateless: bool,
 }
 
 // ---------------------------------------------------------------- client side
@@ -246,6 +249,7 @@ impl PersistentSessionHarness for LocalHarness {
                 no_tools: no_tools(&turn.spec),
                 default_model: turn.spec.model.trim().to_string(),
                 session_id,
+                stateless_next: false,
                 alive: true,
             }) as Box<dyn PersistentSession>)
         })
@@ -259,6 +263,7 @@ struct LocalPersistentSession {
     no_tools: bool,
     default_model: String,
     session_id: String,
+    stateless_next: bool,
     alive: bool,
 }
 
@@ -320,6 +325,25 @@ impl LocalPersistentSession {
 }
 
 impl PersistentSession for LocalPersistentSession {
+    fn supports_clean_reset(&self) -> bool {
+        true
+    }
+
+    fn reset_context<'a>(
+        &'a mut self,
+        _cancel: CancellationToken,
+        _turn: &'a Turn,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async move {
+            if !self.alive {
+                return Err(HarnessError::ClosedPipe);
+            }
+            self.stateless_next = true;
+            self.session_id.clear();
+            Ok(())
+        })
+    }
+
     fn run_turn<'a>(
         &'a mut self,
         cancel: CancellationToken,
@@ -335,6 +359,7 @@ impl PersistentSession for LocalPersistentSession {
                 "" => self.default_model.as_str(),
                 m => m,
             };
+            let stateless = std::mem::take(&mut self.stateless_next);
             if let Err(e) = self
                 .w
                 .write_json(&json!({
@@ -342,6 +367,7 @@ impl PersistentSession for LocalPersistentSession {
                     "prompt": turn.prompt,
                     "system_append": turn.system_append,
                     "model": model,
+                    "stateless": stateless,
                 }))
                 .await
             {
@@ -628,6 +654,7 @@ where
                             prompt: cmd.prompt,
                             system_append: cmd.system_append,
                             model: cmd.model,
+                            stateless: cmd.stateless,
                         });
                     }
                     "steer" => {
@@ -701,13 +728,18 @@ where
             }) as Arc<dyn ToolExecutor>
         });
 
+        let turn_history = if turn_cmd.stateless {
+            Vec::new()
+        } else {
+            history.clone()
+        };
         let req = AgentLoopRequest {
             base_url: cfg.base_url.clone(),
             api_key: cfg.api_key.clone(),
             model: model.clone(),
             system_prompt,
             user_prompt: turn_cmd.prompt,
-            history: history.clone(),
+            history: turn_history,
             tools: cfg.tools.clone(),
             tool_executor,
             steer: Some(steer_queue.clone()),
@@ -734,12 +766,14 @@ where
         }
         match res {
             Ok(loop_res) => {
-                // Keep non-system messages as warm history for subsequent turns.
-                history = loop_res
-                    .messages
-                    .into_iter()
-                    .filter(|m| m.role != "system")
-                    .collect();
+                if !turn_cmd.stateless {
+                    // Keep non-system messages as warm history for subsequent turns.
+                    history = loop_res
+                        .messages
+                        .into_iter()
+                        .filter(|m| m.role != "system")
+                        .collect();
+                }
             }
             Err(HarnessError::Cancelled) if cancel.is_cancelled() => break,
             Err(e) => {
