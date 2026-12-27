@@ -43,6 +43,22 @@ destinations! {
  Clusters,"clusters","Clusters",Network,"Clusters","k8s/snapshot","";
  Desktops,"desktops","Desktops",Cpu,"Desktops","desktops","desktops";
 }
+impl Destination {
+    /// The optional feature this page belongs to, by its server key.
+    pub(in crate::shell) fn feature(self) -> Option<&'static str> {
+        use crate::shell::features::*;
+        Some(match self {
+            Recorder => RECORDER,
+            Learn => LEARNING,
+            Evals => EVALS,
+            Http => HTTP,
+            Clusters => CLUSTERS,
+            Calendar | Scheduled | Reports | Artifacts | Canvases | Designs | Desktops => {
+                return None;
+            }
+        })
+    }
+}
 #[derive(Default)]
 pub(in crate::shell) struct State {
     selected: HashMap<Destination, String>,
@@ -511,7 +527,7 @@ impl Workspace {
     /// here. Home and Knowledge provide their own document shortcuts.
     fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
-        for (group, p) in visible_destination_links() {
+        for (group, p) in visible_destination_links(&self.features, selected) {
             if selected == Reports && p == Reports {
                 continue;
             }
@@ -1076,10 +1092,18 @@ fn matches_document_filter(v: &Value, filter: &str) -> bool {
         .any(|key| vesper_client_knowledge::core::types::contains_folded(field(v, key), filter))
 }
 
-fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
+/// The tool pages to list, under their group headers. A page of a feature
+/// the workspace turned off is left out unless it's the one open.
+fn visible_destination_links(
+    features: &crate::shell::features::Features,
+    selected: Destination,
+) -> Vec<(Option<&'static str>, Destination)> {
     let mut out = Vec::new();
     let mut active_group = None;
     for &p in Destination::ALL {
+        if p != selected && !features.shows(Route::Page(p)) {
+            continue;
+        }
         let next_group = match p {
             Scheduled | Reports | Recorder | Learn => Some("Personal"),
             Evals | Http | Clusters | Desktops => Some("Developer"),
@@ -1103,7 +1127,7 @@ mod destination_link_tests {
 
     #[core::prelude::v1::test]
     fn tool_page_links_leave_documents_to_home_and_knowledge() {
-        let links = visible_destination_links();
+        let links = visible_destination_links(&Default::default(), Calendar);
         assert!(
             !links
                 .iter()
@@ -1114,6 +1138,21 @@ mod destination_link_tests {
         assert_eq!(links[1], (Some("Personal"), Scheduled));
         assert!(links.contains(&(Some("Developer"), Evals)));
         assert!(links.iter().any(|(_, p)| *p == Learn));
+    }
+
+    // A page of a turned-off feature leaves the list, and its group header
+    // moves to the next page still shown; the open page always stays.
+    #[core::prelude::v1::test]
+    fn tool_page_links_leave_out_features_that_are_off() {
+        use crate::shell::features::{EVALS, Features, LEARNING, RECORDER};
+        let off = Features::with_off(&[RECORDER, LEARNING, EVALS]);
+        let links = visible_destination_links(&off, Calendar);
+        let pages: Vec<_> = links.iter().map(|(_, p)| *p).collect();
+        assert!(!pages.iter().any(|p| matches!(p, Recorder | Learn | Evals)));
+        assert!(links.contains(&(Some("Developer"), Http)));
+        assert!(pages.contains(&Reports));
+        let open = visible_destination_links(&off, Recorder);
+        assert!(open.iter().any(|(_, p)| *p == Recorder));
     }
 }
 

@@ -853,7 +853,7 @@ async fn optional_features_off_hide_and_refuse_their_tools() {
     assert_eq!(body["result"]["isError"], true);
     let text = body["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        text.contains("Recorder") && text.contains("Settings → Features"),
+        text.contains("Recorder") && text.contains("Settings → Workspace → Features"),
         "{text}"
     );
     let (status, body, _) = send_req(

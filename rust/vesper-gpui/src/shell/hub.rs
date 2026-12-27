@@ -61,6 +61,14 @@ impl Route {
             Self::Page(p) => p.name(),
         }
     }
+    /// The optional feature this screen belongs to, by its server key.
+    pub(super) fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::War => Some(super::features::WAR_ROOM),
+            Self::Page(p) => p.feature(),
+            _ => None,
+        }
+    }
     pub(super) fn icon(self) -> Glyph {
         match self {
             Self::Home => Glyph::House,

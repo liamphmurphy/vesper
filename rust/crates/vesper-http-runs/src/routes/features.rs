@@ -1,4 +1,4 @@
-//! Optional features (Settings → Features): every built-in tool a workspace
+//! Optional features (Settings → Workspace → Features): every built-in tool a workspace
 //! can turn off, whether each is on, and turning one on or off. The catalog
 //! is [`OptionalFeature`]; the desktop draws its Settings pane from this list
 //! rather than keeping its own.

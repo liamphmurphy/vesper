@@ -1032,8 +1032,8 @@ paths:
       operationId: listFeatures
       summary: Optional features and whether each is on
       description: |
-        Built-in tools a workspace turns on in Settings → Features. A feature
-        that is off is hidden in the app, its tools leave every chat's tool
+        Built-in tools a workspace turns on in Settings → Workspace →
+        Features. A feature that is off is hidden in the app, its tools leave every chat's tool
         list and its guidance leaves the prompt, starting with each chat's next
         message. Its data, and anything it already runs (a trigger, a folder
         sync), stays. Listed in the order Settings shows them.

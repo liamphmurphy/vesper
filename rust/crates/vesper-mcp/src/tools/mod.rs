@@ -476,7 +476,7 @@ pub fn run_feature_off(run: &Run, name: &str) -> Option<OptionalFeature> {
 /// What a persona is told when it calls a tool of a feature that is off.
 pub fn feature_off_message(name: &str, feature: OptionalFeature) -> String {
     format!(
-        "{name} is part of {}, which is turned off in this workspace. The person can turn it on in Settings → Features.",
+        "{name} is part of {}, which is turned off in this workspace. The person can turn it on in Settings → Workspace → Features.",
         feature.name()
     )
 }

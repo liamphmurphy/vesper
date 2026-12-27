@@ -7,6 +7,7 @@ mod bubble;
 mod character;
 mod composer;
 mod dock_chat;
+mod features;
 mod guidelines;
 mod harness;
 mod history;
@@ -247,6 +248,8 @@ pub struct Workspace {
     personal_chat: Option<usize>,
     repos: Vec<vesper_app_core::RepositorySummary>,
     models: Value,
+    /// Optional features this workspace turned off, kept out of navigation.
+    features: features::Features,
     usage: harness::Usage,
     paging: bool,
     recent: account::Recent,
@@ -376,6 +379,7 @@ impl Workspace {
             personal_chat: None,
             repos: vec![],
             models: Value::Null,
+            features: Default::default(),
             usage: Default::default(),
             paging: false,
             recent: Default::default(),

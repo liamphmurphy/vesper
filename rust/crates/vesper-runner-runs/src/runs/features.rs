@@ -1,4 +1,4 @@
-//! A workspace's optional features (Settings → Features): which are on, and
+//! A workspace's optional features (Settings → Workspace → Features): which are on, and
 //! turning one on or off. The catalog and what "off" removes are in
 //! [`vesper_harness::agentdef::OptionalFeature`]; a chat learns the
 //! workspace's choice through [`super::chat::ChatCaps::features_off`] on its

@@ -422,6 +422,7 @@ impl Workspace {
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
+                view.refresh_features(w, cx);
                 if (host::managed() || view.desktop.embedded) && !view.account.demo {
                     view.request(
                         Method::GET,

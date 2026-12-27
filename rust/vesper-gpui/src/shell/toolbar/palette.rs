@@ -463,7 +463,7 @@ impl Workspace {
                 }
             }
             if scope == Scope::All {
-                for r in routes() {
+                for r in routes().filter(|&r| self.shows(r)) {
                     if matches(r.name()) {
                         rows.push(Hit::new(
                             r.name(),

@@ -689,6 +689,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let v = &self.knowledge.pdf;
+        // Highlights and notes are Reader's, flashcards Learn's.
+        let highlights = self.feature_on(crate::shell::features::READER);
+        let cards = self.feature_on(crate::shell::features::LEARNING);
         let query = if v.search_open {
             v.search_input.read(cx).value().to_string()
         } else {
@@ -828,7 +831,7 @@ impl Workspace {
                         cx.notify();
                     })),
             )
-            .when(!v.local, |bar| {
+            .when(!v.local && highlights, |bar| {
                 let toggle = Button::new("pdf-annotate-toggle")
                     .ghost()
                     .small()
@@ -968,7 +971,7 @@ impl Workspace {
             );
         }
 
-        if v.notes_loading || v.notes_failed || v.next_notes.is_some() {
+        if highlights && (v.notes_loading || v.notes_failed || v.next_notes.is_some()) {
             left_rail = left_rail.child(
                 Button::new("pdf-more-notes")
                     .small()
@@ -988,7 +991,7 @@ impl Workspace {
                     })),
             );
         }
-        if !v.annotations.is_empty() {
+        if highlights && !v.annotations.is_empty() {
             left_rail = left_rail.child(
                 div()
                     .mt_2()
@@ -1186,7 +1189,7 @@ impl Workspace {
                         })),
                 )
             })
-            .when(v.annotate_open, |d| {
+            .when(v.annotate_open && highlights, |d| {
                 let active_color = v.color;
                 d.when(!v.passage.read(cx).value().is_empty(), |d| {
                     d.child(
@@ -1255,19 +1258,21 @@ impl Workspace {
                                 .flex_1()
                                 .child(Input::new(&v.note_input).small()),
                         )
-                        .child(
-                            Button::new("pdf-ann-card")
-                                .disabled(
-                                    v.saving
-                                        || (v.quote_input.read(cx).value().is_empty()
-                                            && v.note_input.read(cx).value().trim().is_empty()),
-                                )
-                                .small()
-                                .label("Flashcard…")
-                                .on_click(cx.listener(|ws, _, w, cx| {
-                                    ws.save_knowledge_pdf_annotation(true, w, cx)
-                                })),
-                        )
+                        .when(cards, |d| {
+                            d.child(
+                                Button::new("pdf-ann-card")
+                                    .disabled(
+                                        v.saving
+                                            || (v.quote_input.read(cx).value().is_empty()
+                                                && v.note_input.read(cx).value().trim().is_empty()),
+                                    )
+                                    .small()
+                                    .label("Flashcard…")
+                                    .on_click(cx.listener(|ws, _, w, cx| {
+                                        ws.save_knowledge_pdf_annotation(true, w, cx)
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("pdf-ann-save")
                                 .disabled(v.saving)

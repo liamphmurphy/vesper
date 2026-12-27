@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::features::Features;
 use crate::shell::style as hig;
 mod clock;
 mod sky;
@@ -45,6 +46,13 @@ pub(in crate::shell::hub) const HOME_TOOLS: [HomeTool; 9] = [
     HomeTool::Page(Destination::Desktops),
 ];
 impl HomeTool {
+    fn route(self) -> Route {
+        match self {
+            Self::Reviews => Route::Reviews,
+            Self::WarRoom => Route::War,
+            Self::Page(p) => Route::Page(p),
+        }
+    }
     pub(in crate::shell::hub) fn href(self) -> String {
         match self {
             Self::Reviews => "/prs".into(),
@@ -67,10 +75,19 @@ impl HomeTool {
         }
     }
 }
-/// The tools shown directly in the sidebar, in All tools order.
-pub(in crate::shell::hub) fn pinned_home_tools(home: &Value) -> Vec<HomeTool> {
-    let pinned = array(home, "pinned");
+/// The tools All tools lists: every one but those of features the workspace
+/// turned off.
+fn home_tools(features: &Features) -> Vec<HomeTool> {
     HOME_TOOLS
+        .into_iter()
+        .filter(|t| features.shows(t.route()))
+        .collect()
+}
+/// The tools shown directly in the sidebar, in All tools order. A pin to a
+/// turned-off feature's tool is kept, but not shown, until it's back on.
+pub(in crate::shell::hub) fn pinned_home_tools(home: &Value, features: &Features) -> Vec<HomeTool> {
+    let pinned = array(home, "pinned");
+    home_tools(features)
         .into_iter()
         .filter(|t| home["secondary"] == true || pinned.iter().any(|p| *p == t.href()))
         .collect()
@@ -146,10 +163,11 @@ impl Workspace {
     /// never move.
     pub(super) fn all_tools(&self, cx: &Cx) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
-        let pinned = pinned_home_tools(&self.desktop.preferences["home"]);
+        let pinned = pinned_home_tools(&self.desktop.preferences["home"], &self.features);
+        let tools = home_tools(&self.features);
         let trigger = side_item("all-tools", "All tools", false)
             .icon(hig::icon(Glyph::LayoutGrid, hig::SOFT, 15.))
-            .child(muted(HOME_TOOLS.len().to_string()))
+            .child(muted(tools.len().to_string()))
             .child(hig::icon(Glyph::ChevronRight, hig::SOFT, 12.));
         Popover::new("all-tools-popover")
             .anchor(Anchor::LeftCenter)
@@ -158,7 +176,7 @@ impl Workspace {
             .content(move |_, _, cx| {
                 let state = cx.entity();
                 let mut list = stack().gap(px(2.));
-                for (i, tool) in HOME_TOOLS.into_iter().enumerate() {
+                for (i, &tool) in tools.iter().enumerate() {
                     let on = pinned.contains(&tool);
                     let (open, pin) = (view.clone(), view.clone());
                     let popup = state.clone();
@@ -286,7 +304,7 @@ impl Workspace {
                 }),
             )
             .children(
-                pinned_home_tools(&self.desktop.preferences["home"])
+                pinned_home_tools(&self.desktop.preferences["home"], &self.features)
                     .into_iter()
                     .map(|tool| {
                         side_item(tool.href(), tool.name(), false)
@@ -1123,15 +1141,16 @@ mod sidebar_tests {
 
     #[test]
     fn sidebar_shows_pinned_tools_and_all_tools_keeps_every_one() {
-        assert!(pinned_home_tools(&Value::Null).is_empty());
+        let all_on = Features::default();
+        assert!(pinned_home_tools(&Value::Null, &all_on).is_empty());
         let home = json!({"pinned":["/recorder","/prs","/not-a-tool"]});
         assert_eq!(
-            pinned_home_tools(&home),
+            pinned_home_tools(&home, &all_on),
             [HomeTool::Reviews, HomeTool::Page(Destination::Recorder)],
             "pins appear in All tools order, and unknown pins are ignored"
         );
         let everything = json!({"secondary":true,"pinned":[]});
-        assert_eq!(pinned_home_tools(&everything), HOME_TOOLS);
+        assert_eq!(pinned_home_tools(&everything, &all_on), HOME_TOOLS);
         assert!(
             !HOME_TOOLS.iter().any(|t| matches!(
                 t,
@@ -1140,6 +1159,24 @@ mod sidebar_tests {
                 )
             )),
             "fixed Home links and Knowledge shortcuts must not appear again as pins"
+        );
+    }
+
+    // A turned-off feature's tool leaves All tools and the sidebar, and its
+    // pin comes back with it.
+    #[test]
+    fn home_tools_leave_out_features_that_are_off() {
+        use crate::shell::features::{RECORDER, WAR_ROOM};
+        let off = Features::with_off(&[RECORDER, WAR_ROOM]);
+        let tools = home_tools(&off);
+        assert_eq!(tools.len(), HOME_TOOLS.len() - 2);
+        assert!(!tools.contains(&HomeTool::WarRoom));
+        assert!(!tools.contains(&HomeTool::Page(Destination::Recorder)));
+        let home = json!({"pinned":["/recorder","/prs"]});
+        assert_eq!(pinned_home_tools(&home, &off), [HomeTool::Reviews]);
+        assert_eq!(
+            pinned_home_tools(&home, &Features::default()),
+            [HomeTool::Reviews, HomeTool::Page(Destination::Recorder)]
         );
     }
 
