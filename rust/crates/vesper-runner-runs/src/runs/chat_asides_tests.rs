@@ -433,8 +433,21 @@ async fn chat_aside() {
         .await;
     assert!(is_conflict(&r), "aside past the limit: {r:?}");
 
-    // Once it has answered, its segment ends.
+    // Once it has answered, its segment ends, and the parent's revision
+    // moves so its clients refetch the asides.
     e.end_turn(aside.id, "idle").await;
+    let revision = |id| {
+        let pool = e.svc.pool.clone();
+        let ws = e.ws;
+        async move {
+            qc::get_chat_session(&pool, id, ws)
+                .await
+                .unwrap()
+                .unwrap()
+                .revision
+        }
+    };
+    let before = revision(parent.id).await;
     let mut conn = e.svc.pool.acquire().await.unwrap();
     end_aside(&mut conn, aside.id).await.unwrap();
     drop(conn);
@@ -443,6 +456,10 @@ async fn chat_aside() {
         .unwrap()
         .unwrap();
     assert_eq!(r.state, "completed", "answered aside's run is {}", r.state);
+    assert!(
+        revision(parent.id).await > before,
+        "ending an aside must bump its parent's revision"
+    );
 
     // Nothing running: there's nothing to ask about.
     e.end_turn(parent.id, "idle").await;
