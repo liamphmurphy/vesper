@@ -9357,6 +9357,9 @@ components:
         explanation_state: { type: string, enum: [pending, generating, ready, failed, unavailable], description: "Where the card's plain-language explanation of a host command is; absent when it has none" }
         explanation: { type: string, description: "A fast model's plain-language explanation of the command, once explanation_state is ready. It only explains; the risk flags are Vesper's own" }
         explanation_model: { type: string, description: "The model that wrote explanation" }
+        classifier_verdict: { type: string, enum: [escalate, timeout, error, unavailable, deterministic], description: "Why auto-approval mode escalated this card to the person; absent when not escalated by auto mode" }
+        classifier_reason: { type: string, description: "Short reason from the auto-approval deterministic gate or fast classifier" }
+        classifier_model: { type: string, description: "Model that evaluated the tool call when Stage 2 ran" }
         agent_note: { type: string, description: "The persona's own description of the tool call (its input's description), if it gave one" }
         risk_summary: { type: string }
         state: { type: string, enum: [pending, approved, denied, expired] }
@@ -12564,8 +12567,8 @@ components:
       description: "microvm: an isolated sandbox (a microVM, or bwrap on Linux). host: directly on an enrolled host runner node, the person's own machine. contained: on a host runner node with its toolchains, inside a kernel sandbox (Seatbelt on macOS; bubblewrap and Landlock on Linux) that grants only the workspace and toolchains and sends network traffic through a domain-allowlisting proxy."
     HostApprovalMode:
       type: string
-      enum: [prompt, yolo]
-      description: "prompt: tool calls that change things wait for the person's approval. yolo: allow all."
+      enum: [prompt, auto, yolo]
+      description: "prompt: tool calls that change things wait for the person's approval. auto: deterministic rules and a fast classifier auto-approve safe calls and escalate risky or uncertain ones. yolo: allow all (sudo still asks)."
     HostNode:
       type: object
       required: [id, name, hostname, os, online]

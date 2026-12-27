@@ -24,7 +24,7 @@ use super::chat_personas::{chat_speaker_id, owner_personas};
 use super::coordinator::sync_coordinator_child_state;
 use super::{PURPOSE_CHAT, Service, TERMINAL, event};
 use crate::execution::{
-    APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_CONTAINED, BACKEND_HOST, BACKEND_MICROVM,
+    APPROVAL_AUTO, APPROVAL_PROMPT, APPROVAL_YOLO, BACKEND_CONTAINED, BACKEND_HOST, BACKEND_MICROVM,
     MARKER_HOST_REFUSED_LOCKED, MARKER_SWITCHED_TO_MICROVM, OPTION_HOST_APPROVALS,
     OPTION_HOST_NODE, OPTION_ISOLATION, SEGMENT_REASON_BACKEND_CHANGED, is_host_class,
     marker_following_space_default, marker_ran_in_microvm_instead, marker_switched_to_contained,
@@ -516,8 +516,9 @@ fn parse_backend(field: &str, raw: &str) -> Result<&'static str, AppError> {
 fn parse_approval_mode(field: &str, raw: &str) -> Result<&'static str, AppError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "prompt" => Ok(APPROVAL_PROMPT),
+        "auto" => Ok(APPROVAL_AUTO),
         "yolo" => Ok(APPROVAL_YOLO),
-        _ => Err(AppError::invalid(field, "must be prompt or yolo")),
+        _ => Err(AppError::invalid(field, "must be prompt, auto or yolo")),
     }
 }
 

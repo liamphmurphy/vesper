@@ -111,6 +111,9 @@ pub struct ApprovalRequest {
     pub explanation_model: String,
     pub explanation_state: String,
     pub explanation_claimed_at: Option<DateTime<Utc>>,
+    pub classifier_verdict: String,
+    pub classifier_reason: String,
+    pub classifier_model: String,
 }
 
 /// A `artifact_aliases` row.
@@ -3858,7 +3861,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("agent_tokens", &[("id", "uuid", false), ("agent_id", "uuid", false), ("token_hash", "bytea", false), ("prefix", "text", false), ("kind", "text", false), ("label", "text", false), ("run_id", "uuid", true), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("expires_at", "timestamptz", true), ("last_used_at", "timestamptz", true), ("revoked_at", "timestamptz", true), ("preparation_only", "bool", false)]),
     ("agents", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("handle", "text", false), ("color_index", "int4", false), ("role", "text", false), ("specialty", "text", false), ("model", "text", false), ("status", "text", false), ("max_concurrency", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("current_definition_version_id", "uuid", true), ("kind", "text", false), ("archived_at", "timestamptz", true)]),
     ("apns_configs", &[("workspace_id", "uuid", false), ("team_id", "text", false), ("key_id", "text", false), ("bundle_id", "text", false), ("default_environment", "text", false), ("enabled", "bool", false), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("updated_at", "timestamptz", false)]),
-    ("approval_requests", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("run_id", "uuid", false), ("agent_id", "uuid", false), ("scope", "text", false), ("action_summary", "text", false), ("action_detail", "jsonb", false), ("risk_summary", "text", false), ("state", "text", false), ("decided_by_user_id", "uuid", true), ("decided_at", "timestamptz", true), ("decision_note", "text", false), ("executed_at", "timestamptz", true), ("result", "jsonb", true), ("created_at", "timestamptz", false), ("chat_id", "uuid", true), ("risk_flags", "_text", false), ("explanation", "text", false), ("explanation_model", "text", false), ("explanation_state", "text", false), ("explanation_claimed_at", "timestamptz", true)]),
+    ("approval_requests", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("run_id", "uuid", false), ("agent_id", "uuid", false), ("scope", "text", false), ("action_summary", "text", false), ("action_detail", "jsonb", false), ("risk_summary", "text", false), ("state", "text", false), ("decided_by_user_id", "uuid", true), ("decided_at", "timestamptz", true), ("decision_note", "text", false), ("executed_at", "timestamptz", true), ("result", "jsonb", true), ("created_at", "timestamptz", false), ("chat_id", "uuid", true), ("risk_flags", "_text", false), ("explanation", "text", false), ("explanation_model", "text", false), ("explanation_state", "text", false), ("explanation_claimed_at", "timestamptz", true), ("classifier_verdict", "text", false), ("classifier_reason", "text", false), ("classifier_model", "text", false)]),
     ("artifact_aliases", &[("workspace_id", "uuid", false), ("artifact_id", "uuid", false), ("path", "text", false), ("created_at", "timestamptz", false), ("kind", "text", false)]),
     ("artifact_reads", &[("id", "uuid", false), ("version_id", "uuid", false), ("section_id", "uuid", true), ("agent_id", "uuid", false), ("run_id", "uuid", true), ("read_at", "timestamptz", false)]),
     ("artifact_sections", &[("id", "uuid", false), ("version_id", "uuid", false), ("position", "int4", false), ("level", "int4", false), ("anchor", "text", false), ("heading", "text", false)]),

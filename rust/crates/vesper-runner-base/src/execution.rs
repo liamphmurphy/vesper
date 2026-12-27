@@ -29,6 +29,9 @@ pub const OPTION_HOST_APPROVALS: &str = "host_approval_mode";
 
 /// Host tool calls that change things wait for the person's approval.
 pub const APPROVAL_PROMPT: &str = "prompt";
+/// Safe host tool calls are auto-approved via deterministic rules and a fast
+/// classifier; risky or uncertain calls escalate to the person.
+pub const APPROVAL_AUTO: &str = "auto";
 /// Host tool calls run without asking.
 pub const APPROVAL_YOLO: &str = "yolo";
 
@@ -41,10 +44,13 @@ pub const HOST_APPROVAL_HOOK_SECS: u64 = 600;
 /// Lifecycle reason recorded when a segment ends because its backend changed.
 pub const SEGMENT_REASON_BACKEND_CHANGED: &str = "execution_backend_changed";
 
-/// Normalizes an approval mode: anything but `yolo` is `prompt`.
+/// Normalizes an approval mode: `yolo`, `auto`, else `prompt`.
 pub fn normalize_approval_mode(raw: &str) -> &'static str {
-    if raw.trim().eq_ignore_ascii_case(APPROVAL_YOLO) {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case(APPROVAL_YOLO) {
         APPROVAL_YOLO
+    } else if trimmed.eq_ignore_ascii_case(APPROVAL_AUTO) {
+        APPROVAL_AUTO
     } else {
         APPROVAL_PROMPT
     }
@@ -169,6 +175,14 @@ mod tests {
             None
         );
         assert_eq!(run_host_approval_mode(&json!({})), APPROVAL_PROMPT);
+        assert_eq!(
+            run_host_approval_mode(&json!({"harness_options": {"host_approval_mode": "auto"}})),
+            APPROVAL_AUTO
+        );
+        assert_eq!(
+            run_host_approval_mode(&json!({"harness_options": {"host_approval_mode": " AUTO "}})),
+            APPROVAL_AUTO
+        );
         assert_eq!(
             run_host_approval_mode(&json!({"harness_options": {"host_approval_mode": "yolo"}})),
             APPROVAL_YOLO
