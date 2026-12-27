@@ -552,6 +552,12 @@ pub struct PreparedTurnSpec {
     /// harness's default hook timeout.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub approval_wait_secs: u64,
+    /// An aside's parent run: run this turn in that run's workspace placement
+    /// (its checkout or VM), with the checkout readable and nothing in it
+    /// writable but a scratch directory of the turn's own. A node that can't
+    /// reach that workspace runs the turn in its own, as older nodes do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_workspace_run_id: Option<String>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -1360,6 +1366,7 @@ impl fmt::Debug for PreparedTurnSpec {
             .field("nix_packages", &self.nix_packages)
             .field("nix_flake_ref", &self.nix_flake_ref)
             .field("allow_unfree", &self.allow_unfree)
+            .field("parent_workspace_run_id", &self.parent_workspace_run_id)
             .finish()
     }
 }
@@ -1415,6 +1422,17 @@ mod tests {
         let out = serde_json::to_value(&spec).unwrap_or_default();
         assert!(out.get("isolation").is_none());
         assert!(out.get("approval_wait_secs").is_none());
+        // Older servers send no parent workspace; an aside's spec round-trips it.
+        assert_eq!(spec.parent_workspace_run_id, None);
+        assert!(out.get("parent_workspace_run_id").is_none());
+        let aside = PreparedTurnSpec {
+            parent_workspace_run_id: Some("parent-run".into()),
+            ..spec
+        };
+        let back: PreparedTurnSpec =
+            serde_json::from_value(serde_json::to_value(&aside).unwrap_or_default())
+                .unwrap_or_else(|e| unreachable!("decode: {e}"));
+        assert_eq!(back.parent_workspace_run_id.as_deref(), Some("parent-run"));
     }
 
     #[test]
@@ -1654,6 +1672,7 @@ mod tests {
             backend: "microvm".into(),
             isolation: ISOLATION_HOST.into(),
             approval_wait_secs: 600,
+            parent_workspace_run_id: None,
             model: Some("model-pro".into()),
             effort: Some("high".into()),
             harness_options: BTreeMap::from([("web_search".into(), "true".into())]),

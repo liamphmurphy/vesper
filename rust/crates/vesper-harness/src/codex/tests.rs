@@ -347,6 +347,48 @@ fn config_rules() {
     assert!(!argv(&ws, spec(&[], &[]), "").contains(&"--image".to_string()));
 }
 
+/// An aside's read dir never becomes a writable root: the read-only sandbox
+/// already reads the whole filesystem, so neither exec nor a session turn
+/// mentions it.
+#[test]
+fn read_dirs_never_become_writable_roots() {
+    use Mode::Denied;
+    let ws = Workspace {
+        dir: "/parent/.vesper-run/asides/run-2".into(),
+        read_dirs: vec!["/parent".into()],
+        ..base_ws()
+    };
+    for scopes_allowed in [false, true] {
+        let mode = |m: Mode| if scopes_allowed { Mode::Allowed } else { m };
+        let turn = Turn {
+            spec: Resolved {
+                scopes: scopes(&[
+                    ("repo:read", mode(Denied)),
+                    ("repo:write", mode(Denied)),
+                    ("tests:run", mode(Denied)),
+                ]),
+                harness_options: opts(&[("sandbox", "read-only"), ("readonly", "true")]),
+                ..Resolved::default()
+            },
+            prompt: "go".into(),
+            ..Turn::default()
+        };
+        let argv = Codex::default().invocation(&ws, &turn).unwrap().argv;
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a == "/parent" || a.contains("\"/parent\"")),
+            "{argv:?}"
+        );
+        if !scopes_allowed {
+            assert!(argv.contains(&r#"sandbox_mode="read-only""#.to_string()));
+            assert!(!argv.contains(&"--add-dir".to_string()), "{argv:?}");
+        }
+        let params = turn_start_params(&ws, &turn, "thr").to_string();
+        assert!(!params.contains("\"/parent\""), "{params}");
+    }
+}
+
 #[test]
 fn invalid_mcp_url_fails_the_invocation() {
     let ws = Workspace {

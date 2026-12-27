@@ -236,10 +236,14 @@ fn build_config(ws: &Workspace, t: &Turn) -> Result<ConfigBuild, HarnessError> {
     settings.insert("agentMode".into(), Value::from(""));
     // The container is the boundary, as for Codex.
     settings.insert("enableTerminalSandbox".into(), Value::Bool(false));
-    settings.insert(
-        "trustedWorkspaces".into(),
-        Value::Array(vec![Value::from(ws.dir.clone())]),
-    );
+    // Read dirs (an aside's view of its parent's checkout) are trusted so
+    // agy's file viewer opens them; the deny rules above still refuse
+    // write_file and command for a read-only turn.
+    let trusted = std::iter::once(&ws.dir)
+        .chain(&ws.read_dirs)
+        .map(|d| Value::from(d.as_str()))
+        .collect();
+    settings.insert("trustedWorkspaces".into(), Value::Array(trusted));
     settings.insert("permissions".into(), Value::Object(permissions));
 
     let hook_command = env
