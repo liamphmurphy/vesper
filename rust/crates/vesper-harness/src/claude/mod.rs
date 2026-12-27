@@ -319,6 +319,15 @@ fn args(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| s.to_string()).collect()
 }
 
+/// Appends `--model <id>` unless `model` is blank: Claude Code rejects
+/// `--model ""`, and leaving the flag out means its own default, as the other
+/// harnesses do (a goal verifier with no model set relies on that).
+fn push_model_flag(argv: &mut Vec<String>, model: &str) {
+    if !model.trim().is_empty() {
+        argv.extend(["--model".to_string(), anthropic_model(model)]);
+    }
+}
+
 impl ClaudeCode {
     /// The command, env and files for driving Claude Code over its
     /// bidirectional stream-json stdio protocol.
@@ -334,9 +343,8 @@ impl ClaudeCode {
             "--verbose",
             "--permission-prompt-tool",
             "stdio",
-            "--model",
         ]);
-        argv.push(anthropic_model(&t.spec.model));
+        push_model_flag(&mut argv, &t.spec.model);
         argv.extend(["--mcp-config".to_string(), c.mcp_file.clone()]);
         argv.push("--strict-mcp-config".into());
         argv.extend(["--permission-mode".to_string(), c.mode.clone()]);
@@ -383,13 +391,8 @@ impl Harness for ClaudeCode {
         let mut c = build_config(ws, t, true)?;
         let mut argv = args(&["claude", "-p"]);
         argv.push(t.prompt.clone());
-        argv.extend(args(&[
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--model",
-        ]));
-        argv.push(anthropic_model(&t.spec.model));
+        argv.extend(args(&["--output-format", "stream-json", "--verbose"]));
+        push_model_flag(&mut argv, &t.spec.model);
         argv.extend(["--mcp-config".to_string(), c.mcp_file.clone()]);
         argv.push("--strict-mcp-config".into());
         argv.extend(["--permission-mode".to_string(), c.mode.clone()]);

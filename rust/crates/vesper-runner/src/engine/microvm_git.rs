@@ -1328,12 +1328,12 @@ pub async fn copy_guest_file_to_host(
 }
 
 /// Private host-side temporary directory (`0700`) removed on drop.
-struct HostTempDir {
+pub struct HostTempDir {
     path: PathBuf,
 }
 
 impl HostTempDir {
-    fn new(prefix: &str) -> io::Result<Self> {
+    pub fn new(prefix: &str) -> io::Result<Self> {
         let base = std::env::temp_dir();
         for _ in 0..8 {
             let candidate = base.join(format!("{prefix}{}", Uuid::new_v4()));
@@ -1355,7 +1355,7 @@ impl HostTempDir {
         ))
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 }

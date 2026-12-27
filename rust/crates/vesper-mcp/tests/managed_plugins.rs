@@ -516,6 +516,7 @@ async fn list_connectors_returns_runtime_status_desktop_hosts_and_space_scoping(
     assert_eq!(d1["host_name"], "MacBook Pro");
     assert_eq!(d1["bundle_version"], 2);
     assert_eq!(d1["usable_here"], true);
+    assert!(d1.get("unusable_reason").is_none());
 
     let o1 = conns1
         .iter()
@@ -523,6 +524,7 @@ async fn list_connectors_returns_runtime_status_desktop_hosts_and_space_scoping(
         .unwrap();
     assert_eq!(o1["kind"], "server_stdio");
     assert_eq!(o1["usable_here"], false);
+    assert_eq!(o1["unusable_reason"], "outside_space_scope");
 
     let pending = out1["pending_proposals"].as_array().unwrap();
     assert_eq!(pending.len(), 1);

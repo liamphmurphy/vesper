@@ -172,7 +172,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_connectors",
-        "The person's MCP connectors and managed plugins (remote_http, server_stdio, desktop_stdio): name, kind, source_type, live runtime_state, desktop host online/offline presence, Space bindings, last error, and whether you can use each in this chat, plus connected desktop_hosts and pending proposals. Check it before propose_connector or propose_mcp_service.",
+        "The person's MCP connectors and managed plugins (remote_http, server_stdio, desktop_stdio): name, kind, source_type, live runtime_state, desktop host online/offline presence, Space bindings, last error, and whether you can use each in this chat (with unusable_reason when not: missing_persona_binding, not_in_chat_allowlist or outside_space_scope; a connector made usable mounts on the next turn), plus connected desktop_hosts and pending proposals. Check it before propose_connector or propose_mcp_service.",
         json!({
             "type": "object",
             "properties": {}
@@ -921,6 +921,35 @@ struct ChatConnectorOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     checked_at: Option<DateTime<Utc>>,
     usable_here: bool,
+    /// Why `usable_here` is false: the first of the chat's requirements the
+    /// connector misses ([`connector_unusable_reason`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unusable_reason: Option<&'static str>,
+}
+
+/// Why a connector isn't usable in a chat, checked in the order a person
+/// would fix them: the chat's persona must be granted it, the chat's own
+/// connector list (when it has one) must include it, and a connector scoped
+/// to Spaces must include the chat's Space. `None` when it is usable.
+fn connector_unusable_reason(
+    bound_to_speaker: bool,
+    connector_id: Uuid,
+    chat_connector_ids: Option<&[Uuid]>,
+    connector_space_ids: Option<&[Uuid]>,
+    chat_space_id: Option<Uuid>,
+) -> Option<&'static str> {
+    if !bound_to_speaker {
+        return Some("missing_persona_binding");
+    }
+    if chat_connector_ids.is_some_and(|ids| !ids.contains(&connector_id)) {
+        return Some("not_in_chat_allowlist");
+    }
+    match connector_space_ids {
+        Some(ids) if !ids.is_empty() && !chat_space_id.is_some_and(|s| ids.contains(&s)) => {
+            Some("outside_space_scope")
+        }
+        _ => None,
+    }
 }
 
 #[derive(Serialize)]
@@ -971,25 +1000,19 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
     .await?;
 
     let (chat, speaker) = chat_speaker(&ctx.deps, &ctx.caller).await?;
-    let mut usable = HashSet::new();
+    let mut bound = HashSet::new();
     if let Some(speaker_id) = speaker {
         let mine: Vec<Uuid> = sqlx::query_scalar(
             "SELECT c.id FROM connectors c \
              JOIN connector_personas cp ON cp.connector_id = c.id \
-             WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3 \
-               AND ($4::uuid[] IS NULL OR c.id = ANY($4::uuid[])) \
-               AND (c.space_ids IS NULL OR cardinality(c.space_ids) = 0 \
-                    OR ($5::uuid IS NOT NULL AND $5::uuid = ANY(c.space_ids))) \
-             ORDER BY c.slug",
+             WHERE c.workspace_id = $1 AND c.user_id = $2 AND cp.persona_id = $3",
         )
         .bind(ws)
         .bind(s.user_id)
         .bind(speaker_id)
-        .bind(&chat.connector_ids)
-        .bind(chat.space_id)
         .fetch_all(&ctx.deps.pool)
         .await?;
-        usable.extend(mine);
+        bound.extend(mine);
     }
 
     let conn_svc = ctx.deps.services.connectors.as_deref();
@@ -1011,13 +1034,13 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
             } else {
                 r.last_error
             };
-            let usable_here = usable.contains(&r.id)
-                && match r.space_ids.as_deref() {
-                    Some(ids) if !ids.is_empty() => {
-                        chat.space_id.is_some_and(|sid| ids.contains(&sid))
-                    }
-                    _ => true,
-                };
+            let unusable_reason = connector_unusable_reason(
+                bound.contains(&r.id),
+                r.id,
+                chat.connector_ids.as_deref(),
+                r.space_ids.as_deref(),
+                chat.space_id,
+            );
             ChatConnectorOut {
                 name: r.name,
                 slug: r.slug,
@@ -1034,7 +1057,8 @@ async fn list_connectors(ctx: ToolContext, _args: Value) -> Result<Value, McpErr
                 bundle_version: r.bundle_version,
                 last_error,
                 checked_at: r.last_checked_at,
-                usable_here,
+                usable_here: unusable_reason.is_none(),
+                unusable_reason,
             }
         })
         .collect();
@@ -2303,4 +2327,45 @@ async fn list_local_models(ctx: ToolContext, _args: Value) -> Result<Value, McpE
         "chat_local_only": local_only,
         "local_only_source": reason
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connector_unusable_reason_names_the_first_missing_requirement() {
+        let (id, other, space, other_space) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let reason = |bound, allow: Option<&[Uuid]>, scope: Option<&[Uuid]>, chat_space| {
+            connector_unusable_reason(bound, id, allow, scope, chat_space)
+        };
+        assert_eq!(reason(true, None, None, None), None);
+        assert_eq!(reason(true, Some(&[id]), Some(&[space]), Some(space)), None);
+        assert_eq!(reason(true, None, Some(&[]), None), None);
+        assert_eq!(
+            reason(false, Some(&[other]), Some(&[other_space]), Some(space)),
+            Some("missing_persona_binding")
+        );
+        assert_eq!(
+            reason(true, Some(&[other]), None, None),
+            Some("not_in_chat_allowlist")
+        );
+        assert_eq!(
+            reason(true, Some(&[]), None, None),
+            Some("not_in_chat_allowlist")
+        );
+        assert_eq!(
+            reason(true, None, Some(&[other_space]), Some(space)),
+            Some("outside_space_scope")
+        );
+        assert_eq!(
+            reason(true, None, Some(&[space]), None),
+            Some("outside_space_scope")
+        );
+    }
 }

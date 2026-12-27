@@ -385,7 +385,7 @@ fn prompt_text(t: &Turn, no_tools: bool) -> String {
 /// effort suffix ("gemini-4-carbon-medium") conflicts with `--effort`.
 fn model_and_effort(spec: &Resolved) -> (String, String) {
     let effort = spec.option("effort").to_string();
-    let mut model = spec.model.clone();
+    let mut model = spec.model.trim().to_string();
     if !effort.is_empty()
         && let Some((base, _)) = agentdef::cut_effort_suffix(&spec.model)
     {

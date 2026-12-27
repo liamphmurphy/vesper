@@ -670,6 +670,20 @@ pub fn runner_summary_line(
     ))
 }
 
+/// Tells a chat turn that the previous turn's work couldn't be saved
+/// (`runs.checkpoint_error`, cleared by the next saved checkpoint), so the
+/// agent says what is missing instead of carrying on as if its commits and
+/// edits were still there. `None` when the last checkpoint was saved.
+pub fn unsaved_work_note(checkpoint_error: Option<&str>) -> Option<String> {
+    let err = checkpoint_error.map(str::trim).filter(|e| !e.is_empty())?;
+    let err: String = err.chars().take(400).collect();
+    Some(format!(
+        "\n\n## Unsaved work\nThe last turn's work in this chat couldn't be saved ({err}). \
+         If this checkout is missing commits or edits from earlier turns, tell the person \
+         what was lost before going on; don't redo it silently.\n"
+    ))
+}
+
 /// The "## Where you run" note a chat turn's instructions end with.
 /// `host_names` are the workspace's host machines (the chat's chosen one
 /// first, or only it); `this_host` names the machine a host or contained
@@ -985,11 +999,12 @@ impl TurnCompiler {
                 if !goal.verifier_harness.trim().is_empty() {
                     input.harness = goal.verifier_harness.clone();
                 }
-                if !goal.verifier_model.trim().is_empty() {
-                    input.model = Some(goal.verifier_model.clone());
-                } else {
-                    input.model = None;
-                }
+                // A blank verifier model means the verifier harness's default.
+                // Say so with an explicit empty model: `None` would let
+                // `compile_with_versions` fall back to the worker run's model,
+                // which may belong to another harness. `assemble_turn_spec`
+                // turns the blank back into no model.
+                input.model = Some(goal.verifier_model.trim().to_string());
                 if !goal.verifier_effort.trim().is_empty() {
                     input.effort = Some(goal.verifier_effort.clone());
                 }
@@ -1358,7 +1373,10 @@ impl TurnCompiler {
         if let (Some(chat), Some(run)) = (chat_session.as_ref(), loaded_run.as_ref())
             && run.purpose == PURPOSE_CHAT
         {
-            let note = self.execution_note_for(chat, run).await?;
+            let mut note = self.execution_note_for(chat, run).await?;
+            if let Some(unsaved) = unsaved_work_note(run.checkpoint_error.as_deref()) {
+                note.push_str(&unsaved);
+            }
             if !note.is_empty() {
                 instructions_markdown.push_str(&note);
                 if let Some(sa) = system_append.as_mut() {
