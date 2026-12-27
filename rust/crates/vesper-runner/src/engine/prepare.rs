@@ -1011,7 +1011,7 @@ fn wisp_dispatch_requires_a_brokered_login() {
 
 /// Populates harness-specific API key or OAuth credentials for `canonical_harness`
 /// into a Plane 1 [`vesper_node_proto::PreparedCredentialBundle`].
-pub(super) async fn populate_harness_credentials_into(
+pub async fn populate_harness_credentials_into(
     reader: Option<&std::sync::Arc<dyn crate::chatmodels::SecretReader>>,
     workspace_id: Uuid,
     canonical_harness: &str,

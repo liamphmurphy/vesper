@@ -1802,6 +1802,16 @@ impl NodeLinkClient {
                 Ok(())
             }
             ServerFrame::PolicyDecision { .. } => Ok(()),
+            ServerFrame::ClassifyTool(req) => {
+                let frame = ClientFrame::ClassifyToolResult(vesper_node_proto::ClassifyToolResult {
+                    request_id: req.request_id,
+                    ok: false,
+                    response_text: String::new(),
+                    model_used: String::new(),
+                    error: Some("tool classifier sidecar not configured".to_string()),
+                });
+                send_client_frame(ws_write, &frame).await
+            }
         }
     }
 
