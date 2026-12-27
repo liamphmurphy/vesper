@@ -244,6 +244,60 @@ fn deny_rules_follow_the_spec() {
     }
 }
 
+/// An aside's read dir is trusted next to its own working dir, while the
+/// read-only deny rules keep refusing writes and commands.
+#[test]
+fn read_dirs_are_trusted_but_not_writable() {
+    use Mode::Denied;
+    let ws = Workspace {
+        dir: "/parent/.vesper-run/asides/run-2".into(),
+        read_dirs: vec!["/parent".into()],
+        mcp_url: "http://api:8000/mcp".into(),
+        token: "la_tok".into(),
+        token_env: "VESPER_TOKEN".into(),
+        ..Workspace::default()
+    };
+    let turn = Turn {
+        spec: spec(
+            &[
+                ("repo:read", Denied),
+                ("repo:write", Denied),
+                ("tests:run", Denied),
+            ],
+            &[("readonly", "true"), ("sandbox", "read-only")],
+        ),
+        prompt: "hi".into(),
+        ..Turn::default()
+    };
+    let built = build_config(&ws, &turn).unwrap();
+    let body: Value = serde_json::from_slice(&built.files[&built.config_rel]).unwrap();
+    assert_eq!(
+        body["settings"]["trustedWorkspaces"],
+        json!(["/parent/.vesper-run/asides/run-2", "/parent"])
+    );
+    let deny = &body["settings"]["permissions"]["deny"];
+    for rule in ["command(*)", "write_file(*)"] {
+        assert!(
+            deny.as_array().unwrap().contains(&Value::from(rule)),
+            "{deny} lacks {rule}"
+        );
+    }
+    // Without read dirs only the working dir is trusted, as before.
+    let plain = build_config(
+        &Workspace {
+            read_dirs: Vec::new(),
+            ..ws
+        },
+        &turn,
+    )
+    .unwrap();
+    let body: Value = serde_json::from_slice(&plain.files[&plain.config_rel]).unwrap();
+    assert_eq!(
+        body["settings"]["trustedWorkspaces"],
+        json!(["/parent/.vesper-run/asides/run-2"])
+    );
+}
+
 #[test]
 fn images_the_tool_saved() {
     let mut images = Vec::new();

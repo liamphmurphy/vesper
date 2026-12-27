@@ -334,3 +334,77 @@ fn harness_surface() {
     assert!(h.as_session().is_some());
     assert!(h.as_persistent().is_some());
 }
+
+/// A read dir (an aside's view of its parent's checkout) adds exactly one
+/// `--add-dir=<dir>` to both invocations and a deny rule for its private
+/// `.vesper-run` (where its run's MCP token lives) when the turn has tools,
+/// and changes nothing else, so a read-only turn keeps denying every edit.
+#[test]
+fn read_dirs_add_one_add_dir_flag_each() {
+    let private = "Read(//parent/checkout/.vesper-run/**)";
+    // The argv with the read dir's additions taken out again.
+    let without_read_dir = |argv: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for a in argv.iter().filter(|a| *a != "--add-dir=/parent/checkout/") {
+            if out.last().is_some_and(|f| f == "--disallowedTools") {
+                let rules: Vec<&str> = a.split(',').filter(|r| *r != private).collect();
+                if rules.is_empty() {
+                    out.pop();
+                } else {
+                    out.push(rules.join(","));
+                }
+            } else {
+                out.push(a.clone());
+            }
+        }
+        out
+    };
+    for c in cases() {
+        let ws = Workspace {
+            read_dirs: vec!["/parent/checkout/".into()],
+            ..c.ws.clone()
+        };
+        let h = ClaudeCode::default();
+        for (label, base, with) in [
+            (
+                "invocation",
+                h.invocation(&c.ws, &c.turn).unwrap(),
+                h.invocation(&ws, &c.turn).unwrap(),
+            ),
+            (
+                "session",
+                h.session_invocation(&c.ws, &c.turn).unwrap(),
+                h.session_invocation(&ws, &c.turn).unwrap(),
+            ),
+        ] {
+            assert!(
+                !base.argv.iter().any(|a| a.starts_with("--add-dir")),
+                "{} {label}",
+                c.name
+            );
+            assert_eq!(
+                with.argv
+                    .iter()
+                    .filter(|a| a.starts_with("--add-dir"))
+                    .collect::<Vec<_>>(),
+                ["--add-dir=/parent/checkout/"],
+                "{} {label}: {:?}",
+                c.name,
+                with.argv
+            );
+            let denied = with
+                .argv
+                .windows(2)
+                .any(|w| w[0] == "--disallowedTools" && w[1].split(',').any(|r| r == private));
+            let has_tools = with.argv.iter().any(|a| a == "--allowedTools");
+            assert_eq!(denied, has_tools, "{} {label}: {:?}", c.name, with.argv);
+            assert_eq!(
+                without_read_dir(&with.argv),
+                base.argv,
+                "{} {label}",
+                c.name
+            );
+            assert_eq!(with.files, base.files, "{} {label}", c.name);
+        }
+    }
+}

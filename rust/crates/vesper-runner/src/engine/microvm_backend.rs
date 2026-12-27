@@ -1367,6 +1367,17 @@ impl MicroVm {
         }));
     }
 
+    /// Whether `run_id`'s VM is booted (running or paused), checked without
+    /// booting, resuming or acquiring it: an aside runs in its parent's VM
+    /// only while that VM is up.
+    pub async fn has_live_vm(&self, run_id: &str) -> bool {
+        let rvm = lock(&self.st.runs).vms.get(run_id).cloned();
+        match rvm {
+            Some(rvm) => rvm.st.lock().await.vm.is_some(),
+            None => false,
+        }
+    }
+
     /// How many microVMs currently have a booted hypervisor instance, spares
     /// included.
     pub async fn active_vm_count(&self) -> usize {

@@ -219,7 +219,8 @@ pub(super) fn validate_codex_hooks(raw: &[u8], expected_command: &str) -> Result
 
 /// `turn/start` params: the prompt, attached images as workspace paths,
 /// and, for a test runner without repo:write, the dependency cache as an
-/// extra writable root (exec gets it from --add-dir).
+/// extra writable root (exec gets it from --add-dir). `ws.read_dirs` never
+/// become writable roots; the read-only sandbox reads them already.
 pub(super) fn turn_start_params(ws: &Workspace, t: &Turn, thread_id: &str) -> Value {
     let mut inputs = vec![json!({"type": "text", "text": t.prompt})];
     for im in t.image_paths() {

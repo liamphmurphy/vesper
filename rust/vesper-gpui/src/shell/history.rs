@@ -109,15 +109,7 @@ impl Workspace {
         if d.deleted {
             count += 1;
         }
-        if let Some(session) = &d.session {
-            count += usize::from(
-                d.stopped()
-                    || session.partial.is_some()
-                    || d.interruptions.steer.is_some()
-                    || d.orbit_visible()
-                    || (session.busy && !d.pending_send() && d.activity.has_steps()),
-            );
-        }
+        count += usize::from(d.live_row());
         #[cfg(target_os = "macos")]
         if index == 0 && self.embed.is_some() {
             count += 1;
@@ -300,11 +292,7 @@ impl Workspace {
         }
         ix -= tab.page.messages.len();
         if let Some(live) = &tab.session
-            && (tab.stopped()
-                || live.partial.is_some()
-                || tab.interruptions.steer.is_some()
-                || tab.orbit_visible()
-                || (live.busy && !tab.pending_send() && tab.activity.has_steps()))
+            && tab.live_row()
         {
             if ix == 0 {
                 let speaker = tab.speaker(self.account.demo);
@@ -327,7 +315,7 @@ impl Workspace {
                 };
                 let active = tab.orbit_visible();
                 let diameter = row::diameter(personal, self.hub.appearance);
-                return row::message(
+                let reply = row::message(
                     id,
                     author,
                     text,
@@ -351,8 +339,19 @@ impl Workspace {
                         fade: false,
                         personal,
                     },
-                )
-                .into_any_element();
+                );
+                // Asides asked during this turn wait under it, never inside the reply.
+                return match self.live_aside_cards(index, cx) {
+                    Some(cards) => div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(reply)
+                        .child(cards)
+                        .into_any_element(),
+                    None => reply.into_any_element(),
+                };
             }
             ix -= 1;
         }

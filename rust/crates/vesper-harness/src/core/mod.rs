@@ -54,6 +54,10 @@ pub struct Workspace {
     pub dependency_cache_dir: String,
     /// Absolute path of the checkout, e.g. /workspace.
     pub dir: String,
+    /// Directories outside `dir` the turn may read but not write: an aside's
+    /// view of its parent's checkout. Adapters only widen what the harness's
+    /// file tools may read; they never become writable roots.
+    pub read_dirs: Vec<String>,
     /// The Vesper MCP endpoint, reachable from the turn.
     pub mcp_url: String,
     /// The run's agent token (vsp_…).

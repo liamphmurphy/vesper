@@ -7,6 +7,12 @@
 //! changes nothing (`ChatCaps::aside`: no shell, images, connectors or
 //! secrets, and only the read tools over MCP), so it can't race the main
 //! reply or invalidate the parent chat's warm prompt cache.
+//!
+//! When the parent's run is live and the aside's harness has file tools of
+//! its own, the turn compiler points the aside at that run's workspace
+//! (`PreparedTurnSpec::parent_workspace_run_id`): the node runs it in a
+//! scratch folder inside the parent's checkout, with the checkout readable
+//! and nothing in it writable. Otherwise it gets only the snapshots below.
 
 use std::fmt::Write as _;
 
@@ -69,21 +75,21 @@ pub struct AsideInput {
 
 const ASIDE_FOOTER: &str = "---
 (Vesper: this is an aside. While you keep working on the reply above in the main conversation, the person asked the question below. You are a separate instance answering only this question: the main reply carries on without seeing it, and nothing you write here reaches it.
-Answer briefly and concretely from the snapshot above and the conversation; use the read tools if you need more. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code). If the question asks to change what the main reply is doing, say so, and that the person can queue it as a follow-up or send it to interrupt.)
+Answer briefly and concretely from the snapshot above and the conversation; use the read tools if you need more, and the main conversation's files when its workspace is attached. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code). If the question asks to change what the main reply is doing, say so, and that the person can queue it as a follow-up or send it to interrupt.)
 
 The person's question:
 ";
 
 const THREAD_FOOTER: &str = "---
 (Vesper: this is a thread about the message above, which the person picked in the main conversation. You are a separate instance answering in this side conversation: the main conversation doesn't see it, and nothing you write here reaches it.
-Answer about that message, concretely; use the read tools if you need more. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code). If the person asks for a change, say so, and that they can ask for it in the main conversation.)
+Answer about that message, concretely; use the read tools if you need more, and the main conversation's files when its workspace is attached. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code). If the person asks for a change, say so, and that they can ask for it in the main conversation.)
 
 The person's question:
 ";
 
 const SECOND_OPINION_FOOTER: &str = "---
 (Vesper: this is a read-only second-opinion aside. The main conversation stays on its active harness session so its prompt cache remains warm, and nothing you write here modifies the main chat or workspace.
-Give a direct, high-signal critique: highlight blind spots, subtle bugs, race conditions, edge cases, architectural tradeoffs, or confirm clearly if the approach looks solid. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code); use read tools only if you need more context.)
+Give a direct, high-signal critique: highlight blind spots, subtle bugs, race conditions, edge cases, architectural tradeoffs, or confirm clearly if the approach looks solid. Don't create, change or delete anything (memory, canvases, Knowledge pages, chats, code); use read tools (and the main conversation's files, when its workspace is attached) only if you need more context.)
 
 The person's request:
 ";
@@ -282,10 +288,12 @@ impl Service {
                     "nothing is running: send it as a message instead",
                 ));
             }
-            // An aside has no checkout of its own (no_repo), so the parent's
-            // code changes reach it only here: the branch diff the runner
-            // keeps live while the reply runs, else a thread's anchored
-            // message's changes.
+            // An aside has no checkout of its own (no_repo). Where the node
+            // can, it reads the parent's checkout directly (see the module
+            // doc); the snapshot here is what it has otherwise, and a quick
+            // overview either way: the branch diff the runner keeps live
+            // while the reply runs, else a thread's anchored message's
+            // changes.
             let reviews = load_second_opinion_reviews(&mut tx, &parent, "").await?;
             let diff = format_second_opinion_diff(&reviews, anchored.as_ref());
             let preamble = match &anchored {
@@ -755,12 +763,19 @@ fn count_running(asides: &[ChatSession]) -> usize {
 
 /// Runs in the runner's transaction once an aside's turn has ended (the chat
 /// lock is held): it has answered, or was stopped, so its segment completes
-/// and the runner sweep removes its workspace.
+/// and the runner sweep removes its workspace. The parent's revision moves
+/// too, so its clients refetch its asides and see this one finished.
 pub async fn end_aside(conn: &mut PgConnection, chat_id: Uuid) -> Result<(), AppError> {
     let chat = one(qc::lock_chat_session_by_id(&mut *conn, chat_id).await)?;
     let Some(run_id) = chat.current_run_id.filter(|_| chat.state != "running") else {
         return Ok(());
     };
+    if let Some(parent_id) = chat.parent_chat_id {
+        // A parent deleted meanwhile has nobody left to tell.
+        qc::bump_chat_revision(&mut *conn, parent_id)
+            .await
+            .map_err(db)?;
+    }
     let run = one(q::lock_run(&mut *conn, run_id).await)?;
     if TERMINAL.contains(&run.state.as_str()) {
         return Ok(());
