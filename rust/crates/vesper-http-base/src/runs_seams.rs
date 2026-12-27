@@ -22,7 +22,6 @@ use vesper_knowledge::artifacts::review_snapshot::ReviewSnapshot as KnowledgeSna
 use vesper_knowledge::artifacts::service::{
     self as artifacts, Actor as KnowledgeActor, Content, NewArtifact, NewVersion,
 };
-use vesper_knowledge::sheets::Service as SheetsService;
 use vesper_knowledge::wiki;
 use vesper_runner::prgates::config::{
     STORAGE_INTERNAL, STORAGE_REPO, STORAGE_UNSET, parse_repo_config_json,
@@ -41,9 +40,7 @@ use vesper_runner::runs::workflow_actions::EffectCausation;
 use vesper_runner::store::models::{Artifact, ArtifactVersion};
 use vesper_runner::testenv::Recipe as TestenvRecipe;
 
-use crate::workflow_effects::{
-    CalendarEffects, CustomAppEffects, MailEffects, SheetsEffects, Webhooks,
-};
+use crate::workflow_effects::{CalendarEffects, CustomAppEffects, MailEffects, Webhooks};
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
@@ -79,7 +76,6 @@ fn install_workflow_effects(seams: &mut WorkflowSeams, pool: &PgPool) {
         secrets,
     ))));
     seams.mail = Some(Arc::new(MailEffects(MailService::new(pool.clone(), None))));
-    seams.sheets = Some(Arc::new(SheetsEffects(SheetsService::new(pool.clone()))));
     seams.custom_apps = Some(Arc::new(CustomAppEffects(CustomAppsService::new(
         pool.clone(),
     ))));
@@ -255,7 +251,6 @@ fn runner_artifact(a: vesper_db::models::Artifact) -> Artifact {
         persona_paused: a.persona_paused,
         chat_session_id: a.chat_session_id,
         canvas_id: a.canvas_id,
-        sheet_workbook_id: a.sheet_workbook_id,
     }
 }
 
@@ -281,7 +276,6 @@ fn knowledge_artifact(a: &Artifact) -> vesper_db::models::Artifact {
         persona_paused: a.persona_paused,
         chat_session_id: a.chat_session_id,
         canvas_id: a.canvas_id,
-        sheet_workbook_id: a.sheet_workbook_id,
     }
 }
 
@@ -588,7 +582,6 @@ mod tests {
         assert!(
             seams.calendar.is_some()
                 && seams.mail.is_some()
-                && seams.sheets.is_some()
                 && seams.custom_apps.is_some()
                 && seams.webhook.is_some()
         );

@@ -1,4 +1,4 @@
-//! Universal Context Fabric: recordings, mail, calendar, reader annotations and sheets joined to
+//! Universal Context Fabric: recordings, mail, calendar, reader annotations joined to
 //! the page/memory/chat/library index, per-source recall privacy settings,
 //! unified workspace search, and Space-anchored related context.
 //!
@@ -29,15 +29,13 @@ pub const KIND_RECORDING: &str = "recording";
 pub const KIND_MAIL: &str = "mail";
 pub const KIND_CALENDAR: &str = "calendar";
 pub const KIND_ANNOTATION: &str = "annotation";
-pub const KIND_SHEET: &str = "sheet";
 /// Virtual anchor kind for Space-level Related Context.
 pub const KIND_SPACE: &str = "space";
 
 pub const DEFAULT_RECORDING_MAX_CHUNKS: usize = 48;
-pub const DEFAULT_SHEET_MAX_CHUNKS: usize = 16;
 
 /// Every indexable source kind in the Universal Context Fabric.
-pub const ALL_SOURCE_KINDS: [&str; 9] = [
+pub const ALL_SOURCE_KINDS: [&str; 8] = [
     KIND_PAGE,
     KIND_MEMORY,
     KIND_CHAT,
@@ -46,10 +44,9 @@ pub const ALL_SOURCE_KINDS: [&str; 9] = [
     KIND_MAIL,
     KIND_CALENDAR,
     KIND_ANNOTATION,
-    KIND_SHEET,
 ];
 
-/// Whether `kind` is one of the 9 Context Fabric source kinds.
+/// Whether `kind` is one of the 8 Context Fabric source kinds.
 pub fn valid_source_kind(kind: &str) -> bool {
     ALL_SOURCE_KINDS.contains(&kind)
 }
@@ -137,16 +134,12 @@ fn source_meta(kind: &str) -> (&'static str, &'static str) {
             "Reader Highlights",
             "Deep Reader quotes, margin notes, and bookmarks",
         ),
-        KIND_SHEET => (
-            "Native Sheets",
-            "Spreadsheet workbooks, tabs, headers, and cell summaries",
-        ),
         _ => ("", ""),
     }
 }
 
 impl Service {
-    /// All 9 source kinds with merged user overrides and live index stats.
+    /// All 8 source kinds with merged user overrides and live index stats.
     pub async fn list_source_settings(
         &self,
         ws: Uuid,
@@ -255,7 +248,7 @@ impl Service {
     }
 
     /// Queues embeddings for recordings, mail, calendar events, reader
-    /// annotations, and sheets.
+    /// annotations.
     pub(crate) async fn index_fabric_sources(&self, pass: &mut IndexPass) -> Result<(), AppError> {
         let ws = pass.ws;
 
@@ -490,51 +483,10 @@ impl Service {
             }
         }
 
-        // 9. Native Sheet workbooks (title, description, tab names, headers & sample values).
-        if !pass.budget_hit() {
-            for sw in store::list_semantic_source_sheets(&self.pool, ws).await? {
-                if pass.budget_hit() {
-                    break;
-                }
-                let mut title = sw.title.trim().to_owned();
-                if title.is_empty() {
-                    title = "Untitled Sheet".to_owned();
-                }
-                let (tab_names, mut body) = summarize_sheet_json(&sw.description, &sw.sheets_json);
-                if body.trim().is_empty() {
-                    body.clone_from(&title);
-                }
-                let mut chunks =
-                    chunk_markdown(&title, &body, DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP);
-                chunks.truncate(DEFAULT_SHEET_MAX_CHUNKS);
-                if chunks.is_empty() {
-                    chunks = vec![Chunk {
-                        index: 0,
-                        text: format!("{title}\n{body}"),
-                        snippet: clip_snippet(&body, 220),
-                    }];
-                }
-                let mut path_label = tab_names.join(", ");
-                if path_label.is_empty() {
-                    path_label = "Sheet".to_owned();
-                }
-                let meta = DocMeta {
-                    kind: KIND_SHEET,
-                    id: sw.id,
-                    owner: Some(sw.user_id),
-                    audience: "",
-                    space_id: sw.space_id,
-                    title: &title,
-                    path: &path_label,
-                    updated: sw.updated_at,
-                };
-                pass.enqueue_chunks(self, &meta, &chunks).await;
-            }
-        }
         Ok(())
     }
 
-    /// Searches across any combination of the 9 Universal Context Fabric
+    /// Searches across any combination of the 8 Universal Context Fabric
     /// source kinds, combining dense cosine similarity with lexical
     /// corroboration and strict per-user visibility & source privacy settings.
     pub async fn search_workspace(&self, q: WorkspaceSearchQuery) -> Result<Vec<Match>, AppError> {
@@ -678,7 +630,7 @@ impl Service {
     }
 
     /// A normalized centroid vector for a Space built from its chats,
-    /// memories, recordings, and sheets so Space views surface Related
+    /// memories, and recordings so Space views surface Related
     /// Context.
     pub(crate) async fn build_space_anchor_vector(
         &self,
@@ -777,8 +729,9 @@ pub(crate) fn entry_visible_to_user(
     match e.source_kind.as_str() {
         KIND_PAGE => page_visible(e, viewer, include_agent),
         KIND_MEMORY => memory_visible(e, mem_owner, "", None),
-        KIND_CHAT | KIND_LIBRARY | KIND_RECORDING | KIND_MAIL | KIND_CALENDAR | KIND_ANNOTATION
-        | KIND_SHEET => e.owner_user_id == Some(user),
+        KIND_CHAT | KIND_LIBRARY | KIND_RECORDING | KIND_MAIL | KIND_CALENDAR | KIND_ANNOTATION => {
+            e.owner_user_id == Some(user)
+        }
         _ => false,
     }
 }
@@ -966,74 +919,6 @@ fn format_annotation_locator(raw: &Value) -> String {
         Some(h) if !h.is_empty() => h.to_owned(),
         _ => String::new(),
     }
-}
-
-#[derive(Deserialize, Default)]
-struct SheetCell {
-    #[serde(default)]
-    raw: String,
-    #[serde(default)]
-    value: String,
-}
-
-#[derive(Deserialize, Default)]
-struct SheetTab {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    cells: BTreeMap<String, SheetCell>,
-    #[serde(default)]
-    rows: Vec<Vec<Value>>,
-}
-
-fn summarize_sheet_json(desc: &str, raw: &Value) -> (Vec<String>, String) {
-    let mut b = String::new();
-    let mut tab_names: Vec<String> = Vec::new();
-    if !desc.trim().is_empty() {
-        b.push_str(desc.trim());
-        b.push_str("\n\n");
-    }
-    if let Ok(tabs) = serde_json::from_value::<Vec<SheetTab>>(raw.clone()) {
-        for tab in &tabs {
-            if !tab.name.is_empty() {
-                tab_names.push(tab.name.clone());
-                b.push_str(&format!("## {}\n", tab.name));
-            }
-            // Include cell values up to a reasonable per-tab cap.
-            if !tab.cells.is_empty() {
-                let mut written = 0;
-                for (k, cell) in &tab.cells {
-                    if written >= 120 {
-                        break;
-                    }
-                    let mut val = cell.value.trim();
-                    if val.is_empty() {
-                        val = cell.raw.trim();
-                    }
-                    if val.is_empty() {
-                        continue;
-                    }
-                    b.push_str(&format!("{k}: {val}\n"));
-                    written += 1;
-                }
-            } else if !tab.rows.is_empty() {
-                for row in tab.rows.iter().take(40) {
-                    let cols: Vec<String> = row
-                        .iter()
-                        .filter(|c| !c.is_null())
-                        .map(|c| go_sprint(c).trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if !cols.is_empty() {
-                        b.push_str(&cols.join(" | "));
-                        b.push('\n');
-                    }
-                }
-            }
-            b.push('\n');
-        }
-    }
-    (tab_names, b)
 }
 
 fn non_empty_slice<'a>(items: &[&'a str]) -> Vec<&'a str> {

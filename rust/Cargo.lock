@@ -8676,7 +8676,6 @@ dependencies = [
  "vesper-db",
  "vesper-dev",
  "vesper-http-base",
- "vesper-http-comms",
  "vesper-knowledge",
  "vesper-node-proto",
  "vesper-proto",

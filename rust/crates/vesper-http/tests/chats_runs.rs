@@ -656,10 +656,6 @@ async fn chat_canvases_use_session_id_and_version_rows() {
     assert_eq!(d["designs"][0]["id"], ids[1].to_string());
     assert_eq!(d["designs"][0]["seq"], 2);
 
-    let resp = send_json(&app, Method::GET, "/api/v1/slides", Some(&cookie), None).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(json_body(resp).await["decks"], json!([]));
-
     let resp = send_json(
         &app,
         Method::PATCH,

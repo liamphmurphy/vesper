@@ -24,7 +24,7 @@ use crate::{Error, Result};
 
 const ARTIFACT_COLUMNS: &str = "id, workspace_id, type, title, number, summary, author_type, \
     author_id, current_version_id, search_text, search, created_at, updated_at, path, audience, \
-    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id, sheet_workbook_id";
+    owner_user_id, persona_direct, persona_paused, chat_session_id, canvas_id";
 
 const ARTIFACT_VERSION_COLUMNS: &str = "v.id, v.artifact_id, v.seq, v.label, v.body_md, \
     v.blob_key, v.filename, v.content_type, v.size_bytes, v.note, v.created_by_type, \

@@ -8,7 +8,6 @@ mod desktops;
 pub(in crate::shell) mod documents;
 mod learning;
 mod recorder;
-mod spreadsheets;
 pub(in crate::shell::hub::tools) mod studios;
 mod week;
 use Destination::*;
@@ -24,7 +23,7 @@ macro_rules! destinations {
             pub(in crate::shell) fn parse(s:&str)->Option<Self>{Some(match s{
                 $($slug=>$variant,)+
                 "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
-                "desktop"=>Desktops,"docs"|"canvas"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,"sheet"=>Sheets,_=>return None})}
+                "desktop"=>Desktops,"docs"|"canvas"=>Canvases,"artifact"=>Artifacts,_=>return None})}
             pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
             fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
         }
@@ -38,13 +37,27 @@ destinations! {
  Learn,"learn","Learn",BookOpen,"Courses","learn/courses","";
  Artifacts,"artifacts","Artifacts",FileText,"Artifacts","artifacts","artifacts";
  Canvases,"canvases","Canvas",SquarePen,"Canvases","canvases","canvases";
- Slides,"slides","Slides",Presentation,"Slides","slides","decks";
  Designs,"designs","Designs",PenTool,"Designs","designs","designs";
- Sheets,"sheets","Sheets",Table,"Sheets","sheets","workbooks";
  Evals,"evals","Eval Studio",Target,"Suites","evals/suites","suites";
  Http,"http","HTTP Client",Braces,"HTTP workspaces","http/workspaces","workspaces";
  Clusters,"clusters","Clusters",Network,"Clusters","k8s/snapshot","";
  Desktops,"desktops","Desktops",Cpu,"Desktops","desktops","desktops";
+}
+impl Destination {
+    /// The optional feature this page belongs to, by its server key.
+    pub(in crate::shell) fn feature(self) -> Option<&'static str> {
+        use crate::shell::features::*;
+        Some(match self {
+            Recorder => RECORDER,
+            Learn => LEARNING,
+            Evals => EVALS,
+            Http => HTTP,
+            Clusters => CLUSTERS,
+            Calendar | Scheduled | Reports | Artifacts | Canvases | Designs | Desktops => {
+                return None;
+            }
+        })
+    }
 }
 #[derive(Default)]
 pub(in crate::shell) struct State {
@@ -78,7 +91,6 @@ pub(in crate::shell) struct State {
     incoming: HashMap<(Destination, String), Value>,
     canvas_drafts: HashMap<(Destination, String), documents::DocumentView>,
     pub(in crate::shell) document: Option<documents::DocumentView>,
-    pub(super) spreadsheet: spreadsheets::SpreadsheetState,
     pub(in crate::shell) pending_brief: Option<String>,
     pub(super) present: bool,
     console: Option<console::Console>,
@@ -160,33 +172,31 @@ fn chat(id: String, cx: &Cx) -> Button {
 }
 impl Workspace {
     pub(in crate::shell) fn has_doc_inspector(&self) -> bool {
-        matches!(
-            self.route(),
-            Some(Route::Page(Slides | Designs | Canvases | Sheets))
-        ) && !self
-            .route()
-            .and_then(|r| match r {
-                Route::Page(p) => Some(self.selected(p)),
-                _ => None,
-            })
-            .unwrap_or("")
-            .is_empty()
+        matches!(self.route(), Some(Route::Page(Designs | Canvases)))
+            && !self
+                .route()
+                .and_then(|r| match r {
+                    Route::Page(p) => Some(self.selected(p)),
+                    _ => None,
+                })
+                .unwrap_or("")
+                .is_empty()
     }
 
     pub(in crate::shell) fn has_outer_doc_chat_pane(&self) -> bool {
         if !self.has_doc_inspector() {
             return false;
         }
-        // Slides and Designs embed Companion Chat inside their persistent 3-pane Studio Inspector
-        // once the document is loaded (not presenting).
-        if let Some(Route::Page(p @ (Slides | Designs))) = self.route()
+        // Designs embed Companion Chat inside their persistent 3-pane Studio Inspector
+        // once the document is loaded.
+        if let Some(Route::Page(Designs)) = self.route()
             && self
                 .hub
                 .tools
                 .pages
                 .document
                 .as_ref()
-                .is_some_and(|d| d.kind == p && !d.presenting)
+                .is_some_and(|d| d.kind == Designs)
         {
             return false;
         }
@@ -200,7 +210,7 @@ impl Workspace {
     ) {
         self.doc_inspector_open = !self.doc_inspector_open;
         if let Some(d) = self.hub.tools.pages.document.as_mut()
-            && matches!(d.kind, Slides | Designs)
+            && d.kind == Designs
         {
             d.canvas.inspector_tab = if self.doc_inspector_open {
                 documents::manipulation::InspectorTab::Chat
@@ -294,11 +304,11 @@ impl Workspace {
     pub(super) fn set_page_id(&mut self, p: Destination, id: &str) {
         self.stop_playback();
         self.detach_console();
-        if matches!(p, Slides | Designs | Canvases | Sheets) {
+        if matches!(p, Designs | Canvases) {
             self.hub.tools.pages.pending_brief = None;
             self.doc_chat.invalidate();
         }
-        if matches!(p, Slides | Designs | Canvases) {
+        if matches!(p, Designs | Canvases) {
             self.hub.tools.pages.canvas_editor = None;
             self.hub.tools.pages.canvas_history = false;
             self.hub.tools.pages.edit_new_canvas = false;
@@ -453,8 +463,7 @@ impl Workspace {
                     keys.push(("Design", format!("designs/{id}")));
                     keys.push(("Proposals", format!("designs/{id}/proposals")))
                 }
-                Slides | Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
-                Sheets => keys.push(("Workbook", format!("sheets/{id}"))),
+                Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
                 _ => {}
             }
         }
@@ -518,7 +527,7 @@ impl Workspace {
     /// here. Home and Knowledge provide their own document shortcuts.
     fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
-        for (group, p) in visible_destination_links() {
+        for (group, p) in visible_destination_links(&self.features, selected) {
             if selected == Reports && p == Reports {
                 continue;
             }
@@ -588,11 +597,9 @@ impl Workspace {
                     Http => "Workspaces",
                     Evals => "All suites",
                     Desktops => "All desktops",
-                    Slides => "All decks",
                     Designs => "All designs",
                     Artifacts => "All artifacts",
                     Canvases => "All canvases",
-                    Sheets => "All sheets",
                     _ => p.name(),
                 },
                 self.selected(p).is_empty(),
@@ -835,7 +842,6 @@ impl Workspace {
             let state = match (p, state) {
                 (Canvases, "text") => "Markdown",
                 (Canvases, "svg") => "SVG",
-                (Canvases, "deck") => "Slides",
                 (Canvases, "design") => "Design",
                 (Artifacts, "adr") => "ADR",
                 (Artifacts, "prd") => "PRD",
@@ -849,7 +855,7 @@ impl Workspace {
                 row()
                     .child(hig::tile(
                         p.icon(),
-                        if matches!(p, Learn | Canvases | Slides | Designs | Sheets) {
+                        if matches!(p, Learn | Canvases | Designs) {
                             hig::VIOLET
                         } else {
                             BLUE
@@ -935,7 +941,7 @@ impl Workspace {
     }
     pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let selected_id = self.selected(p);
-        let studio_full_bleed = matches!(p, Slides | Designs)
+        let studio_full_bleed = p == Designs
             && !selected_id.is_empty()
             && !self
                 .hub
@@ -960,20 +966,6 @@ impl Workspace {
                 .min_w_0()
                 .overflow_hidden()
                 .child(self.document_page(p, width, cx));
-        }
-        let sheet_full_bleed = p == Sheets
-            && !selected_id.is_empty()
-            && self.hub.data("Workbook")["workbook"]["id"].as_str() == Some(selected_id);
-        if sheet_full_bleed {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .size_full()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .child(self.spreadsheets_page(width, cx));
         }
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
         if !selected_id.is_empty() && !matches!(p, Evals | Scheduled | Desktops) {
@@ -1001,7 +993,6 @@ impl Workspace {
             Http => self.http_page(cx),
             Clusters => return self.cluster_screen(width, cx),
             Desktops => self.desktops_page(width, cx),
-            Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),
         };
         body(
@@ -1016,63 +1007,11 @@ impl Workspace {
         if std::env::var_os("VESPER_GPUI_EMPTY").is_some() {
             return;
         }
-        if matches!(p, Slides | Designs) {
+        if p == Designs {
             self.document_fixture(p);
             return;
         }
         if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
-            if p == Sheets {
-                self.set_page_id(Sheets, "fixture");
-                let sheet = json!({
-                    "id": "sheet-1",
-                    "name": "Q4 Budget",
-                    "cells": {
-                        "A1": {"raw": "Category", "format": {"bold": true}},
-                        "B1": {"raw": "Planned", "format": {"bold": true}},
-                        "C1": {"raw": "Actual", "format": {"bold": true}},
-                        "A2": {"raw": "Infrastructure"},
-                        "B2": {"raw": "4200", "format": {"kind": "currency"}},
-                        "C2": {"raw": "3890", "format": {"kind": "currency"}},
-                        "A3": {"raw": "Design tools"},
-                        "B3": {"raw": "1200", "format": {"kind": "currency"}},
-                        "C3": {"raw": "1180", "format": {"kind": "currency"}},
-                        "A4": {"raw": "Total", "format": {"bold": true}},
-                        "B4": {"raw": "=SUM(B2:B3)", "format": {"bold": true, "kind": "currency"}},
-                        "C4": {"raw": "=SUM(C2:C3)", "format": {"bold": true, "kind": "currency"}}
-                    }
-                });
-                let eval = json!({
-                    "id": "sheet-1",
-                    "name": "Q4 Budget",
-                    "cells": {
-                        "A1": {"display": "Category"},
-                        "B1": {"display": "Planned"},
-                        "C1": {"display": "Actual"},
-                        "A2": {"display": "Infrastructure"},
-                        "B2": {"display": "$4,200"},
-                        "C2": {"display": "$3,890"},
-                        "A3": {"display": "Design tools"},
-                        "B3": {"display": "$1,200"},
-                        "C3": {"display": "$1,180"},
-                        "A4": {"display": "Total"},
-                        "B4": {"display": "$5,400"},
-                        "C4": {"display": "$5,070"}
-                    }
-                });
-                self.hub.data.insert(
-                    "Sheets",
-                    json!({"workbooks":[{"id":"fixture","title":"Q4 Budget","version":3}]}),
-                );
-                self.hub.data.insert(
-                    "Workbook",
-                    json!({
-                        "workbook": {"id":"fixture","title":"Q4 Budget","version":3,"sheets":[sheet]},
-                        "evaluated": {"sheets":[eval]},
-                        "proposals": []
-                    }),
-                );
-                return;
-            }
             if p == Learn {
                 self.set_page_id(Learn, "course");
                 self.hub.data.insert("Course",json!({"summary":{"id":"course","topic":"Color and contrast","state":"ready","studyable":true},"goal":"Improve readability","chat_id":"study-chat",
@@ -1153,15 +1092,23 @@ fn matches_document_filter(v: &Value, filter: &str) -> bool {
         .any(|key| vesper_client_knowledge::core::types::contains_folded(field(v, key), filter))
 }
 
-fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
+/// The tool pages to list, under their group headers. A page of a feature
+/// the workspace turned off is left out unless it's the one open.
+fn visible_destination_links(
+    features: &crate::shell::features::Features,
+    selected: Destination,
+) -> Vec<(Option<&'static str>, Destination)> {
     let mut out = Vec::new();
     let mut active_group = None;
     for &p in Destination::ALL {
+        if p != selected && !features.shows(Route::Page(p)) {
+            continue;
+        }
         let next_group = match p {
             Scheduled | Reports | Recorder | Learn => Some("Personal"),
             Evals | Http | Clusters | Desktops => Some("Developer"),
             Calendar => None,
-            Artifacts | Canvases | Slides | Designs | Sheets => continue,
+            Artifacts | Canvases | Designs => continue,
         };
         let header = if next_group.is_some() && next_group != active_group {
             active_group = next_group;
@@ -1180,11 +1127,11 @@ mod destination_link_tests {
 
     #[core::prelude::v1::test]
     fn tool_page_links_leave_documents_to_home_and_knowledge() {
-        let links = visible_destination_links();
+        let links = visible_destination_links(&Default::default(), Calendar);
         assert!(
             !links
                 .iter()
-                .any(|(_, p)| matches!(p, Artifacts | Canvases | Slides | Designs | Sheets)),
+                .any(|(_, p)| matches!(p, Artifacts | Canvases | Designs)),
             "documents have dedicated shortcuts"
         );
         assert_eq!(links[0], (None, Calendar));
@@ -1192,13 +1139,28 @@ mod destination_link_tests {
         assert!(links.contains(&(Some("Developer"), Evals)));
         assert!(links.iter().any(|(_, p)| *p == Learn));
     }
+
+    // A page of a turned-off feature leaves the list, and its group header
+    // moves to the next page still shown; the open page always stays.
+    #[core::prelude::v1::test]
+    fn tool_page_links_leave_out_features_that_are_off() {
+        use crate::shell::features::{EVALS, Features, LEARNING, RECORDER};
+        let off = Features::with_off(&[RECORDER, LEARNING, EVALS]);
+        let links = visible_destination_links(&off, Calendar);
+        let pages: Vec<_> = links.iter().map(|(_, p)| *p).collect();
+        assert!(!pages.iter().any(|p| matches!(p, Recorder | Learn | Evals)));
+        assert!(links.contains(&(Some("Developer"), Http)));
+        assert!(pages.contains(&Reports));
+        let open = visible_destination_links(&off, Recorder);
+        assert!(open.iter().any(|(_, p)| *p == Recorder));
+    }
 }
 
 #[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn opening_inspector_during_navigation_never_attaches_previous_chat(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
-    for kind in [Designs, Slides, Canvases] {
+    for kind in [Designs, Canvases] {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = sent.clone();
         let mut view = None;

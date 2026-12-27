@@ -4,10 +4,12 @@
 //! stable because definitions and resolved specs are stored as jsonb.
 
 mod enforce;
+mod features;
 mod resolve;
 mod services;
 
 pub use enforce::*;
+pub use features::*;
 pub use resolve::*;
 pub use services::*;
 

@@ -115,7 +115,7 @@ pub(crate) async fn get_design_asset(
 
 pub(crate) async fn create_design_asset(
     c: &mut PgConnection,
-    p: &crate::slides::NewAsset,
+    p: &crate::design_images::NewAsset,
 ) -> sqlx::Result<DesignAsset> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO design_assets (canvas_id, id, workspace_id, user_id, blob_key, mime, width, height, size_bytes)

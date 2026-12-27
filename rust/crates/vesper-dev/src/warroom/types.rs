@@ -1,5 +1,4 @@
-//! Core types, constants, and narrow integration traits for the War Room &
-//! Calibrated Decision Ledger.
+//! Core types, constants, and narrow integration traits for the War Room.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -7,9 +6,7 @@ use std::pin::Pin;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use uuid::Uuid;
-use vesper_core::error::AppError;
 
 pub const STATUS_DRAFT: &str = "draft";
 pub const STATUS_QUEUED: &str = "queued";
@@ -17,7 +14,6 @@ pub const STATUS_BLIND_RUNNING: &str = "blind_running";
 pub const STATUS_RED_TEAM_RUNNING: &str = "red_team_running";
 pub const STATUS_SYNTHESIZING: &str = "synthesizing";
 pub const STATUS_READY: &str = "ready";
-pub const STATUS_DECIDED: &str = "decided";
 pub const STATUS_FAILED: &str = "failed";
 
 pub const PHASE_BLIND: &str = "blind";
@@ -25,20 +21,8 @@ pub const PHASE_RED_TEAM: &str = "red_team";
 pub const PHASE_SYNTHESIZE: &str = "synthesize";
 pub const PHASE_ALL: &str = "all";
 
-pub const DECISION_OPEN: &str = "open";
-pub const DECISION_DUE: &str = "due";
-pub const DECISION_REVIEWED: &str = "reviewed";
-pub const DECISION_SUPERSEDED: &str = "superseded";
-
-pub const OUTCOME_SUCCEEDED: &str = "succeeded";
-pub const OUTCOME_MIXED: &str = "mixed";
-pub const OUTCOME_FAILED: &str = "failed";
-
 pub const MIN_PERSONAS: usize = 2;
 pub const MAX_PERSONAS: usize = 6;
-pub const DEFAULT_REVIEW_INTERVAL_DAYS: i32 = 90;
-pub const MIN_REVIEW_INTERVAL_DAYS: i32 = 1;
-pub const MAX_REVIEW_INTERVAL_DAYS: i32 = 3650;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -159,59 +143,6 @@ pub trait PanelSuggester: Send + Sync {
     ) -> BoxFuture<'a, Result<(Vec<PersonaProfile>, String), String>>;
 }
 
-/// Input passed to [`DecisionNoteStore::create_decision_note`].
-/// Describes the Knowledge note created for a committed decision.
-#[derive(Clone, Debug)]
-pub struct NewDecisionNote {
-    pub path: String,
-    pub title: String,
-    pub summary: String,
-    pub properties: Value,
-    pub body_md: String,
-}
-
-/// Port for creating a Knowledge note, called when a decision is committed.
-/// No production adapter is installed yet (only tests implement it).
-pub trait DecisionNoteStore: Send + Sync {
-    fn create_decision_note<'a>(
-        &'a self,
-        ws: Uuid,
-        user_id: Uuid,
-        note: NewDecisionNote,
-    ) -> BoxFuture<'a, Result<(Uuid, String), AppError>>;
-}
-
-/// Input passed to [`DecisionReminderStore::create_reminder`].
-/// Describes the Calendar reminder created when a decision is committed.
-#[derive(Clone, Debug)]
-pub struct NewDecisionReminder {
-    pub list_name: String,
-    pub title: String,
-    pub notes: String,
-    pub due_at: DateTime<Utc>,
-    pub priority: i32,
-}
-
-/// Port for creating and completing Calendar reminders, called when a decision
-/// is committed or its outcome recorded. No production adapter is installed
-/// yet (only tests implement it).
-pub trait DecisionReminderStore: Send + Sync {
-    fn create_reminder<'a>(
-        &'a self,
-        ws: Uuid,
-        user_id: Uuid,
-        input: NewDecisionReminder,
-    ) -> BoxFuture<'a, Result<Uuid, AppError>>;
-
-    fn complete_reminder<'a>(
-        &'a self,
-        ws: Uuid,
-        user_id: Uuid,
-        reminder_id: Uuid,
-        completed: bool,
-    ) -> BoxFuture<'a, Result<(), AppError>>;
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeoffRow {
     pub option: String,
@@ -308,7 +239,6 @@ pub struct SessionDetail {
     pub personas: Vec<PersonaProfile>,
     pub blind_entries: Vec<Entry>,
     pub red_team_entries: Vec<Entry>,
-    pub linked_decisions: Vec<DecisionEntry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -331,110 +261,4 @@ pub struct CreateSessionInput {
     pub persona_ids: Vec<Uuid>,
     #[serde(default)]
     pub ephemeral_personas: Vec<EphemeralPersonaInput>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecisionAlternative {
-    pub option: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DecisionEntry {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub war_room_session_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub decision_summary: String,
-    pub chosen_option: String,
-    pub alternatives: Vec<DecisionAlternative>,
-    pub confidence_pct: i32,
-    pub kill_criteria: String,
-    pub dissent_summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_artifact_id: Option<Uuid>,
-    pub knowledge_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reminder_id: Option<Uuid>,
-    pub review_interval_days: i32,
-    pub review_due_at: DateTime<Utc>,
-    pub status: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome_score: Option<f64>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub outcome_notes: String,
-    pub prescient_persona_ids: Vec<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct CommitDecisionInput {
-    #[serde(default)]
-    pub space_id: Option<Uuid>,
-    pub title: String,
-    pub decision_summary: String,
-    #[serde(default)]
-    pub chosen_option: String,
-    #[serde(default)]
-    pub alternatives: Vec<DecisionAlternative>,
-    pub confidence_pct: i32,
-    #[serde(default)]
-    pub kill_criteria: String,
-    #[serde(default)]
-    pub dissent_summary: String,
-    #[serde(default)]
-    pub review_interval_days: i32,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct RecordOutcomeInput {
-    pub outcome: String,
-    #[serde(default)]
-    pub outcome_notes: String,
-    #[serde(default)]
-    pub prescient_persona_ids: Vec<Uuid>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CalibrationBucket {
-    pub label: String,
-    pub min_pct: i32,
-    pub max_pct: i32,
-    pub count: i32,
-    pub avg_confidence_pct: f64,
-    pub actual_success_pct: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PersonaPrescienceStat {
-    pub persona_id: Uuid,
-    pub persona_name: String,
-    pub persona_color: String,
-    pub prescient_count: i32,
-    pub participated_count: i32,
-    pub prescience_rate: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CalibrationStats {
-    pub total_decisions: i32,
-    pub reviewed_count: i32,
-    pub due_count: i32,
-    pub open_count: i32,
-    pub avg_confidence_pct: f64,
-    pub avg_outcome_rate: f64,
-    pub brier_score: Option<f64>,
-    pub calibration_grade: String,
-    pub buckets: Vec<CalibrationBucket>,
-    pub persona_prescience: Vec<PersonaPrescienceStat>,
 }

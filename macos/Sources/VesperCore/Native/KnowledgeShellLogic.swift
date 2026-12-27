@@ -192,8 +192,7 @@ private enum KnShellAdapters {
             unresolved: Int64(r.unresolved),
             wordCount: Int64(r.wordCount),
             kind: r.kind.rawValue,
-            canvasId: r.canvasId,
-            sheetWorkbookId: r.sheetWorkbookId
+            canvasId: r.canvasId
         )
     }
 
@@ -211,8 +210,7 @@ private enum KnShellAdapters {
             unresolved: Int(r.unresolved),
             wordCount: Int(r.wordCount),
             kind: KnowledgePageKind(rawValue: r.kind) ?? .document,
-            canvasId: r.canvasId,
-            sheetWorkbookId: r.sheetWorkbookId
+            canvasId: r.canvasId
         )
     }
 

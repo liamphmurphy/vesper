@@ -1,4 +1,4 @@
-//! Scenes for the person-facing features that arrived after the web port: mail, sheets,
+//! Scenes for the person-facing features that arrived after the web port: mail,
 //! calendar, meetings, the Co-Pilot browser, context recall, the war room, the eval lab, Deep
 //! Reader and skills, and for a command running in another machine. Each plays the same 4.8s
 //! story as the scenes before it, and rests on its finished picture under Reduce Motion.
@@ -7,7 +7,7 @@ use super::tools::{arrive_keys, draw_keys, pop_at};
 use super::*;
 
 pub(super) fn definitions() -> Vec<ScSceneDefinition> {
-    vec![mail(), sheets(), calendar(), meeting(), copilot(), recall()]
+    vec![mail(), calendar(), meeting(), copilot(), recall()]
 }
 
 /// A line that draws itself left to right from `start` (story fraction) over `span`.
@@ -96,109 +96,6 @@ fn mail() -> ScSceneDefinition {
     }
     nodes.push(pop_in("scene-ml-ok", 0.72, done_badge(118.0, 46.0)));
     scene("mail", nodes)
-}
-
-fn sheets() -> ScSceneDefinition {
-    let columns = [22.0, 44.0, 66.0, 88.0];
-    let rows_y = [25.0, 34.0, 43.0];
-    let widths = [12.0, 9.0, 11.0, 8.0];
-    let mut nodes = vec![
-        rect(22.0, 4.0, 88.0, 8.0, 2.0, ScStyle::paper()),
-        text(28.0, 10.2, "fx", 5.5, C::Accent),
-        path(
-            "M33 5.5V10.5",
-            ScStyle::line().with_stroke_width(1.0).with_opacity(0.5),
-        ),
-        drawn_line("M37 8H78", "scene-sh-fx", 0.5, 0.1, ScStyle::line_accent()),
-        rect(22.0, 16.0, 88.0, 36.0, 2.0, ScStyle::paper()),
-        rect(
-            22.5,
-            16.5,
-            87.0,
-            8.5,
-            1.5,
-            ScStyle::accent().with_fill_opacity(0.18),
-        ),
-        path(
-            "M44 16V52 M66 16V52 M88 16V52 M22 25H110 M22 34H110 M22 43H110",
-            ScStyle::line().with_stroke_width(1.0).with_opacity(0.35),
-        ),
-        path(
-            "M27 20.5H38 M49 20.5H60 M71 20.5H80 M93 20.5H104",
-            ScStyle::line_accent()
-                .with_stroke_width(1.5)
-                .with_opacity(0.7),
-        ),
-    ];
-    for (i, y) in rows_y.into_iter().enumerate() {
-        // The last row leaves its last cell empty for the sum.
-        let cells = if i == rows_y.len() - 1 {
-            &columns[..columns.len() - 1]
-        } else {
-            &columns[..]
-        };
-        let d = cells
-            .iter()
-            .enumerate()
-            .map(|(c, &x)| {
-                format!(
-                    "M{} {}H{}",
-                    fmt(x + 5.0),
-                    fmt(y + 4.5),
-                    fmt(x + 5.0 + widths[(c + i) % 4])
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        nodes.push(slide_in(
-            &format!("scene-sh-r{i}"),
-            0.04 + i as f64 * 0.08,
-            0.0,
-            0.0,
-            0.08,
-            vec![path(d, ScStyle::line().with_stroke_width(1.5))],
-        ));
-    }
-    nodes.extend([
-        pop_in(
-            "scene-sh-sum",
-            0.58,
-            vec![
-                rect(89.0, 44.0, 20.0, 7.0, 1.5, ScStyle::done()),
-                path(
-                    "M94 47.5H104",
-                    ScStyle::stroke(C::Surface, 1.5).with_line_cap(ScLineCap::Round),
-                ),
-            ],
-        ),
-        rect(
-            22.0,
-            43.0,
-            22.0,
-            9.0,
-            1.5,
-            ScStyle::stroke(C::Accent, 1.5)
-                .with_animation(story_e(
-                    "scene-sh-sel",
-                    E::EaseInOut,
-                    vec![
-                        kf(0.0).tx(0.0).opacity(0.0),
-                        kf(0.24).tx(0.0).opacity(0.0),
-                        kf(0.28).tx(0.0).opacity(1.0),
-                        kf(0.36).tx(22.0).opacity(1.0),
-                        kf(0.44).tx(44.0).opacity(1.0),
-                        kf(0.52).tx(66.0).opacity(1.0),
-                        kf(0.88).tx(66.0).opacity(1.0),
-                        kf(1.0).tx(66.0).opacity(0.0),
-                    ],
-                ))
-                .with_base_transform(ScTransform {
-                    tx: 66.0,
-                    ..ScTransform::IDENTITY
-                }),
-        ),
-    ]);
-    scene("sheets", nodes)
 }
 
 fn calendar() -> ScSceneDefinition {

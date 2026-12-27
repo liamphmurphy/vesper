@@ -51,6 +51,12 @@ fn matches(query: &str) -> Vec<Hit> {
         ),
         ("workspace", "Media providers", "image engine tts music", 1),
         ("workspace", "Web search", "", 2),
+        (
+            "workspace",
+            "Features",
+            "optional reader highlights flashcards learn recorder http client triggers folder sync war room clusters eval studio",
+            3,
+        ),
         ("personas", "Persona permissions", "approval PR gates", 0),
         ("spaces", "Space memory", "isolation", 0),
         ("mail", "Mail rules", "account delivery triage", 1),
@@ -477,6 +483,8 @@ mod tests {
         assert!(matches("privacy locks").contains(&("local-models", "Local-only rules", 1)));
         assert!(matches("media providers").contains(&("workspace", "Media providers", 1)));
         assert!(matches("wisps").contains(&("wisps", "Wisps", 0)));
+        assert!(matches("war room").contains(&("workspace", "Features", 3)));
+        assert!(matches("flashcards").contains(&("workspace", "Features", 3)));
     }
 
     #[cfg(feature = "snapshots")]

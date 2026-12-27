@@ -1,4 +1,4 @@
-//! `decision`: options with pros and cons, the choice, and what the Decision Ledger records.
+//! `decision`: options with pros and cons, the choice, and the page it saves to Knowledge.
 
 use super::json;
 use crate::RbError;
@@ -17,7 +17,7 @@ pub struct RbDecision {
     pub question: Option<String>,
     pub options: Vec<RbDecisionOption>,
     pub rationale: Option<String>,
-    /// 1–99, the Decision Ledger's calibration range.
+    /// 1–99.
     pub confidence: Option<i64>,
     /// As the block gave it, when positive; the card caps it.
     pub review_in_days: Option<i64>,
@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(defaulted.review_in_days, None);
 
         let long = parse(r#"{"title":"T","options":[{"name":"A"},{"name":"B"}],"reviewInDays":5000,"confidence":0.42}"#).unwrap();
-        // The card caps the interval at the ledger's 3650; the record keeps what was written.
+        // The card caps the interval at 3650; the record keeps what was written.
         assert_eq!(long.review_in_days, Some(5000));
         assert_eq!(long.confidence, Some(42));
 

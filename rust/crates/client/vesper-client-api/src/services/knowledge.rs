@@ -120,8 +120,6 @@ pub struct ApiKnPageRow {
     pub kind: String,
     #[serde(default)]
     pub canvas_id: Option<String>,
-    #[serde(default)]
-    pub sheet_workbook_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

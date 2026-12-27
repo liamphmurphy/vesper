@@ -20,7 +20,7 @@ use vesper_runner::store::models::Run;
 use vesper_runner::store::runs as run_store;
 
 use crate::error::McpError;
-use crate::tools::{COORDINATOR_SCRIPT_TOOLS, SCRIPT_TOOLS, is_code_mode_run};
+use crate::tools::{COORDINATOR_SCRIPT_TOOLS, SCRIPT_TOOLS, is_code_mode_run, run_feature_off};
 use crate::transport::dispatch_script_tool;
 use crate::{Deps, ToolContext, ToolDef, ToolRegistry};
 
@@ -65,11 +65,15 @@ pub fn is_untrusted_script_tool(name: &str) -> bool {
 ///
 /// Includes the static `SCRIPT_TOOLS` / `COORDINATOR_SCRIPT_TOOLS` allowlists as
 /// well as Phase 3b domain tools registered with `read_only: true` (excluding
-/// Code Mode tools, non-chat submission tools, and coordinator-only tools on
-/// non-coordinator runs).
+/// Code Mode tools, non-chat submission tools, coordinator-only tools on
+/// non-coordinator runs, and tools of optional features the workspace turned
+/// off).
 pub fn is_allowed_script_tool(tool: &ToolDef, run: &Run) -> bool {
     let name = tool.name.as_str();
     if CODE_MODE_TOOLS.contains(&name) || NON_CHAT_SCRIPT_EXCLUDED.contains(&name) {
+        return false;
+    }
+    if run_feature_off(run, name).is_some() {
         return false;
     }
     if run.purpose == PURPOSE_SPACE_COORDINATOR {

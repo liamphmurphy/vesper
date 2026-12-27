@@ -13,7 +13,6 @@ pub(super) fn definitions() -> Vec<ScSceneDefinition> {
         video_render(),
         audio_render(),
         finance(),
-        finance_sort(),
     ]
 }
 
@@ -547,64 +546,4 @@ fn finance() -> ScSceneDefinition {
         ),
     ]);
     scene("finance", nodes)
-}
-
-fn finance_sort() -> ScSceneDefinition {
-    let mut nodes: Vec<ScNode> = [8.0, 22.0, 36.0]
-        .iter()
-        .map(|&y| {
-            plain_group(vec![
-                rect(12.0, y, 46.0, 10.0, 2.0, ScStyle::paper()),
-                path(
-                    format!("M16 {}H30", fmt(y + 5.0)),
-                    ScStyle::line().with_stroke_width(1.5),
-                ),
-            ])
-        })
-        .collect();
-    for (stroke, x) in [
-        (C::Accent, 72.0),
-        (C::StateDone, 92.0),
-        (C::StateProgress, 112.0),
-    ] {
-        nodes.push(path(
-            format!("M{} 32v16h16V32", fmt(x)),
-            ScStyle::stroke(stroke, 2.0)
-                .with_line_cap(ScLineCap::Round)
-                .round_join(),
-        ));
-    }
-    for (i, (fill, y, dx, dy)) in [
-        (C::Accent, 10.0, 33.0, 31.0),
-        (C::StateDone, 24.0, 53.0, 17.0),
-        (C::StateProgress, 38.0, 73.0, 3.0),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        nodes.push(rect(
-            40.0,
-            y,
-            14.0,
-            6.0,
-            1.5,
-            ScStyle::fill(fill).center().with_animation(
-                story_e(
-                    "scene-fs-chip",
-                    E::EaseInOut,
-                    vec![
-                        kf(0.0).id().opacity(1.0),
-                        kf(0.08).id().opacity(1.0),
-                        kf(0.3).tx(dx * 0.55).ty(-5.0),
-                        kf(0.52).tx(dx).ty(dy).opacity(1.0),
-                        kf(0.72).tx(dx).ty(dy).opacity(1.0),
-                        kf(0.82).tx(dx).ty(dy).opacity(0.0),
-                        kf(1.0).tx(dx).ty(dy).opacity(0.0),
-                    ],
-                )
-                .delayed(i as f64 * 0.6),
-            ),
-        ));
-    }
-    scene("finance-sort", nodes)
 }

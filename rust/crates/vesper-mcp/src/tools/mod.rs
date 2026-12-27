@@ -26,7 +26,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     self, CODE_MODE_TOOLS, EAGER_COORDINATOR_VESPER_TOOLS, EAGER_VESPER_TOOLS, Mode, OPTION_ASIDE,
-    OPTION_WEB_SEARCH,
+    OPTION_WEB_SEARCH, OptionalFeature,
 };
 use vesper_runner::agents::service as agent_service;
 use vesper_runner::agents::tokens::Caller;
@@ -84,13 +84,12 @@ pub const ASIDE_TOOLS: &[&str] = &[
     "get_learning_progress", "list_connectors", "list_secret_names", "list_custom_apps",
     "get_custom_app", "http_list_workspaces", "http_get_workspace", "mail_list_mailboxes",
     "mail_search", "mail_list_rules", "mail_triage_log", "list_reader_annotations",
-    "list_retention_cards", "sheet_list", "sheet_read", "sheet_evaluate_formula",
-    "sheet_query_pivot", "list_calendar_events", "find_free_slots", "list_saved_places",
+    "list_retention_cards", "list_calendar_events", "find_free_slots", "list_saved_places",
     "list_reminders", "list_recordings", "read_recording", "search_transcripts",
     "list_local_models", "mail_read_thread", "mail_list_messages", "list_eval_suites",
     "compare_eval_runs", "list_triggers", "search_workspace", "recall_context",
     "list_folder_syncs", "get_pr_diff", "get_pr_review_guide", "list_pr_checks",
-    "get_war_room_synthesis", "list_due_decision_reviews", "codegraph_blast_radius",
+    "get_war_room_synthesis", "codegraph_blast_radius",
     "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "web_search",
     "fetch_url", "check_ui", "list_messaging_bridges", "list_turn_checkpoints", "list_skill_proposals",
     "list_skill_mining_jobs", "get_pr_gate_config", "validate_gates_yaml",
@@ -165,9 +164,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "mail_list_rules", "mail_create_rule", "mail_delete_rule", "mail_triage_log",
     "mail_undo_move", "mail_clear_triage_log", "create_base", "update_base_properties",
     "list_reader_annotations", "create_reader_annotation", "list_retention_cards",
-    "create_retention_cards", "record_retention_review", "sheet_list", "sheet_read",
-    "sheet_create", "sheet_propose_edits", "sheet_evaluate_formula", "sheet_bind_base",
-    "sheet_import_file", "sheet_add_chart", "sheet_query_pivot", "list_calendar_events",
+    "create_retention_cards", "record_retention_review", "list_calendar_events",
     "find_free_slots", "propose_calendar_event", "list_saved_places", "save_place",
     "list_reminders", "create_reminder", "complete_reminder", "list_recordings",
     "read_recording", "search_transcripts", "update_recording_notes",
@@ -180,7 +177,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "recall_context", "list_folder_syncs", "sync_folder_now", "get_pr_diff",
     "get_pr_review_guide", "list_pr_checks", "propose_pr_review",
     "draft_pr_thread_reply", "start_war_room", "get_war_room_synthesis",
-    "record_decision_outcome", "list_due_decision_reviews", "codegraph_blast_radius",
+    "codegraph_blast_radius",
     "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "web_search",
     "fetch_url", "check_ui", "list_messaging_bridges", "send_channel_notification",
     "list_turn_checkpoints", "propose_skill", "list_skill_proposals",
@@ -245,16 +242,6 @@ fn workflow_scope_tools(scope: &str) -> &'static [&'static str] {
             "append_meeting_note",
             "match_meeting_speakers",
             "extract_meeting_commitments",
-        ],
-        "sheets" => &[
-            "sheet_list",
-            "sheet_read",
-            "sheet_evaluate_formula",
-            "sheet_propose_edits",
-            "sheet_bind_base",
-            "sheet_import_file",
-            "sheet_add_chart",
-            "sheet_query_pivot",
         ],
         "custom_apps" => &["list_custom_apps", "get_custom_app", "custom_app_sql"],
         "connectors" => &["list_connectors"],
@@ -448,7 +435,8 @@ pub fn allowed_tools_for_profile<'a>(
 }
 
 /// Filters `registry` to the tools visible for an optional active `run`
-/// (honoring per-run workflow `workflow_tool_scopes` in addition to static profiles).
+/// (honoring per-run workflow `workflow_tool_scopes` in addition to static
+/// profiles, and leaving out optional features the workspace turned off).
 pub fn allowed_tools_for_run<'a>(
     registry: &'a ToolRegistry,
     run: Option<&Run>,
@@ -465,10 +453,32 @@ pub fn allowed_tools_for_run<'a>(
             .collect();
     }
     let host = run.purpose == PURPOSE_CHAT && runs::chat_tools::runs_on_host(&run.resolved_spec);
+    let off = runs::spec(run)
+        .map(|spec| agentdef::features_off(&spec))
+        .unwrap_or_default();
     allowed_tools_for_profile(registry, profile_for(run))
         .into_iter()
         .filter(|t| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&t.name.as_str()))
+        .filter(|t| OptionalFeature::of_tool(&t.name).is_none_or(|f| !off.contains(&f)))
         .collect()
+}
+
+/// The optional feature that owns tool `name`, when `run`'s workspace has it
+/// off (as frozen in the run's spec). Only a tool an optional feature owns
+/// costs a spec parse.
+pub fn run_feature_off(run: &Run, name: &str) -> Option<OptionalFeature> {
+    let feature = OptionalFeature::of_tool(name)?;
+    runs::spec(run)
+        .is_ok_and(|spec| agentdef::features_off(&spec).contains(&feature))
+        .then_some(feature)
+}
+
+/// What a persona is told when it calls a tool of a feature that is off.
+pub fn feature_off_message(name: &str, feature: OptionalFeature) -> String {
+    format!(
+        "{name} is part of {}, which is turned off in this workspace. The person can turn it on in Settings → Workspace → Features.",
+        feature.name()
+    )
 }
 
 /// Reports whether `name` is permitted by the static allowlist for `profile`.

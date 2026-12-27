@@ -4,12 +4,19 @@ use vesper_client_shell::settings::settings_helpers::*;
 impl Workspace {
     pub(super) fn workspace_settings(&self, cx: &Cx) -> Div {
         let runner = self.hub.data("Runner");
-        let d = pref_body()
-            .gap(px(16.))
-            .child(self.pref_tabs(&["Setup & limits", "Media providers", "Web search"], cx));
+        let d = pref_body().gap(px(16.)).child(self.pref_tabs(
+            &[
+                "Setup & limits",
+                "Media providers",
+                "Web search",
+                "Features",
+            ],
+            cx,
+        ));
         match self.pref_tab() {
             1 => return d.child(self.media_defaults(cx)),
             2 => return d.child(self.web_search_card(cx)),
+            3 => return d.child(self.optional_features(cx)),
             _ => {}
         }
         let d = d.child(self.setup_checklist(cx));
@@ -82,6 +89,56 @@ impl Workspace {
                     .text_color(rgb(BLUE)),
                 ),
         )
+    }
+
+    /// The optional features, each with its switch, in the server's order.
+    fn optional_features(&self, cx: &Cx) -> Div {
+        let data = self.hub.data("Features");
+        let mut list = pref_group();
+        for (i, f) in array(data, "features").iter().enumerate() {
+            let key = string(f, "key");
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                continue;
+            }
+            let name = string(f, "name");
+            let on = f["enabled"] == true;
+            let selector = format!("feature-switch-{key}");
+            list = list.when(i > 0, |g| g.child(rule())).child(
+                pref_row()
+                    .min_h(px(64.))
+                    .child(setting(&name, field(f, "description").to_owned()))
+                    .child(
+                        pref_switch(("feature", i), &name, on)
+                            .tooltip(if on { "Turn off" } else { "Turn on" })
+                            .disabled(self.saving_setting("Features"))
+                            .debug_selector(move || selector.clone())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.hub_write(
+                                    Method::PUT,
+                                    format!("features/{key}"),
+                                    Some(json!({ "enabled": !on })),
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    ),
+            );
+        }
+        let header = stack()
+            .gap_1()
+            .child(pref_header("Optional features"))
+            .child(meta(
+                "A feature that’s off leaves the sidebar, menus and your personas’ tools. \
+             Its data stays, and anything it already runs keeps running.",
+            ));
+        if !data["features"].is_array() {
+            return header.child(meta(if self.hub.pending.contains_key("Features") {
+                "Loading features…"
+            } else {
+                "Features unavailable. Refresh to retry."
+            }));
+        }
+        stack().gap_3().child(header).child(list)
     }
 
     fn web_search_card(&self, cx: &Cx) -> Div {
@@ -709,5 +766,80 @@ mod tests {
 
         click(&mut ui, "media-provider-configure-studio");
         ui.read(|cx| assert!(ws.read(cx).hub.tools.form.is_some()));
+    }
+
+    // Turning a feature off in Settings writes the switch, and the shell
+    // takes the feature's pages out of navigation once the server agrees.
+    #[gpui::test]
+    fn features_tab_turns_a_feature_off_and_navigation_follows(cx: &mut TestAppContext) {
+        use crate::shell::hub::{Destination, Route};
+        cx.update(gpui_component::init);
+        cx.update(crate::shell::install_menu);
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
+        let recorded = writes.clone();
+        let recorder_on = std::rc::Rc::new(std::cell::Cell::new(true));
+        let state = recorder_on.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.client = Some(crate::live::settings_fixture(cx, move |method, path, body| {
+                    if method == Method::PUT {
+                        recorded.borrow_mut().push((path.to_owned(), body.clone()));
+                        state.set(body["enabled"] == true);
+                    }
+                    match path {
+                        "/api/v1/features" | "/api/v1/features/recorder" => json!({"features": [
+                            {"key": "recorder", "name": "Recorder",
+                             "description": "Meeting and audio recordings.", "enabled": state.get()},
+                            {"key": "evals", "name": "Eval Studio",
+                             "description": "Eval suites.", "enabled": true}
+                        ]}),
+                        _ => json!({}),
+                    }
+                }));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.settings_page("workspace", w, cx);
+                s.set_pref_tab(3, cx);
+            })
+        });
+        ui.run_until_parked();
+        ui.read(|cx| assert!(ws.read(cx).shows(Route::Page(Destination::Recorder))));
+
+        click(&mut ui, "feature-switch-recorder");
+        assert_eq!(
+            *writes.borrow(),
+            [(
+                "/api/v1/features/recorder".to_owned(),
+                json!({"enabled": false})
+            )]
+        );
+        assert!(!recorder_on.get());
+        ui.read(|cx| {
+            let s = ws.read(cx);
+            assert!(!s.shows(Route::Page(Destination::Recorder)));
+            assert!(s.shows(Route::Page(Destination::Evals)));
+            assert!(
+                s.hub
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with("Recorder is off")),
+                "{:?}",
+                s.hub.notice
+            );
+        });
+
+        // And back on, from the same switch.
+        click(&mut ui, "feature-switch-recorder");
+        assert_eq!(writes.borrow().last().unwrap().1, json!({"enabled": true}));
+        ui.read(|cx| assert!(ws.read(cx).shows(Route::Page(Destination::Recorder))));
     }
 }

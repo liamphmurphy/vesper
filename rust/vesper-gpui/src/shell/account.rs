@@ -390,11 +390,8 @@ impl Workspace {
                 view.account.showing = false;
                 // Cancel the old account’s pending UI requests. Scratch Home
                 // drafts are already saved under their own encrypted scope.
-                let cells = reauth.then(|| view.sheet_drafts(cx));
                 view.hub = hub::Hub::new(w, cx);
-                if let Some(cells) = cells {
-                    view.restore_sheet_drafts(cells);
-                } else {
+                if !reauth {
                     view.desktop.targets.clear();
                     view.set_locations(Default::default());
                 }
@@ -425,6 +422,7 @@ impl Workspace {
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
+                view.refresh_features(w, cx);
                 if (host::managed() || view.desktop.embedded) && !view.account.demo {
                     view.request(
                         Method::GET,

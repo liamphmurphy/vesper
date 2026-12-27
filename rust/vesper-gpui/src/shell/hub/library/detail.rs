@@ -221,6 +221,10 @@ impl Workspace {
             return body;
         }
         let l = &self.hub.library;
+        // Highlights are Reader's and flashcards Learn's; with either off,
+        // reading stays and its buttons go.
+        let highlights = self.feature_on(crate::shell::features::READER);
+        let cards = self.feature_on(crate::shell::features::LEARNING);
         let mut tools = row()
             .flex_wrap()
             .child(
@@ -247,21 +251,28 @@ impl Workspace {
                     }),
                 ),
             )
-            .child(
-                button(
-                    "show-notes",
-                    if l.hide_notes {
-                        "Show notes"
-                    } else {
-                        "Hide notes"
-                    },
+            .when(highlights, |v| {
+                v.child(
+                    button(
+                        "show-notes",
+                        if l.hide_notes {
+                            "Show notes"
+                        } else {
+                            "Hide notes"
+                        },
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.hub.library.hide_notes ^= true;
+                        cx.notify()
+                    })),
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.hub.library.hide_notes ^= true;
-                    cx.notify()
-                })),
-            );
-        for ink in ["yellow", "green", "blue", "pink", "purple"] {
+            });
+        let inks: &[&'static str] = if highlights {
+            &["yellow", "green", "blue", "pink", "purple"]
+        } else {
+            &[]
+        };
+        for &ink in inks {
             tools = tools.child(
                 button(ink, if l.ink == ink { "◉" } else { "●" })
                     .tooltip(format!("Highlight in {ink}"))
@@ -275,7 +286,7 @@ impl Workspace {
         body = body.child(tools);
         let next = field(self.hub.data("Highlights"), "next");
         let failed = self.hub.failed.contains(&"Highlights");
-        if failed || valid(next) {
+        if highlights && (failed || valid(next)) {
             let cursor = if valid(next) {
                 format!("&before={next}")
             } else {
@@ -305,7 +316,7 @@ impl Workspace {
             .rows("Highlights", "annotations")
             .iter()
             .enumerate()
-            .filter(|(_, v)| !l.hide_notes && v["source_id"] == id)
+            .filter(|(_, v)| highlights && !l.hide_notes && v["source_id"] == id)
         {
             let key = string(a, "id");
             body = body.child(
@@ -315,11 +326,11 @@ impl Workspace {
                             .text_color(rgb(ink_color(field(a, "color"))))
                             .flex_1(),
                     )
-                    .child({
+                    .when(cards, |v| {
                         let a = a.clone();
-                        button(("study-highlight", i), "Flashcard…").on_click(
+                        v.child(button(("study-highlight", i), "Flashcard…").on_click(
                             cx.listener(move |s, _, w, cx| s.study_card(a.clone(), w, cx)),
-                        )
+                        ))
                     })
                     .child(
                         button(("erase-highlight", i), "Remove…")
@@ -463,7 +474,7 @@ impl Workspace {
             row().items_start().when(!stamp.is_empty(),|v|if let Some(url)=seek {
                 v.child(button(("play-cue",i),stamp).on_click(move|_,_,cx|cx.open_url(url.as_str())))
             }else{v.child(muted(stamp))})
-                .child(div().flex_1().min_w_0().text_size(px(l.text_size as f32)).line_height(px(l.text_size as f32*1.55)).when(l.serif,|v|v.font_family("Georgia")).child(quote)).child(more).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
+                .child(div().flex_1().min_w_0().text_size(px(l.text_size as f32)).line_height(px(l.text_size as f32*1.55)).when(l.serif,|v|v.font_family("Georgia")).child(quote)).child(more).when(highlights,|v|v.child(highlight)).when(cards,|v|v.child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx)))))
         });
         body.child(label("Reader")).children(paragraphs)
     }

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-http-knowledge"
-description = "Layer 3 knowledge, wiki, library/spaces, search and sheets routes of the axum HTTP surface."
+description = "Layer 3 knowledge, wiki, library/spaces and search routes of the axum HTTP surface."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,6 @@ workspace = true
 
 [dependencies]
 vesper-http-base.workspace = true
-vesper-http-comms.workspace = true
 vesper-proto.workspace = true
 vesper-node-proto.workspace = true
 vesper-core.workspace = true

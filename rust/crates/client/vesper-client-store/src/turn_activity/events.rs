@@ -323,17 +323,6 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
             TaStatusInfo::new("mail", "tidying your mail rules")
         }
 
-        // Sheets
-        "sheet_list" | "sheet_read" => TaStatusInfo::new("sheets", "looking through your sheets"),
-        "sheet_evaluate_formula" | "sheet_query_pivot" => {
-            TaStatusInfo::new("sheets", "crunching numbers in a sheet")
-        }
-        "sheet_create" => TaStatusInfo::new("sheets", "starting a sheet"),
-        "sheet_propose_edits" => TaStatusInfo::new("sheets", "suggesting sheet edits"),
-        "sheet_bind_base" => TaStatusInfo::new("sheets", "linking a sheet to Knowledge"),
-        "sheet_add_chart" => TaStatusInfo::new("chart", "charting a sheet"),
-        "sheet_import_file" => TaStatusInfo::new("finance-sort", "importing a statement"),
-
         // Calendar, reminders and places
         "list_calendar_events" | "find_free_slots" => {
             TaStatusInfo::new("calendar", "checking your calendar")
@@ -394,13 +383,9 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         "propose_skill" => TaStatusInfo::new("skills", "writing up a skill"),
         "trigger_skill_mining" => TaStatusInfo::new("skills", "learning from this chat"),
 
-        // War room and decisions
+        // War room
         "start_war_room" => TaStatusInfo::new("war-room", "convening a war room"),
         "get_war_room_synthesis" => TaStatusInfo::new("war-room", "reading the war room's verdict"),
-        "list_due_decision_reviews" => {
-            TaStatusInfo::new("war-room", "checking decisions due for review")
-        }
-        "record_decision_outcome" => TaStatusInfo::new("war-room", "scoring a past decision"),
 
         // Eval lab
         "list_eval_suites" | "create_eval_suite" => TaStatusInfo::new("eval", "setting up an eval"),
@@ -592,8 +577,6 @@ fn reply_block_status(kind: &str) -> TaStatusInfo {
         "research-plan" => TaStatusInfo::new("research", "planning research"),
         "base" => TaStatusInfo::new("database", "preparing a database view"),
         "math" => TaStatusInfo::new("writing-reply", "typesetting an equation"),
-        "sheet-range" => TaStatusInfo::new("sheets", "preparing a sheet"),
-        "sheet-chart" => TaStatusInfo::new("chart", "drawing a sheet chart"),
         "gallery" => TaStatusInfo::new("image", "arranging a gallery"),
         "product" => TaStatusInfo::new("web", "comparing products"),
         "map" => TaStatusInfo::new("web", "plotting locations"),

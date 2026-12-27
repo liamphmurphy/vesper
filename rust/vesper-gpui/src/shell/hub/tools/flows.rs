@@ -197,6 +197,7 @@ impl Workspace {
                 ["Event triggers", "Templates", "Activity log"]
                     .into_iter()
                     .enumerate()
+                    .filter(|&(n, _)| self.shows_flow_section(n + 1))
                     .map(|(n, title)| {
                         side_item(title, title, f.section == n + 1).on_click(cx.listener(
                             move |s, _, w, cx| {
@@ -794,12 +795,20 @@ impl Workspace {
         }
         d.when(count == 0, |v| v.child(muted("No runs yet.")))
     }
+    /// Event triggers (section 1) leave Workflows with the feature off,
+    /// unless they're what's open.
+    fn shows_flow_section(&self, section: usize) -> bool {
+        section != 1
+            || self.hub.tools.flow.section == 1
+            || self.feature_on(crate::shell::features::TRIGGERS)
+    }
     pub(super) fn flow_screen(&self, _: f32, cx: &Cx) -> Div {
         let f = &self.hub.tools.flow;
         let mut tabs = row().flex_wrap().p_1().bg(rgb(SURFACE)).rounded_lg();
         for (i, name) in ["Workflows", "Event triggers", "Templates", "Activity log"]
             .into_iter()
             .enumerate()
+            .filter(|&(i, _)| self.shows_flow_section(i))
         {
             tabs = tabs.child(
                 tab(("flow-section", i), name, i == f.section).on_click(cx.listener(

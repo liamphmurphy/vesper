@@ -1428,7 +1428,6 @@ mod tests {
     fn slug_nix_mount_and_bytes() {
         assert_eq!(sh_br_ca_validate_slug("finance-tracker".into()), None);
         assert!(sh_br_ca_validate_slug("docs".into()).is_some());
-        assert!(sh_br_ca_validate_slug("slides".into()).is_some());
         assert!(sh_br_ca_validate_slug("designs".into()).is_some());
         assert!(sh_br_ca_validate_slug("Bad_Slug".into()).is_some());
         assert_eq!(sh_br_ca_format_bytes(0), "0 B");

@@ -175,6 +175,72 @@ async fn read_only_role_can_read_allowlisted_columns_only() {
     db.close().await;
 }
 
+// 00302 turns optional features off by default, but an existing workspace
+// keeps on whatever it already has data for, so upgrading hides nothing
+// anyone uses; a workspace with none of it gets nothing on.
+#[tokio::test]
+async fn optional_features_stay_on_where_a_workspace_uses_them() {
+    let Some(db) = unmigrated().await else { return };
+    vesper_db::migrate_to(&db.pool, 301).await.unwrap();
+    let workspace = |slug: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            let ws: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO workspaces (name, slug) VALUES ($1, $1) RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let user: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO users (workspace_id, name, email, initials, role_title, password_hash)
+                 VALUES ($1, $2, $2 || '@example.test', 'T', '', '') RETURNING id",
+            )
+            .bind(ws)
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (ws, user)
+        }
+    };
+    let (recording, user) = workspace("recording").await;
+    sqlx::query(
+        "INSERT INTO meeting_recordings (workspace_id, user_id, title) VALUES ($1, $2, 'Sync')",
+    )
+    .bind(recording)
+    .bind(user)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (http, user) = workspace("http").await;
+    sqlx::query("INSERT INTO http_workspaces (workspace_id, user_id, name) VALUES ($1, $2, 'API')")
+        .bind(http)
+        .bind(user)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (fresh, _) = workspace("fresh").await;
+
+    vesper_db::migrate_to(&db.pool, i64::MAX).await.unwrap();
+    let enabled = |ws: uuid::Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT enabled_features FROM workspaces WHERE id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(enabled(recording).await, ["recorder"]);
+    assert_eq!(enabled(http).await, ["http"]);
+    assert!(enabled(fresh).await.is_empty());
+    db.close().await;
+}
+
 #[tokio::test]
 async fn backfill_rule_summaries_rewrites_rule_previews_and_is_idempotent() {
     let Some(db) = migrated().await else { return };

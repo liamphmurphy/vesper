@@ -286,9 +286,7 @@ AND state = 'published' AND label <> 'suggestion' ORDER BY seq DESC",
         }
     }
 
-    let kind = if a.sheet_workbook_id.is_some() {
-        "sheet".to_owned()
-    } else if let Some(canvas) = a.canvas_id {
+    let kind = if let Some(canvas) = a.canvas_id {
         let ck: String = sqlx::query_scalar("SELECT kind FROM chat_canvases WHERE id = $1")
             .bind(canvas)
             .fetch_one(&mut *conn)
@@ -306,7 +304,6 @@ AND state = 'published' AND label <> 'suggestion' ORDER BY seq DESC",
         "audience": a.audience,
         "kind": kind,
         "canvas_id": a.canvas_id,
-        "sheet_workbook_id": a.sheet_workbook_id,
         "body_md": v.body_md,
         "word_count": v.word_count,
         "version_id": v.id,
@@ -1040,7 +1037,7 @@ WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND state IN('queued','preview') 
 // Wiki (OpenAPI): canvas-pages, export, import, citations
 // ---------------------------------------------------------------------------
 
-/// `{"id", "path", "title"}` of the page a deck or design is.
+/// `{"id", "path", "title"}` of the page a design is.
 async fn get_wiki_canvas_page(
     State(state): State<AppState>,
     ext: Extensions,

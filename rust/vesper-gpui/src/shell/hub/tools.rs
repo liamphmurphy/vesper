@@ -756,13 +756,6 @@ impl Workspace {
         if key == "Clusters" {
             self.reload_cluster_releases(w, cx);
         }
-        if key == "Workbook" {
-            self.ensure_spreadsheet_editor(w, cx);
-            if self.doc_inspector_open && self.document_dock_host().is_some() {
-                let brief = self.hub.tools.pages.pending_brief.take();
-                self.sync_document_dock_chat(brief, w, cx);
-            }
-        }
         if matches!(key, "Design" | "Canvas" | "Document version") {
             self.document_loaded(key, w, cx);
             if self.doc_inspector_open && self.document_dock_host().is_some() {
@@ -838,23 +831,10 @@ impl Workspace {
     pub(super) fn tool_link(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         let t = &mut self.hub.tools;
         let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
-        if let [
-            mode @ ("apps" | "present"),
-            kind @ ("designs" | "slides"),
-            id,
-        ] = segments.as_slice()
+        if let [mode @ ("apps" | "present"), "designs", id] = segments.as_slice()
             && valid(id)
         {
-            self.open_page(
-                if *kind == "slides" {
-                    Destination::Slides
-                } else {
-                    Destination::Designs
-                },
-                id,
-                w,
-                cx,
-            );
+            self.open_page(Destination::Designs, id, w, cx);
             self.hub.tools.pages.present = *mode == "present";
             return;
         }
@@ -919,7 +899,10 @@ impl Workspace {
         if r == Route::War {
             return self.war_side(cx);
         }
-        for dest in [Route::Workflows, Route::Reviews, Route::War] {
+        for dest in [Route::Workflows, Route::Reviews, Route::War]
+            .into_iter()
+            .filter(|&dest| dest == r || self.shows(dest))
+        {
             d = d.child(
                 side_item(dest.name(), dest.name(), dest == r)
                     .icon(Icon::new(dest.icon()))
@@ -1016,6 +999,12 @@ impl Workspace {
                 t.prefs.select(
                     &std::env::var("VESPER_GPUI_PANE").unwrap_or_else(|_| "appearance".into()),
                 );
+                if let Some(tab) = std::env::var("VESPER_GPUI_TAB")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    t.prefs.show_tab(tab);
+                }
                 settings::settings_fixture(data);
                 data.insert("Personas",json!({"personas":[{"id":"a","name":"Judy","is_default":true,"capabilities":{"code":true,"images":true},"custom_instructions":"Review code, explain decisions and check the results.","tone":"friendly","default_harness":"codex","default_model":"gpt-6","default_effort":"high","in_chat_list":true,"suggest_followups":true},{"id":"b","name":"Iris","tone":"concise","capabilities":{"images":true}}]}));
             }

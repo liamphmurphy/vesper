@@ -239,24 +239,6 @@ pub fn action_kinds() -> Vec<ActionKindMeta> {
             ],
         },
         ActionKindMeta {
-            kind: "append_sheet_row".to_string(),
-            label: "Append Sheet Row".to_string(),
-            icon: "tablecells".to_string(),
-            summary: "Appends a structured row to the next open line of a Native Sheet."
-                .to_string(),
-            approval_gated: false,
-            param_fields: vec![
-                field("workbook_title", "Workbook title", "Expenses 2026", false),
-                field("sheet_name", "Sheet tab name (optional)", "Sheet 1", false),
-                field(
-                    "values",
-                    "JSON array or CSV cells",
-                    "[\"2026-11-30\", \"Delta\", \"420.00\"]",
-                    true,
-                ),
-            ],
-        },
-        ActionKindMeta {
             kind: "propose_mail_draft".to_string(),
             label: "Stage Mail Draft".to_string(),
             icon: "envelope.arrow.triangle.branch".to_string(),
@@ -467,11 +449,6 @@ pub fn tool_scopes() -> Vec<ToolScopeMeta> {
             icon: "waveform".to_string(),
         },
         ToolScopeMeta {
-            scope: "sheets".to_string(),
-            label: "Sheets".to_string(),
-            icon: "tablecells".to_string(),
-        },
-        ToolScopeMeta {
             scope: "custom_apps".to_string(),
             label: "Custom Apps".to_string(),
             icon: "app.dashed".to_string(),
@@ -643,9 +620,9 @@ mod tests {
     #[test]
     fn exposes_complete_catalog_and_fallbacks() {
         assert_eq!(event_trigger_kinds().len(), 7);
-        assert_eq!(action_kinds().len(), 7);
+        assert_eq!(action_kinds().len(), 6);
         assert_eq!(condition_ops().len(), 6);
-        assert_eq!(tool_scopes().len(), 9);
+        assert_eq!(tool_scopes().len(), 8);
 
         assert!(trigger_meta("webhook").untrusted);
         assert_eq!(trigger_meta("schedule").label, "Schedule");

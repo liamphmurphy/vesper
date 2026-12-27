@@ -116,7 +116,7 @@ async fn source_settings_round_trip_persists() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let sources = body["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 9);
+    assert_eq!(sources.len(), 8);
     let page = sources.iter().find(|s| s["source_kind"] == "page").unwrap();
     assert_eq!(page["enabled"], true);
 

@@ -96,8 +96,7 @@ A first-class, native-feeling Mac app that keeps every existing feature. Layout 
   power, backups, updates, deep links, logs.
 - **Native SwiftUI screens for core surfaces, plus `WKWebView` for web-only editors/apps**:
   window-level persistent `/inspector-panel` (`InspectorPanelWebController`) stays mounted across
-  tab switches for web-only inspector panels (Playground, Design, Canvas, Custom App/Editor chats,
-  Slides review), while Companion Chat, Knowledge Chat/Calendar, and Chat Thread/Code inspectors
+  tab switches for web-only inspector panels (Playground, Design, Canvas, Custom App/Editor chats), while Companion Chat, Knowledge Chat/Calendar, and Chat Thread/Code inspectors
   render natively in SwiftUI.
 
 The Rust backend is unchanged in role: the shell launches the bundled `vesper app` as a child
@@ -291,7 +290,7 @@ What the app does, for regression testing by hand.
 - [ ] Offline / stack-error state in the window with Retry, Restart Stack, Show Logs
 - [ ] Right-click native `NSMenu` context menus across chat messages, board cards, ticket rows, Work/Activity runs & needs-you cards, Library tiles, Knowledge home rows, Custom App cards, and chat attachments (selected text, inputs, and links in messages keep the system menu); right place at every zoom level
 - [ ] `confirmAction` (delete a chat, discard edits, cancel a run…) and text-input prompts (`prompt`, e.g. rename dialogs) are native sheets on the window: Return confirms, Esc cancels, custom cancel labels and length caps work; page `alert`/`confirm`/`prompt` are sheets too
-- [ ] Floating Liquid Glass Find Bar (`FindBarViewController`): ⌘F opens in the active tab, ⌘G / ⇧⌘G navigate matches when open (preserving Slides ⌘G/⇧⌘G when closed), ⌘E uses the web selection, Esc restores focus to the page
+- [ ] Floating Liquid Glass Find Bar (`FindBarViewController`): ⌘F opens in the active tab, ⌘G / ⇧⌘G navigate matches when open (preserving the editors' ⌘G/⇧⌘G when closed), ⌘E uses the web selection, Esc restores focus to the page
 - [ ] Floating Liquid Glass Command Palette (`⌘K`, `⇧⌘K`, `⌥⌘F`, toolbar search): persistent borderless `NSPanel` hosting `/command-palette`; disabled on `/dev` routes so `DevTerminal` keeps `⌘K`
 - [ ] Native searchable Keyboard Shortcuts window (`?` / ⌘/) and window-level Liquid Glass Toast HUD (max 3 visible pills, hover pause, Undo action round-trip)
 - [ ] Native Quick Look (`Space` in Library / file artifacts, context menu, or Quick Look button) previews same-origin authenticated images, video, audio, PDFs, and files in `QLPreviewPanel`; temp cache cleaned on quit
@@ -998,7 +997,7 @@ pages.
   the backing page.
 - **Follow-up seams.**
   - `KnowledgePageEditorSlot` (seam for LAZYAGENTS-288): switches via `KnowledgeShellLogic.editorTarget`
-    to host `/knowledge/:id?embed=1`, `/apps/slides/:id`, `/apps/designs/:id`, `/apps/docs/:id`, or native
+    to host `/knowledge/:id?embed=1`, `/apps/designs/:id`, `/apps/docs/:id`, or native
     `PDFViewerView` for standalone PDF pages.
   - `KnowledgePageSidePanelSlot` (Info / Properties / History) and `KnowledgeGraphScreenSlot` (hosts
     `/knowledge/graph`): seams for LAZYAGENTS-287.
@@ -1185,7 +1184,7 @@ The `/chat` and `/chat/:id` composer is native (`LAZYAGENTS-286`), replacing the
   `web/app/(app)/chat/[id]/page.tsx`, and the four unreachable `_components/` files
   (`chat-screen.tsx`, `chat-panel-host.tsx`, `persona-editor.tsx`, `welcome-wizard.tsx`). Retained
   all shared `_components/` modules still directly or transitively imported by `/companion`,
-  `/inspector-panel`, `/spaces`, `/plans`, `/agents`, Docs/Slides/Designs/Custom Apps, and
+  `/inspector-panel`, `/spaces`, `/plans`, `/agents`, Docs/Designs/Custom Apps, and
   `native-shell.tsx`.
 
 Manual click-through checklist:
@@ -1204,7 +1203,7 @@ Manual click-through checklist:
 
 ## Native screen: Knowledge live-preview editor & tables
 
-Standard Knowledge markdown pages (`/knowledge/:id`, where `page.kind == .document`, `page.canvasId == nil`, and the page is not a standalone PDF asset) render natively in `KnowledgeEditorView` (`macos/Sources/Vesper/Native/Knowledge/Editor/{KnowledgeTextView,MarkdownTableGridView,KnowledgeEditorView}.swift`), backed by the Foundation-only engine in `VesperCore/Native/Knowledge/Editor/{KnowledgeMarkdownSyntax,KnowledgeCompletionLogic,MarkdownTableModel,KnowledgeEditorDocument}.swift`. Docs (`page.canvasId != nil` → `/apps/docs/:id`), Slides (`.deck` → `/apps/slides/:id`), Designs (`.design` → `/apps/designs/:id`), and standalone PDFs (`PDFViewerView`) remain preserved in `KnowledgePageEditorSlot`.
+Standard Knowledge markdown pages (`/knowledge/:id`, where `page.kind == .document`, `page.canvasId == nil`, and the page is not a standalone PDF asset) render natively in `KnowledgeEditorView` (`macos/Sources/Vesper/Native/Knowledge/Editor/{KnowledgeTextView,MarkdownTableGridView,KnowledgeEditorView}.swift`), backed by the Foundation-only engine in `VesperCore/Native/Knowledge/Editor/{KnowledgeMarkdownSyntax,KnowledgeCompletionLogic,MarkdownTableModel,KnowledgeEditorDocument}.swift`. Docs (`page.canvasId != nil` → `/apps/docs/:id`), Designs (`.design` → `/apps/designs/:id`), and standalone PDFs (`PDFViewerView`) remain preserved in `KnowledgePageEditorSlot`.
 
 - **Isolated TextKit 2 live-preview (`KnowledgeTextView.swift`).** Single macOS AppKit `NSViewRepresentable` wrapping a TextKit 2 `NSTextView` (`NSTextContentStorage` + `NSTextLayoutManager`) so iOS-over-Tailscale can swap in `UITextView` cleanly. Hides raw delimiters (`[[`, `]]`, `![[`, `#`, `^`, `**`, `_`, `` ` ``) unless the caret/selection intersects the token, styles headings, emphasis, code, accented `[[links]]`, pill-styled `#tags` and `^block` IDs, supports `⌘`-click link navigation via `API.resolveLinks`, Writing Tools (`.complete`), dictation, Look Up, spellcheck, native find bar, and native `UndoManager`.
 - **Native interactive GFM tables (`MarkdownTableGridView.swift`).** Pure SwiftUI embedded grid supporting inline header/body cell editing, `Tab`/`⇧Tab` navigation (`Tab` on the last cell appends a row), row/column add/remove, column alignment cycling, draggable column resize handles, an **Edit as Markdown** raw pipe round-trip mode, and `⌘F` match highlights. Untouched tables emit their `originalRawText` verbatim for byte-for-byte no-op round-trips.
@@ -1217,6 +1216,6 @@ Manual click-through checklist:
 2. `⌘`-click a resolved `[[link]]` to navigate to the target page; type `[[`, `![[`, and `#` to open the completion popover, navigate with `↑`/`↓`, accept with `Tab`/`Return`, and dismiss with `Esc`.
 3. Click table cells to edit inline, press `Tab`/`⇧Tab` across cells (verify `Tab` on the last cell appends a new row), add/remove rows and columns, cycle alignment, drag a column resize handle, and toggle **Edit as Markdown** → Apply.
 4. Press `⌘F` and search for a term appearing in both prose and table cells: verify matches highlight in both, Next/Prev navigates across segments, and Undo/Redo (`⌘Z`/`⌘⇧Z`) steps cleanly across interleaved prose and table edits.
-5. Open a Doc (`canvas_id != nil`), a Deck (`.deck`), a Design (`.design`), and a standalone PDF page to confirm `KnowledgePageEditorSlot` still routes each to Tiptap Docs, Slides, Designs, and native `PDFViewerView` respectively.
+5. Open a Doc (`canvas_id != nil`), a Design (`.design`), and a standalone PDF page to confirm `KnowledgePageEditorSlot` still routes each to Tiptap Docs, Designs, and native `PDFViewerView` respectively.
 
 

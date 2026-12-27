@@ -56,7 +56,6 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             ("search_repositories", .repoSearch),
             ("use_repository", .repoAttach),
             ("propose_persona", .persona),
-            ("sheet_import_file", .financeSort),
             ("set_plan", .nextStep),
         ]
         for (tool, kind) in cases {
@@ -68,8 +67,6 @@ final class ChatToolSceneCoverageTests: XCTestCase {
         let cases: [(String, ActivitySceneKind)] = [
             ("mail_read_thread", .mail),
             ("mail_propose_draft", .mail),
-            ("sheet_read", .sheets),
-            ("sheet_propose_edits", .sheets),
             ("list_calendar_events", .calendar),
             ("create_reminder", .calendar),
             ("save_place", .calendar),
@@ -80,15 +77,12 @@ final class ChatToolSceneCoverageTests: XCTestCase {
             ("recall_context", .recall),
             ("search_workspace", .recall),
             ("start_war_room", .warRoom),
-            ("record_decision_outcome", .warRoom),
             ("run_eval", .eval),
             ("compare_eval_runs", .eval),
             ("create_reader_annotation", .reader),
             ("propose_skill", .skills),
             ("trigger_skill_mining", .skills),
             // Neighbours that keep the scenes that already fit them.
-            ("sheet_add_chart", .chart),
-            ("sheet_import_file", .financeSort),
             ("create_retention_cards", .learning),
             ("browser_snapshot", .webPage),
         ]

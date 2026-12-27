@@ -207,7 +207,7 @@ final class ChatStreamingTests: XCTestCase {
     func testStreamingMarkdownCoversAllRichFenceAliases() {
         let aliases = [
             "data-table", "waterfall", "html-app", "mockup", "math",
-            "base", "sheet-range", "sheet-chart",
+            "base",
         ]
         for alias in aliases {
             let raw = "Summary:\n\n```\(alias)\n{\"title\":\"Test\""

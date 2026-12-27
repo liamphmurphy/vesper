@@ -135,6 +135,11 @@ impl Prefs {
             self.page = key
         }
     }
+    /// Opens the selected pane on tab `i`, for captures.
+    #[cfg(feature = "snapshots")]
+    pub(super) fn show_tab(&mut self, i: usize) {
+        self.tabs.insert(self.page, i);
+    }
     pub(super) fn keys(&self) -> Keys {
         let paths: &[(&str, &str)] = match self.page {
             "you" => &[("Profile", "me")],
@@ -179,6 +184,7 @@ impl Prefs {
                 ("Credentials", "secrets"),
                 ("Image engine", "image-engine"),
                 ("Media providers", "media/providers"),
+                ("Features", "features"),
             ],
             "runners" if self.tabs.get("runners") == Some(&3) => &[("Placement", "runner-nodes")],
             "runners" if self.tabs.get("runners") == Some(&2) => &[
@@ -289,6 +295,7 @@ impl Workspace {
             }
             "Owner" => self.init_owner_fields(w, cx),
             "Models" => self.models = data.clone(),
+            "Features" => self.set_features(&data.clone(), cx),
             "Personas" if data["personas"].is_array() => self.update_personas(&data.clone(), w, cx),
             "Repositories" if data.is_array() => {
                 self.repos = data
@@ -307,6 +314,14 @@ impl Workspace {
         } else if path == "auth/password" {
             self.hub.notice =
                 Some("Owner credentials updated. Other browsers have been signed out.".into());
+        } else if let Some(key) = path.strip_prefix("features/") {
+            if let Some(f) = array(res, "features").iter().find(|f| f["key"] == key) {
+                self.hub.notice = Some(format!(
+                    "{} is {}. Open chats catch up on their next message.",
+                    field(f, "name"),
+                    if f["enabled"] == true { "on" } else { "off" }
+                ))
+            }
         } else if path.ends_with("/test") || path.ends_with("/probe") {
             self.hub.notice = Some(
                 if res["imap_ok"] == false
@@ -417,6 +432,17 @@ pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
         {"harness":"codex","label":"Codex","available":true,"models":[{"id":"gpt-6","label":"GPT-6","efforts":["medium","high"]},{"id":"mini","label":"GPT Mini"}]},
         {"harness":"antigravity","label":"Antigravity","available":true,"models":[{"id":"gemini","label":"Gemini"}]}
     ]));
+    data.insert("Features",json!({"features":[
+        {"key":"reader","name":"Reader","description":"Highlights, margin notes and bookmarks on PDFs, articles and videos.","enabled":true},
+        {"key":"learning","name":"Flashcards and Learn","description":"Flashcards with spaced-repetition review, and Learn courses.","enabled":false},
+        {"key":"recorder","name":"Recorder","description":"Meeting and audio recordings, transcripts and live meeting notes.","enabled":true},
+        {"key":"http","name":"HTTP Client","description":"Saved HTTP requests for trying out APIs.","enabled":false},
+        {"key":"triggers","name":"Event triggers","description":"Start workflows when mail, the calendar, a recording or a webhook changes.","enabled":true},
+        {"key":"folder_sync","name":"Folder sync","description":"Keep a folder on your Mac in sync with Knowledge.","enabled":false},
+        {"key":"war_room","name":"War Room","description":"Blind position papers, a red-team round and a synthesis for a hard question.","enabled":false},
+        {"key":"clusters","name":"Clusters","description":"Read-only snapshots of your Kubernetes clusters.","enabled":false},
+        {"key":"evals","name":"Eval Studio","description":"Eval suites that compare prompts across harnesses and models.","enabled":true}
+    ]}));
     data.insert("Connectors",json!({
         "oauth_callback_url":"https://vesper.local/api/v1/connector-oauth/callback",
         "connectors":[{"id":"drive","revision":2,"name":"Drive","url":"https://drivemcp.googleapis.com/mcp/v1","auth_kind":"oauth","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[

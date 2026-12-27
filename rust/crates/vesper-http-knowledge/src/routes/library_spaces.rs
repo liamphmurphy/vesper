@@ -1792,7 +1792,6 @@ struct LibraryItemDto {
 
 fn export_app(canvas_kind: &str) -> &'static str {
     match canvas_kind {
-        "deck" => "slides",
         "design" => "designs",
         _ => "docs",
     }

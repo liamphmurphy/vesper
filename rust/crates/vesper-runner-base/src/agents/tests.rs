@@ -94,16 +94,18 @@ async fn agents_ensure_assistant() {
 // person; chats that can't code have no shell to take a screenshot with.
 #[test]
 fn agents_assistant_coding_chat_says_how_to_screenshot() {
-    let coding = assistant_instructions_for(true, false, false);
+    let coding = assistant_instructions_for(true, false, false, &[]);
     assert!(coding.contains(SCREENSHOT_GUIDE) && coding.contains("compare-images"));
-    assert!(!assistant_instructions_for(false, false, false).contains(SCREENSHOT_GUIDE));
+    assert!(!assistant_instructions_for(false, false, false, &[]).contains(SCREENSHOT_GUIDE));
 }
 
 // Coding chats batch independent lookups; chats that can't code aren't told to.
 #[test]
 fn agents_assistant_coding_chat_batches_exploration() {
-    assert!(assistant_instructions_for(true, false, false).contains(BATCH_EXPLORATION_GUIDE));
-    assert!(!assistant_instructions_for(false, false, false).contains(BATCH_EXPLORATION_GUIDE));
+    assert!(assistant_instructions_for(true, false, false, &[]).contains(BATCH_EXPLORATION_GUIDE));
+    assert!(
+        !assistant_instructions_for(false, false, false, &[]).contains(BATCH_EXPLORATION_GUIDE)
+    );
 }
 
 // Every persona is told how to write interactive apps, whatever its capabilities.
@@ -111,7 +113,7 @@ fn agents_assistant_coding_chat_batches_exploration() {
 fn agents_assistant_instructions_interactive_apps() {
     for ins in [
         ASSISTANT_INSTRUCTIONS.to_owned(),
-        assistant_instructions_for(true, true, false),
+        assistant_instructions_for(true, true, false, &[]),
     ] {
         assert!(
             ins.contains("## Interactive apps")
@@ -134,7 +136,7 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 ..Default::default()
             };
             if with_skills {
-                spec.skills = assistant_skills::assistant_skills(false, false, false);
+                spec.skills = assistant_skills::assistant_skills(false, false, false, &[]);
                 let visual = spec
                     .skills
                     .iter()
@@ -255,7 +257,7 @@ fn agents_assistant_canvas_section_routes_mockups_and_designs() {
 fn agents_assistant_instructions_memory_vs_knowledge() {
     for ins in [
         ASSISTANT_INSTRUCTIONS.to_owned(),
-        assistant_instructions_for(true, true, false),
+        assistant_instructions_for(true, true, false, &[]),
     ] {
         assert!(
             !ins.contains("## Memory\n"),
@@ -271,7 +273,7 @@ fn agents_assistant_instructions_memory_vs_knowledge() {
         harness: vesper_harness::agentdef::HARNESS_ANTIGRAVITY.into(),
         instructions: format!(
             "{}{}{}{}{}",
-            assistant_instructions_for(true, true, false),
+            assistant_instructions_for(true, true, false, &[]),
             ASSISTANT_RECOMMEND_SECTION,
             ASSISTANT_RICH_REPLIES_SECTION,
             ASSISTANT_KNOWLEDGE_SECTION,
@@ -299,7 +301,7 @@ fn agents_assistant_instructions_memory_vs_knowledge() {
 // ordering rule it can't get wrong; the playbook itself is a reference.
 #[test]
 fn agents_assistant_coding_chat_checks_conflicts_before_push() {
-    let coding = assistant_instructions_for(true, false, false);
+    let coding = assistant_instructions_for(true, false, false, &[]);
     for want in [
         "git merge origin/HEAD",
         "before `run_pr_gates`",
@@ -310,7 +312,7 @@ fn agents_assistant_coding_chat_checks_conflicts_before_push() {
             "coding instructions missing {want:?}"
         );
     }
-    let plain = assistant_instructions_for(false, false, false);
+    let plain = assistant_instructions_for(false, false, false, &[]);
     assert!(!plain.contains("run_pr_gates") && !plain.contains("vesper-pr-gates"));
 }
 
@@ -329,7 +331,7 @@ fn agents_pr_gates_playbook_is_a_coding_reference() {
         assert!(body.contains(want), "vesper-pr-gates missing {want:?}");
     }
     // Each fact in one place: the playbook isn't also inline.
-    let coding = assistant_instructions_for(true, false, false);
+    let coding = assistant_instructions_for(true, false, false, &[]);
     for moved in [
         "skip_gates_reason",
         "staging reuses",
@@ -338,7 +340,7 @@ fn agents_pr_gates_playbook_is_a_coding_reference() {
         assert!(!coding.contains(moved), "{moved} is still inline");
     }
     let has = |coding| {
-        assistant_skills::assistant_skills(coding, false, false)
+        assistant_skills::assistant_skills(coding, false, false, &[])
             .iter()
             .any(|s| s.name == "vesper-pr-gates")
     };
@@ -385,14 +387,14 @@ fn agents_assistant_knowledge_section_teaches_rich_blocks() {
 
 #[test]
 fn agents_assistant_instructions_for_images() {
-    let base = assistant_instructions_for(false, false, false);
+    let base = assistant_instructions_for(false, false, false, &[]);
     assert_eq!(base, ASSISTANT_INSTRUCTIONS);
-    let codex = assistant_instructions_for(false, true, true);
-    let engine = assistant_instructions_for(false, true, false);
+    let codex = assistant_instructions_for(false, true, true, &[]);
+    let engine = assistant_instructions_for(false, true, false, &[]);
     assert!(codex.starts_with(ASSISTANT_INSTRUCTIONS) && codex.len() > base.len());
     assert!(engine.starts_with(ASSISTANT_INSTRUCTIONS) && engine != codex);
     // A coder's bullet replaces the standing limit exactly once.
-    let coding = assistant_instructions_for(true, false, false);
+    let coding = assistant_instructions_for(true, false, false, &[]);
     assert!(!coding.contains("- Never change code or hand work to other personas."));
     assert!(coding.contains("You may change code in this chat’s attached repositories"));
 }

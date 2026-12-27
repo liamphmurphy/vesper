@@ -47,8 +47,6 @@ pub(crate) fn audience_wire(audience: &KnowledgeAudience) -> &'static str {
 pub(crate) fn page_kind_wire(kind: &KnowledgePageKind) -> &'static str {
     match kind {
         KnowledgePageKind::Document => "document",
-        KnowledgePageKind::Sheet => "sheet",
-        KnowledgePageKind::Deck => "deck",
         KnowledgePageKind::Design => "design",
     }
 }
@@ -56,8 +54,6 @@ pub(crate) fn page_kind_wire(kind: &KnowledgePageKind) -> &'static str {
 /// Unknown kinds fall back to a document, as the page decoder does.
 fn page_kind_from_wire(raw: &str) -> KnowledgePageKind {
     match raw {
-        "sheet" => KnowledgePageKind::Sheet,
-        "deck" => KnowledgePageKind::Deck,
         "design" => KnowledgePageKind::Design,
         _ => KnowledgePageKind::Document,
     }
@@ -259,14 +255,6 @@ pub struct KnUnresolvedTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum KnPageContentTarget {
-    Sheet {
-        workbook_id: String,
-        hosted_path: String,
-    },
-    Deck {
-        canvas_id: String,
-        hosted_path: String,
-    },
     Design {
         canvas_id: String,
         hosted_path: String,
@@ -283,20 +271,6 @@ pub enum KnPageContentTarget {
 impl From<KnowledgePageContentTargetWire> for KnPageContentTarget {
     fn from(w: KnowledgePageContentTargetWire) -> Self {
         match w {
-            KnowledgePageContentTargetWire::Sheet {
-                workbook_id,
-                hosted_path,
-            } => Self::Sheet {
-                workbook_id,
-                hosted_path,
-            },
-            KnowledgePageContentTargetWire::Deck {
-                canvas_id,
-                hosted_path,
-            } => Self::Deck {
-                canvas_id,
-                hosted_path,
-            },
             KnowledgePageContentTargetWire::Design {
                 canvas_id,
                 hosted_path,
@@ -354,7 +328,6 @@ pub struct KnPageRow {
     pub word_count: i64,
     pub kind: String,
     pub canvas_id: Option<String>,
-    pub sheet_workbook_id: Option<String>,
 }
 
 impl KnPageRow {
@@ -373,7 +346,6 @@ impl KnPageRow {
             word_count: self.word_count,
             kind: self.kind.clone(),
             canvas_id: self.canvas_id.clone(),
-            sheet_workbook_id: self.sheet_workbook_id.clone(),
         }
     }
 
@@ -392,7 +364,6 @@ impl KnPageRow {
             word_count: d.word_count,
             kind: d.kind,
             canvas_id: d.canvas_id,
-            sheet_workbook_id: d.sheet_workbook_id,
         }
     }
 }
@@ -845,9 +816,9 @@ mod tests {
         };
         assert_eq!(folder.screen_label(), "Work Base");
         let start = KnDestination::Start {
-            kind: KnowledgePageKind::Deck,
+            kind: KnowledgePageKind::Design,
         };
-        assert_eq!(start.screen_label(), "Decks");
+        assert_eq!(start.screen_label(), "Designs");
         assert_eq!(
             KnDestination::from(KnowledgeDestinationWire::Start {
                 kind: "unknown".into()
@@ -867,7 +838,7 @@ mod tests {
             property_key: String::new(),
             property_value: String::new(),
             audience: Some(KnowledgeAudience::Shared),
-            kind: Some(KnowledgePageKind::Sheet),
+            kind: Some(KnowledgePageKind::Design),
             orphans_only: false,
             unresolved_only: false,
             include_agent: false,
@@ -878,7 +849,7 @@ mod tests {
         assert!(!filter.requires_post_query());
         let query = kn_shell_search_build_query(filter);
         assert_eq!(query.audience.as_deref(), Some("shared"));
-        assert_eq!(query.kind.as_deref(), Some("sheet"));
+        assert_eq!(query.kind.as_deref(), Some("design"));
     }
 
     #[test]

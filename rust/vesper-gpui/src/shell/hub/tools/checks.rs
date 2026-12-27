@@ -69,24 +69,19 @@ impl Workspace {
                                 assert_eq!(h.data("Pull requests")["configured"], false);
                                 s.hub_open("/war-room", w, cx)
                             }
-                            10 => s.decision(Value::Null, w, cx),
-                            11 => s.fill_form(&[("Title", "Gate decision"), ("Decision", "Use an isolated test server.")], w, cx),
-                            12 => {
-                                assert!(h.rows("Ledger", "decisions").iter().any(|v| v["title"] == "Gate decision"));
-                                s.hub_open("/settings/personas", w, cx)
-                            }
-                            13 => s.resource_form("personas", Value::Null, w, cx),
-                            14 => s.fill_form(&[("Name", "Release editor")], w, cx),
-                            15 => {
+                            10 => s.hub_open("/settings/personas", w, cx),
+                            11 => s.resource_form("personas", Value::Null, w, cx),
+                            12 => s.fill_form(&[("Name", "Release editor")], w, cx),
+                            13 => {
                                 assert!(s.personas.iter().any(|p| p.name == "Release editor"));
                                 s.settings_page("prompt-templates", w, cx)
                             }
-                            16 => s.resource_form("prompt-templates", Value::Null, w, cx),
-                            17 => s.fill_form(&[("Title", "Inspect"), ("Slash command", "inspect"), ("Prompt", "Review the files")], w, cx),
-                            18 => assert!(h.rows("Templates", "templates").iter().any(|v| v["slug"] == "inspect")),
-                            i if i - 19 < settings::PANES.len() => s.settings_page(settings::PANES[i - 19].0, w, cx),
+                            14 => s.resource_form("prompt-templates", Value::Null, w, cx),
+                            15 => s.fill_form(&[("Title", "Inspect"), ("Slash command", "inspect"), ("Prompt", "Review the files")], w, cx),
+                            16 => assert!(h.rows("Templates", "templates").iter().any(|v| v["slug"] == "inspect")),
+                            i if i - 17 < settings::PANES.len() => s.settings_page(settings::PANES[i - 17].0, w, cx),
                             _ => {
-                                println!("Checked workflow graph, publication, queue, decision ledger, persona, template and all settings pages");
+                                println!("Checked workflow graph, publication, queue, persona, template and all settings pages");
                                 cx.quit();
                                 return true;
                             }
@@ -187,47 +182,21 @@ impl Workspace {
                                 16 => s.fill_form(&[("Name", "Example suite")], w, cx),
                                 17 => {
                                     assert_eq!(h.data("Suite")["name"], "Example suite");
-                                    s.hub_open("/slides", w, cx)
-                                }
-                                18 => s.hub_write(
-                                    Method::POST,
-                                    "slides".into(),
-                                    Some(json!({"title":"Desktop deck"})),
-                                    w,
-                                    cx,
-                                ),
-                                19 => {
-                                    assert_eq!(h.data("Canvas")["title"], "Desktop deck");
-                                    assert_eq!(h.data("Document version")["seq"], 1);
-                                    s.add_doc_page(Destination::Slides, w, cx)
-                                }
-                                20 => {
-                                    assert_eq!(h.data("Document version")["seq"], 2);
-                                    s.layer_form(Destination::Slides, 1, Some(0), w, cx)
-                                }
-                                21 => s.fill_form(&[("Text", "Review day")], w, cx),
-                                22 => {
-                                    assert!(
-                                        h.data("Document version")["body"]
-                                            .as_str()
-                                            .unwrap()
-                                            .contains("Review day")
-                                    );
                                     s.hub_open("/designs", w, cx)
                                 }
-                                23 => s.hub_write(
+                                18 => s.hub_write(
                                     Method::POST,
                                     "designs".into(),
                                     Some(json!({"title":"Desktop design"})),
                                     w,
                                     cx,
                                 ),
-                                24 => {
+                                19 => {
                                     assert_eq!(h.data("Design")["title"], "Desktop design");
                                     s.layer_form(Destination::Designs, 0, None, w, cx)
                                 }
-                                25 => s.fill_form(&[("Text", "Design day")], w, cx),
-                                26 => {
+                                20 => s.fill_form(&[("Text", "Design day")], w, cx),
+                                21 => {
                                     assert_eq!(h.data("Document version")["seq"], 2);
                                     assert!(
                                         h.data("Document version")["body"]
@@ -241,12 +210,12 @@ impl Workspace {
                                     );
                                     s.hub_open(&path, w, cx)
                                 }
-                                27 => {
+                                22 => {
                                     assert!(s.presentation_open());
                                     s.hub_open("/recorder", w, cx)
                                 }
-                                28 => s.save_test_audio(w, cx),
-                                29 => {
+                                23 => s.save_test_audio(w, cx),
+                                24 => {
                                     assert_eq!(h.data("Recording")["status"], "ready");
                                     assert!(n(h.data("Recording"), "audio_size") > 0);
                                     assert!(
@@ -261,7 +230,7 @@ impl Workspace {
                                     );
                                     s.fill_form(&[("Assertion", "contains")], w, cx)
                                 }
-                                30 => {
+                                25 => {
                                     let cases = array(h.data("Suite"), "cases");
                                     assert_eq!(cases.len(), 1);
                                     assert_eq!(cases[0]["prompt"], "Only this prompt");

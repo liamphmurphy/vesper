@@ -46,7 +46,7 @@ pub fn is_supported_fence_info(info: Option<&str>) -> bool {
     if word.is_empty() {
         return false;
     }
-    if matches!(word.as_str(), "base" | "sheet-range" | "sheet-chart") {
+    if word == "base" {
         return true;
     }
     let owned = info.map(|s| s.to_string());
@@ -341,8 +341,7 @@ mod tests {
         assert!(is_supported_fence_info(Some("hero")));
         assert!(is_supported_fence_info(Some("mermaid")));
         assert!(is_supported_fence_info(Some("base")));
-        assert!(is_supported_fence_info(Some("sheet-range")));
-        assert!(is_supported_fence_info(Some("sheet-chart")));
+        assert!(!is_supported_fence_info(Some("sheet-range")));
         assert!(is_supported_fence_info(Some("chart")));
         assert!(is_supported_fence_info(Some("diff go")));
         assert!(!is_supported_fence_info(Some("ask")));

@@ -19,8 +19,8 @@ pub use comments::{
     err_not_design, selection_doc, write_version,
 };
 pub use service::{
-    Actor, KIND_DECK, KIND_DESIGN, KIND_SVG, KIND_TEXT, Locked, NewCanvas, Op, Service, apply,
-    design_ops, max_body_for, normalize,
+    Actor, KIND_DESIGN, KIND_SVG, KIND_TEXT, Locked, NewCanvas, Op, Service, apply, design_ops,
+    max_body_for, normalize,
 };
 pub use svg::{VID_ATTR, stamp};
 

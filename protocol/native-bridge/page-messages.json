@@ -104,9 +104,9 @@
               "separator": true
             },
             {
-              "id": "new-deck",
-              "label": "Deck",
-              "icon": "slides",
+              "id": "new-design",
+              "label": "Design",
+              "icon": "design",
               "shortcut": "⌘⇧D"
             }
           ]

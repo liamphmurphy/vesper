@@ -32,8 +32,6 @@ use vesper_knowledge::retention::service::{
 };
 use vesper_knowledge::retention::{Rating, Service as RetentionService};
 use vesper_knowledge::semantic::{RelatedQuery, Service as SemanticService};
-use vesper_knowledge::sheets::Service as SheetsService;
-use vesper_knowledge::slides::Service as SlidesService;
 use vesper_knowledge::wiki::pages::PageQuery;
 use vesper_knowledge::wiki::reviews::ReviewDecision;
 use vesper_knowledge::wiki::{
@@ -132,20 +130,6 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
         "POST",
         "/chat-spaces/{spaceId}/memory-proposals/{proposalId}/decide",
     ),
-    // Slides & slide themes
-    ("GET", "/slide-starters"),
-    ("GET", "/slide-themes"),
-    ("POST", "/slide-themes"),
-    ("PATCH", "/slide-themes/{themeId}"),
-    ("DELETE", "/slide-themes/{themeId}"),
-    ("GET", "/slides"),
-    ("POST", "/slides"),
-    ("PATCH", "/slides/{canvasId}"),
-    ("DELETE", "/slides/{canvasId}"),
-    ("POST", "/slides/{canvasId}/assets"),
-    ("GET", "/slides/{canvasId}/assets/{assetId}"),
-    ("POST", "/slides/{canvasId}/duplicate"),
-    ("POST", "/slides/{canvasId}/library"),
     // Wiki
     ("GET", "/wiki/adrs"),
     ("GET", "/wiki/canvas-pages/{canvas_id}"),
@@ -363,36 +347,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/wiki/suggestions/{versionId}/{decision}",
             post(decide_wiki_suggestion),
         )
-        // Slides & slide themes (OpenAPI)
-        .route("/api/v1/slides", get(list_slides).post(create_slides))
-        .route(
-            "/api/v1/slides/{canvasId}",
-            patch(patch_slides).delete(delete_slides),
-        )
-        .route("/api/v1/slides/{canvasId}/assets", post(upload_slide_asset))
-        .route(
-            "/api/v1/slides/{canvasId}/assets/{assetId}",
-            get(get_slide_asset),
-        )
-        // Sheets
-        .route("/api/v1/sheets", get(list_sheets).post(create_sheet))
-        .route(
-            "/api/v1/sheets/{id}",
-            get(get_sheet).patch(patch_sheet).delete(delete_sheet),
-        )
-        .route("/api/v1/sheets/{id}/mutate", post(mutate_sheet))
-        .route("/api/v1/sheets/{id}/import-csv", post(import_sheet_csv))
-        .route("/api/v1/sheets/{id}/export-csv", get(export_sheet_csv))
-        .route("/api/v1/sheets/{id}/proposals", get(list_sheet_proposals))
-        .route(
-            "/api/v1/sheets/{id}/proposals/{pid}/apply",
-            post(apply_sheet_proposal),
-        )
-        .route(
-            "/api/v1/sheets/{id}/proposals/{pid}/reject",
-            post(reject_sheet_proposal),
-        )
-        .route("/api/v1/sheets/{id}/evaluate", post(evaluate_sheet_formula))
         // Memories (OpenAPI) + Memory insights
         .route(
             "/api/v1/memories",
@@ -485,14 +439,6 @@ fn docs_service(state: &AppState) -> DocsService {
 
 fn designs_service(state: &AppState) -> DesignsService {
     crate::chat_ports::designs_service(state)
-}
-
-fn slides_service(state: &AppState) -> SlidesService {
-    crate::chat_ports::slides_service(state)
-}
-
-pub(crate) fn sheets_service(state: &AppState) -> Arc<SheetsService> {
-    Arc::clone(&state.services.sheets)
 }
 
 fn memory_service(state: &AppState) -> Arc<MemoryService> {
@@ -868,17 +814,13 @@ async fn artifact_detail(
     if let Some(p) = &a.path {
         out["path"] = json!(p);
     }
-    if let Some(w) = a.sheet_workbook_id {
-        out["kind"] = json!("sheet");
-        out["sheet_workbook_id"] = json!(w);
-    } else if let Some(c) = a.canvas_id {
+    if let Some(c) = a.canvas_id {
         let ck: String = sqlx::query_scalar("SELECT kind FROM chat_canvases WHERE id = $1")
             .bind(c)
             .fetch_one(&state.pool)
             .await
             .map_err(db("canvas kind"))?;
         out["kind"] = json!(match ck.as_str() {
-            "deck" => "deck",
             "design" => "design",
             _ => "document",
         });
@@ -1115,7 +1057,6 @@ fn artifact_json(a: &vesper_db::models::Artifact) -> Value {
         "persona_paused": a.persona_paused,
         "chat_session_id": a.chat_session_id,
         "canvas_id": a.canvas_id,
-        "sheet_workbook_id": a.sheet_workbook_id,
         "created_at": a.created_at,
         "updated_at": a.updated_at,
     })
@@ -1542,10 +1483,11 @@ async fn my_canvas(
     user: &vesper_db::identity::User,
     id: Uuid,
     kind: Option<&str>,
-) -> Result<vesper_knowledge::slides::MyCanvas, ApiError> {
-    let cv = vesper_knowledge::slides::get_my_canvas(&state.pool, id, user.workspace_id, user.id)
-        .await
-        .map_err(ApiError::from)?;
+) -> Result<vesper_knowledge::design_images::MyCanvas, ApiError> {
+    let cv =
+        vesper_knowledge::design_images::get_my_canvas(&state.pool, id, user.workspace_id, user.id)
+            .await
+            .map_err(ApiError::from)?;
     match cv {
         Some(cv) if kind.is_none_or(|k| cv.kind == k) => Ok(cv),
         _ => Err(ApiError::new(
@@ -1556,7 +1498,7 @@ async fn my_canvas(
     }
 }
 
-/// What creating a doc, design or deck answers.
+/// What creating a doc or design answers.
 fn created_canvas_json(
     cv: &vesper_db::models::ChatCanvase,
     chat: &vesper_db::models::ChatSession,
@@ -1572,7 +1514,7 @@ fn created_canvas_json(
 }
 
 /// The `MyCanvas` schema.
-fn my_canvas_json(cv: &vesper_knowledge::slides::MyCanvas) -> Value {
+fn my_canvas_json(cv: &vesper_knowledge::design_images::MyCanvas) -> Value {
     json!({
         "id": cv.id,
         "kind": cv.kind,
@@ -2143,31 +2085,22 @@ struct RenameCanvasReq {
     title: String,
 }
 
-/// Renames one of the person's canvases of
-/// `kind` and returns it as `MyCanvas`.
+/// Renames one of the person's designs and returns it as `MyCanvas`.
 async fn rename_my_canvas(
     state: &AppState,
     ext: &Extensions,
     canvas_id: &str,
     body: Body,
-    kind: &str,
 ) -> Handled {
     let user = acting_user(ext)?;
     let cid = parse_uuid(canvas_id, "canvasId")?;
-    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    let cv = my_canvas(state, user, cid, Some("design")).await?;
     let req: RenameCanvasReq = decode_json(body, MAX_JSON_BODY).await?;
-    if kind == "deck" {
-        slides_service(state)
-            .rename(&cv, &req.title)
-            .await
-            .map_err(ApiError::from)?;
-    } else {
-        designs_service(state)
-            .rename(&cv, &req.title)
-            .await
-            .map_err(ApiError::from)?;
-    }
-    let cv = my_canvas(state, user, cid, Some(kind)).await?;
+    designs_service(state)
+        .rename(&cv, &req.title)
+        .await
+        .map_err(ApiError::from)?;
+    let cv = my_canvas(state, user, cid, Some("design")).await?;
     Ok(json_response(StatusCode::OK, &my_canvas_json(&cv)))
 }
 
@@ -2177,7 +2110,7 @@ async fn patch_design(
     Path(canvas_id): Path<String>,
     body: Body,
 ) -> Handled {
-    rename_my_canvas(&state, &ext, &canvas_id, body, "design").await
+    rename_my_canvas(&state, &ext, &canvas_id, body).await
 }
 
 async fn delete_design(
@@ -4040,370 +3973,6 @@ async fn decide_wiki_suggestion(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Slides & Slide Themes
-// ---------------------------------------------------------------------------
-
-/// The deck cut down to its first shown slide and the images
-/// that slide uses, with the deck's slide count.
-fn deck_cover(body: &str) -> (String, usize) {
-    let Ok(mut d) = vesper_knowledge::deck::parse(body) else {
-        return (String::new(), 0);
-    };
-    if d.slides.is_empty() {
-        return (String::new(), 0);
-    }
-    let n = d.slides.len();
-    let first = d.slides.iter().position(|s| !s.hidden).unwrap_or(0);
-    let first = d.slides.swap_remove(first);
-    let mut assets = std::collections::BTreeMap::new();
-    for e in &first.elements {
-        for x in std::iter::once(e).chain(e.elements.iter()) {
-            if let Some(a) = d.assets.get(&x.asset) {
-                assets.insert(x.asset.clone(), a.clone());
-            }
-        }
-    }
-    d.slides = vec![first];
-    d.assets = assets;
-    match d.encode() {
-        Ok(out) => (out, n),
-        Err(_) => (String::new(), n),
-    }
-}
-
-async fn list_slides(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let rows = sqlx::query(
-        "SELECT cv.id, cv.title, cv.updated_at, c.id AS chat_id, v.body \
-         FROM chat_canvases cv \
-         JOIN chat_sessions c ON c.id = cv.session_id \
-         JOIN LATERAL (SELECT body FROM chat_canvas_versions WHERE canvas_id = cv.id ORDER BY seq DESC LIMIT 1) v ON true \
-         WHERE c.workspace_id = $1 AND c.created_by = $2 AND cv.kind = 'deck' \
-         ORDER BY cv.updated_at DESC, cv.id DESC LIMIT 200",
-    )
-    .bind(user.workspace_id)
-    .bind(user.id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("list slides", e))?;
-    let decks: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            let (cover, n) = deck_cover(&r.get::<String, _>("body"));
-            json!({
-                "id": r.get::<Uuid, _>("id"),
-                "title": r.get::<String, _>("title"),
-                "chat_id": r.get::<Uuid, _>("chat_id"),
-                "updated_at": r.get::<DateTime<Utc>, _>("updated_at"),
-                "slide_count": n,
-                "cover": cover,
-            })
-        })
-        .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "decks": decks })))
-}
-
-#[derive(Deserialize)]
-struct CreateSlidesReq {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    starter: String,
-}
-
-async fn create_slides(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    let user = acting_user(&ext)?;
-    let req: CreateSlidesReq = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = slides_service(&state);
-    let created = if req.starter.is_empty() {
-        svc.create(user.workspace_id, user.id, &req.title, &req.theme)
-            .await
-    } else {
-        svc.create_from_starter(
-            user.workspace_id,
-            user.id,
-            &req.starter,
-            &req.title,
-            &req.theme,
-        )
-        .await
-    }
-    .map_err(ApiError::from)?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &created_canvas_json(&created.0, &created.1),
-    ))
-}
-
-async fn patch_slides(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-    body: Body,
-) -> Handled {
-    rename_my_canvas(&state, &ext, &canvas_id, body, "deck").await
-}
-
-async fn delete_slides(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(canvas_id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let cid = parse_uuid(&canvas_id, "canvasId")?;
-    let cv = my_canvas(&state, user, cid, Some("deck")).await?;
-    // The deck's chat exists only for it.
-    state
-        .runs
-        .delete_chat(user.workspace_id, user.id, cv.chat_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn upload_slide_asset(
-    State(state): State<AppState>,
-    ext: Extensions,
-    canvas_id: Path<String>,
-    headers: HeaderMap,
-    body: Body,
-) -> Handled {
-    upload_design_asset(State(state), ext, canvas_id, headers, body).await
-}
-
-async fn get_slide_asset(
-    State(state): State<AppState>,
-    ext: Extensions,
-    path: Path<(String, String)>,
-) -> Handled {
-    get_design_asset(State(state), ext, path).await
-}
-
-// ---------------------------------------------------------------------------
-// 8. Sheets
-// ---------------------------------------------------------------------------
-
-async fn list_sheets(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let user = acting_user(&ext)?;
-    let svc = sheets_service(&state);
-    let rows = svc
-        .list_workbooks(
-            user.workspace_id,
-            user.id,
-            &vesper_knowledge::sheets::ListWorkbooksFilter::default(),
-        )
-        .await
-        .map_err(|e| map_err("list sheets", e))?;
-    Ok(json_response(StatusCode::OK, &json!({ "workbooks": rows })))
-}
-
-async fn create_sheet(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
-    let user = acting_user(&ext)?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let created = svc
-        .create_workbook(user.workspace_id, user.id, input)
-        .await
-        .map_err(|e| map_err("create sheet", e))?;
-    Ok(json_response(StatusCode::CREATED, &created))
-}
-
-async fn get_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let svc = sheets_service(&state);
-    let wb = svc
-        .get_workbook(user.workspace_id, user.id, wid)
-        .await
-        .map_err(|e| map_err("get sheet", e))?;
-    Ok(json_response(StatusCode::OK, &wb))
-}
-
-async fn patch_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let wb = svc
-        .update_workbook_meta(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("patch sheet", e))?;
-    Ok(json_response(StatusCode::OK, &wb))
-}
-
-async fn delete_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let svc = sheets_service(&state);
-    svc.delete_workbook(user.workspace_id, user.id, wid)
-        .await
-        .map_err(|e| map_err("delete sheet", e))?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn mutate_sheet(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .mutate_workbook(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("mutate sheet", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn import_sheet_csv(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let input = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .import_csv_into_workbook(user.workspace_id, user.id, wid, input)
-        .await
-        .map_err(|e| map_err("import sheet csv", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn export_sheet_csv(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let sheet_name = q.get("sheet").map(String::as_str).unwrap_or("");
-    let svc = sheets_service(&state);
-    let (csv, _) = svc
-        .export_sheet_csv(user.workspace_id, user.id, wid, sheet_name)
-        .await
-        .map_err(|e| map_err("export sheet csv", e))?;
-    Ok((
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/csv; charset=utf-8"),
-        )],
-        csv,
-    )
-        .into_response())
-}
-
-async fn list_sheet_proposals(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let status = q.get("status").map(String::as_str).unwrap_or("");
-    let svc = sheets_service(&state);
-    let proposals = svc
-        .list_proposals(user.workspace_id, user.id, wid, status)
-        .await
-        .map_err(|e| map_err("list sheet proposals", e))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "proposals": proposals }),
-    ))
-}
-
-#[derive(serde::Deserialize)]
-struct SheetReview {
-    reviewed_version: Option<i32>,
-}
-
-async fn apply_sheet_proposal(
-    Query(review): Query<SheetReview>,
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path((id, pid)): Path<(String, String)>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let proposal_id = parse_uuid(&pid, "pid")?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .apply_proposal(
-            user.workspace_id,
-            user.id,
-            wid,
-            proposal_id,
-            review.reviewed_version,
-        )
-        .await
-        .map_err(|e| map_err("apply sheet proposal", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn reject_sheet_proposal(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path((id, pid)): Path<(String, String)>,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let proposal_id = parse_uuid(&pid, "pid")?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .reject_proposal(user.workspace_id, user.id, wid, proposal_id)
-        .await
-        .map_err(|e| map_err("reject sheet proposal", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-#[derive(Deserialize)]
-struct EvaluateFormulaReq {
-    #[serde(default)]
-    sheet: String,
-    formula: String,
-}
-
-async fn evaluate_sheet_formula(
-    State(state): State<AppState>,
-    ext: Extensions,
-    Path(id): Path<String>,
-    body: Body,
-) -> Handled {
-    let user = acting_user(&ext)?;
-    let wid = parse_uuid(&id, "id")?;
-    let req: EvaluateFormulaReq = decode_json(body, MAX_JSON_BODY).await?;
-    let svc = sheets_service(&state);
-    let out = svc
-        .evaluate_formula(user.workspace_id, user.id, wid, &req.sheet, &req.formula)
-        .await
-        .map_err(|e| map_err("evaluate sheet formula", e))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-// ---------------------------------------------------------------------------
 // 9. Memories & Memory Insights
 // ---------------------------------------------------------------------------
 
@@ -5245,6 +4814,6 @@ mod tests {
                 "folder-syncs routes are owned by dev_workbench.rs: {path}"
             );
         }
-        assert!(OPENAPI_ROUTES.len() >= 80);
+        assert!(OPENAPI_ROUTES.len() >= 67);
     }
 }

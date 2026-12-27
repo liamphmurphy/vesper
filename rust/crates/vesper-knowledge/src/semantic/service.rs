@@ -24,8 +24,7 @@ use vesper_db::models::SemanticEmbedding;
 use super::embedder::{Embedder, LocalConceptEmbedder};
 use super::f16::{decode_vector, dot_f16, encode_vector, normalize};
 use super::fabric::{
-    KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SHEET, KIND_SPACE,
-    entry_visible_to_user,
+    KIND_ANNOTATION, KIND_CALENDAR, KIND_MAIL, KIND_RECORDING, KIND_SPACE, entry_visible_to_user,
 };
 use super::model_manager::{MODEL_ARCTIC_EMBED_XS, MODEL_BGE_SMALL_EN_V15};
 use super::pdf_text::extract_library_text;
@@ -240,7 +239,7 @@ pub struct Service {
 type QueryVector = Option<(Vec<f32>, String)>;
 
 /// How many recent query embeddings [`Service::embed_query`] keeps. One ⌘K
-/// keystroke searches up to nine kinds with the same text, and a person
+/// keystroke searches up to eight kinds with the same text, and a person
 /// flipping type chips or backspacing repeats recent texts, so a small
 /// window catches nearly all repeats.
 const QUERY_VECTOR_CACHE_LEN: usize = 64;
@@ -840,8 +839,8 @@ impl Service {
             }
         }
 
-        // 5-9. Universal Context Fabric: Recordings, Mail, Calendar, Reader
-        // Annotations, and Sheets.
+        // 5-8. Universal Context Fabric: Recordings, Mail, Calendar, Reader
+        // Annotations.
         if !pass.budget_hit() {
             self.index_fabric_sources(&mut pass).await?;
         }
@@ -1318,7 +1317,6 @@ pub(crate) fn related_href_and_subtitle(e: &SemanticEmbedding) -> (String, Strin
             format!("/library?annotation={id}"),
             or(&e.path, "Highlight"),
         ),
-        KIND_SHEET => (format!("/sheets/{id}"), or(&e.path, "Sheet")),
         _ => (String::new(), String::new()),
     }
 }
