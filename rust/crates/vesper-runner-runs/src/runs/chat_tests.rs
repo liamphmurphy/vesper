@@ -957,7 +957,22 @@ async fn chat_first_message_title_and_note() {
         "stored message {msgs:?}"
     );
 
-    // Release the turn, then a second message gets no note.
+    // The turn replies and is released; a second message gets no note.
+    qc::append_chat_message(
+        &e.svc.pool,
+        &qc::AppendChatMessageParams {
+            session_id: chat.id,
+            role: "assistant".into(),
+            body_md: "Here's the plan.".into(),
+            run_id: Some(run),
+            context_refs: serde_json::json!([]),
+            citations: serde_json::json!([]),
+            ..qc::AppendChatMessageParams::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
     e.release(chat.id).await;
     e.post(chat.id, "And then?").await;
     assert_eq!(turn_input().await, "And then?");

@@ -252,3 +252,87 @@ async fn restart_leaves_turns_without_a_message_alone() {
         "nothing changed"
     );
 }
+
+impl Env {
+    /// Ends the chat's turn the way a node settles one that failed before the
+    /// harness answered: the turn is done, the segment waits and the chat is
+    /// left failed, with no reply.
+    async fn fail_turn(&self, chat: Uuid, run: Uuid) {
+        qc::finish_unfinished_chat_turns(&self.svc.pool, run)
+            .await
+            .unwrap();
+        q::set_run_state(&self.svc.pool, run, "waiting", Some("human_reply"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        qc::set_chat_run_state(&self.svc.pool, chat, Some(run), "failed")
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn next_message_carries_one_whose_turn_ended_without_a_reply() {
+    let Some(e) = env().await else { return };
+    let chat = e.start().await;
+    e.post(chat.id, "Why does it say 8 sessions?").await;
+    let run_id = e.chat(chat.id).await.current_run_id.unwrap();
+    // The turn never reaches the harness: the reused session never sees it.
+    e.fail_turn(chat.id, run_id).await;
+
+    e.post(chat.id, "It went back down to 2").await;
+    let after = e.chat(chat.id).await;
+    assert_eq!(after.current_run_id, Some(run_id), "the segment is reused");
+    let last = e.turns(run_id).await.pop().unwrap();
+    let first = last
+        .input_message
+        .find("Why does it say 8 sessions?")
+        .unwrap_or_else(|| panic!("earlier message missing in:\n{}", last.input_message));
+    let second = last.input_message.find("It went back down to 2").unwrap();
+    assert!(first < second, "the earlier message comes first");
+    assert!(last.input_message.contains("got no reply"));
+}
+
+#[tokio::test]
+async fn answered_messages_are_not_carried_forward() {
+    let Some(e) = env().await else { return };
+    let chat = e.start().await;
+    e.post(chat.id, "First question").await;
+    let run_id = e.chat(chat.id).await.current_run_id.unwrap();
+    qc::append_chat_message(
+        &e.svc.pool,
+        &AppendChatMessageParams {
+            session_id: chat.id,
+            role: "assistant".into(),
+            body_md: "First answer".into(),
+            run_id: Some(run_id),
+            context_refs: serde_json::json!([]),
+            citations: serde_json::json!([]),
+            ..AppendChatMessageParams::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    qc::finish_unfinished_chat_turns(&e.svc.pool, run_id)
+        .await
+        .unwrap();
+    q::set_run_state(&e.svc.pool, run_id, "waiting", Some("human_reply"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    qc::set_chat_run_state(&e.svc.pool, chat.id, Some(run_id), "idle")
+        .await
+        .unwrap()
+        .unwrap();
+
+    e.post(chat.id, "Second question").await;
+    let last = e.turns(run_id).await.pop().unwrap();
+    assert!(last.input_message.contains("Second question"));
+    assert!(
+        !last.input_message.contains("First question"),
+        "an answered message is not repeated:\n{}",
+        last.input_message
+    );
+}

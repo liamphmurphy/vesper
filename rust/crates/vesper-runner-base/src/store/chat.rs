@@ -1474,6 +1474,25 @@ ORDER BY seq DESC LIMIT 1"#,
     .await
 }
 
+/// The person's newest messages since the chat's last reply, oldest first, at
+/// most `limit`: ones whose turn ended without answering them.
+pub async fn unanswered_chat_user_messages<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+    limit: i64,
+) -> sqlx::Result<Vec<ChatMessage>> {
+    sqlx::query_as(
+        r#"SELECT * FROM (SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id, photos FROM chat_messages
+WHERE session_id = $1 AND role = 'user'
+  AND seq > coalesce((SELECT max(seq) FROM chat_messages WHERE session_id = $1 AND role = 'assistant'), 0)
+ORDER BY seq DESC LIMIT $2) m ORDER BY seq"#,
+    )
+    .bind(session_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
 /// `InterruptedTurnEvents` (`chat.sql`): What an interrupted reply had written and which tools it called, oldest first.
 pub async fn interrupted_turn_events<'e>(
     db: impl PgExecutor<'e>,
