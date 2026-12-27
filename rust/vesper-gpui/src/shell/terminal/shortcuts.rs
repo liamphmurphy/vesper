@@ -10,6 +10,7 @@ pub(in crate::shell) enum Shortcut {
     Right,
     Left,
     Floating,
+    Window,
     Cycle,
     Focus,
     Previous,
@@ -19,13 +20,14 @@ pub(in crate::shell) enum Shortcut {
     Reset,
 }
 impl Shortcut {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Toggle,
         Self::Destinations,
         Self::Bottom,
         Self::Right,
         Self::Left,
         Self::Floating,
+        Self::Window,
         Self::Cycle,
         Self::Focus,
         Self::Previous,
@@ -42,6 +44,7 @@ impl Shortcut {
             Self::Right => "Toggle right terminal",
             Self::Left => "Toggle left terminal",
             Self::Floating => "Toggle floating terminal",
+            Self::Window => "Toggle terminal in separate window",
             Self::Cycle => "Cycle terminal position",
             Self::Focus => "Focus terminal",
             Self::Previous => "Return from terminal to previous pane",
@@ -64,6 +67,10 @@ pub(in crate::shell) struct Preferences {
 }
 
 impl Preferences {
+    pub fn has_custom_key(&self, action: Shortcut) -> bool {
+        self.keys.contains_key(&action)
+    }
+
     pub fn binding(&self, action: Shortcut) -> &str {
         self.keys
             .get(&action)
@@ -217,15 +224,22 @@ impl Terminal {
         match action {
             Toggle => self.toggle(w, cx),
             Destinations => self.show_picker(w, cx),
-            Bottom | Left | Right | Floating => {
+            Bottom | Left | Right | Floating | Window => {
                 let target = match action {
                     Bottom => Dock::Bottom,
                     Left => Dock::Left,
                     Right => Dock::Right,
-                    _ => Dock::Floating,
+                    Floating => Dock::Floating,
+                    _ => Dock::Window,
                 };
                 if !self.visible || target != dock {
                     self.place(target, w, cx);
+                } else if target == Dock::Window {
+                    if self.window.is_some_and(|h| w.window_handle() == h.into()) {
+                        self.toggle(w, cx);
+                    } else {
+                        self.ensure_window(w, cx);
+                    }
                 } else if self.focus.is_focused(w) {
                     self.toggle(w, cx);
                 } else {
@@ -236,7 +250,8 @@ impl Terminal {
                 match dock {
                     Dock::Bottom => Dock::Right,
                     Dock::Right => Dock::Floating,
-                    Dock::Floating => Dock::Left,
+                    Dock::Floating => Dock::Window,
+                    Dock::Window => Dock::Left,
                     Dock::Left => Dock::Bottom,
                 },
                 w,
@@ -244,16 +259,22 @@ impl Terminal {
             ),
             Focus => {
                 if self.visible {
-                    self.take_focus(w, cx);
+                    if self.is_windowed() {
+                        self.ensure_window(w, cx);
+                    } else {
+                        self.take_focus(w, cx);
+                    }
                 } else {
                     self.toggle(w, cx);
                 }
             }
             Previous => {
-                if self.visible
-                    && let Some(prev) = &self.previous
-                {
-                    w.focus(prev, cx);
+                if self.visible {
+                    if self.is_windowed() {
+                        self.activate_parent_async(true, cx);
+                    } else if let Some(prev) = &self.previous {
+                        w.focus(prev, cx);
+                    }
                 }
             }
             Maximize => {
@@ -267,6 +288,19 @@ impl Terminal {
                 let area = self.area();
                 if action == Reset {
                     self.preferences.layout.reset(area);
+                    if self.is_windowed() {
+                        if let Some(handle) = self.window {
+                            cx.spawn(async move |_, cx| {
+                                let _ = handle.update(cx, |_, w, _| {
+                                    w.resize(size(px(920.), px(580.)));
+                                });
+                            })
+                            .detach();
+                        }
+                        cx.emit(LayoutChanged);
+                        cx.notify();
+                        return;
+                    }
                 } else {
                     self.preferences
                         .layout

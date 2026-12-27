@@ -54,6 +54,15 @@ use super::MicroVmNodeTurnExecutor;
 const BASE_CONFIG: &str = "vesper.base";
 /// Bounds each git step run in the VM at the end of a turn.
 const GIT_STEP_TIMEOUT_SECS: u64 = 120;
+/// Default per-stream capture cap for [`exec_capture`].
+const DEFAULT_EXEC_CAPTURE_BYTES: u64 = 64 * 1024;
+/// Maximum serialized review JSON accepted from a staged push (matches
+/// `vesper_node::git::staged_review`).
+const MAX_STAGED_REVIEW_BYTES: usize = 3 * 1024 * 1024;
+/// Stdout cap for [`push_stage_review_script`]: must comfortably hold any diff
+/// whose serialized review stays within [`MAX_STAGED_REVIEW_BYTES`] (plus
+/// markers, numstat, commit list, and gate config) while keeping memory bounded.
+const PUSH_STAGE_REVIEW_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 const REMOTE_REFS_MARKER: &str = "--vesper-remote-refs--";
 const RECORDED_BRANCHES_MARKER: &str = "--vesper-recorded-branches--";
 const PUSH_HEAD_MARKER: &str = "--vesper-push-head--";
@@ -330,7 +339,7 @@ pub(super) fn parse_push_stage_output(out: &str) -> Result<(String, serde_json::
         "commits": commits,
         "config": config,
     });
-    if review.to_string().len() > 3 * 1024 * 1024 {
+    if review.to_string().len() > MAX_STAGED_REVIEW_BYTES {
         return Err("Review exceeds 3 MiB. Split the change and request another push.".to_string());
     }
     Ok((head_sha, review))
@@ -389,6 +398,7 @@ pub(super) struct ExecCapture {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+    pub stdout_truncated: bool,
 }
 
 impl ExecCapture {
@@ -414,23 +424,51 @@ pub(super) async fn exec_capture(
     spec: ExecSpec,
     timeout_secs: Option<u64>,
 ) -> Result<ExecCapture, vesper_node::NodeError> {
+    exec_capture_with_limits(
+        backend,
+        cancel,
+        run_id,
+        spec,
+        timeout_secs,
+        DEFAULT_EXEC_CAPTURE_BYTES,
+        DEFAULT_EXEC_CAPTURE_BYTES,
+    )
+    .await
+}
+
+/// Runs `spec` in `run_id`'s workspace on `backend`, reading at most
+/// `stdout_limit` bytes of stdout and `stderr_limit` bytes of stderr. A
+/// timeout kills it and reports exit code 124.
+async fn exec_capture_with_limits(
+    backend: &dyn Backend,
+    cancel: &CancellationToken,
+    run_id: &str,
+    spec: ExecSpec,
+    timeout_secs: Option<u64>,
+    stdout_limit: u64,
+    stderr_limit: u64,
+) -> Result<ExecCapture, vesper_node::NodeError> {
     use tokio::io::AsyncReadExt as _;
 
     let proc = backend
         .start(cancel, run_id, spec)
         .await
         .map_err(vesper_node::NodeError::Io)?;
-    let read = |r: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
+    let read = |r: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>, limit: u64| {
         tokio::spawn(async move {
             let mut buf = Vec::new();
             if let Some(r) = r {
-                let _ = r.take(64 * 1024).read_to_end(&mut buf).await;
+                let _ = r.take(limit.saturating_add(1)).read_to_end(&mut buf).await;
             }
-            String::from_utf8_lossy(&buf).into_owned()
+            let truncated = (buf.len() as u64) > limit;
+            if truncated {
+                buf.truncate(limit as usize);
+            }
+            (String::from_utf8_lossy(&buf).into_owned(), truncated)
         })
     };
-    let out_task = read(proc.take_stdout());
-    let err_task = read(proc.take_stderr());
+    let out_task = read(proc.take_stdout(), stdout_limit);
+    let err_task = read(proc.take_stderr(), stderr_limit);
 
     let timeout = timeout_secs
         .filter(|&s| s > 0)
@@ -449,10 +487,13 @@ pub(super) async fn exec_capture(
         res = proc.wait() => res.map_err(vesper_node::NodeError::Io)?,
     };
     proc.close();
+    let (stdout, stdout_truncated) = out_task.await.unwrap_or_default();
+    let (stderr, _) = err_task.await.unwrap_or_default();
     Ok(ExecCapture {
         code,
-        stdout: out_task.await.unwrap_or_default(),
-        stderr: err_task.await.unwrap_or_default(),
+        stdout,
+        stderr,
+        stdout_truncated,
     })
 }
 
@@ -1240,23 +1281,45 @@ async fn stage_push(
 ) -> Result<(String, serde_json::Value), String> {
     // The review reads origin, so the guest gets the turn's environment: the
     // backend routes its fetches through the read-only proxy and keeps the
-    // credentials out of the VM.
-    let (code, text) = git_step_on(
+    // credentials out of the VM. Its stdout carries the full unified diff, so
+    // it uses a 4 MiB stdout cap instead of `exec_capture`'s 64 KiB default.
+    let review_out = exec_capture_with_limits(
         backend,
         cancel,
         run_id,
-        "vesper-push-stage",
-        push_stage_review_script(repo_dir, branch),
-        git_env,
+        ExecSpec {
+            name: "vesper-push-stage".to_string(),
+            argv: vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                push_stage_review_script(repo_dir, branch),
+            ],
+            env: git_env,
+            dir: String::new(),
+            files: HashMap::new(),
+            networks: Vec::new(),
+        },
+        Some(GIT_STEP_TIMEOUT_SECS),
+        PUSH_STAGE_REVIEW_STDOUT_BYTES,
+        DEFAULT_EXEC_CAPTURE_BYTES,
     )
-    .await?;
-    if code != 0 {
+    .await
+    .map_err(|e| e.to_string())?;
+    if review_out.stdout_truncated {
+        return Err("Review exceeds 3 MiB. Split the change and request another push.".to_string());
+    }
+    if review_out.code != 0 {
+        let detail = if !review_out.stderr.trim().is_empty() {
+            review_out.stderr.trim()
+        } else {
+            review_out.stdout.trim()
+        };
         return Err(format!(
-            "Couldn't stage {branch} (exit {code}): {}",
-            text.trim()
+            "Couldn't stage {branch} (exit {}): {detail}",
+            review_out.code
         ));
     }
-    let (head_sha, review) = parse_push_stage_output(&text)?;
+    let (head_sha, review) = parse_push_stage_output(&review_out.stdout)?;
 
     let (code, text) = git_step_on(
         backend,
@@ -1842,6 +1905,100 @@ mod tests {
             res.error
                 .unwrap_or_default()
                 .contains("no commits GitHub doesn't already have")
+        );
+    }
+
+    /// Regression test: staging a branch whose unified diff exceeds the 64 KiB
+    /// default `exec_capture` cap (but stays within the 3 MiB review ceiling)
+    /// must not truncate stdout mid-patch with `staged review missing diff patch`.
+    #[tokio::test]
+    async fn zero_db_push_stage_handles_diffs_over_64_kib() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake, run_id, app, origin) = guest_checkout(tmp.path());
+        sh_in(&app, "git checkout -qb feat/large-diff");
+        // Write ~240 KiB of text across two files so the unified diff easily
+        // exceeds 64 KiB while staying well under the 3 MiB review limit.
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+        let big_body = line.repeat(2_000);
+        std::fs::write(app.join("large_a.txt"), &big_body).expect("write large_a");
+        std::fs::write(app.join("large_b.txt"), &big_body).expect("write large_b");
+        sh_in(
+            &app,
+            "git add large_a.txt large_b.txt && git commit -qm 'add large files'",
+        );
+        let head = sh_in(&app, "git rev-parse feat/large-diff")
+            .trim()
+            .to_string();
+        let staging_ref = "refs/vesper/checkpoints/push/job-large";
+        let payload = serde_json::json!({
+            "repo_url": origin,
+            "branch": "feat/large-diff",
+            "remote": "origin",
+            "target_dir": "app",
+            "staging_ref": staging_ref,
+            "env": author_env(),
+        });
+
+        let res = execute_push_stage_job_on(
+            &fake,
+            push_stage_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            res.ok,
+            "expected large diff to stage cleanly, got: {:?}",
+            res.error
+        );
+        assert_eq!(res.result["head_sha"], head);
+        let review = &res.result["review"];
+        assert_eq!(review["base_branch"], "main");
+        let files = review["files"].as_array().expect("files array");
+        assert_eq!(files.len(), 2);
+        assert!(
+            review["commits"]
+                .as_str()
+                .is_some_and(|c| c.contains(&head))
+        );
+        let staged = sh_in(
+            tmp.path(),
+            &format!("git -C origin.git rev-parse {staging_ref}"),
+        );
+        assert_eq!(staged.trim(), head);
+    }
+
+    /// A diff whose stdout exceeds [`PUSH_STAGE_REVIEW_STDOUT_BYTES`] (4 MiB)
+    /// reports the review-size ceiling cleanly instead of failing with SIGPIPE
+    /// or `staged review missing diff patch`.
+    #[tokio::test]
+    async fn zero_db_push_stage_rejects_diffs_over_stdout_cap_cleanly() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (fake, run_id, app, origin) = guest_checkout(tmp.path());
+        sh_in(&app, "git checkout -qb feat/huge-diff");
+        // Write ~4.5 MiB so stdout crosses PUSH_STAGE_REVIEW_STDOUT_BYTES.
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+        let huge_body = line.repeat(74_000);
+        std::fs::write(app.join("huge.txt"), &huge_body).expect("write huge.txt");
+        sh_in(&app, "git add huge.txt && git commit -qm 'add huge file'");
+        let payload = serde_json::json!({
+            "repo_url": origin,
+            "branch": "feat/huge-diff",
+            "remote": "origin",
+            "target_dir": "app",
+            "staging_ref": "refs/vesper/checkpoints/push/job-huge",
+            "env": author_env(),
+        });
+
+        let res = execute_push_stage_job_on(
+            &fake,
+            push_stage_request(&run_id, payload),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(!res.ok);
+        assert_eq!(
+            res.error.as_deref(),
+            Some("Review exceeds 3 MiB. Split the change and request another push.")
         );
     }
 

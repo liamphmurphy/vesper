@@ -52,9 +52,12 @@ pub(super) fn button(
 impl Terminal {
     fn header(&self, w: &Window, cx: &Context<Self>) -> Div {
         use TerminalAction::*;
+        let windowed = self.is_windowed();
         let compact = w.rem_size() > px(21.)
-            || w.viewport_size().width < px(650.)
-            || (!self.maximized && self.preferences.layout.frame(self.area()).width < 540.);
+            || w.viewport_size().width < px(if windowed { 540. } else { 650. })
+            || (!windowed
+                && !self.maximized
+                && self.preferences.layout.frame(self.area()).width < 540.);
         let tabs = div()
             .id("host-tab-strip")
             .flex_shrink(1.)
@@ -124,13 +127,23 @@ impl Terminal {
             }));
         div()
             .flex_none()
-            .h(px(if compact { 44. } else { 36. }))
+            .h(px(if windowed {
+                if compact { 46. } else { 42. }
+            } else if compact {
+                44.
+            } else {
+                36.
+            }))
             .px_2()
+            .when(windowed && cfg!(target_os = "macos"), |v| v.pl(px(76.)))
             .bg(rgb(SURFACE))
             .border_b_1()
             .border_color(rgb(LINE))
             .flex()
             .items_center()
+            .when(windowed && cfg!(target_os = "macos"), |v| {
+                v.child(div().flex_none().w(px(1.)).h(px(18.)).mr_2().bg(rgb(LINE)))
+            })
             .child(tabs)
             .child(div().flex_none().w(px(6.)))
             .child(icon(cx, "New host tab", Glyph::Plus, New))
@@ -140,19 +153,58 @@ impl Terminal {
                 Glyph::ChevronDown,
                 Picker,
             ))
-            .child(self.grip(cx))
+            .child(if windowed {
+                div()
+                    .id("terminal-window-drag")
+                    .debug_selector(|| "terminal-window-drag".into())
+                    .h_full()
+                    .flex_1()
+                    .min_w(px(24.))
+                    .on_mouse_down(MouseButton::Left, |e, w, _| {
+                        if e.click_count == 2 {
+                            w.zoom_window();
+                        } else {
+                            w.start_window_move();
+                        }
+                    })
+                    .into_any_element()
+            } else {
+                self.grip(cx).into_any_element()
+            })
             .child(self.position_control(cx))
             .when(!compact, |v| {
                 v.child(icon(cx, "Split right", Glyph::Columns2, Split(false)))
                     .child(icon(cx, "Split down", Glyph::Rows2, Split(true)))
             })
             .child(icon(cx, "Terminal actions", Glyph::Ellipsis, Menu))
-            .child(if self.maximized {
-                icon(cx, "Restore terminal", Glyph::Minimize, Maximize)
-            } else {
-                icon(cx, "Maximize terminal", Glyph::Maximize, Maximize)
+            .when(windowed, |v| {
+                v.child(if compact {
+                    tool(
+                        "Dock terminal in Vesper",
+                        style::icon(Glyph::PanelBottom, BLUE, 16.),
+                    )
+                    .debug_selector(|| "dock-terminal".into())
+                    .w(px(28.))
+                    .h(px(28.))
+                    .on_click(cx.listener(|t, _, w, cx| t.act(DockBack, w, cx)))
+                } else {
+                    Button::new("dock-terminal")
+                        .debug_selector(|| "dock-terminal".into())
+                        .small()
+                        .icon(style::icon(Glyph::PanelBottom, BLUE, 14.))
+                        .label("Dock")
+                        .tooltip("Dock terminal in Vesper")
+                        .on_click(cx.listener(|t, _, w, cx| t.act(DockBack, w, cx)))
+                })
             })
-            .child(icon(cx, "Hide terminal", Glyph::Minus, Hide))
+            .when(!windowed, |v| {
+                v.child(if self.maximized {
+                    icon(cx, "Restore terminal", Glyph::Minimize, Maximize)
+                } else {
+                    icon(cx, "Maximize terminal", Glyph::Maximize, Maximize)
+                })
+                .child(icon(cx, "Hide terminal", Glyph::Minus, Hide))
+            })
     }
 
     fn pane(&self, pane: &Pane, path: Vec<bool>, w: &Window, cx: &Context<Self>) -> AnyElement {
@@ -422,6 +474,65 @@ impl Terminal {
                         ),
                 )
             }
+            Panel::CloseWindow => {
+                let running = self.tabs.running_all() as i64;
+                let tab_count = self.tabs.items().len() as i64;
+                let summary = if running == 1 {
+                    format!(
+                        "{} is still running. Dock it back into Vesper to keep it alive, or close the window to stop local shells and disconnect remote sessions.",
+                        style::count(running, "shell", "shells")
+                    )
+                } else {
+                    format!(
+                        "{} are still running across {}. Dock them back into Vesper to keep them alive, or close the window to stop local shells and disconnect remote sessions.",
+                        style::count(running, "shell", "shells"),
+                        style::count(tab_count, "tab", "tabs")
+                    )
+                };
+                root.debug_selector(|| "terminal-close-window-confirm".into())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(style::tile(Glyph::TriangleAlert, ORANGE, 28.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Close terminal window?"),
+                            ),
+                    )
+                    .child(div().text_color(rgb(MUTED)).child(summary))
+                    .child(
+                        div()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .justify_end()
+                            .child(button(cx, "Cancel", Cancel))
+                            .child(
+                                Button::new("dock-in-vesper")
+                                    .debug_selector(|| "dock-in-vesper".into())
+                                    .small()
+                                    .primary()
+                                    .label("Dock in Vesper")
+                                    .on_click(cx.listener(|t, _, w, cx| t.act(DockBack, w, cx))),
+                            )
+                            .child(
+                                Button::new("stop-and-close")
+                                    .debug_selector(|| "stop-and-close".into())
+                                    .small()
+                                    .danger()
+                                    .label("Stop & close")
+                                    .on_click(
+                                        cx.listener(|t, _, w, cx| t.act(CloseWindowNow, w, cx)),
+                                    ),
+                            ),
+                    )
+            }
             Panel::Menu => {
                 let pin = if self.tabs.current().is_some_and(|t| t.pinned) {
                     "Unpin tab"
@@ -504,6 +615,7 @@ impl Terminal {
 impl Render for Terminal {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.contains_focused(w, cx);
+        let windowed = self.is_windowed();
         div()
             .id("host-terminal")
             .debug_selector(|| "host-terminal".into())
@@ -516,15 +628,18 @@ impl Render for Terminal {
             .text_color(rgb(TEXT))
             .text_size(rems(0.8125))
             .bg(rgb(SIDE))
-            .border_t_2()
-            .border_color(rgb(if focused { BLUE } else { BORDER }))
+            .when(!windowed, |v| {
+                v.border_t_2()
+                    .border_color(rgb(if focused { BLUE } else { BORDER }))
+            })
             .relative()
-            .when(!self.maximized, |v| {
+            .when(!self.maximized && !windowed, |v| {
                 match self.area().effective(self.preferences.layout.dock) {
                     Dock::Bottom => v.pt(px(6.)),
                     Dock::Left => v.pr(px(6.)),
                     Dock::Right => v.pl(px(6.)),
                     Dock::Floating => v.rounded(px(13.)).p(px(6.)),
+                    Dock::Window => v,
                 }
             })
             .child(self.header(w, cx))
@@ -614,6 +729,8 @@ impl Render for Terminal {
                     )
                 },
             )
-            .when(!self.maximized, |v| v.children(self.resize_handles(cx)))
+            .when(!self.maximized && !windowed, |v| {
+                v.children(self.resize_handles(cx))
+            })
     }
 }

@@ -321,7 +321,7 @@ impl Store {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Frame {
     x: f32,
     y: f32,
@@ -349,9 +349,18 @@ impl Frame {
             let _ = atomic(&dir.join("window.json"), &bytes);
         }
     }
+    #[cfg(test)]
     fn fit(&self, screen: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let width = px(self.width).max(px(700.)).min(screen.size.width);
-        let height = px(self.height).max(px(480.)).min(screen.size.height);
+        self.fit_min(screen, 700., 480.)
+    }
+    pub fn fit_min(
+        &self,
+        screen: Bounds<Pixels>,
+        min_width: f32,
+        min_height: f32,
+    ) -> Option<Bounds<Pixels>> {
+        let width = px(self.width).max(px(min_width)).min(screen.size.width);
+        let height = px(self.height).max(px(min_height)).min(screen.size.height);
         let center = point(
             px(self.x + self.width * 0.5),
             px(self.y + self.height * 0.5),
@@ -363,20 +372,28 @@ impl Frame {
         let y = px(self.y).clamp(screen.top(), screen.bottom() - height);
         Some(Bounds::new(point(x, y), size(width, height)))
     }
-    pub fn restore(cx: &App) -> Option<WindowBounds> {
-        let data = fs::read(directory()?.join("window.json")).ok()?;
-        let frame: Self = serde_json::from_slice(&data).ok()?;
+    pub fn restore_bounds(
+        &self,
+        cx: &App,
+        min_width: f32,
+        min_height: f32,
+    ) -> Option<WindowBounds> {
         let b = cx
             .displays()
             .iter()
-            .find_map(|screen| frame.fit(screen.bounds()))?;
-        Some(if frame.fullscreen {
+            .find_map(|screen| self.fit_min(screen.bounds(), min_width, min_height))?;
+        Some(if self.fullscreen {
             WindowBounds::Fullscreen(b)
-        } else if frame.maximized {
+        } else if self.maximized {
             WindowBounds::Maximized(b)
         } else {
             WindowBounds::Windowed(b)
         })
+    }
+    pub fn restore(cx: &App) -> Option<WindowBounds> {
+        let data = fs::read(directory()?.join("window.json")).ok()?;
+        let frame: Self = serde_json::from_slice(&data).ok()?;
+        frame.restore_bounds(cx, 700., 480.)
     }
 }
 #[cfg(test)]

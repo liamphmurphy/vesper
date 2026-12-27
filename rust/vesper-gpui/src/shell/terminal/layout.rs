@@ -9,10 +9,18 @@ pub(in crate::shell) enum Dock {
     Left,
     Right,
     Floating,
+    Window,
 }
 
 impl Dock {
-    pub const ALL: [Self; 4] = [Self::Bottom, Self::Left, Self::Right, Self::Floating];
+    pub const ALL: [Self; 5] = [
+        Self::Bottom,
+        Self::Left,
+        Self::Right,
+        Self::Floating,
+        Self::Window,
+    ];
+    pub const DOCKED: [Self; 4] = [Self::Bottom, Self::Left, Self::Right, Self::Floating];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -20,6 +28,7 @@ impl Dock {
             Self::Left => "Left",
             Self::Right => "Right",
             Self::Floating => "Floating",
+            Self::Window => "Separate window",
         }
     }
 }
@@ -52,17 +61,20 @@ impl Rect {
 #[serde(default)]
 pub(super) struct Layout {
     pub dock: Dock,
+    last_dock: Dock,
     bottom: f32,
     left: f32,
     right: f32,
     // x and y are fractions of the free space on each axis.
     floating: Rect,
+    pub window: Option<crate::desktop::Frame>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
             dock: Dock::Bottom,
+            last_dock: Dock::Bottom,
             bottom: 0.4,
             left: 0.5,
             right: 0.5,
@@ -72,6 +84,7 @@ impl Default for Layout {
                 width: 0.78,
                 height: 0.52,
             },
+            window: None,
         }
     }
 }
@@ -151,6 +164,30 @@ impl Layout {
                     height,
                 }
             }
+            Dock::Window => Rect {
+                x: 0.,
+                y: 0.,
+                width: w,
+                height: h,
+            },
+        }
+    }
+
+    pub fn set_dock(&mut self, dock: Dock) {
+        if self.dock != Dock::Window {
+            self.last_dock = self.dock;
+        }
+        if dock != Dock::Window {
+            self.last_dock = dock;
+        }
+        self.dock = dock;
+    }
+
+    pub fn last_dock(self) -> Dock {
+        if self.last_dock == Dock::Window {
+            Dock::Bottom
+        } else {
+            self.last_dock
         }
     }
 
@@ -161,6 +198,7 @@ impl Layout {
             Dock::Left => self.left = defaults.left,
             Dock::Right => self.right = defaults.right,
             Dock::Floating => self.floating = defaults.floating,
+            Dock::Window => self.window = None,
         }
     }
 
@@ -174,11 +212,12 @@ impl Layout {
                 self.floating.width = (r.width / area.width + delta).clamp(0., 1.);
                 self.floating.height = (r.height / area.height + delta).clamp(0., 1.);
             }
+            Dock::Window => {}
         }
     }
 
     pub fn move_to(&mut self, area: Area, x: f32, y: f32) {
-        self.dock = Dock::Floating;
+        self.set_dock(Dock::Floating);
         let r = self.frame(area);
         self.floating.x = (x / (area.width - r.width).max(1.)).clamp(0., 1.);
         self.floating.y = (y / (area.height - r.height).max(1.)).clamp(0., 1.);
@@ -219,18 +258,24 @@ impl Layout {
                 }
                 self.move_to(area, x, y);
             }
+            Dock::Window => {}
         }
     }
 }
 
 impl Layout {
     pub(super) fn apply_profile(&mut self, profile: Self) {
-        self.dock = profile.dock;
+        self.set_dock(profile.dock);
         match profile.dock {
             Dock::Left => self.left = profile.left,
             Dock::Right => self.right = profile.right,
             Dock::Bottom => self.bottom = profile.bottom,
             Dock::Floating => self.floating = profile.floating,
+            Dock::Window => {
+                if profile.window.is_some() {
+                    self.window = profile.window;
+                }
+            }
         }
     }
 }

@@ -295,6 +295,27 @@ impl Tabs {
             })
             .count()
     }
+    pub fn running_all(&self) -> usize {
+        self.items
+            .iter()
+            .flat_map(|tab| tab.layout.leaves())
+            .filter(|id| {
+                self.sessions
+                    .get(*id)
+                    .is_some_and(|s| s.status() == Status::Running)
+            })
+            .count()
+    }
+    pub fn close_all(&mut self) {
+        let tabs = std::mem::take(&mut self.items);
+        self.active = 0;
+        for tab in tabs {
+            for id in tab.layout.leaves() {
+                self.sessions.confirm_close(id);
+            }
+            self.closed.push(tab);
+        }
+    }
     pub fn close(&mut self, target: &Target) -> Result<()> {
         ensure!(
             self.target(target.whole).as_ref() == Some(target),
@@ -419,6 +440,11 @@ mod tests {
         std::fs::create_dir(&missing.cwd)?;
         t.reopen()?;
         assert_eq!(t.items().len(), 2);
+        assert_eq!(t.running_all(), 2);
+        t.close_all();
+        assert!(t.items().is_empty());
+        assert_eq!(t.running_all(), 0);
+        assert!(t.can_reopen());
         Ok(())
     }
 }

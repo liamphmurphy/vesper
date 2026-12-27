@@ -331,6 +331,7 @@ impl Workspace {
         controls(cx);
         Theme::update(cx, |t| t.font_size = font);
         w.set_rem_size(font);
+        terminal::Terminal::sync_window_appearance(&self.terminal, mode, font, cx);
         self.update_link_brackets(cx);
     }
 }

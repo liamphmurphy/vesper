@@ -15,6 +15,7 @@ use shortcuts::Preferences;
 pub(super) use shortcuts::Shortcut;
 mod paint;
 mod view;
+mod window;
 
 pub(super) struct LayoutChanged;
 impl EventEmitter<LayoutChanged> for Terminal {}
@@ -28,6 +29,8 @@ enum TerminalAction {
     Swap,
     Close(bool),
     Confirm,
+    CloseWindowNow,
+    DockBack,
     Cancel,
     Restart,
     Reopen,
@@ -46,6 +49,7 @@ enum Panel {
     Lazy(bool),
     Profile(profiles::Form),
     Confirm(Target),
+    CloseWindow,
     Menu,
     Edit {
         rename: bool,
@@ -64,6 +68,13 @@ pub(super) struct Terminal {
     drag: Option<dock::Drag>,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
+    parent_window: AnyWindowHandle,
+    parent_workspace: WeakEntity<Workspace>,
+    window: Option<WindowHandle<gpui_component::Root>>,
+    opening_window: bool,
+    closing_window: bool,
+    pending_picker: bool,
+    window_subs: Vec<Subscription>,
     strip: ScrollHandle,
     panel: Option<Panel>,
     pub(super) catalog: destinations::Catalog,
@@ -75,19 +86,15 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        parent_workspace: WeakEntity<Workspace>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
-        cx.observe_window_activation(w, |t, w, cx| {
-            if !w.is_window_active() {
-                t.cancel_drag(cx);
-            }
-        })
-        .detach();
         cx.on_app_quit(|term, _| term.tabs.sessions.shutdown())
             .detach();
-        cx.on_blur(&focus, w, |_, _, cx| cx.notify()).detach();
-        cx.on_focus(&focus, w, |_, _, cx| cx.notify()).detach();
-        Self {
+        let mut terminal = Self {
             tabs: Tabs::default(),
             visible: false,
             maximized: false,
@@ -97,6 +104,13 @@ impl Terminal {
             drag: None,
             focus,
             previous: None,
+            parent_window: w.window_handle(),
+            parent_workspace,
+            window: None,
+            opening_window: false,
+            closing_window: false,
+            pending_picker: false,
+            window_subs: Vec::new(),
             strip: ScrollHandle::new(),
             panel: None,
             catalog: Default::default(),
@@ -105,26 +119,40 @@ impl Terminal {
             scroll: HashMap::new(),
             #[cfg(test)]
             launch: None,
-        }
+        };
+        terminal.bind_window(w, cx);
+        terminal
     }
 
     pub(super) fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.visible {
+            if self.is_windowed()
+                && let Some(handle) = self.window
+                && w.window_handle() != handle.into()
+            {
+                self.focus_window_async(cx);
+                return;
+            }
             self.act(TerminalAction::Hide, w, cx);
             return;
         }
         self.visible = true;
-        self.previous = w.focused(cx);
+        if w.window_handle() == self.parent_window {
+            self.previous = w.focused(cx);
+        }
         cx.emit(LayoutChanged);
         if self.tabs.current().is_none() {
             self.act(TerminalAction::New, w, cx);
+        } else if self.is_windowed() {
+            self.ensure_window(w, cx);
         } else {
             self.present(w, cx);
         }
     }
 
     fn take_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.contains_focused(w, cx)
+        if w.window_handle() == self.parent_window
+            && !self.focus.contains_focused(w, cx)
             && let Some(origin) = w.focused(cx)
         {
             self.previous = Some(origin);
@@ -311,6 +339,25 @@ impl Terminal {
                 };
                 self.tabs.close(target)
             }
+            CloseWindowNow => {
+                self.tabs.close_all();
+                self.drag = None;
+                self.visible = false;
+                self.panel = None;
+                self.hide_sessions();
+                if self.is_detached() {
+                    self.close_window_async(cx);
+                    self.activate_parent_async(true, cx);
+                }
+                cx.emit(LayoutChanged);
+                cx.notify();
+                return;
+            }
+            DockBack => {
+                let target = self.preferences.layout.last_dock();
+                self.place(target, w, cx);
+                return;
+            }
             Cancel if self.tabs.current().is_none() => {
                 self.act(Hide, w, cx);
                 return;
@@ -320,6 +367,14 @@ impl Terminal {
                 self.drag = None;
                 self.visible = false;
                 self.panel = None;
+                if self.is_detached() {
+                    self.hide_sessions();
+                    self.close_window_async(cx);
+                    self.activate_parent_async(true, cx);
+                    cx.emit(LayoutChanged);
+                    cx.notify();
+                    return;
+                }
                 if self.focus.contains_focused(w, cx)
                     && let Some(prev) = self.previous.take()
                 {
@@ -331,6 +386,12 @@ impl Terminal {
             }
             Maximize => {
                 self.drag = None;
+                if self.is_windowed() {
+                    if self.window.is_some_and(|h| w.window_handle() == h.into()) {
+                        w.zoom_window();
+                    }
+                    return;
+                }
                 self.maximized = !self.maximized;
                 cx.emit(LayoutChanged);
                 Ok(())
@@ -341,6 +402,14 @@ impl Terminal {
             self.error = Some(format!("{e:#}"));
         } else if self.tabs.current().is_none() && matches!(action, Close(_) | Confirm) {
             self.act(Hide, w, cx);
+            return;
+        }
+        if self.visible
+            && self.is_windowed()
+            && self.window.is_none_or(|h| w.window_handle() != h.into())
+        {
+            self.ensure_window(w, cx);
+            cx.notify();
             return;
         }
         self.present(w, cx);
@@ -397,8 +466,19 @@ impl Terminal {
         if self.panel.is_some() {
             if key == "escape" {
                 self.act(Cancel, w, cx);
-            } else if key == "enter" && matches!(self.panel, Some(Panel::Confirm(_))) && command {
-                self.act(Confirm, w, cx);
+            } else if key == "enter" && command {
+                if matches!(self.panel, Some(Panel::Confirm(_))) {
+                    self.act(Confirm, w, cx);
+                } else if matches!(self.panel, Some(Panel::CloseWindow)) {
+                    self.act(CloseWindowNow, w, cx);
+                }
+            }
+            return;
+        }
+        if self.is_windowed() && command && m.shift && key == "w" {
+            if self.should_close_window(w, cx) {
+                self.close_window_async(cx);
+                self.activate_parent_async(true, cx);
             }
             return;
         }
