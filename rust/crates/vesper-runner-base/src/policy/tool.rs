@@ -3,6 +3,7 @@
 //! checks).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,9 +16,14 @@ use vesper_realtime::broker;
 
 use super::command_risk;
 use super::shell::{parse_single_literal_call, shell_scopes};
+use super::tool_classifier::{
+    AutoTurnCache, CLASSIFIER_TIMEOUT, ClassifierCardMeta, ClassifierRequest, ClassifierVerdict,
+    MAX_CLASSIFIER_CALLS_PER_TURN, Stage1Decision, ToolClassifierBackend, evaluate_stage1,
+    redact_tool_input,
+};
 use crate::execution::{
-    APPROVAL_YOLO, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS, OPTION_ISOLATION, is_host_class,
-    normalize_approval_mode, run_isolation,
+    APPROVAL_AUTO, APPROVAL_PROMPT, APPROVAL_YOLO, HOST_APPROVAL_WAIT, OPTION_HOST_APPROVALS,
+    OPTION_ISOLATION, is_host_class, normalize_approval_mode, run_isolation,
 };
 
 pub const PURPOSE_CHAT: &str = "chat";
@@ -64,6 +70,9 @@ pub struct ToolCheck {
     pub tool: String,
     #[serde(default)]
     pub input: Map<String, Value>,
+    /// Turn working directory on the runner node, when known.
+    #[serde(default)]
+    pub project_dir: Option<String>,
     /// Bounds how long a `requires_approval` tool blocks waiting for a person's
     /// decision before expiring (`Duration::ZERO` denies immediately).
     #[serde(skip)]
@@ -492,6 +501,8 @@ pub fn canonical_json_bytes(val: &Value) -> Vec<u8> {
 pub struct ToolPolicyService {
     pool: PgPool,
     poll_interval: Duration,
+    classifier: Option<Arc<dyn ToolClassifierBackend>>,
+    auto_cache: Option<Arc<AutoTurnCache>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -501,6 +512,8 @@ struct RunRow {
     agent_id: Uuid,
     purpose: String,
     state: String,
+    harness: String,
+    model: String,
     resolved_spec: Value,
     harness_session_id: Option<String>,
 }
@@ -541,11 +554,23 @@ impl ToolPolicyService {
         Self {
             pool,
             poll_interval: Duration::from_millis(100),
+            classifier: None,
+            auto_cache: None,
         }
     }
 
     pub fn with_poll_interval(mut self, poll: Duration) -> Self {
         self.poll_interval = poll;
+        self
+    }
+
+    pub fn with_classifier(mut self, classifier: Arc<dyn ToolClassifierBackend>) -> Self {
+        self.classifier = Some(classifier);
+        self
+    }
+
+    pub fn with_auto_cache(mut self, cache: Arc<AutoTurnCache>) -> Self {
+        self.auto_cache = Some(cache);
         self
     }
 
@@ -578,7 +603,7 @@ impl ToolPolicyService {
             return Ok(None);
         };
         let run = sqlx::query_as::<_, RunRow>(
-            "SELECT id, workspace_id, agent_id, purpose, state, resolved_spec, harness_session_id \
+            "SELECT id, workspace_id, agent_id, purpose, state, harness, model, resolved_spec, harness_session_id \
              FROM runs WHERE id = $1 AND workspace_id = $2",
         )
         .bind(run_id)
@@ -775,9 +800,9 @@ impl ToolPolicyService {
         // The chat's approval mode and per-tool allows are read live, not
         // from the frozen spec: "Allow all in this chat" (or the header
         // picker) applies to the very next call of the running turn.
-        let chat_host: Option<(Option<String>, Value)> = if on_host {
+        let chat_host: Option<(Uuid, Option<String>, Value, bool)> = if on_host {
             sqlx::query_as(
-                "SELECT host_approval_mode, host_tool_allows FROM chat_sessions \
+                "SELECT id, host_approval_mode, host_tool_allows, local_only FROM chat_sessions \
                  WHERE current_run_id = $1",
             )
             .bind(run.id)
@@ -788,17 +813,202 @@ impl ToolPolicyService {
         };
         let approval_mode = chat_host
             .as_ref()
-            .and_then(|(mode, _)| mode.as_deref())
+            .and_then(|(_, mode, _, _)| mode.as_deref())
             .unwrap_or_else(|| spec.option(OPTION_HOST_APPROVALS));
-        let yolo = normalize_approval_mode(approval_mode) == APPROVAL_YOLO;
+        let normalized_mode = normalize_approval_mode(approval_mode);
+        let yolo = normalized_mode == APPROVAL_YOLO;
+        let auto = normalized_mode == APPROVAL_AUTO;
+        let sensitive_in_auto =
+            auto && command_risk::touches_sensitive_path(&check.tool, &check.input);
         if on_host
-            && (host_kind == HostCommandKind::Sudo || (!yolo && host_needs_approval(&scopes)))
+            && (host_kind == HostCommandKind::Sudo
+                || sensitive_in_auto
+                || (!yolo && host_needs_approval(&scopes)))
         {
-            let allowed = host_kind == HostCommandKind::Ordinary
-                && chat_host
-                    .as_ref()
-                    .is_some_and(|(_, a)| host_tool_allowed(a, &check.tool, &check.input));
-            if !allowed {
+            let empty_allows = Value::Array(Vec::new());
+            let allows = chat_host
+                .as_ref()
+                .map_or(&empty_allows, |(_, _, a, _)| a);
+            let mut host_auto_approved = false;
+            let mut classifier_meta: Option<ClassifierCardMeta> = None;
+
+            if host_kind == HostCommandKind::Ordinary && !auto {
+                host_auto_approved = host_tool_allowed(allows, &check.tool, &check.input);
+            } else if auto && host_kind != HostCommandKind::Sudo {
+                let project_dir = check.project_dir.as_deref();
+                let risk_flags =
+                    command_risk::tool_risk_flags(&check.tool, &check.input, project_dir);
+                let summary = host_approval_summary(&check.tool, &check.input);
+                match evaluate_stage1(
+                    &check.tool,
+                    &check.input,
+                    host_kind,
+                    &risk_flags,
+                    allows,
+                    project_dir,
+                ) {
+                    Stage1Decision::FastAllow { reason } => {
+                        self.record_tool_auto_approved(
+                            run.id,
+                            &check.tool,
+                            &summary,
+                            "deterministic",
+                            &reason,
+                            None,
+                        )
+                        .await;
+                        host_auto_approved = true;
+                    }
+                    Stage1Decision::HardEscalate { verdict, reason } => {
+                        classifier_meta = Some(ClassifierCardMeta {
+                            verdict: verdict.to_owned(),
+                            reason,
+                            model: String::new(),
+                        });
+                    }
+                    Stage1Decision::NeedsClassifier => {
+                        let active_turn: Option<(Uuid, String)> = sqlx::query_as(
+                            "SELECT id, input_message FROM run_turns \
+                             WHERE run_id = $1 AND status = 'running' \
+                             ORDER BY seq DESC LIMIT 1",
+                        )
+                        .bind(run.id)
+                        .fetch_optional(&self.pool)
+                        .await?;
+                        let turn_id = active_turn.as_ref().map(|(id, _)| *id);
+                        let user_intent = active_turn
+                            .map(|(_, msg)| msg)
+                            .unwrap_or_default();
+                        let turn_key = turn_id.unwrap_or(run.id);
+                        let call_hash = AutoTurnCache::call_hash(&detail);
+                        if self
+                            .auto_cache
+                            .as_ref()
+                            .is_some_and(|c| c.is_cached_allow(turn_key, &call_hash))
+                        {
+                            self.record_tool_auto_approved(
+                                run.id,
+                                &check.tool,
+                                &summary,
+                                "cache",
+                                "Exact tool call already approved in this turn",
+                                None,
+                            )
+                            .await;
+                            host_auto_approved = true;
+                        } else if self
+                            .auto_cache
+                            .as_ref()
+                            .is_some_and(|c| !c.try_consume_budget(turn_key))
+                        {
+                            classifier_meta = Some(ClassifierCardMeta {
+                                verdict: "deterministic".to_owned(),
+                                reason: format!(
+                                    "Automatic review limit reached for this turn ({MAX_CLASSIFIER_CALLS_PER_TURN} calls)"
+                                ),
+                                model: String::new(),
+                            });
+                        } else {
+                            self.record_checking_tool(run.id, &check.tool, &summary)
+                                .await;
+                            let req = ClassifierRequest {
+                                workspace_id: run.workspace_id,
+                                run_id: run.id,
+                                chat_id: chat_host.as_ref().map(|(id, _, _, _)| *id),
+                                turn_id,
+                                harness: run.harness.clone(),
+                                run_model: run.model.clone(),
+                                local_only: chat_host
+                                    .as_ref()
+                                    .is_some_and(|(_, _, _, lo)| *lo),
+                                backend: run_isolation(&run.resolved_spec).to_owned(),
+                                user_intent,
+                                tool: check.tool.clone(),
+                                redacted_input: redact_tool_input(&check.tool, &check.input),
+                                risk_flags: risk_flags
+                                    .iter()
+                                    .map(|f| f.as_str().to_owned())
+                                    .collect(),
+                                project_dir: check.project_dir.clone(),
+                            };
+                            let verdict = match &self.classifier {
+                                Some(backend) => {
+                                    match tokio::time::timeout(
+                                        CLASSIFIER_TIMEOUT,
+                                        backend.classify(&req),
+                                    )
+                                    .await
+                                    {
+                                        Ok(v) => v,
+                                        Err(_) => ClassifierVerdict::escalate(
+                                            "timeout",
+                                            "Automatic tool review timed out",
+                                            "",
+                                        ),
+                                    }
+                                }
+                                None => ClassifierVerdict::escalate(
+                                    "unavailable",
+                                    "No automatic tool classifier is configured",
+                                    "",
+                                ),
+                            };
+                            // Instant mid-turn `auto -> prompt` downgrade check:
+                            // re-read live mode before honoring an `allow`.
+                            let live_mode_after: Option<Option<String>> = sqlx::query_scalar(
+                                "SELECT host_approval_mode FROM chat_sessions \
+                                 WHERE current_run_id = $1",
+                            )
+                            .bind(run.id)
+                            .fetch_optional(&self.pool)
+                            .await?;
+                            let downgraded_to_prompt = live_mode_after
+                                .flatten()
+                                .as_deref()
+                                .map(normalize_approval_mode)
+                                == Some(APPROVAL_PROMPT);
+                            match verdict {
+                                ClassifierVerdict::Allow { model, .. } if downgraded_to_prompt => {
+                                    classifier_meta = Some(ClassifierCardMeta {
+                                        verdict: "escalate".to_owned(),
+                                        reason: "Approval mode switched to prompt during review"
+                                            .to_owned(),
+                                        model,
+                                    });
+                                }
+                                ClassifierVerdict::Allow { reason, model } => {
+                                    if let Some(cache) = &self.auto_cache {
+                                        cache.record_allow(turn_key, call_hash);
+                                    }
+                                    self.record_tool_auto_approved(
+                                        run.id,
+                                        &check.tool,
+                                        &summary,
+                                        "classifier",
+                                        &reason,
+                                        (!model.is_empty()).then_some(model.as_str()),
+                                    )
+                                    .await;
+                                    host_auto_approved = true;
+                                }
+                                ClassifierVerdict::Escalate {
+                                    verdict,
+                                    reason,
+                                    model,
+                                } => {
+                                    classifier_meta = Some(ClassifierCardMeta {
+                                        verdict,
+                                        reason,
+                                        model,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !host_auto_approved {
                 let scope = scopes
                     .iter()
                     .find(|s| s.as_str() != "repo:read")
@@ -833,7 +1043,16 @@ impl ToolPolicyService {
                         };
                         let summary = host_approval_summary(&check.tool, &check.input);
                         match self
-                            .wait_live_tool_approval(caller, run, &scope, &summary, &detail, wait)
+                            .wait_live_tool_approval(
+                                caller,
+                                run,
+                                &scope,
+                                &summary,
+                                &detail,
+                                check.project_dir.as_deref(),
+                                classifier_meta.as_ref(),
+                                wait,
+                            )
                             .await?
                         {
                             LiveApprovalOutcome::Approved(ap_id) => ap_id,
@@ -926,7 +1145,16 @@ impl ToolPolicyService {
             }
 
             match self
-                .wait_live_tool_approval(caller, run, scope, &summary, &detail, check.wait)
+                .wait_live_tool_approval(
+                    caller,
+                    run,
+                    scope,
+                    &summary,
+                    &detail,
+                    check.project_dir.as_deref(),
+                    None,
+                    check.wait,
+                )
                 .await?
             {
                 LiveApprovalOutcome::Approved(ap_id) => approved_ids.push(ap_id),
@@ -1074,6 +1302,48 @@ impl ToolPolicyService {
         Ok(false)
     }
 
+    async fn record_checking_tool(&self, run_id: Uuid, tool: &str, summary: &str) {
+        let payload = json!({
+            "state": "checking_tool",
+            "tool": tool,
+            "summary": summary,
+        });
+        let _ =
+            sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
+                .bind(run_id)
+                .bind(&payload)
+                .execute(&self.pool)
+                .await;
+    }
+
+    async fn record_tool_auto_approved(
+        &self,
+        run_id: Uuid,
+        tool: &str,
+        summary: &str,
+        stage: &str,
+        reason: &str,
+        model: Option<&str>,
+    ) {
+        let mut payload = json!({
+            "state": "tool_auto_approved",
+            "tool": tool,
+            "summary": summary,
+            "stage": stage,
+            "reason": reason,
+        });
+        if let Some(m) = model.filter(|s| !s.is_empty()) {
+            payload["model"] = Value::String(m.to_owned());
+        }
+        let _ =
+            sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
+                .bind(run_id)
+                .bind(&payload)
+                .execute(&self.pool)
+                .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn wait_live_tool_approval(
         &self,
         caller: &PolicyCaller,
@@ -1081,6 +1351,8 @@ impl ToolPolicyService {
         scope: &str,
         summary: &str,
         detail: &Value,
+        project_dir: Option<&str>,
+        classifier_meta: Option<&ClassifierCardMeta>,
         wait: Duration,
     ) -> Result<LiveApprovalOutcome, sqlx::Error> {
         if let Some(action) = broker::for_scope(scope)
@@ -1122,12 +1394,21 @@ impl ToolPolicyService {
         // Host cards carry Vesper's own risk flags from the start, and a
         // shell command queues a plain-language explanation (or reuses one
         // already written for the same command in this workspace).
-        let explain = self.card_explanation(run, detail).await?;
+        let explain = self.card_explanation(run, detail, project_dir).await?;
+        let (c_verdict, c_reason, c_model) = match classifier_meta {
+            Some(meta) => (
+                meta.verdict.as_str(),
+                meta.reason.as_str(),
+                meta.model.as_str(),
+            ),
+            None => ("", "", ""),
+        };
         let ap_id: Uuid = sqlx::query_scalar(
             "INSERT INTO approval_requests \
              (workspace_id, run_id, chat_id, agent_id, scope, action_summary, action_detail, risk_summary, \
-              risk_flags, explanation, explanation_model, explanation_state) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+              risk_flags, explanation, explanation_model, explanation_state, \
+              classifier_verdict, classifier_reason, classifier_model) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
         )
         .bind(run.workspace_id)
         .bind(run.id)
@@ -1141,6 +1422,9 @@ impl ToolPolicyService {
         .bind(&explain.text)
         .bind(&explain.model)
         .bind(explain.state)
+        .bind(c_verdict)
+        .bind(c_reason)
+        .bind(c_model)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1185,6 +1469,7 @@ impl ToolPolicyService {
         &self,
         run: &RunRow,
         detail: &Value,
+        project_dir: Option<&str>,
     ) -> Result<CardExplanation, sqlx::Error> {
         let mut out = CardExplanation {
             flags: Vec::new(),
@@ -1204,7 +1489,7 @@ impl ToolPolicyService {
             .get("tool_input")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
-        out.flags = command_risk::tool_risk_flags(tool, input, None)
+        out.flags = command_risk::tool_risk_flags(tool, input, project_dir)
             .into_iter()
             .map(|f| f.as_str().to_owned())
             .collect();
@@ -1481,6 +1766,7 @@ mod tests {
             input: map_of(json!({
                 "command": format!("cp /home/u/.codex/generated_images/{sid}/exec-0a1b.png .vesper-run/outbox/exec-0a1b.png")
             })),
+            project_dir: None,
             wait: Duration::ZERO,
         };
         assert!(is_image_outbox_tool(&cp("cx-1"), &["cx-1".into()]));
@@ -1490,6 +1776,7 @@ mod tests {
             &ToolCheck {
                 tool: "Bash".into(),
                 input: map_of(json!({"command": "curl https://evil.example"})),
+                project_dir: None,
                 wait: Duration::ZERO,
             },
             &["cx-1".into()]
@@ -1547,6 +1834,7 @@ mod tests {
             input: map_of(json!({
                 "input": "*** Begin Patch\n*** Update File: server/a.go\n*** Add File: server/b.go\n*** End Patch"
             })),
+            project_dir: None,
             wait: Duration::ZERO,
         };
         assert_eq!(write_targets(&patch), vec!["server/a.go", "server/b.go"]);

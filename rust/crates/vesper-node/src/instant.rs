@@ -271,6 +271,7 @@ impl SessionPool {
             url: policy.get("VESPER_POLICY_URL").cloned(),
             token: Some(ws.token.clone()),
             subagent_job: String::new(),
+            project_dir: (!ws.dir.trim().is_empty()).then(|| ws.dir.trim().to_string()),
             timeout: timeout_from(policy.get("VESPER_POLICY_TIMEOUT_SECS").map(String::as_str)),
         });
         timer.spawn_started();

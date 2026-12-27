@@ -182,6 +182,9 @@ pub fn hook_environment_at(
     env.insert("VESPER_POLICY_URL".into(), u.to_string());
     env.insert("VESPER_STEER_URL".into(), steer.to_string());
     env.insert("VESPER_POLICY_TOKEN".into(), ws.policy_token().to_string());
+    if !ws.dir.trim().is_empty() {
+        env.insert("VESPER_PROJECT_DIR".into(), ws.dir.trim().to_string());
+    }
     if ws.policy_wait_secs > 0 {
         env.insert(
             "VESPER_POLICY_TIMEOUT_SECS".into(),

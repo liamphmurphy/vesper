@@ -177,6 +177,10 @@ pub struct Service {
     /// without one repository gate settings can't be
     /// proposed and failed gates can't be remediated.
     pub pr_gates_engine: Option<Arc<dyn pr_gates::PrGatesEngine>>,
+    /// Dual-path fast classifier backing `host_approval_mode = "auto"`.
+    pub tool_classifier: Option<Arc<dyn crate::policy::ToolClassifierBackend>>,
+    /// Per-turn exact-match allow cache and Stage 2 call budget for `auto` mode.
+    pub auto_turn_cache: Arc<crate::policy::AutoTurnCache>,
 }
 
 impl std::fmt::Debug for Service {
@@ -217,6 +221,8 @@ impl Service {
 
             playground_rules: None,
             pr_gates_engine: None,
+            tool_classifier: None,
+            auto_turn_cache: Arc::new(crate::policy::AutoTurnCache::default()),
         }
     }
 }

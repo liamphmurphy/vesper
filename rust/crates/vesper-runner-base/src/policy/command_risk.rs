@@ -504,6 +504,276 @@ fn is_outside(path: &str, project_dir: Option<&str>) -> bool {
     false
 }
 
+/// Reports whether `project_dir` is a concrete project path safe to use as an
+/// in-project fast-allow root: absolute, no `..` components, and never `/` or
+/// a bare home directory (`/Users/<name>`, `/home/<name>`, `/root`).
+#[must_use]
+pub fn is_valid_project_dir(project_dir: &str) -> bool {
+    let dir = project_dir.trim().trim_end_matches('/');
+    if !dir.starts_with('/') || dir.is_empty() || dir == "/" {
+        return false;
+    }
+    let parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.iter().any(|p| *p == ".." || *p == ".") {
+        return false;
+    }
+    if parts == ["root"] {
+        return false;
+    }
+    if parts.len() == 2 && matches!(parts[0], "Users" | "home") {
+        return false;
+    }
+    if is_system_path(dir) {
+        return false;
+    }
+    true
+}
+
+/// Lexically resolves `path` against `project_dir` and returns `true` only when
+/// `project_dir` is valid and `path` stays strictly inside `project_dir`.
+#[must_use]
+pub fn is_verified_in_project_path(path: &str, project_dir: &str) -> bool {
+    if !is_valid_project_dir(project_dir) {
+        return false;
+    }
+    let raw = path.trim();
+    if raw.is_empty()
+        || raw.contains("://")
+        || raw.contains('\0')
+        || raw == "~"
+        || raw.starts_with("~/")
+        || raw.contains("$HOME")
+        || raw.contains("${HOME}")
+    {
+        return false;
+    }
+    let normalized_root = normalize_lexical(project_dir.trim());
+    let candidate = if raw.starts_with('/') {
+        normalize_lexical(raw)
+    } else {
+        normalize_lexical(&format!("{normalized_root}/{raw}"))
+    };
+    candidate == normalized_root
+        || candidate
+            .strip_prefix(&normalized_root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn normalize_lexical(path: &str) -> String {
+    let rooted = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if rooted {
+                    parts.pop();
+                } else {
+                    parts.push("..");
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    if rooted {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Reports whether a path references a sensitive credential, key, persistence,
+/// hook, or secret location that `auto` mode must always escalate to a human.
+#[must_use]
+pub fn is_sensitive_path(path: &str) -> bool {
+    let trimmed = path.trim().trim_matches(['"', '\'']);
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let normalized = lower.replace('\\', "/");
+
+    // System authentication & privilege files.
+    for sys in [
+        "/etc/sudoers",
+        "/private/etc/sudoers",
+        "/etc/passwd",
+        "/private/etc/passwd",
+        "/etc/shadow",
+        "/etc/master.passwd",
+        "/private/etc/master.passwd",
+        "/etc/pam.d",
+        "/etc/ssh",
+    ] {
+        if normalized == sys || normalized.starts_with(&format!("{sys}/")) {
+            return true;
+        }
+    }
+
+    let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return false;
+    }
+
+    // Sensitive directory segments anywhere in the path.
+    for seg in &segments {
+        if matches!(
+            *seg,
+            ".ssh"
+                | ".aws"
+                | ".gnupg"
+                | ".kube"
+                | ".azure"
+                | ".1password"
+                | ".password-store"
+                | ".vesper-run"
+                | "keychains"
+                | "launchagents"
+                | "launchdaemons"
+        ) {
+            return true;
+        }
+    }
+
+    // Multi-segment sensitive paths.
+    for pair in segments.windows(2) {
+        if matches!(
+            (pair[0], pair[1]),
+            (".git", "hooks")
+                | (".git", "config")
+                | (".config", "gcloud")
+                | (".config", "gh")
+                | (".docker", "config.json")
+                | ("application support", "1password")
+        ) {
+            return true;
+        }
+    }
+
+    // Sensitive filenames (exact basename match).
+    if let Some(base) = segments.last().copied() {
+        if matches!(
+            base,
+            ".bashrc"
+                | ".bash_profile"
+                | ".zshrc"
+                | ".zprofile"
+                | ".zshenv"
+                | ".profile"
+                | ".login"
+                | ".zlogin"
+                | ".cshrc"
+                | ".tcshrc"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".yarnrc"
+                | ".yarnrc.yml"
+                | ".git-credentials"
+                | ".pgpass"
+                | ".my.cnf"
+                | "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
+                | "authorized_keys"
+                | "credentials.json"
+                | "credentials"
+                | "keychain-2.db"
+                | "login.keychain-db"
+        ) {
+            return true;
+        }
+        // `.env` and `.env.*` except harmless templates.
+        if (base == ".env" || base.starts_with(".env."))
+            && !matches!(
+                base,
+                ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+            )
+        {
+            return true;
+        }
+        if base.ends_with(".pem")
+            || base.ends_with(".p12")
+            || base.ends_with(".pfx")
+            || base.ends_with(".keychain")
+            || base.ends_with(".keychain-db")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reports whether a tool call touches a sensitive credential, persistence,
+/// hook, or secret path — even on shell read commands like `cat ~/.ssh/id_rsa`.
+#[must_use]
+pub fn touches_sensitive_path(tool: &str, input: &Map<String, Value>) -> bool {
+    if is_shell_tool(tool) {
+        let cmd = shell_command(input);
+        let mut cmds = Vec::new();
+        lenient_commands(cmd, 0, &mut cmds);
+        for c in &cmds {
+            if let Some(first) = c.words.first() {
+                let prog = strip_version(&basename(first).to_ascii_lowercase()).to_owned();
+                let sub = c.words.get(1).map(|s| s.to_ascii_lowercase());
+                if prog == "security"
+                    && matches!(
+                        sub.as_deref(),
+                        Some(
+                            "find-generic-password"
+                                | "find-internet-password"
+                                | "dump-keychain"
+                                | "export"
+                                | "unlock-keychain"
+                                | "add-generic-password"
+                                | "add-internet-password"
+                        )
+                    )
+                {
+                    return true;
+                }
+            }
+            for w in &c.words {
+                if path_words(w).any(is_sensitive_path) || is_sensitive_path(w) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    for key in ["file_path", "notebook_path", "path"] {
+        if let Some(p) = input.get(key).and_then(Value::as_str)
+            && is_sensitive_path(p)
+        {
+            return true;
+        }
+    }
+    if tool == "apply_patch" {
+        let patch = ["input", "patch", "command"]
+            .into_iter()
+            .find_map(|k| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .unwrap_or("");
+        for line in patch.lines() {
+            let line = line.trim();
+            for hdr in [
+                "*** Add File:",
+                "*** Update File:",
+                "*** Delete File:",
+                "*** Move to:",
+            ] {
+                if let Some(rest) = line.strip_prefix(hdr)
+                    && is_sensitive_path(rest.trim())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Top-level folders of macOS and other Unixes that no project lives in.
 fn is_system_path(path: &str) -> bool {
     const SYSTEM: &[&str] = &[
@@ -692,5 +962,71 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn verified_in_project_paths_and_sensitive_paths() {
+        assert!(is_valid_project_dir("/Users/me/code/app"));
+        assert!(!is_valid_project_dir("/"));
+        assert!(!is_valid_project_dir("/Users/me"));
+        assert!(!is_valid_project_dir("/home/alice"));
+        assert!(!is_valid_project_dir("/etc"));
+        assert!(!is_valid_project_dir("/Users/me/../other"));
+
+        assert!(is_verified_in_project_path(
+            "/Users/me/code/app/src/lib.rs",
+            "/Users/me/code/app"
+        ));
+        assert!(is_verified_in_project_path(
+            "src/lib.rs",
+            "/Users/me/code/app"
+        ));
+        assert!(!is_verified_in_project_path(
+            "../other/secret.rs",
+            "/Users/me/code/app"
+        ));
+        assert!(!is_verified_in_project_path(
+            "/Users/me/code/app/../../.zshrc",
+            "/Users/me/code/app"
+        ));
+        assert!(!is_verified_in_project_path(
+            "~/.ssh/config",
+            "/Users/me/code/app"
+        ));
+
+        for sensitive in [
+            "~/.ssh/id_rsa",
+            "/Users/me/.aws/credentials",
+            "/Users/me/code/app/.git/hooks/pre-commit",
+            "/Users/me/code/app/.vesper-run/tool-policy.py",
+            "/Users/me/code/app/.env",
+            "/Users/me/code/app/.env.production",
+            "~/Library/Keychains/login.keychain-db",
+            "~/Library/LaunchAgents/com.evil.plist",
+            "/etc/sudoers",
+            "~/.zshrc",
+        ] {
+            assert!(is_sensitive_path(sensitive), "expected sensitive: {sensitive}");
+        }
+        for safe in [
+            "/Users/me/code/app/src/main.rs",
+            "/Users/me/code/app/.env.example",
+            "/Users/me/code/app/README.md",
+        ] {
+            assert!(!is_sensitive_path(safe), "expected non-sensitive: {safe}");
+        }
+
+        let bash = |cmd: &str| {
+            serde_json::json!({"command": cmd})
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        assert!(touches_sensitive_path("Bash", &bash("cat ~/.ssh/id_rsa")));
+        assert!(touches_sensitive_path(
+            "Bash",
+            &bash("security find-generic-password -s foo")
+        ));
+        assert!(!touches_sensitive_path("Bash", &bash("cargo test -p vesper")));
     }
 }

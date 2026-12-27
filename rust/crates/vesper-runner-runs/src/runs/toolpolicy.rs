@@ -16,7 +16,13 @@ pub use crate::policy::tool::{
 
 impl Service {
     fn tool_policy(&self) -> ToolPolicyService {
-        ToolPolicyService::new(self.pool.clone()).with_poll_interval(self.poll_interval())
+        let mut svc = ToolPolicyService::new(self.pool.clone())
+            .with_poll_interval(self.poll_interval())
+            .with_auto_cache(std::sync::Arc::clone(&self.auto_turn_cache));
+        if let Some(classifier) = &self.tool_classifier {
+            svc = svc.with_classifier(std::sync::Arc::clone(classifier));
+        }
+        svc
     }
 
     /// Evaluates a tool call against the run's frozen definition and the

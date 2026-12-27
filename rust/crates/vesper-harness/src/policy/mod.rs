@@ -34,6 +34,8 @@ pub struct PolicyEnv {
     pub token: Option<String>,
     /// `VESPER_SUBAGENT_JOB_ID`; empty means none.
     pub subagent_job: String,
+    /// `VESPER_PROJECT_DIR`; absolute turn working directory when known.
+    pub project_dir: Option<String>,
     pub timeout: Duration,
 }
 
@@ -43,6 +45,10 @@ impl PolicyEnv {
             url: std::env::var("VESPER_POLICY_URL").ok(),
             token: std::env::var("VESPER_POLICY_TOKEN").ok(),
             subagent_job: std::env::var("VESPER_SUBAGENT_JOB_ID").unwrap_or_default(),
+            project_dir: std::env::var("VESPER_PROJECT_DIR")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             timeout: timeout_from(std::env::var("VESPER_POLICY_TIMEOUT_SECS").ok().as_deref()),
         }
     }
@@ -197,7 +203,16 @@ async fn request(
         .url
         .as_deref()
         .ok_or(Unavailable::Env("VESPER_POLICY_URL"))?;
-    let body = json!({ "tool": tool, "input": input }).to_string();
+    let mut payload = json!({ "tool": tool, "input": input });
+    if let Some(dir) = env
+        .project_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload["project_dir"] = Value::String(dir.to_owned());
+    }
+    let body = payload.to_string();
     let client = reqwest::Client::builder()
         // Credentials must never follow a redirect to another origin.
         .redirect(reqwest::redirect::Policy::none())

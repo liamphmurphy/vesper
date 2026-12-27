@@ -115,6 +115,7 @@ fn env(url: &str) -> PolicyEnv {
         url: Some(url.to_string()),
         token: Some("tok-123".into()),
         subagent_job: String::new(),
+        project_dir: None,
         timeout: Duration::from_secs(5),
     }
 }
