@@ -86,12 +86,13 @@ elif [[ -x "${repo_root}/macos/.build/release/vesper-vz" ]]; then
   chmod 0755 "${res_dir}/bin/vesper-vz"
 fi
 
-# Stage the Rust sidecar helpers: vesper-sandbox (Code Mode JS sandbox) and
-# vesper-codegraph (polyglot tree-sitter symbol indexer + native grep).
+# Stage the Rust sidecar helper vesper-codegraph (polyglot tree-sitter symbol
+# indexer + native grep). vesper-sandbox went with Code Mode; a staging dir
+# from before then must not bundle it.
+rm -f "${res_dir}/bin/vesper-sandbox"
 if command -v cargo >/dev/null 2>&1; then
-  echo "Building Rust sidecar helpers (vesper-sandbox, vesper-codegraph)..."
+  echo "Building the Rust sidecar helper (vesper-codegraph)..."
   cargo build --manifest-path "${repo_root}/rust/Cargo.toml" --release \
-    -p vesper-sandbox --bin vesper-sandbox \
     -p vesper-codegraph --bin vesper-codegraph
 fi
 # vesper-contained-exec (contained turns' Seatbelt helper) is a workspace of
@@ -107,15 +108,10 @@ if [[ -x "${repo_root}/rust/contained-exec/target/release/vesper-contained-exec"
 else
   echo "warning: vesper-contained-exec missing; contained turns will refuse to run" >&2
 fi
-for rust_bin in vesper-sandbox vesper-codegraph; do
-  if [[ -x "${repo_root}/rust/target/release/${rust_bin}" ]]; then
-    cp -f "${repo_root}/rust/target/release/${rust_bin}" "${res_dir}/bin/${rust_bin}"
-    chmod 0755 "${res_dir}/bin/${rust_bin}"
-  elif [[ "${rust_bin}" == "vesper-sandbox" ]]; then
-    echo "Missing ${rust_bin} (install cargo/rustc and run make build-rust)" >&2
-    exit 1
-  fi
-done
+if [[ -x "${repo_root}/rust/target/release/vesper-codegraph" ]]; then
+  cp -f "${repo_root}/rust/target/release/vesper-codegraph" "${res_dir}/bin/vesper-codegraph"
+  chmod 0755 "${res_dir}/bin/vesper-codegraph"
+fi
 
 if [[ ! -s "${img_cache}/vmlinux" ]]; then
   echo "Missing ${img_cache}/vmlinux (run make mac-app or deploy/microvm/build-images.sh --auto)" >&2

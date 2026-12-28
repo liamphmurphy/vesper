@@ -7,7 +7,8 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 /// Distinct untrusted external-data tools invoked across all runs of a chat,
-/// including both direct tool_call events and tainted Code Mode script runs.
+/// including both direct tool_call events and tainted script runs (Code Mode
+/// is gone, but a chat that ran a tainted script before then stays tainted).
 pub async fn chat_taint_sources<'e>(
     db: impl PgExecutor<'e>,
     chat_id: Uuid,

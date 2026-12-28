@@ -1,6 +1,6 @@
 //! Layer 2 runner domain services that sit below the runs state machine:
 //! the runner store, agents, personas, chat models, local models, policy,
-//! schedules, usage, repositories, heartbeat, doctor, PR gates and codemode.
+//! schedules, usage, repositories, heartbeat, doctor and PR gates.
 //! Split out of `vesper-runner`, which re-exports every module at the same
 //! path (`vesper_runner::store`, ...).
 
@@ -8,7 +8,6 @@ pub mod agents;
 pub mod auth_profiles;
 pub mod capprofile;
 pub mod chatmodels;
-pub mod codemode;
 pub mod doctor;
 pub mod execution;
 pub mod heartbeat;

@@ -140,7 +140,7 @@ gpui-check-changed: ## Build and test GPUI (make -C macos gpui-check) when chang
 build-rust-bins: ## Build debug Rust workspace binaries using the shared mold build cache
 	CARGO_BUILD_JOBS=$${CARGO_BUILD_JOBS:-2} cargo build --manifest-path rust/Cargo.toml --bins
 
-build-rust: ## Build release Rust sidecar binaries (vesper-sandbox, vesper-codegraph)
+build-rust: ## Build release Rust sidecar binaries (vesper-codegraph)
 	cargo build --manifest-path rust/Cargo.toml --release --bins
 
 build-rust-server: ## Build release Rust server binaries (vesper, fake-harness)

@@ -166,7 +166,7 @@ sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper
 if [[ -x "${contents}/Resources/bin/vesper-vz" ]]; then
   sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper-vz" 2>&1 | grep -v 'replacing existing signature' || true
 fi
-for helper in vesper-matte vesper-pdf vesper-sandbox vesper-codegraph; do
+for helper in vesper-matte vesper-pdf vesper-codegraph; do
   if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
     sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
   fi

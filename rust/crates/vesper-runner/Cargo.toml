@@ -1,6 +1,6 @@
 [package]
 name = "vesper-runner"
-description = "Layer 2: runner execution engine, runs state machine, policy engine, microVM host/egress proxy, local-runner lease coordinator, personas, agents, chatmodels, usage, heartbeat and codemode."
+description = "Layer 2: runner execution engine, runs state machine, policy engine, microVM host/egress proxy, local-runner lease coordinator, personas, agents, chatmodels, usage and heartbeat."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

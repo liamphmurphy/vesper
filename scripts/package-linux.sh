@@ -81,7 +81,6 @@ find_host_virtiofsd() {
 install_binary rust/vesper-gpui vesper-gpui
 if ((!client)); then
     install_binary rust vesper
-    install_binary rust vesper-sandbox
     mkdir -p "$stage/fonts"
     cp -R assets/fonts/. "$stage/fonts/"
     bash scripts/bundle-postgres-linux.sh "$stage/postgres"

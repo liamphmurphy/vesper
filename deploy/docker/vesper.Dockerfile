@@ -29,7 +29,6 @@ COPY rust/crates ./rust/crates
 COPY rust/vesper-app-core ./rust/vesper-app-core
 COPY rust/vesper-client ./rust/vesper-client
 COPY rust/vesper-codegraph ./rust/vesper-codegraph
-COPY rust/vesper-sandbox ./rust/vesper-sandbox
 COPY rust/vesper-transport ./rust/vesper-transport
 COPY rust/vesper-tui ./rust/vesper-tui
 COPY rust/xtask ./rust/xtask
@@ -37,9 +36,8 @@ COPY rust/xtask ./rust/xtask
 RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vesper-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vesper-cargo-target-${TARGETARCH},target=/src/rust/target,sharing=locked \
-    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper -p vesper-sandbox --bin vesper-sandbox --locked \
- && install -Dm0755 rust/target/release/vesper /out/vesper \
- && install -Dm0755 rust/target/release/vesper-sandbox /out/vesper-sandbox
+    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked \
+ && install -Dm0755 rust/target/release/vesper /out/vesper
 
 FROM debian:bookworm-slim AS runtime
 
@@ -63,10 +61,7 @@ RUN groupadd --gid 65532 vesper \
 COPY --from=builder /src/assets/fonts/designs /usr/share/fonts/truetype/dejavu/designs
 COPY --from=builder /src/assets/fonts/slides /usr/share/fonts/truetype/dejavu/slides
 COPY --from=builder /out/vesper /usr/local/bin/vesper
-# Code Mode's run_script starts this sidecar from beside the server binary
-# (`codemode::resolve_bin`); without it every script fails to start.
-COPY --from=builder /out/vesper-sandbox /usr/local/bin/vesper-sandbox
-RUN chmod 0755 /usr/local/bin/vesper /usr/local/bin/vesper-sandbox
+RUN chmod 0755 /usr/local/bin/vesper
 
 ENV API_ADDR=0.0.0.0:8000 \
     BLOB_DIR=/var/lib/vesper/blobs \

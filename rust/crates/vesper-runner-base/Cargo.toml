@@ -1,6 +1,6 @@
 [package]
 name = "vesper-runner-base"
-description = "Layer 2: runner domain services below the runs state machine: store, agents, personas, chatmodels, local models, policy, schedule, usage, repositories, heartbeat, doctor, PR gates and codemode."
+description = "Layer 2: runner domain services below the runs state machine: store, agents, personas, chatmodels, local models, policy, schedule, usage, repositories, heartbeat, doctor and PR gates."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

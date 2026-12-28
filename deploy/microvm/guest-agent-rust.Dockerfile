@@ -15,7 +15,6 @@ COPY crates ./crates
 COPY bins ./bins
 COPY vesper-client ./vesper-client
 COPY vesper-codegraph ./vesper-codegraph
-COPY vesper-sandbox ./vesper-sandbox
 COPY vesper-transport ./vesper-transport
 COPY vesper-app-core ./vesper-app-core
 COPY vesper-tui ./vesper-tui
