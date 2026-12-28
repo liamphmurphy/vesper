@@ -31,6 +31,25 @@ pub struct CodeReviewFile {
     pub truncated: bool,
 }
 
+/// Structured Git LFS metadata extracted from a pointer diff so code reviews
+/// and PR gates display asset sizes and digests instead of raw pointer lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsChangeInfo {
+    /// New object's 64-hex SHA-256 OID (empty when deleted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oid: String,
+    /// New object's payload size in bytes (0 when deleted).
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_size: Option<u64>,
+    /// Concise human-readable summary (e.g.
+    /// `+ assets/hero.png [Git LFS · 4.2 MiB · sha256:9f3a1b2c…]`).
+    pub summary: String,
+}
+
 /// One file a coding chat turn changed. Its JSON is the contract's
 /// `ChatCodeChange`, stored on the assistant message as is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +67,10 @@ pub struct CodeChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfs: Option<LfsChangeInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// One record of `git diff --numstat -z`.
@@ -237,7 +260,12 @@ pub fn parse_code_changes(
             }
             ch.binary = ch.binary || s.binary;
             if !ch.binary && !s.hunks.is_empty() {
-                ch.patch = Some(s.hunks.clone());
+                if let Some(lfs) = detect_lfs_change(&ch.path, &s.hunks) {
+                    ch.patch = Some(lfs.summary.clone());
+                    ch.lfs = Some(lfs);
+                } else {
+                    ch.patch = Some(s.hunks.clone());
+                }
             }
         } else if !ch.binary {
             ch.truncated = true; // the patch output ran out before this file
@@ -265,10 +293,123 @@ pub fn untracked_change(path: &str, patch: &str, cut: bool) -> CodeChange {
     }
     (ch.additions, ch.deletions) = count_hunk_lines(&s.hunks);
     if !s.hunks.is_empty() {
-        ch.patch = Some(s.hunks.clone());
+        if let Some(lfs) = detect_lfs_change(&ch.path, &s.hunks) {
+            ch.patch = Some(lfs.summary.clone());
+            ch.lfs = Some(lfs);
+        } else {
+            ch.patch = Some(s.hunks.clone());
+        }
     }
     ch.truncated = cut;
     ch
+}
+
+const LFS_VERSION_LINE: &str = "version https://git-lfs.github.com/spec/v1";
+
+fn is_lfs_hex_oid(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_lfs_side(lines: &[&str]) -> Option<(String, u64)> {
+    let first = lines.first()?.trim_end_matches('\r');
+    if first != LFS_VERSION_LINE {
+        return None;
+    }
+    let mut oid = None;
+    let mut size = None;
+    for raw in &lines[1..] {
+        let line = raw.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("oid sha256:") {
+            if !is_lfs_hex_oid(rest) {
+                return None;
+            }
+            oid = Some(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix("size ") {
+            size = Some(rest.parse::<u64>().ok()?);
+        }
+    }
+    Some((oid?, size?))
+}
+
+fn fmt_iec_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Extracts structured Git LFS metadata from unified diff hunks when the old
+/// and/or new file content is a Git LFS v1 pointer.
+pub fn detect_lfs_change(path: &str, hunks: &str) -> Option<LfsChangeInfo> {
+    let mut old_lines: Vec<&str> = Vec::new();
+    let mut new_lines: Vec<&str> = Vec::new();
+    for line in hunks.lines() {
+        if line.starts_with("@@") || line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('+') {
+            new_lines.push(rest);
+        } else if let Some(rest) = line.strip_prefix('-') {
+            old_lines.push(rest);
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            old_lines.push(rest);
+            new_lines.push(rest);
+        }
+    }
+    let new_ptr = parse_lfs_side(&new_lines);
+    let old_ptr = parse_lfs_side(&old_lines);
+    match (old_ptr, new_ptr) {
+        (None, Some((oid, size))) => {
+            let short = oid.get(..8).unwrap_or(&oid);
+            Some(LfsChangeInfo {
+                summary: format!(
+                    "+ {path} [Git LFS · {} · sha256:{short}…]",
+                    fmt_iec_bytes(size)
+                ),
+                oid,
+                size,
+                old_oid: None,
+                old_size: None,
+            })
+        }
+        (Some((old_oid, old_size)), Some((oid, size))) => {
+            let short = oid.get(..8).unwrap_or(&oid);
+            Some(LfsChangeInfo {
+                summary: format!(
+                    "~ {path} [Git LFS · {} -> {} · sha256:{short}…]",
+                    fmt_iec_bytes(old_size),
+                    fmt_iec_bytes(size)
+                ),
+                oid,
+                size,
+                old_oid: Some(old_oid),
+                old_size: Some(old_size),
+            })
+        }
+        (Some((old_oid, old_size)), None) => {
+            let short = old_oid.get(..8).unwrap_or(&old_oid);
+            Some(LfsChangeInfo {
+                summary: format!(
+                    "- {path} [Git LFS · {} · sha256:{short}…]",
+                    fmt_iec_bytes(old_size)
+                ),
+                oid: String::new(),
+                size: 0,
+                old_oid: Some(old_oid),
+                old_size: Some(old_size),
+            })
+        }
+        (None, None) => None,
+    }
 }
 
 /// Enforces the contract's limits: at most [`CODE_CHANGE_MAX_FILES`] files,
@@ -598,5 +739,61 @@ diff --git a/mode.sh b/mode.sh\nold mode 100644\nnew mode 100755\n"
         ];
         let (trimmed, trunc) = apply_code_tree_budget_with_changed(many, &HashSet::new());
         assert!(trimmed.len() == CODE_REVIEW_MAX_TREE_FILES && trunc);
+    }
+
+    #[test]
+    fn parse_code_changes_formats_lfs_pointer_add_modify_and_delete() {
+        let oid1 = "9f3a1b2c00000000000000000000000000000000000000000000000000001111";
+        let oid2 = "abcdef1200000000000000000000000000000000000000000000000000002222";
+        let numstat = "3\t0\tassets/hero.png\02\t2\tassets/theme.ogg\00\t3\tassets/old.glb\0";
+        let patch = format!(
+            "diff --git a/assets/hero.png b/assets/hero.png\n\
+             new file mode 100644\n\
+             --- /dev/null\n\
+             +++ b/assets/hero.png\n\
+             @@ -0,0 +1,3 @@\n\
+             +version https://git-lfs.github.com/spec/v1\n\
+             +oid sha256:{oid1}\n\
+             +size 4404019\n\
+             diff --git a/assets/theme.ogg b/assets/theme.ogg\n\
+             --- a/assets/theme.ogg\n\
+             +++ b/assets/theme.ogg\n\
+             @@ -1,3 +1,3 @@\n\
+             \x20version https://git-lfs.github.com/spec/v1\n\
+             -oid sha256:{oid1}\n\
+             -size 1048576\n\
+             +oid sha256:{oid2}\n\
+             +size 2097152\n\
+             diff --git a/assets/old.glb b/assets/old.glb\n\
+             deleted file mode 100644\n\
+             --- a/assets/old.glb\n\
+             +++ /dev/null\n\
+             @@ -1,3 +0,0 @@\n\
+             -version https://git-lfs.github.com/spec/v1\n\
+             -oid sha256:{oid1}\n\
+             -size 524288\n"
+        );
+        let got = parse_code_changes(numstat.as_bytes(), &patch, false).expect("parse lfs");
+        assert_eq!(got.len(), 3);
+
+        let hero_lfs = got[0].lfs.as_ref().expect("added lfs");
+        assert_eq!(hero_lfs.oid, oid1);
+        assert_eq!(hero_lfs.size, 4_404_019);
+        assert_eq!(
+            hero_lfs.summary,
+            "+ assets/hero.png [Git LFS · 4.2 MiB · sha256:9f3a1b2c…]"
+        );
+        assert_eq!(got[0].patch.as_deref(), Some(hero_lfs.summary.as_str()));
+
+        let theme_lfs = got[1].lfs.as_ref().expect("modified lfs");
+        assert_eq!(theme_lfs.old_oid.as_deref(), Some(oid1));
+        assert_eq!(theme_lfs.old_size, Some(1_048_576));
+        assert_eq!(theme_lfs.oid, oid2);
+        assert_eq!(theme_lfs.size, 2_097_152);
+        assert!(theme_lfs.summary.contains("1.0 MiB -> 2.0 MiB"));
+
+        let old_lfs = got[2].lfs.as_ref().expect("deleted lfs");
+        assert_eq!(old_lfs.old_oid.as_deref(), Some(oid1));
+        assert!(old_lfs.summary.starts_with("- assets/old.glb [Git LFS · 512.0 KiB"));
     }
 }

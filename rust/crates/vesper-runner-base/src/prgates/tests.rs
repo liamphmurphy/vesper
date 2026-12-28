@@ -16,6 +16,7 @@ fn diff(path: &str, status: &str, add: i64, del: i64) -> DiffFile {
         additions: add,
         deletions: del,
         patch: String::new(),
+        ..DiffFile::default()
     }
 }
 
@@ -616,6 +617,118 @@ fn repo_gates_yaml_blocks_vesper_internal_hosts() {
         check_secrets_and_patterns(&cfg, &allowed).status,
         STATUS_PASSED
     );
+}
+
+#[test]
+fn test_paired_and_secrets_handle_game_code_lfs_assets_and_binary_policies() {
+    let cfg = parse_yaml(
+        br#"
+version: 2
+max_non_lfs_binary_bytes: 5242880
+lfs_required_globs:
+  - "assets/**/*.png"
+  - "assets/**/*.glb"
+"#,
+    )
+    .expect("valid binary policy yaml");
+    assert_eq!(cfg.max_non_lfs_binary_bytes, Some(5_242_880));
+    assert_eq!(cfg.lfs_required_globs, vec!["assets/**/*.png", "assets/**/*.glb"]);
+
+    // Reject max_non_lfs_binary_bytes: 0
+    assert!(parse_yaml(b"version: 1\nmax_non_lfs_binary_bytes: 0\n").is_err());
+
+    // 1. Asset-only PR (LFS pointer + .import + .wav) skips test_paired cleanly.
+    let oid = "9f3a1b2c0000000000000000000000000000000000000000000000000000abcd";
+    let asset_only = [
+        DiffFile {
+            path: "assets/sprites/hero.png".into(),
+            status: "added".into(),
+            additions: 3,
+            lfs_pointer: true,
+            lfs_size_bytes: Some(4_404_019),
+            patch: format!(
+                "@@ -0,0 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:{oid}\n+size 4404019\n"
+            ),
+            ..DiffFile::default()
+        },
+        DiffFile {
+            path: "assets/sprites/hero.png.import".into(),
+            status: "added".into(),
+            additions: 5,
+            patch: "@@ -0,0 +1,2 @@\n+[remap]\n+importer=\"texture\"\n".into(),
+            ..DiffFile::default()
+        },
+        DiffFile {
+            path: "audio/jump.wav".into(),
+            status: "added".into(),
+            binary: true,
+            size_bytes: Some(200_000),
+            ..DiffFile::default()
+        },
+    ];
+    let paired = check_test_paired(&cfg, &asset_only);
+    assert_eq!(paired.status, STATUS_SKIPPED);
+
+    // 2. Game source extensions (.gd, .lua, .wgsl, .glsl, .hlsl) still require paired tests.
+    for ext in ["scripts/player.gd", "scripts/ai.lua", "shaders/water.wgsl", "shaders/bloom.glsl"] {
+        let code_only = [diff(ext, "modified", 12, 2)];
+        let res = check_test_paired(&cfg, &code_only);
+        assert_eq!(
+            res.status, STATUS_FAILED,
+            "expected {ext} without tests to fail test_paired"
+        );
+    }
+
+    // 3. check_secrets_and_patterns reports binary_unscanned_files explicitly and passes compliant assets.
+    let sec_ok = check_secrets_and_patterns(&cfg, &asset_only);
+    assert_eq!(sec_ok.status, STATUS_PASSED, "detail: {}", sec_ok.detail);
+    assert!(
+        sec_ok.summary.contains("binary_unscanned_files=2"),
+        "expected explicit binary_unscanned_files count in summary: {}",
+        sec_ok.summary
+    );
+    assert!(sec_ok.detail.contains("assets/sprites/hero.png"));
+    assert!(sec_ok.detail.contains("audio/jump.wav"));
+
+    // 4. Raw oversized binary outside LFS fails max_non_lfs_binary_bytes.
+    let oversized_raw = [DiffFile {
+        path: "audio/boss_theme.wav".into(),
+        status: "added".into(),
+        binary: true,
+        size_bytes: Some(12 << 20),
+        ..DiffFile::default()
+    }];
+    let sec_big = check_secrets_and_patterns(&cfg, &oversized_raw);
+    assert_eq!(sec_big.status, STATUS_FAILED);
+    assert!(sec_big.detail.contains("max_non_lfs_binary_bytes"));
+
+    // 5. File matching lfs_required_globs committed without LFS fails.
+    let untracked_lfs = [DiffFile {
+        path: "assets/models/boss.glb".into(),
+        status: "added".into(),
+        binary: true,
+        size_bytes: Some(1024),
+        ..DiffFile::default()
+    }];
+    let sec_req = check_secrets_and_patterns(&cfg, &untracked_lfs);
+    assert_eq!(sec_req.status, STATUS_FAILED);
+    assert!(sec_req.detail.contains("lfs_required_globs"));
+
+    // 6. Text engine files (.tscn / .ron) are still fully scanned for secrets.
+    let leaked_scene = [DiffFile {
+        path: "scenes/main.tscn".into(),
+        status: "modified".into(),
+        additions: 1,
+        patch: concat!(
+            "@@ -1 +1 @@\n+api_key = \"sk-",
+            "proj-1234567890abcdefghijklmnop\"\n"
+        )
+        .into(),
+        ..DiffFile::default()
+    }];
+    let sec_scene = check_secrets_and_patterns(&cfg, &leaked_scene);
+    assert_eq!(sec_scene.status, STATUS_FAILED);
+    assert!(sec_scene.summary.contains("1 secret hit"));
 }
 
 #[test]

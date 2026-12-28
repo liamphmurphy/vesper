@@ -1531,7 +1531,7 @@ async fn decide_push_request(
         // client can't leak the staging ref or skip the coordinator sync.
         let (pool, blobs, id, chat_id) = (
             state.pool.clone(),
-            Arc::clone(&state.blobs),
+            std::sync::Arc::clone(&state.blobs),
             declined.id,
             declined.chat_id,
         );
@@ -1664,7 +1664,7 @@ async fn decide_push_request(
     // Shipping, recording and the coordinator sync run in their own task so a
     // dropped HTTP client can't cancel them mid-flight.
     let pool = state.pool.clone();
-    let blobs = Arc::clone(&state.blobs);
+    let blobs = std::sync::Arc::clone(&state.blobs);
     let gh = github_client(&token);
     let handle = tokio::spawn(async move {
         let res = vesper_dev::pushreq::ship_with_blobs(&gh, Some(&blobs), &claimed).await;

@@ -1031,6 +1031,7 @@ mod tests {
                 additions: 11,
                 deletions: 0,
                 patch: String::new(),
+                ..RunnerDiffFile::default()
             }],
         );
         assert_eq!(gate.status, vesper_runner::prgates::eval::STATUS_FAILED);
