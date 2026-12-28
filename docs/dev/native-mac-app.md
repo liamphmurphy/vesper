@@ -13,16 +13,25 @@ Use Xcode, rustup with the stable toolchain and the normal [Mac prerequisites](.
 From the repository root, run the following on Apple Silicon.
 
 ```sh
-make -C macos dmg
+# Viewer-only DMG (remote control plane; no PostgreSQL, Nix, or microVM images required)
+make mac-dmg
+
+# Full local stack DMG (bundles vesper server, PostgreSQL 17, sidecars, and vmlinux)
+make mac-dmg-local
 bash rust/vesper-gpui/scripts/check-bundle.sh
 bash rust/vesper-gpui/scripts/capture-upgrade.sh
 ```
 
-The app and DMG are in `macos/build`. Use `SKIP_STAGE=1` only with up-to-date
-staged resources. The first script checks signing and exercises server startup,
-restart, shutdown and crash cleanup with disposable data. The second captures
-isolated upgrade and relaunch scenes under `rust/vesper-gpui/target`. These tests
-disable the VM runner and bypass real credentials and system integrations.
+The viewer DMG (`macos/build/Vesper-arm64-client.dmg`) skips `scripts/stage-mac-resources.sh`
+and opens straight to **Connect to Vesper** when no remote server profile is saved yet;
+in-place updates check `Vesper-arm64-client.dmg` rather than replacing it with the full stack.
+The full local stack DMG (`macos/build/Vesper-arm64.dmg`) bundles the server, PostgreSQL 17,
+fonts, sidecars, and kernel; use `SKIP_STAGE=1` only with up-to-date staged resources, or
+`make -C macos dmg-all` to pack both DMGs while compiling `vesper-gpui` and `VesperHost` once.
+The first script checks signing and exercises server startup, restart, shutdown and crash
+cleanup with disposable data. The second captures isolated upgrade and relaunch scenes under
+`rust/vesper-gpui/target`. These tests disable the VM runner and bypass real credentials and
+system integrations.
 
 ## Upgrade and fallback
 

@@ -20,6 +20,14 @@ enum UpdateInstaller {
         init(_ message: String) { self.message = message }
     }
 
+    /// Viewer-only packaged apps update via `Vesper-arm64-client.dmg`; full local apps use `Vesper-arm64.dmg`.
+    static func preferredDmgAssetName(bundle: Bundle = .main) -> String {
+        guard BundledResources.isPackaged(bundle: bundle), let res = bundle.resourceURL else {
+            return Updates.dmgAssetName
+        }
+        return BundledResources.resolve(baseDir: res) != nil ? Updates.dmgAssetName : Updates.clientDmgAssetName
+    }
+
     /// Reads the running bundle's Apple Developer TeamIdentifier via `codesign -dv --verbose=4`.
     /// Returns nil for unbundled binaries or ad-hoc signed development builds.
     static func currentBundleTeamIdentifier(bundlePath: String = Bundle.main.bundlePath) -> String? {
@@ -36,6 +44,7 @@ enum UpdateInstaller {
     static func downloadAndStage(
         update: UpdateInfo,
         runningTeamID: String,
+        dmgAssetName: String = Updates.dmgAssetName,
         targetAppURL: URL = Bundle.main.bundleURL,
         onProgress: @MainActor @Sendable @escaping (String) -> Void,
         onDownload: @MainActor @Sendable @escaping (Int64, Int64) -> Void = { _, _ in }
@@ -63,7 +72,7 @@ enum UpdateInstaller {
             throw InstallError("Couldn\u{2019}t download the release checksum.")
         }
         guard let shaText = String(data: shaData, encoding: .utf8),
-              let expectedHash = Updates.parseSHA256Checksum(shaText, expectedFileName: Updates.dmgAssetName) else {
+              let expectedHash = Updates.parseSHA256Checksum(shaText, expectedFileName: dmgAssetName) else {
             throw InstallError("The release SHA-256 checksum file is malformed.")
         }
 
@@ -84,7 +93,7 @@ enum UpdateInstaller {
             try? FileManager.default.removeItem(at: downloadedTmp)
             throw InstallError("Couldn\u{2019}t download Vesper-\(update.version) DMG.")
         }
-        let dmgFile = workDir.appendingPathComponent(Updates.dmgAssetName)
+        let dmgFile = workDir.appendingPathComponent(dmgAssetName)
         try FileManager.default.moveItem(at: downloadedTmp, to: dmgFile)
 
         await onProgress("Verifying SHA-256 checksum\u{2026}")

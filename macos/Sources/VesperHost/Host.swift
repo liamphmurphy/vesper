@@ -76,34 +76,39 @@ enum DesktopHost {
             }
             connect(url, .bearer(token), profile)
         } else {
-            var environment = env
-            if !scratch {
-                environment[AppleFoundationBridgeSecurity.tokenEnvName] = bridge.authToken
-                bridge.startIfAvailable()
-                bonjour?.update(enabled: settings.stack.companionEnabled, port: settings.stack.companionPort)
-            }
             let resources = bin.deletingLastPathComponent().appendingPathComponent("Resources", isDirectory: true)
-            let port = scratch ? Int(env["VESPER_SCRATCH_PORT"] ?? "") ?? 8080 : 8080
-            let controller = StackController(dataDirectory: directory, options: StackOptions(
-                resourcesDirectory: resources, port: port, environment: environment,
-                appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String))
-            controller.apply(settings.stack)
-            controller.onSessionChange = { session in
-                if let session {
-                    connect(session.baseURL, .cookie(session.sessionToken))
-                    if let services { DesktopPreferences.publish(preferences, services: services) }
-                } else {
-                    services?.disconnect()
-                    emit(["status": "Reconnecting to Vesper…"])
+            if !scratch && BundledResources.resolve(baseDir: resources) == nil {
+                // Viewer-only app bundle (no embedded server/PostgreSQL): open Connect to Vesper.
+                emit(["clientOnly": true])
+            } else {
+                var environment = env
+                if !scratch {
+                    environment[AppleFoundationBridgeSecurity.tokenEnvName] = bridge.authToken
+                    bridge.startIfAvailable()
+                    bonjour?.update(enabled: settings.stack.companionEnabled, port: settings.stack.companionPort)
                 }
+                let port = scratch ? Int(env["VESPER_SCRATCH_PORT"] ?? "") ?? 8080 : 8080
+                let controller = StackController(dataDirectory: directory, options: StackOptions(
+                    resourcesDirectory: resources, port: port, environment: environment,
+                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String))
+                controller.apply(settings.stack)
+                controller.onSessionChange = { session in
+                    if let session {
+                        connect(session.baseURL, .cookie(session.sessionToken))
+                        if let services { DesktopPreferences.publish(preferences, services: services) }
+                    } else {
+                        services?.disconnect()
+                        emit(["status": "Reconnecting to Vesper…"])
+                    }
+                }
+                controller.onCrash = { _, restarting in
+                    if !restarting { emit(["error": "Local server stopped. Check the server log or restart."]) }
+                }
+                services?.stack = controller
+                stack = controller
+                await controller.start()
+                if controller.startError != nil { emit(["error": controller.health.title]) }
             }
-            controller.onCrash = { _, restarting in
-                if !restarting { emit(["error": "Local server stopped. Check the server log or restart."]) }
-            }
-            services?.stack = controller
-            stack = controller
-            await controller.start()
-            if controller.startError != nil { emit(["error": controller.health.title]) }
         }
 
         // Blocking reads must never occupy the main actor during health checks.

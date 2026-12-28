@@ -31,10 +31,11 @@ Options:
                         macOS and guarantees the bundled checksum matches CI.
   --build-images        Run deploy/microvm/build-images.sh --kernel --rootfs
                         locally before building the DMG.
-  --dmg-only            Upload only Vesper-arm64.dmg (+ .sha256) to an
-                        existing release; skips agent-base.erofs.
-  --skip-build          Skip `make -C macos dmg` and upload the existing
-                        macos/build/Vesper-arm64.dmg (+ .sha256).
+  --dmg-only            Upload only the macOS DMGs (+ .sha256) to an existing
+                        release; skips agent-base.erofs.
+  --client-only         Build and upload only Vesper-arm64-client.dmg (+ .sha256)
+                        with no PostgreSQL, Nix, or microVM images.
+  --skip-build          Skip `make -C macos dmg*` and upload the existing DMG(s).
   --no-upload           Build locally without creating or updating the release.
   --allow-head-mismatch Allow building even if HEAD is not at <tag>.
   --repo OWNER/REPO     Override the GitHub repository (default: GH_REPO or
@@ -58,6 +59,7 @@ tag=""
 from_run=""
 build_images=0
 dmg_only=0
+client_only=0
 skip_build=0
 no_upload=0
 allow_head_mismatch=0
@@ -88,6 +90,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --dmg-only)
+      dmg_only=1
+      shift
+      ;;
+    --client-only)
+      client_only=1
       dmg_only=1
       shift
       ;;
@@ -214,8 +221,8 @@ elif [[ "$build_images" == "1" ]]; then
   VESPER_IMAGES_DIR="$img_dir" bash "${repo_root}/deploy/microvm/build-images.sh" --kernel --rootfs
 fi
 
-# Validate required image artifacts before spending time on the DMG build.
-if [[ "$skip_build" == "0" && "${SKIP_STAGE:-}" != "1" ]]; then
+# Validate required image artifacts before spending time on the local DMG build.
+if [[ "$client_only" == "0" && "$skip_build" == "0" && "${SKIP_STAGE:-}" != "1" ]]; then
   [[ -s "${img_dir}/vmlinux" ]] || die "missing ${img_dir}/vmlinux (use --from-run, --build-images, or set VESPER_IMAGES_DIR)"
 fi
 
@@ -229,7 +236,7 @@ if [[ "$dmg_only" == "0" ]]; then
   fi
 fi
 
-# Build the DMG with the tag's version stamped into VERSION (restored on EXIT).
+# Build the DMG(s) with the tag's version stamped into VERSION (restored on EXIT).
 if [[ "$skip_build" == "0" ]]; then
   if ! git -C "$repo_root" diff --quiet -- VERSION; then
     die "VERSION has uncommitted changes; commit or stash it first"
@@ -239,16 +246,28 @@ if [[ "$skip_build" == "0" ]]; then
   version_bumped=1
   printf '%s\n' "$version" > "${repo_root}/VERSION"
 
-  log "building macos/build/Vesper-arm64.dmg (VESPER_IMAGES_DIR=${img_dir})"
-  VESPER_IMAGES_DIR="$img_dir" make -C "${repo_root}/macos" dmg
+  if [[ "$client_only" == "1" ]]; then
+    log "building macos/build/Vesper-arm64-client.dmg"
+    make -C "${repo_root}/macos" dmg
+  else
+    log "building macos/build/Vesper-arm64-client.dmg and Vesper-arm64.dmg (VESPER_IMAGES_DIR=${img_dir})"
+    VESPER_IMAGES_DIR="$img_dir" make -C "${repo_root}/macos" dmg-all
+  fi
 fi
 
+client_dmg_file="${repo_root}/macos/build/Vesper-arm64-client.dmg"
+client_dmg_sha="${repo_root}/macos/build/Vesper-arm64-client.dmg.sha256"
 dmg_file="${repo_root}/macos/build/Vesper-arm64.dmg"
 dmg_sha="${repo_root}/macos/build/Vesper-arm64.dmg.sha256"
-[[ -s "$dmg_file" ]] || die "missing ${dmg_file}"
-[[ -s "$dmg_sha" ]] || die "missing ${dmg_sha}"
+[[ -s "$client_dmg_file" ]] || die "missing ${client_dmg_file}"
+[[ -s "$client_dmg_sha" ]] || die "missing ${client_dmg_sha}"
 
-upload_files=("$dmg_file" "$dmg_sha")
+upload_files=("$client_dmg_file" "$client_dmg_sha")
+if [[ "$client_only" == "0" ]]; then
+  [[ -s "$dmg_file" ]] || die "missing ${dmg_file}"
+  [[ -s "$dmg_sha" ]] || die "missing ${dmg_sha}"
+  upload_files+=("$dmg_file" "$dmg_sha")
+fi
 if [[ "$dmg_only" == "0" ]]; then
   upload_files+=("${img_dir}/agent-base.erofs" "${img_dir}/agent-base.erofs.sha256")
 fi
