@@ -508,6 +508,7 @@ impl Workspace {
             .when(!busy, |v| {
                 v.child(self.model_button(i, compact, cx))
                     .when_some(self.agent_mode_button(i, compact, cx), |v, b| v.child(b))
+                    .when_some(self.execute_plan_button(i, cx), |v, b| v.child(b))
                     .when(compact || personal || start, |v| v.child(div().flex_1()))
                     .when(!compact && show_repo, |v| v.child(repo.take().unwrap()))
                     .when(start && !draft.is_empty(), |v| {
@@ -705,7 +706,6 @@ impl Workspace {
                         })),
                 )
             })
-            .when_some(self.agent_mode_banner(i, cx), |v, banner| v.child(banner))
             .child(self.suggestions(i, cx))
             .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
             .when_some(self.mode_issue(i), |v, issue| {
