@@ -204,8 +204,9 @@ extension Services {
             DesktopPreferences.publish(preferences, services: self)
         }
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        let dmgAssetName = UpdateInstaller.preferredDmgAssetName()
         do {
-            let info = try await UpdateCheck.fetch(feedURL: settings.updates.feedUrl, currentVersion: current)
+            let info = try await UpdateCheck.fetch(feedURL: settings.updates.feedUrl, currentVersion: current, dmgAssetName: dmgAssetName)
             let state = AppStateFile.read(dataDirectory: directory)
             AppStateFile.update(dataDirectory: directory) { $0["lastUpdateCheckAt"] = Date().timeIntervalSince1970 * 1000 }
             availableUpdate = info
@@ -228,7 +229,7 @@ extension Services {
                 return
             }
             let staged = try await UpdateInstaller.downloadAndStage(
-                update: info, runningTeamID: team,
+                update: info, runningTeamID: team, dmgAssetName: dmgAssetName,
                 onProgress: { [weak self] stage in
                     guard let self else { return }
                     self.updateStage = stage

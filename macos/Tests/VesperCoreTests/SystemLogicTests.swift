@@ -158,6 +158,8 @@ final class UpdatesTests: XCTestCase {
             "assets": [
                 ["name": "Vesper-arm64.dmg", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg"],
                 ["name": "Vesper-arm64.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256"],
+                ["name": "Vesper-arm64-client.dmg", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64-client.dmg"],
+                ["name": "Vesper-arm64-client.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64-client.dmg.sha256"],
                 ["name": "agent-base.erofs", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/agent-base.erofs"],
             ],
         ]
@@ -165,6 +167,15 @@ final class UpdatesTests: XCTestCase {
         XCTAssertEqual(picked?.version, "0.8.0")
         XCTAssertEqual(picked?.dmgURL, "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg")
         XCTAssertEqual(picked?.sha256URL, "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256")
+
+        let pickedClient = Updates.pickUpdate(
+            currentVersion: "0.7.4",
+            feedURL: feed,
+            release: rel,
+            dmgAssetName: Updates.clientDmgAssetName
+        )
+        XCTAssertEqual(pickedClient?.dmgURL, "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64-client.dmg")
+        XCTAssertEqual(pickedClient?.sha256URL, "https://objects.githubusercontent.com/releases/Vesper-arm64-client.dmg.sha256")
 
         // Untrusted asset host is ignored while keeping the valid release page.
         var untrusted = rel

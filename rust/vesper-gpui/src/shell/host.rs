@@ -357,6 +357,11 @@ impl Workspace {
                         ws.desktop.host_status = None;
                         ws.desktop.host_error = false;
                         ws.begin(profile, false, w, cx);
+                    } else if event["clientOnly"] == true {
+                        ws.desktop.embedded = false;
+                        ws.desktop.host_status = None;
+                        ws.desktop.host_error = false;
+                        ws.account.showing = true;
                     } else {
                         ws.desktop.host_error = event["status"].is_null() && event["stopped"] != true;
                         ws.desktop.host_status = Some(event["status"].as_str().or_else(||event["error"].as_str()).unwrap_or("Invalid Mac profile").to_string());

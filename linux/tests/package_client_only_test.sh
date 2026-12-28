@@ -22,7 +22,22 @@ assert_make_recipe linux-app-local "./scripts/package-linux.sh"
 assert_make_recipe linux-appimage "./scripts/package-linux-appimage.sh --client-only"
 assert_make_recipe linux-appimage-local "./scripts/package-linux-appimage.sh"
 
-bash -n scripts/package-linux.sh scripts/package-linux-appimage.sh
+mac_dmg_out="$(make -s -n mac-dmg)"
+mac_dmg_local_out="$(make -s -n mac-dmg-local)"
+macos_dmg_out="$(make -C macos -s -n dmg)"
+macos_dmg_local_out="$(make -C macos -s -n dmg-local)"
+macos_dmg_all_out="$(make -C macos -s -n dmg-all)"
+
+grep -q -- "-C macos dmg" <<<"$mac_dmg_out"
+grep -q -- "-C macos dmg-local" <<<"$mac_dmg_local_out"
+grep -q -- "./scripts/build-app.sh --client-only" <<<"$macos_dmg_out"
+grep -q -- "Vesper-arm64-client.dmg" <<<"$macos_dmg_out"
+grep -q -- "^./scripts/build-app.sh$" <<<"$macos_dmg_local_out"
+grep -q -- "Vesper-arm64.dmg" <<<"$macos_dmg_local_out"
+grep -q -- "./scripts/build-app.sh --client-only" <<<"$macos_dmg_all_out"
+grep -q -- "./scripts/build-app.sh --from-build" <<<"$macos_dmg_all_out"
+
+bash -n scripts/package-linux.sh scripts/package-linux-appimage.sh macos/scripts/build-app.sh scripts/mac-release-local.sh rust/vesper-gpui/scripts/compile-helpers.sh
 
 if [[ "$(uname -s)" != Linux ]]; then
     echo "Make target and syntax checks passed (Linux staging checks skipped on $(uname -s))."

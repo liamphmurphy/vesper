@@ -2,9 +2,10 @@
 # To rebuild images (if needed), build Vesper.app, and install to /Applications,
 # run `make mac-app` from the repository root.
 APP := build/Vesper.app
-DMG := build/Vesper-arm64.dmg
+CLIENT_DMG := build/Vesper-arm64-client.dmg
+LOCAL_DMG := build/Vesper-arm64.dmg
 
-.PHONY: rust-ffi build test check swift-build swift-test gpui-build gpui-test gpui-check dmg clean
+.PHONY: rust-ffi build test check swift-build swift-test gpui-build gpui-test gpui-check dmg dmg-local dmg-all clean
 
 # The Rust client core VesperCore links (Package.swift). Skips in a second when nothing changed.
 rust-ffi:
@@ -34,26 +35,39 @@ gpui-test:
 
 gpui-check: gpui-build gpui-test
 
-# Builds build/Vesper.app and packs build/Vesper-arm64.dmg (+ .sha256) for releases.
-# Used by .github/workflows/mac-release.yml and scripts/mac-release-local.sh.
-# SKIP_STAGE=1 reuses macos/staged as-is; VESPER_CODESIGN_IDENTITY picks the signing identity.
-# When VESPER_NOTARIZE=1 (or notary credentials are set with a Developer ID identity), the DMG is
-# signed, notarized, and stapled before computing its .sha256.
-dmg:
-	./scripts/build-app.sh
-	rm -rf build/dmg-root $(DMG)
+# Packs build/Vesper.app into a DMG (+ .sha256), signing and notarizing when credentials are set.
+define pack_dmg
+	rm -rf build/dmg-root $(1)
 	mkdir -p build/dmg-root
 	ditto $(APP) build/dmg-root/Vesper.app
 	ln -s /Applications build/dmg-root/Applications
-	hdiutil create -volname Vesper -srcfolder build/dmg-root -fs HFS+ -format UDZO -ov $(DMG)
+	hdiutil create -volname Vesper -srcfolder build/dmg-root -fs HFS+ -format UDZO -ov $(1)
 	rm -rf build/dmg-root
 	@if [ "$${VESPER_NOTARIZE:-}" = "1" ] || { [ -n "$${VESPER_CODESIGN_IDENTITY:-}" ] && [ "$${VESPER_CODESIGN_IDENTITY}" != "-" ] && [ -n "$${VESPER_NOTARY_PROFILE:-}$${APPLE_API_KEY_ID:-}$${APPLE_ID:-}" ]; }; then \
-		./scripts/notarize-dmg.sh $(DMG); \
+		./scripts/notarize-dmg.sh $(1); \
 	elif [ -n "$${VESPER_CODESIGN_IDENTITY:-}" ] && [ "$${VESPER_CODESIGN_IDENTITY}" != "-" ]; then \
-		codesign --force --sign "$${VESPER_CODESIGN_IDENTITY}" $(DMG); \
+		codesign --force --sign "$${VESPER_CODESIGN_IDENTITY}" $(1); \
 	fi
-	cd build && shasum -a 256 Vesper-arm64.dmg > Vesper-arm64.dmg.sha256
-	@echo "Built $(DMG)"
+	cd build && shasum -a 256 $(notdir $(1)) > $(notdir $(1)).sha256
+	@echo "Built $(1)"
+endef
+
+# Viewer-only DMG (remote control plane; no PostgreSQL, Nix, or microVM images required).
+dmg:
+	./scripts/build-app.sh --client-only
+	$(call pack_dmg,$(CLIENT_DMG))
+
+# Full local stack DMG (bundles vesper server, PostgreSQL 17, fonts, sidecars, and vmlinux).
+# SKIP_STAGE=1 reuses macos/staged as-is; VESPER_CODESIGN_IDENTITY picks the signing identity.
+dmg-local:
+	./scripts/build-app.sh
+	$(call pack_dmg,$(LOCAL_DMG))
+
+# Builds both viewer and full local stack DMGs while compiling vesper-gpui and VesperHost once.
+# Used by .github/workflows/mac-release.yml and scripts/mac-release-local.sh.
+dmg-all: dmg
+	./scripts/build-app.sh --from-build
+	$(call pack_dmg,$(LOCAL_DMG))
 
 clean:
 	rm -rf build .build
