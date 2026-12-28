@@ -4537,7 +4537,7 @@ mod hardening_tests {
         inject_trusted_lfs_git_config_env(
             &mut env,
             Path::new("/usr/bin/git-lfs"),
-            Some("http://git.vesper.internal/github/acme/game.git/info/lfs"),
+            Some("http://127.0.0.1:9999/github/acme/game.git/info/lfs"),
         );
         assert_eq!(env["GIT_CONFIG_COUNT"], "5");
         assert_eq!(env["GIT_CONFIG_KEY_1"], "filter.lfs.clean");

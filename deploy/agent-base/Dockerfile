@@ -93,7 +93,7 @@ RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \
 
 # Pinned git-lfs binary (verified with SHA-256) so Git LFS repositories work
 # inside microVMs via Vesper's trusted host-injected filter config and read-only
-# `git.vesper.internal` LFS proxy.
+# host LFS proxy.
 ARG GIT_LFS_VERSION=v3.7.1
 ARG GIT_LFS_SHA256_AMD64=1c0b6ee5200ca708c5cebebb18fdeb0e1c98f1af5c1a9cba205a4c0ab5a5ec08
 ARG GIT_LFS_SHA256_ARM64=73a9c90eeb4312133a63c3eaee0c38c019ea7bfa0953d174809d25b18588dd8d
