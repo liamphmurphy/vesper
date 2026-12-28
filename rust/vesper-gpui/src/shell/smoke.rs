@@ -102,6 +102,13 @@ impl Workspace {
         if std::env::var_os("VESPER_GPUI_AUTO").is_some() {
             d.extra["auto_model"] = json!(true);
         }
+        // Capture the composer's agent mode: `{"backend":"host","plan_mode":true}`.
+        if let Some(execution) = std::env::var("VESPER_GPUI_EXECUTION")
+            .ok()
+            .and_then(|v| serde_json::from_str(&v).ok())
+        {
+            d.execution = execution;
+        }
         d.editor
             .update(cx, |s, cx| s.set_placeholder("Message Judy…", w, cx));
         d.canvases = vec![json!({}), json!({})];

@@ -514,6 +514,12 @@ fn fingerprint(
     } else {
         (model, effort)
     };
+    // Plan mode narrows the harness's own sandbox and tools when its process
+    // opens, so a warm session can't carry a turn across it.
+    let plan_mode = spec
+        .harness_options
+        .get(vesper_harness::agentdef::OPTION_PLAN_MODE)
+        .is_some_and(|v| v == "true");
     let context = (
         (
             &spec.workspace_id,
@@ -539,7 +545,7 @@ fn fingerprint(
             &spec.nix_flake_ref,
             spec.allow_unfree,
         ),
-        (&ws.dir, &ws.mcp_url, env),
+        (&ws.dir, &ws.mcp_url, env, plan_mode),
     );
     let mut bytes = serde_json::to_vec(&context)?;
     let hash = Sha256::digest(&bytes);

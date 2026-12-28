@@ -16,6 +16,7 @@ pub mod instant;
 pub mod jobs;
 pub mod k8s_snapshot;
 pub mod link;
+pub mod plan_guard;
 mod redact;
 mod safe_fs;
 mod sandbox;

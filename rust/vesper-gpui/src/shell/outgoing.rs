@@ -5,6 +5,9 @@ use crate::live::{Choices, Delivery, Intent, Update};
 use serde::{Deserialize, Serialize};
 mod view;
 
+/// What Execute plan sends: the plan itself is already in the conversation.
+pub(super) const EXECUTE_PLAN_PROMPT: &str = "Execute the plan.";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Draft {
     pub text: String,
@@ -207,11 +210,28 @@ impl Document {
             && self.session.as_ref().is_some_and(Session::can_send_now)
     }
     pub(super) fn send_queued(&mut self, prompt: String) {
+        self.send_queued_with_plan(prompt, None);
+    }
+
+    /// Executes the plan the chat made in Plan mode: one message that turns
+    /// Plan mode off as it's sent, so its turn may make the changes. The
+    /// draft, its attachments and context stay for the person's next message.
+    pub(super) fn execute_plan(&mut self) {
+        // Nothing sends without a session, so Plan mode stays on with it.
+        if self.session.is_none() {
+            return;
+        }
+        self.send_queued_with_plan(EXECUTE_PLAN_PROMPT.to_owned(), Some(false));
+        self.execution["plan_mode"] = Value::Bool(false);
+    }
+
+    fn send_queued_with_plan(&mut self, prompt: String, plan: Option<bool>) {
         let mut choices = self.options.clone();
         choices.files.clear();
         choices.context_refs.clear();
         choices.research = false;
         choices.voice = false;
+        choices.plan = plan;
         self.dispatch_message(prompt.clone(), prompt, choices);
     }
 

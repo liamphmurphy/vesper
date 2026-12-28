@@ -1,5 +1,6 @@
 //! Module root for `domains/chat_companion/chat`.
 
+pub mod agent_modes;
 pub mod cards;
 pub mod character_state;
 pub mod citation_placement;

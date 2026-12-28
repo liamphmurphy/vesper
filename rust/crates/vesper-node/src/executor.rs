@@ -172,6 +172,14 @@ pub trait TurnExecutor: Send + Sync + 'static {
         false
     }
 
+    /// The isolations whose Plan mode turns this executor runs with their
+    /// writes held by the OS, advertised as
+    /// [`vesper_node_proto::plan_write_guard_capability`]. None by default:
+    /// those turns then keep their read-only tools and no shell.
+    fn plan_write_guard_isolations(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Runs a tool-less sidecar classification request independent of turn `slot_limit`.
     fn classify_tool<'a>(
         &'a self,
@@ -661,6 +669,15 @@ impl ProcessTurnExecutor {
             ));
         }
         match mode {
+            NodeSandboxMode::Process if binds.hold_writes => crate::plan_guard::seatbelt_argv(
+                &binds.rw,
+                &binds.ro,
+                home_dir
+                    .map(Path::to_path_buf)
+                    .or_else(person_home)
+                    .as_deref(),
+                argv,
+            ),
             NodeSandboxMode::Process => Ok(argv),
             NodeSandboxMode::Contained => {
                 let launch = self.contained_launch(binds, &argv[0], net, home_dir)?;
@@ -893,10 +910,51 @@ impl ProcessTurnExecutor {
             session = Some(s);
         }
 
-        let mut rw = vec![workspace_dir.to_path_buf()];
-        rw.extend(extra_rw_dirs.iter().cloned());
-        rw.push(cache_dir.clone());
+        // Plan mode: a main turn the node can guard keeps its checkout
+        // read-only at the OS level and gets its shell back; anything else
+        // stays on read-only tools ([`crate::plan_guard`]). Subagents keep
+        // their own read-only launch.
+        let hold_writes = subagent.is_none()
+            && crate::turn_common::plan_mode(spec)
+            && crate::plan_guard::guards(mode);
+        let mut rw = Vec::new();
         let mut ro = vec![turn_scratch.to_path_buf()];
+        // The checkout a guarded turn may only read (it outlives the turn,
+        // so a warm session holds it too).
+        let mut held = Vec::new();
+        if hold_writes {
+            held.push(workspace_dir.to_path_buf());
+            held.extend(extra_rw_dirs.iter().cloned());
+            ro.extend(held.iter().cloned());
+            // Builds and temp files land in the run's cache, not the checkout
+            // (a contained turn has a private tmp there already).
+            let scratch = cache_dir.join("plan");
+            if mode == NodeSandboxMode::Process {
+                let tmp = scratch.join("tmp");
+                fs::create_dir_all(&tmp).await?;
+                let tmp = fs::canonicalize(&tmp).await?.to_string_lossy().into_owned();
+                for var in vesper_harness::core::TEMP_DIR_ENV_VARS {
+                    launch_env.insert((*var).to_string(), tmp.clone());
+                }
+            }
+            if !launch_env.contains_key("CARGO_TARGET_DIR")
+                && std::env::var_os("CARGO_TARGET_DIR").is_none()
+            {
+                let target = scratch
+                    .join("target")
+                    .join(validate_safe_relative_path(&spec.run_id)?);
+                fs::create_dir_all(&target).await?;
+                let target = fs::canonicalize(&target).await?;
+                launch_env.insert(
+                    "CARGO_TARGET_DIR".to_string(),
+                    target.to_string_lossy().into_owned(),
+                );
+            }
+        } else {
+            rw.push(workspace_dir.to_path_buf());
+            rw.extend(extra_rw_dirs.iter().cloned());
+        }
+        rw.push(cache_dir.clone());
         ro.extend(session_ssh.map(|ssh| ssh.dir().to_path_buf()));
         let mut hidden = Vec::new();
         if let Some(parent) = parent_workspace {
@@ -909,7 +967,18 @@ impl ProcessTurnExecutor {
             rw,
             ro,
             hidden,
+            hold_writes,
         };
+        // The harness's own `$HOME` in process mode, whose state the write
+        // guard keeps writable (contained turns have a home of their own).
+        let guard_home = (hold_writes && mode == NodeSandboxMode::Process)
+            .then(|| {
+                launch_env
+                    .get("HOME")
+                    .map(PathBuf::from)
+                    .or_else(person_home)
+            })
+            .flatten();
         let finish_contained = || async {
             if let Some(hh) = &harness_home {
                 let synced = hh.sync_back();
@@ -984,7 +1053,13 @@ impl ProcessTurnExecutor {
                 })
                 .collect();
             let model_str = spec.model.clone().unwrap_or_default();
-            let harness_options = crate::turn_common::harness_options(spec);
+            let mut harness_options = crate::turn_common::harness_options(spec);
+            if hold_writes {
+                harness_options.insert(
+                    vesper_harness::agentdef::OPTION_PLAN_SHELL.to_owned(),
+                    "true".to_owned(),
+                );
+            }
             let resolved = match subagent.as_ref().and_then(|s| s.resolved) {
                 Some(sub_spec) => Resolved {
                     harness: kind.as_str().to_string(),
@@ -1065,15 +1140,20 @@ impl ProcessTurnExecutor {
                         session_ssh
                             .map(|ssh| ssh.dir().to_path_buf())
                             .into_iter()
+                            .chain(held.iter().cloned())
                             .collect()
                     } else {
                         binds.ro.clone()
                     },
                     hidden: binds.hidden.clone(),
+                    hold_writes: binds.hold_writes,
                 };
                 let session_net = &net;
                 let protected = &contained_env;
-                let home_dir = harness_home.as_ref().map(|h| h.dir.as_path());
+                let home_dir = harness_home
+                    .as_ref()
+                    .map(|h| h.dir.as_path())
+                    .or(guard_home.as_deref());
                 let session = self
                     .sessions
                     .run(input, |inv, mut env| async move {
@@ -1191,7 +1271,10 @@ impl ProcessTurnExecutor {
             &binds,
             raw_argv,
             &net,
-            harness_home.as_ref().map(|h| h.dir.as_path()),
+            harness_home
+                .as_ref()
+                .map(|h| h.dir.as_path())
+                .or(guard_home.as_deref()),
         )?;
 
         let mut cmd = Command::new(&argv[0]);
@@ -1954,6 +2037,7 @@ impl ProcessTurnExecutor {
                 rw: vec![workspace_dir.clone(), cache_dir.clone()],
                 ro: Vec::new(),
                 hidden: Vec::new(),
+                hold_writes: false,
             };
             let mut check_env = self.cfg.extra_env.clone();
             check_env.extend(gate_env.clone());
@@ -3104,6 +3188,10 @@ impl TurnExecutor for ProcessTurnExecutor {
 
     fn supports_tool_classifier(&self) -> bool {
         true
+    }
+
+    fn plan_write_guard_isolations(&self) -> Vec<&'static str> {
+        crate::plan_guard::guarded_isolations(self.cfg.sandbox_mode)
     }
 
     fn classify_tool<'a>(

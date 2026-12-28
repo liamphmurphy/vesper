@@ -35,6 +35,9 @@ pub struct Choices {
     pub context_refs: Vec<Value>,
     pub voice: bool,
     pub temporary: bool,
+    /// Switches the chat's Plan mode with this message (Execute plan turns it
+    /// off as it sends); `None` leaves the chat's mode as it is.
+    pub plan: Option<bool>,
 }
 
 impl Choices {
@@ -269,6 +272,12 @@ pub(crate) fn review_fixture_with_image_size(
                 Work::Request(Method::POST, path, body, reply) => {
                     post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
+                }
+                // Other saves answer with what `get` has for the path.
+                Work::Request(Method::PUT, path, body, reply) => {
+                    let saved = get(&path);
+                    post.try_send((path, body.unwrap_or_default())).unwrap();
+                    reply.try_send(Ok(saved)).unwrap();
                 }
                 Work::Preview(path, media::PreviewKind::Image, reply) => {
                     let mut pixels = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
@@ -889,6 +898,9 @@ async fn run(
             }
             if !edit && options.research {
                 data["research"] = json!(true);
+            }
+            if !edit && let Some(plan) = options.plan {
+                data["plan"] = json!(plan);
             }
             if edit && !options.files.is_empty() {
                 return Err("Remove attachments before editing");

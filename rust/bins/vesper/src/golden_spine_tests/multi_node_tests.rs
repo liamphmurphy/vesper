@@ -1412,3 +1412,211 @@ async fn golden_spine_auto_approval_mode_across_harnesses_without_slot_deadlock(
     let _ = host_node.disconnect(&spine).await;
     spine.stop().await;
 }
+
+/// Plan mode's shell, through the real launch on a host node:
+///
+/// - the node advertises the write guards it can hold
+///   (`plan_write_guard:host` where `sandbox-exec` works, i.e. macOS);
+/// - on such a node a Plan turn launches Claude Code with Bash, the policy
+///   lets a build command through under the chat's approval mode, and a
+///   command that writes the checkout fails inside the launched harness;
+/// - turning Plan mode off writes the same checkout again (same segment);
+/// - a node that can't guard (Linux host mode) keeps today's launch: no Bash
+///   and the policy refuses the build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_plan_mode_shell_runs_but_cannot_change_the_checkout() {
+    plan_mode_shell_on_a_host_node(false).await;
+}
+
+/// The same through a warm instant session, which outlives its turn and so
+/// is launched with only what outlives it: the checkout must still be held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_plan_mode_shell_holds_the_checkout_in_a_warm_session() {
+    plan_mode_shell_on_a_host_node(true).await;
+}
+
+async fn plan_mode_shell_on_a_host_node(instant: bool) {
+    let Some(spine) = Spine::start_mesh(instant).await else {
+        return;
+    };
+    let node = spine
+        .spawn_node(SpineNodeSpec::host("plan-host", 2).with_harnesses(["claude"]))
+        .await;
+    let guarded = vesper_node::plan_guard::host_guard_available();
+    assert_eq!(guarded, cfg!(target_os = "macos"));
+    let caps: Vec<String> =
+        sqlx::query_scalar("SELECT capabilities FROM runner_nodes WHERE id = 'plan-host'")
+            .fetch_one(&spine.pool)
+            .await
+            .expect("node capabilities");
+    assert_eq!(
+        caps.iter().any(|c| c == "plan_write_guard:host"),
+        guarded,
+        "{caps:?}"
+    );
+    assert!(
+        caps.iter().any(|c| c == "plan_write_guard:contained"),
+        "{caps:?}"
+    );
+
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(spine.workspace_id)
+        .execute(&spine.pool)
+        .await
+        .expect("enable persona coding");
+    // Allow all: an allowed shell call answers at once, with no card.
+    let space_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name, default_backend, host_node_id, host_approval_mode) \
+         VALUES ($1, $2, 'Plan Space', 'host', 'plan-host', 'yolo') RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(spine.user_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("create host space");
+    let chat = spine
+        .runs
+        .start_chat(
+            spine.workspace_id,
+            spine.user_id,
+            ChatInput {
+                title: "Plan on the host".into(),
+                space_id: Some(space_id),
+                harness: "claude-code".into(),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .expect("start chat")
+        .id;
+    spine
+        .runs
+        .update_chat_execution(
+            spine.workspace_id,
+            spine.user_id,
+            chat,
+            ChatExecutionUpdate {
+                backend: Some("host".into()),
+                host_node_id: Some("plan-host".into()),
+                plan_mode: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("host chat in Plan mode");
+
+    // Record each Claude launch's argv.
+    let args = spine._dir.path().join("plan-host-args");
+    let env_file = spine._dir.path().join("nodes/plan-host/harness-env");
+    let mut env = std::fs::read_to_string(&env_file).expect("node harness-env");
+    env.push_str(&format!(
+        "\nprintf '%s\\n' --- \"$@\" >> '{}'\n",
+        args.display()
+    ));
+    std::fs::write(&env_file, env).expect("write node harness-env");
+    let last_launch = || -> Vec<String> {
+        let all = std::fs::read_to_string(&args).unwrap_or_default();
+        let launch = all
+            .split("---\n")
+            .filter(|argv| argv.contains("--mcp-config"))
+            .last()
+            .unwrap_or_default()
+            .to_owned();
+        launch.lines().map(str::to_owned).collect()
+    };
+    let after = |launch: &[String], flag: &str| {
+        launch
+            .iter()
+            .position(|a| a == flag)
+            .map_or(String::new(), |i| launch[i + 1].clone())
+    };
+
+    post_from_person(&spine, chat, "check_bash: cargo check --workspace").await;
+    let run = spine.run_id(chat).await;
+    let reply = spine.reply(spine.settled_turn(run, 1).await.id).await;
+    let launch = last_launch();
+    assert!(
+        after(&launch, "--disallowedTools").contains("Edit"),
+        "{launch:?}"
+    );
+    if guarded {
+        assert_eq!(reply, "policy=allow", "a guarded Plan turn runs its build");
+        assert!(
+            after(&launch, "--allowedTools").contains("Bash"),
+            "{launch:?}"
+        );
+        assert!(
+            !after(&launch, "--disallowedTools").contains("Bash"),
+            "{launch:?}"
+        );
+    } else {
+        assert_eq!(reply, "policy=deny", "an unguarded Plan turn only reads");
+        assert!(
+            after(&launch, "--disallowedTools").contains("Bash"),
+            "{launch:?}"
+        );
+    }
+
+    if guarded {
+        post_from_person(
+            &spine,
+            chat,
+            "sh: echo planned > planned.txt; mkdir planned.d; ls planned.txt planned.d; echo tmp > \"$TMPDIR/plan-ok\" && echo tmp-ok",
+        )
+        .await;
+        let turn = spine.settled_turn(run, 2).await;
+        if instant {
+            let mode: Option<String> = sqlx::query_scalar(
+                "SELECT payload->>'session_mode' FROM run_events WHERE run_id = $1 \
+                 AND payload->>'state' = 'turn_timing' AND (payload->>'turn')::int = 2",
+            )
+            .bind(run)
+            .fetch_optional(&spine.pool)
+            .await
+            .expect("turn timing");
+            assert_eq!(mode.as_deref(), Some("opened"), "a warm session ran it");
+        }
+        let reply = spine.reply(turn.id).await;
+        assert!(reply.contains("Operation not permitted"), "{reply}");
+        assert!(reply.contains("No such file"), "{reply}");
+        assert!(reply.contains("tmp-ok"), "scratch stays writable: {reply}");
+    }
+
+    // The fake Claude session answers one turn per process (later lines
+    // steer it), so a warm session can't carry the turns below; the cold
+    // run covers them.
+    if instant {
+        let _ = node.disconnect(&spine).await;
+        spine.stop().await;
+        return;
+    }
+
+    // Executing the plan: the same segment writes its checkout again.
+    let mut msg = ChatMessageInput::default().from_person();
+    msg.body = "Execute the plan.".into();
+    msg.plan = Some(false);
+    msg.delivery_id = Some(Uuid::new_v4());
+    spine
+        .runs
+        .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
+        .await
+        .expect("execute the plan");
+    assert_eq!(spine.run_id(chat).await, run, "same segment");
+    let mut seq = if guarded { 3 } else { 2 };
+    assert_eq!(spine.settled_turn(run, seq).await.exit_code, Some(0));
+    post_from_person(&spine, chat, "sh: echo built > built.txt && cat built.txt").await;
+    seq += 1;
+    let reply = spine.reply(spine.settled_turn(run, seq).await.id).await;
+    assert!(
+        reply.contains("err=<nil>") && reply.contains("built"),
+        "{reply}"
+    );
+    let launch = last_launch();
+    assert!(
+        after(&launch, "--allowedTools").contains("Edit"),
+        "{launch:?}"
+    );
+
+    let _ = node.disconnect(&spine).await;
+    spine.stop().await;
+}

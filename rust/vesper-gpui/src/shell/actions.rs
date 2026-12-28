@@ -667,11 +667,15 @@ impl Workspace {
         );
     }
 
-    fn update_execution_approval_mode(
+    /// Saves part of the chat's execution settings (`PUT …/execution`) and
+    /// shows what the server kept; on failure, `restore` (the settings shown
+    /// before an optimistic change) comes back with the error.
+    pub(super) fn update_execution(
         &mut self,
         i: usize,
         chat: &str,
-        mode: &'static str,
+        body: Value,
+        restore: Value,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -679,7 +683,7 @@ impl Workspace {
         self.request(
             Method::PUT,
             format!("/api/v1/chats/{chat}/execution"),
-            Some(json!({ "approval_mode": mode })),
+            Some(body),
             w,
             cx,
             move |this, result, w, cx| {
@@ -690,12 +694,17 @@ impl Workspace {
                         d.execution = v;
                         this.refresh_context(i, w, cx);
                     }
-                    Err(e) => d.notice = Some(e.into()),
+                    Err(e) => {
+                        d.execution = restore;
+                        d.notice = Some(e.into());
+                    }
                 }
             },
         );
     }
 
+    /// Where the chat runs. What the agent may do there (Plan, Ask, Auto,
+    /// Allow all) is the composer's mode pill, beside persona and model.
     pub(super) fn execution_menu(
         &self,
         i: usize,
@@ -705,32 +714,19 @@ impl Workspace {
         let doc = &self.pages[i];
         let weak = cx.weak_entity();
         let locked = doc.execution["locked"] == true;
-        let approval_mode = doc.execution["approval_mode"]
-            .as_str()
-            .unwrap_or("prompt")
-            .to_owned();
-        let host_class = matches!(current, "host" | "contained");
-        let chat_id = doc.existing.clone();
-        let mut title = match current {
+        let title = match current {
             "microvm" => "microVM".to_owned(),
             "contained" => "Sandboxed".to_owned(),
             "host" => "Host".to_owned(),
             other => other.to_owned(),
         };
-        if host_class {
-            match approval_mode.as_str() {
-                "auto" => title.push_str(" · Auto"),
-                "yolo" => title.push_str(" · Allow all"),
-                _ => {}
-            }
-        }
         Button::new("execution")
             .small()
             .rounded(px(12.))
             .label(title)
-            .tooltip("Execution and tool approvals")
+            .tooltip("Where this chat runs")
             .disabled(doc.mutating || doc.archived || doc.existing.is_none())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, w, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 for (label, backend) in [
                     ("Space default", "default"),
                     ("microVM", "microvm"),
@@ -749,32 +745,8 @@ impl Workspace {
                             }),
                     );
                 }
-                if host_class && let Some(chat) = chat_id.clone() {
-                    let view = weak.clone();
-                    let active_mode = approval_mode.clone();
-                    menu = menu.submenu("Tool approvals", w, cx, move |mut sub, _, _| {
-                        for (label, mode) in [
-                            ("Ask before changes", "prompt"),
-                            ("Auto (AI review)", "auto"),
-                            ("Allow all", "yolo"),
-                        ] {
-                            let view = view.clone();
-                            let chat = chat.clone();
-                            let text = if active_mode == mode {
-                                format!("✓ {label}")
-                            } else {
-                                label.to_owned()
-                            };
-                            sub = sub.item(PopupMenuItem::new(text).on_click(move |_, w, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.update_execution_approval_mode(i, &chat, mode, w, cx);
-                                });
-                            }));
-                        }
-                        sub
-                    });
-                }
-                menu
+                menu.separator()
+                    .label("What the agent may do is set in the composer")
             })
     }
 }

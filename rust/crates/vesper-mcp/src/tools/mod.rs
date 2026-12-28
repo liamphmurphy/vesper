@@ -240,6 +240,23 @@ pub fn is_aside_run(run: &Run) -> bool {
     }
 }
 
+/// What a chat in Plan mode may call beyond [`ASIDE_TOOLS`]: its checklist,
+/// its title, and subagents (a helper inherits Plan mode as read-only).
+pub const PLAN_MODE_TOOLS: &[&str] = &[
+    "set_plan",
+    "set_chat_title",
+    "run_subagent",
+    "run_subagents",
+];
+
+/// Reports whether a chat run is in Plan mode (fail closed on unreadable spec).
+pub fn is_plan_mode_run(run: &Run) -> bool {
+    match runs::spec(run) {
+        Ok(spec) => agentdef::plan_mode_on(&spec),
+        Err(_) => true,
+    }
+}
+
 /// Reports whether a chat run is outside every Space (`agentdef::outside_space`).
 pub fn is_outside_space_run(run: &Run) -> bool {
     runs::spec(run).is_ok_and(|spec| agentdef::outside_space(&spec))

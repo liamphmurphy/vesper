@@ -465,6 +465,10 @@ pub(crate) struct SandboxBinds {
     /// Directories inside an `ro` bind replaced by an empty tmpfs (bwrap
     /// only): the parent run's `.vesper-run`, which holds its MCP token.
     pub(crate) hidden: Vec<PathBuf>,
+    /// A Plan mode turn's writes are held to `rw` even without a sandbox:
+    /// process mode wraps it in [`crate::plan_guard`] (the sandboxes grant
+    /// only `rw` already).
+    pub(crate) hold_writes: bool,
 }
 
 /// `path` made absolute and, when it exists, with links resolved: bwrap
@@ -674,6 +678,7 @@ mod tests {
             rw: vec![ws.clone()],
             ro: vec![creds.clone()],
             hidden: Vec::new(),
+            hold_writes: false,
         };
         let argv = build_bwrap_argv(
             s("bwrap"),
@@ -737,6 +742,7 @@ mod tests {
             rw: vec![scratch.clone(), cache.clone()],
             ro: vec![creds.clone(), parent.clone()],
             hidden: vec![parent.join(".vesper-run")],
+            hold_writes: false,
         };
         let argv = build_bwrap_argv(s("bwrap"), &data, &[], &binds, vec![s("true")]);
         let pos = |flag: &str, arg: &Path| {

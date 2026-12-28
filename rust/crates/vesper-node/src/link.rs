@@ -1183,6 +1183,12 @@ impl NodeLinkClient {
         {
             caps.push(NODE_FEATURE_TOOL_CLASSIFIER.to_string());
         }
+        for isolation in self.executor.plan_write_guard_isolations() {
+            let cap = vesper_node_proto::plan_write_guard_capability(isolation);
+            if !caps.contains(&cap) {
+                caps.push(cap);
+            }
+        }
         caps
     }
 

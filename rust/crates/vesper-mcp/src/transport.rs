@@ -31,9 +31,10 @@ use vesper_runner::store::{chat as chat_store, runs as run_store, subagent_jobs}
 use crate::error::McpError;
 use crate::proxy;
 use crate::tools::{
-    ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PROFILE_FULL, RESEARCH_TOOLS,
-    allowed_tools_for_run, feature_off_message, is_aside_run, is_eager_tool, is_outside_space_run,
-    profile_eager_code, profile_for, profile_instructions, run_feature_off, workflow_tools_for,
+    ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PLAN_MODE_TOOLS, PROFILE_FULL,
+    RESEARCH_TOOLS, allowed_tools_for_run, feature_off_message, is_aside_run, is_eager_tool,
+    is_outside_space_run, is_plan_mode_run, profile_eager_code, profile_for, profile_instructions,
+    run_feature_off, workflow_tools_for,
 };
 use crate::{Deps, ToolContext};
 
@@ -151,6 +152,14 @@ pub async fn dispatch_tool(
                 if !ASIDE_TOOLS.contains(&name) && is_aside_run(&run) {
                     return Err(McpError::conflict(format!(
                         "{name} isn't available in an aside, which only reads"
+                    )));
+                }
+                if !ASIDE_TOOLS.contains(&name)
+                    && !PLAN_MODE_TOOLS.contains(&name)
+                    && is_plan_mode_run(&run)
+                {
+                    return Err(McpError::conflict(format!(
+                        "{name} changes something, and this chat is in Plan mode, which only reads: put it in your plan instead. It runs once the person turns Plan mode off."
                     )));
                 }
                 if TERMINAL.contains(&run.state.as_str()) {

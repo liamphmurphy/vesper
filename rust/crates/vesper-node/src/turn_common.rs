@@ -339,6 +339,14 @@ impl HarnessOutputPump {
     }
 }
 
+/// Whether `spec` is a chat turn in Plan mode.
+#[must_use]
+pub fn plan_mode(spec: &PreparedTurnSpec) -> bool {
+    spec.harness_options
+        .get(vesper_harness::agentdef::OPTION_PLAN_MODE)
+        .is_some_and(|v| v == "true")
+}
+
 /// Translate the wire policy identically in process and microVM executors.
 #[must_use]
 pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::HarnessOptions {
@@ -359,11 +367,18 @@ pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::Har
             "true".to_owned(),
         );
     }
-    if matches!(
-        spec.policy_mode,
-        vesper_node_proto::RunnerPolicyMode::NoTools
-            | vesper_node_proto::RunnerPolicyMode::WispReadOnly
-    ) {
+    // Only the executor that guards the launch may hand the shell back.
+    options.remove(vesper_harness::agentdef::OPTION_PLAN_SHELL);
+    // Plan mode leaves the segment's workspace as it is (so the chat keeps
+    // its session and checkout) and narrows each invocation instead: every
+    // harness reads `readonly` and `sandbox` afresh per turn.
+    if plan_mode(spec)
+        || matches!(
+            spec.policy_mode,
+            vesper_node_proto::RunnerPolicyMode::NoTools
+                | vesper_node_proto::RunnerPolicyMode::WispReadOnly
+        )
+    {
         options.insert("readonly".to_owned(), "true".to_owned());
         options.insert("sandbox".to_owned(), "read-only".to_owned());
     }
@@ -684,6 +699,162 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(harness_options(&wisp)["readonly"], "true");
+    }
+
+    // Plan mode never touches the segment's own `readonly` or `sandbox` (that
+    // would end the chat's session), so each launch must narrow itself.
+    #[test]
+    fn plan_mode_narrows_every_registered_harness_launch() {
+        use vesper_harness::agentdef::{
+            HARNESSES, Mode, OPTION_PLAN_MODE, Resolved, ResolvedScope, Source,
+        };
+        use vesper_harness::core::{Turn, Workspace};
+        let ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            token_env: "VESPER_TOKEN".into(),
+            ..Workspace::default()
+        };
+        for backend in HARNESSES {
+            let launch = |plan: bool| {
+                let mut server =
+                    BTreeMap::from([("sandbox".to_owned(), "workspace-write".to_owned())]);
+                if plan {
+                    server.insert(OPTION_PLAN_MODE.to_owned(), "true".to_owned());
+                }
+                let spec = PreparedTurnSpec {
+                    backend: backend.to_string(),
+                    scopes: vec!["repo:read".into(), "repo:write".into(), "tests:run".into()],
+                    harness_options: server,
+                    ..Default::default()
+                };
+                let wire = serde_json::to_vec(&spec).unwrap();
+                let options = harness_options(&serde_json::from_slice(&wire).unwrap());
+                // A coding chat: the segment itself may write and run code.
+                let scopes = ["repo:read", "repo:write", "tests:run"]
+                    .map(|scope| ResolvedScope {
+                        scope: scope.into(),
+                        mode: Mode::Allowed,
+                        source: Source::Persona,
+                    })
+                    .to_vec();
+                let turn = Turn {
+                    spec: Resolved {
+                        harness: backend.to_string(),
+                        harness_options: options.clone(),
+                        scopes,
+                        ..Resolved::default()
+                    },
+                    prompt: "hi".into(),
+                    ..Turn::default()
+                };
+                let invocation = vesper_harness::registry::for_name(backend)
+                    .unwrap()
+                    .invocation(&ws, &turn)
+                    .unwrap();
+                (options, invocation)
+            };
+            let (build, build_launch) = launch(false);
+            let (plan, plan_launch) = launch(true);
+            assert_eq!(build["sandbox"], "workspace-write", "{backend}");
+            assert!(!build.contains_key("readonly"), "{backend}");
+            assert_eq!(plan["readonly"], "true", "{backend}");
+            assert_eq!(plan["sandbox"], "read-only", "{backend}");
+            assert_ne!(
+                (build_launch.argv, build_launch.files, build_launch.env),
+                (plan_launch.argv, plan_launch.files, plan_launch.env),
+                "{backend}: Plan mode must change the launch"
+            );
+        }
+    }
+
+    // Only the executor that holds a Plan turn's writes may hand its shell
+    // back; a control plane (or a forged spec) can't ask for it.
+    #[test]
+    fn plan_shell_from_the_wire_is_dropped() {
+        use vesper_harness::agentdef::{OPTION_PLAN_MODE, OPTION_PLAN_SHELL};
+        let spec = PreparedTurnSpec {
+            harness_options: BTreeMap::from([
+                (OPTION_PLAN_MODE.to_owned(), "true".to_owned()),
+                (OPTION_PLAN_SHELL.to_owned(), "true".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        let options = harness_options(&spec);
+        assert!(!options.contains_key(OPTION_PLAN_SHELL), "{options:?}");
+        assert_eq!(options["readonly"], "true");
+    }
+
+    // Each registered harness, launched for a Plan turn the node guards
+    // (`plan_shell`) and one it doesn't: the guarded one keeps a shell where
+    // the harness has a shell to keep.
+    #[test]
+    fn guarded_plan_launch_keeps_the_shell_on_every_harness() {
+        use vesper_harness::agentdef::{
+            HARNESSES, Mode, OPTION_PLAN_SHELL, Resolved, ResolvedScope, Source,
+        };
+        use vesper_harness::core::{Turn, Workspace};
+        let ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            token_env: "VESPER_TOKEN".into(),
+            container_sandbox: true,
+            ..Workspace::default()
+        };
+        for backend in HARNESSES {
+            let launch = |guarded: bool| {
+                let mut options = BTreeMap::from([
+                    ("readonly".to_owned(), "true".to_owned()),
+                    ("sandbox".to_owned(), "read-only".to_owned()),
+                ]);
+                if guarded {
+                    options.insert(OPTION_PLAN_SHELL.to_owned(), "true".to_owned());
+                }
+                let scopes = ["repo:read", "repo:write", "tests:run"]
+                    .map(|scope| ResolvedScope {
+                        scope: scope.into(),
+                        mode: Mode::Allowed,
+                        source: Source::Persona,
+                    })
+                    .to_vec();
+                let turn = Turn {
+                    spec: Resolved {
+                        harness: backend.to_string(),
+                        harness_options: options,
+                        scopes,
+                        ..Resolved::default()
+                    },
+                    prompt: "hi".into(),
+                    ..Turn::default()
+                };
+                vesper_harness::registry::for_name(backend)
+                    .unwrap()
+                    .invocation(&ws, &turn)
+                    .unwrap()
+            };
+            let (held, plain) = (launch(true), launch(false));
+            let launch_of = |inv: &vesper_harness::core::Invocation| {
+                (inv.argv.clone(), inv.files.clone(), inv.env.clone())
+            };
+            let caps = vesper_harness::registry::for_name(backend)
+                .unwrap()
+                .capabilities();
+            if caps.gates_shell_at_launch {
+                assert_ne!(
+                    launch_of(&held),
+                    launch_of(&plain),
+                    "{backend}: a guarded Plan turn must keep its shell"
+                );
+            } else {
+                assert_eq!(
+                    launch_of(&held),
+                    launch_of(&plain),
+                    "{backend}: its shell isn't a launch option"
+                );
+            }
+        }
     }
 
     #[test]

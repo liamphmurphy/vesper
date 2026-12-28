@@ -596,6 +596,15 @@ fn fingerprint_includes_authority_and_workspace_but_excludes_the_message() {
             rules_files: vec![Default::default()],
             ..s.clone()
         },
+        // A warm session opened in Build mode must not take a Plan turn.
+        PreparedTurnSpec {
+            harness_options: [(
+                vesper_harness::agentdef::OPTION_PLAN_MODE.to_owned(),
+                "true".to_owned(),
+            )]
+            .into(),
+            ..s.clone()
+        },
     ] {
         assert_ne!(key, fingerprint(&changed, &ws, &env, false).unwrap());
     }

@@ -27,9 +27,9 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_EVAL, OPTION_FEATURES_OFF,
-    OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS, OPTION_VESPER_WEB_SEARCH,
-    OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source, caps_of,
-    features_off, mode_for,
+    OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_PLAN_MODE, OPTION_SUBAGENTS,
+    OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope,
+    SECRETS_MCP_NAME, Source, caps_of, features_off, mode_for,
 };
 
 mod preparation;
@@ -121,6 +121,10 @@ pub struct ChatCaps {
     /// tools and guidance stay out of the chat. Empty means none are off,
     /// which is what runs that aren't a person's chat get.
     pub features_off: Vec<OptionalFeature>,
+    /// The chat is in Plan mode: its turns read and plan, and change nothing
+    /// in the repository, Knowledge or outside services. Narrows every other
+    /// capability without changing the segment's workspace.
+    pub plan: bool,
 }
 
 impl ChatCaps {
@@ -252,6 +256,9 @@ pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
         let keys: Vec<&str> = caps.features_off.iter().map(|f| f.key()).collect();
         opts.insert(OPTION_FEATURES_OFF.to_owned(), keys.join(","));
     }
+    if caps.plan {
+        opts.insert(OPTION_PLAN_MODE.to_owned(), "true".to_owned());
+    }
     r.harness_options = opts;
     r.repository = None;
     r.fallbacks = Vec::new(); // A chat segment never switches harness or model implicitly.
@@ -282,6 +289,7 @@ pub(crate) async fn chat_caps(
     let no_persona = ChatCaps {
         outside_space: chat.space_id.is_none(),
         features_off: features_off.clone(),
+        plan: chat.plan_mode,
         ..ChatCaps::default()
     };
     let Some(id) = chat_speaker_id(chat) else {
@@ -344,6 +352,7 @@ pub(crate) async fn chat_caps(
         vesper_web_search,
         outside_space: chat.space_id.is_none(),
         features_off,
+        plan: chat.plan_mode,
     })
 }
 
@@ -447,10 +456,11 @@ fn same_workspace(a: &Resolved, b: &Resolved) -> bool {
 
 /// The harness options a chat's capabilities set that a segment can change
 /// between turns: each invocation reads them afresh.
-const REFRESHED_OPTIONS: [&str; 3] = [
+const REFRESHED_OPTIONS: [&str; 4] = [
     OPTION_WEB_SEARCH,
     OPTION_VESPER_WEB_SEARCH,
     OPTION_FEATURES_OFF,
+    OPTION_PLAN_MODE,
 ];
 
 /// The segment's spec with `want`'s capabilities and instructions, keeping
@@ -478,6 +488,17 @@ fn refresh_chat_spec(have: &Resolved, want: &Resolved) -> Resolved {
 /// rely on what it concluded earlier in the conversation.
 fn capability_notice(before: &Resolved, after: &Resolved) -> String {
     let mut changes = capability_changes(before, after);
+    // The person switched it themselves, so only the model is told.
+    let plan = |r: &Resolved| r.option(OPTION_PLAN_MODE) == "true";
+    match (plan(before), plan(after)) {
+        (false, true) => changes.push(
+            "Plan mode is on: investigate and propose a plan, and change nothing until the person executes it".to_owned(),
+        ),
+        (true, false) => changes.push(
+            "Plan mode is off: you may carry out the plan with your usual permissions".to_owned(),
+        ),
+        _ => {}
+    }
     if after.instructions != before.instructions {
         changes.push("your instructions were updated: read AGENTS.md again".to_owned());
     }
@@ -633,6 +654,7 @@ fn same_capabilities(a: &Resolved, b: &Resolved) -> bool {
             OPTION_WEB_SEARCH,
             OPTION_ASIDE,
             OPTION_FEATURES_OFF,
+            OPTION_PLAN_MODE,
         ]
         .iter()
         .map(|k| r.option(k).to_owned())
@@ -710,6 +732,9 @@ pub struct ChatMessageInput {
     /// A message said out loud in Live Voice, answered short and quickly
     /// because it will be heard.
     pub voice: bool,
+    /// Switches the chat's Plan mode from this message on; `None` keeps it.
+    /// Stored on the chat, so relays and queued follow-ups inherit it.
+    pub plan: Option<bool>,
     /// Goes ahead of `body` in the turn's prompt only; the stored message is
     /// what the person wrote. Set by Vesper, never by a request.
     pub(crate) preamble: String,
@@ -1431,6 +1456,11 @@ impl Service {
                 },
             )
             .await)?;
+        }
+        if let Some(plan) = input.plan
+            && plan != chat.plan_mode
+        {
+            chat = one(qc::set_chat_plan_mode(&mut *conn, chat.id, plan).await)?;
         }
         if chat.title.is_empty() {
             // An empty chat has no title yet; the first message names it

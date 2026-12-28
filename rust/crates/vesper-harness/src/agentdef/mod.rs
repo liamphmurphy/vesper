@@ -437,6 +437,16 @@ pub const OPTION_NO_MCP: &str = "no_mcp";
 /// ("true") marks a chat segment that answers an aside; its MCP surface is
 /// read-only.
 pub const OPTION_ASIDE: &str = "aside";
+/// ("true") marks a chat turn in Plan mode: it reads and plans, and changes
+/// nothing. Unlike `readonly`, it doesn't shape the segment's workspace, so
+/// a chat toggles it between turns without losing its session or checkout;
+/// each invocation applies it as `readonly` (`vesper_node::turn_common`).
+pub const OPTION_PLAN_MODE: &str = "plan_mode";
+/// ("true") gives a read-only turn its harness's shell back, because the
+/// node holds the turn's writes at the OS level (`vesper_node::plan_guard`).
+/// Only the node sets it, at launch, on a Plan mode turn it guards; one
+/// arriving from the control plane is dropped.
+pub const OPTION_PLAN_SHELL: &str = "plan_shell";
 /// ("false" turns them off) gives a run Vesper-managed sub agents via the
 /// `run_subagent` MCP tool.
 pub const OPTION_SUBAGENTS: &str = "subagents";
@@ -469,6 +479,16 @@ pub const OPTION_OUTSIDE_SPACE: &str = "outside_space";
 /// Whether spec's run is a chat outside any Space.
 pub fn outside_space(spec: &Resolved) -> bool {
     spec.option(OPTION_OUTSIDE_SPACE) == "true"
+}
+
+/// Whether spec's run is a chat in Plan mode ([`OPTION_PLAN_MODE`]).
+pub fn plan_mode_on(spec: &Resolved) -> bool {
+    spec.option(OPTION_PLAN_MODE) == "true"
+}
+
+/// Whether spec's turn may only read: a read-only run, or a chat in Plan mode.
+pub fn reads_only(spec: &Resolved) -> bool {
+    spec.option("readonly") == "true" || plan_mode_on(spec)
 }
 
 /// Whether tier is one of the recognized subagent tiers.
@@ -506,7 +526,7 @@ Include a brief 1-sentence `reason` explaining why you are spawning each subagen
             "Include a brief 1-sentence `reason` explaining why you are spawning each subagent. ";
     }
     guide += "Do the work yourself when it's a handful of tool calls or you already know where to look. A subagent knows only its prompt, so make each brief self-contained.";
-    if spec.option("readonly") != "true" && spec.mode("repo:write") != Mode::Denied {
+    if !reads_only(spec) && spec.mode("repo:write") != Mode::Denied {
         guide += " Helpers share your checkout: never give two of them edits to the same files, and check what they changed before you rely on it.";
     }
     guide

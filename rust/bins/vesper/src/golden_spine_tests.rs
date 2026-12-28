@@ -786,6 +786,10 @@ impl TurnExecutor for LoopbackGitTurnExecutor {
         self.inner.supports_tool_classifier()
     }
 
+    fn plan_write_guard_isolations(&self) -> Vec<&'static str> {
+        self.inner.plan_write_guard_isolations()
+    }
+
     fn classify_tool<'a>(
         &'a self,
         req: vesper_node_proto::ClassifyToolRequest,
@@ -1678,6 +1682,89 @@ async fn golden_spine_chat_turns_launch_with_native_web_tools() {
     assert!(
         !after("--disallowedTools").contains("WebSearch"),
         "{launch:?}"
+    );
+    spine.stop().await;
+}
+
+// Plan mode must narrow the real launch, not just the stored spec: the
+// segment keeps `sandbox=workspace-write` (so the chat keeps its session),
+// and the node turns `plan_mode` into a read-only launch each turn. A warm
+// session from a Build turn must not carry a Plan turn either.
+#[tokio::test]
+async fn golden_spine_plan_mode_launches_read_only_on_the_same_segment() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(spine.workspace_id)
+        .execute(&spine.pool)
+        .await
+        .unwrap();
+    let args = spine._dir.path().join("claude-args");
+    std::fs::write(
+        spine._dir.path().join("harness-env"),
+        format!("printf '%s\\n' --- \"$@\" >> '{}'\n", args.display()),
+    )
+    .unwrap();
+    let launches = || -> Vec<Vec<String>> {
+        std::fs::read_to_string(&args)
+            .unwrap_or_default()
+            .split("---\n")
+            .map(|argv| argv.lines().map(str::to_owned).collect::<Vec<_>>())
+            .filter(|argv| argv.iter().any(|a| a == "--mcp-config"))
+            .collect()
+    };
+    let after = |launch: &[String], flag: &str| {
+        launch
+            .iter()
+            .position(|a| a == flag)
+            .map_or(String::new(), |i| launch[i + 1].clone())
+    };
+    let chat = spine.new_space_chat("Plan mode").await;
+    let send = |body: &'static str, plan: Option<bool>| {
+        let mut msg = ChatMessageInput::default();
+        msg.body = body.into();
+        msg.plan = plan;
+        msg.delivery_id = Some(Uuid::new_v4());
+        spine
+            .runs
+            .post_chat_message(spine.workspace_id, spine.user_id, chat, msg)
+    };
+
+    send("Look around the repo.", None)
+        .await
+        .expect("build turn");
+    let run = spine.run_id(chat).await;
+    assert_eq!(spine.settled_turn(run, 1).await.exit_code, Some(0));
+    let build = launches().pop().expect("a build launch");
+    assert!(
+        after(&build, "--allowedTools").contains("Edit"),
+        "{build:?}"
+    );
+
+    send("Plan the migration.", Some(true))
+        .await
+        .expect("plan turn");
+    assert_eq!(spine.run_id(chat).await, run, "same segment");
+    assert_eq!(spine.settled_turn(run, 2).await.exit_code, Some(0));
+    let plan = launches();
+    assert_eq!(plan.len(), 2, "a Plan turn needs its own read-only launch");
+    let plan = plan.last().unwrap();
+    assert!(!after(plan, "--allowedTools").contains("Edit"), "{plan:?}");
+    assert!(
+        after(plan, "--disallowedTools").contains("Edit"),
+        "{plan:?}"
+    );
+
+    send("Execute the plan.", Some(false))
+        .await
+        .expect("execute turn");
+    assert_eq!(spine.run_id(chat).await, run, "same segment");
+    assert_eq!(spine.settled_turn(run, 3).await.exit_code, Some(0));
+    let execute = launches().pop().expect("an execute launch");
+    assert!(
+        after(&execute, "--allowedTools").contains("Edit"),
+        "{execute:?}"
     );
     spine.stop().await;
 }
