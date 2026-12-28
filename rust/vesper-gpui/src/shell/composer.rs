@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
+mod agent_mode;
 mod commands;
 mod context;
 pub(super) mod excerpts;
@@ -11,7 +12,7 @@ mod people;
 pub(super) mod start;
 pub(super) use context::ContextPicker;
 use gpui_component::Icon;
-use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
+use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
 use gpui_kit_assets::IconName as Glyph;
 use std::path::PathBuf;
 
@@ -19,13 +20,17 @@ use std::path::PathBuf;
 struct ComposerPanel {
     panel: gpui::Stateful<Div>,
     editor: FocusHandle,
+    /// The agent mode's color (Plan, Auto, Allow all): the border keeps it
+    /// with or without focus, so the mode is in view as the person sends.
+    tint: Option<u32>,
 }
 
 impl RenderOnce for ComposerPanel {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        self.panel.when(self.editor.is_focused(w), |v| {
-            v.border_color(rgb(hig::VIOLET)).shadow_lg()
-        })
+        let focused = self.editor.is_focused(w);
+        self.panel
+            .when(focused, |v| v.border_color(rgb(hig::VIOLET)).shadow_lg())
+            .when_some(self.tint, |v, tint| v.border_color(rgb(tint)))
     }
 }
 
@@ -502,6 +507,7 @@ impl Workspace {
             })
             .when(!busy, |v| {
                 v.child(self.model_button(i, compact, cx))
+                    .when_some(self.agent_mode_button(i, compact, cx), |v, b| v.child(b))
                     .when(compact || personal || start, |v| v.child(div().flex_1()))
                     .when(!compact && show_repo, |v| v.child(repo.take().unwrap()))
                     .when(start && !draft.is_empty(), |v| {
@@ -524,6 +530,9 @@ impl Workspace {
                     .when(!home && !self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
                     })
+            })
+            .when(busy, |v| {
+                v.when_some(self.agent_mode_button(i, compact, cx), |v, b| v.child(b))
             })
             .when(busy && !doc.pending_send(), |v| {
                 if personal {
@@ -696,6 +705,7 @@ impl Workspace {
                         })),
                 )
             })
+            .when_some(self.agent_mode_banner(i, cx), |v, banner| v.child(banner))
             .child(self.suggestions(i, cx))
             .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
             .when_some(self.mode_issue(i), |v, issue| {
@@ -720,6 +730,9 @@ impl Workspace {
                     }))
                     .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
                         this.context_key(i, "tab", w, cx)
+                    }))
+                    .capture_action(cx.listener(move |this, _: &OutdentInline, w, cx| {
+                        this.cycle_agent_mode(i, w, cx)
                     }))
                     .capture_action(cx.listener(
                         move |this, e: &gpui_component::input::Enter, w, cx| {
@@ -794,6 +807,7 @@ impl Workspace {
             .child(ComposerPanel {
                 panel,
                 editor: doc.editor.focus_handle(cx),
+                tint: self.agent_mode_tint(i),
             })
     }
 }

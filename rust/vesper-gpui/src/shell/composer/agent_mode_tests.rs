@@ -1,0 +1,307 @@
+use super::*;
+use std::{cell::RefCell, rc::Rc};
+
+const EXECUTION: &str = "/api/v1/chats/c1/execution";
+
+struct Fixture {
+    view: Entity<Workspace>,
+    window: AnyWindowHandle,
+    ui: VisualTestContext,
+    /// What the server stores; `PUT …/execution` answers with it.
+    server: Rc<RefCell<Value>>,
+    saves: async_channel::Receiver<(String, Value)>,
+}
+
+/// A saved, idle chat whose last message is a reply, with `execution` as
+/// both the server's and the page's execution settings.
+fn open(cx: &mut TestAppContext, width: f32, execution: Value) -> Fixture {
+    cx.update(gpui_component::init);
+    let server = Rc::new(RefCell::new(execution.clone()));
+    let answers = server.clone();
+    let mut view = None;
+    let mut saves = None;
+    let handle = cx.open_window(size(px(width), px(900.)), |w, cx| {
+        let (client, requests) = crate::live::review_fixture_with(cx, move |path| {
+            if path == EXECUTION {
+                answers.borrow().clone()
+            } else {
+                json!({})
+            }
+        });
+        saves = Some(requests);
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            let d = &mut ws.pages[0];
+            d.existing = Some("c1".into());
+            d.execution = execution;
+            d.meta = vec![
+                json!({"id":"u1","role":"user","body_md":"How should we split the release job?","created_at":"2026-12-20T10:00:00Z"}),
+                json!({"id":"r1","role":"assistant","body_md":"1. Move the signing step out.\n2. Cache the toolchain.","created_at":"2026-12-20T10:01:00Z","persona":{"name":"Judy"}}),
+            ];
+            d.items = d
+                .meta
+                .iter()
+                .filter_map(vesper_app_core::api::parse_chat_message)
+                .collect();
+            d.session = Some(Session::fixture());
+            d.rebuild();
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let window: AnyWindowHandle = handle.into();
+    let ui = VisualTestContext::from_window(window, cx);
+    ui.run_until_parked();
+    Fixture {
+        view: view.unwrap(),
+        window,
+        ui,
+        server,
+        saves: saves.unwrap(),
+    }
+}
+
+impl Fixture {
+    fn click(&mut self, key: &'static str) {
+        let rect = self
+            .ui
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("Missing {key}"));
+        self.ui.simulate_click(rect.center(), Default::default());
+        self.ui.run_until_parked();
+    }
+
+    fn shows(&mut self, key: &'static str) -> bool {
+        self.ui.debug_bounds(key).is_some()
+    }
+
+    fn mode(&mut self) -> Option<AgentMode> {
+        let view = self.view.clone();
+        self.ui
+            .read(|cx| view.read(cx).agent_mode(0).map(|(mode, _)| mode))
+    }
+
+    /// The execution saves sent so far.
+    fn saved(&self) -> Vec<Value> {
+        std::iter::from_fn(|| self.saves.try_recv().ok())
+            .filter(|(path, _)| path == EXECUTION)
+            .map(|(_, body)| body)
+            .collect()
+    }
+
+    fn focus_draft(&mut self) {
+        let view = self.view.clone();
+        self.window
+            .update(&mut self.ui, |_, w, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.pages[0].editor.update(cx, |s, cx| s.focus(w, cx))
+                })
+            })
+            .unwrap();
+        self.ui.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_pill_shows_the_chats_mode_and_only_non_ask_modes_get_a_banner(cx: &mut TestAppContext) {
+    for width in [1280., 760.] {
+        for (execution, mode, banner) in [
+            (
+                json!({"backend":"host","approval_mode":"prompt"}),
+                AgentMode::Ask,
+                false,
+            ),
+            (
+                json!({"backend":"host","approval_mode":"auto"}),
+                AgentMode::Auto,
+                true,
+            ),
+            (
+                json!({"backend":"host","approval_mode":"yolo"}),
+                AgentMode::AllowAll,
+                true,
+            ),
+            (
+                json!({"backend":"host","approval_mode":"yolo","plan_mode":true}),
+                AgentMode::Plan,
+                true,
+            ),
+            // Off the person's machine the approval setting doesn't apply.
+            (
+                json!({"backend":"microvm","approval_mode":"yolo"}),
+                AgentMode::Ask,
+                false,
+            ),
+        ] {
+            let mut f = open(cx, width, execution);
+            assert_eq!(f.mode(), Some(mode));
+            assert!(f.shows("agent-mode"));
+            assert_eq!(f.shows("agent-mode-banner"), banner, "{mode:?} at {width}");
+            assert_eq!(f.shows("execute-plan"), mode == AgentMode::Plan);
+            // The banner sits inside the composer, above the draft.
+            if banner {
+                let composer = f.ui.debug_bounds("composer").unwrap();
+                let shown = f.ui.debug_bounds("agent-mode-banner").unwrap();
+                assert!(composer.contains(&shown.center()));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn no_pill_before_the_chat_is_saved_or_its_settings_load(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({}));
+    assert!(!f.shows("agent-mode"));
+    let view = f.view.clone();
+    f.ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.pages[0].existing = None;
+            ws.pages[0].execution = json!({"backend":"host"});
+            cx.notify();
+        })
+    });
+    f.ui.run_until_parked();
+    assert!(!f.shows("agent-mode"));
+}
+
+#[gpui::test]
+fn choosing_plan_saves_it_and_execute_plan_sends_with_plan_off(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"host","approval_mode":"auto"}));
+    *f.server.borrow_mut() = json!({"backend":"host","approval_mode":"auto","plan_mode":true});
+    f.click("agent-mode");
+    f.click("agent-mode-Plan");
+    // Plan leaves the approval setting alone, so execution goes back to Auto.
+    assert_eq!(f.saved(), [json!({"plan_mode":true})]);
+    assert_eq!(f.mode(), Some(AgentMode::Plan));
+    assert!(f.shows("agent-mode-banner"));
+
+    f.click("execute-plan");
+    let view = f.view.clone();
+    f.ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        let sent = d
+            .outgoing
+            .as_ref()
+            .and_then(|o| o.snapshot(true))
+            .expect("a send");
+        assert_eq!(sent.draft.text, outgoing::EXECUTE_PLAN_PROMPT);
+        assert_eq!(sent.draft.choices.plan, Some(false));
+        assert_eq!(d.execution["plan_mode"], false);
+    });
+    assert_eq!(f.mode(), Some(AgentMode::Auto));
+    // Turning Plan off rides on the message; nothing else is saved.
+    assert!(f.saved().is_empty());
+    assert!(!f.shows("execute-plan"));
+}
+
+#[gpui::test]
+fn execute_plan_waits_for_the_reply(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"host","plan_mode":true}));
+    let view = f.view.clone();
+    f.ui.update(|_, cx| {
+        view.update(cx, |ws, cx| {
+            ws.pages[0].session.as_mut().unwrap().busy = true;
+            cx.notify();
+        })
+    });
+    f.ui.run_until_parked();
+    assert!(f.shows("agent-mode-banner"));
+    assert!(!f.shows("execute-plan"));
+}
+
+#[gpui::test]
+fn a_microvm_chat_offers_plan_and_build_only(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"microvm"}));
+    f.click("agent-mode");
+    for key in [
+        "agent-mode-Plan",
+        "agent-mode-Ask",
+        "agent-mode-Auto",
+        "agent-mode-AllowAll",
+    ] {
+        assert!(f.shows(key), "{key}");
+    }
+    f.click("agent-mode-Auto");
+    f.click("agent-mode-AllowAll");
+    assert!(f.saved().is_empty());
+    assert!(!f.ui.has_pending_prompt());
+    assert_eq!(f.mode(), Some(AgentMode::Ask));
+
+    // ⇧⇥ toggles between Plan and Build, never touching approvals.
+    f.focus_draft();
+    *f.server.borrow_mut() = json!({"backend":"microvm","plan_mode":true});
+    f.ui.simulate_keystrokes("shift-tab");
+    assert_eq!(f.saved(), [json!({"plan_mode":true})]);
+    assert_eq!(f.mode(), Some(AgentMode::Plan));
+    *f.server.borrow_mut() = json!({"backend":"microvm","plan_mode":false});
+    f.ui.simulate_keystrokes("shift-tab");
+    assert_eq!(f.saved(), [json!({"plan_mode":false})]);
+    assert_eq!(f.mode(), Some(AgentMode::Ask));
+}
+
+#[gpui::test]
+fn shift_tab_cycles_plan_ask_auto_and_never_reaches_allow_all(cx: &mut TestAppContext) {
+    let mut f = open(
+        cx,
+        1280.,
+        json!({"backend":"host","approval_mode":"prompt"}),
+    );
+    f.focus_draft();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let next = {
+            let view = f.view.clone();
+            let (mode, host) = f.ui.read(|cx| view.read(cx).agent_mode(0).unwrap());
+            cc_agent_mode_next(mode, host)
+        };
+        let update = cc_agent_mode_update(next, true);
+        let mut stored =
+            json!({"backend":"host","plan_mode":update.plan_mode,"approval_mode":"prompt"});
+        if let Some(approval) = &update.approval_mode {
+            stored["approval_mode"] = json!(approval);
+        }
+        *f.server.borrow_mut() = stored;
+        f.ui.simulate_keystrokes("shift-tab");
+        assert_eq!(f.saved().len(), 1);
+        seen.push(f.mode().unwrap());
+    }
+    assert_eq!(
+        seen,
+        [
+            AgentMode::Auto,
+            AgentMode::Plan,
+            AgentMode::Ask,
+            AgentMode::Auto
+        ]
+    );
+    // Typing keeps working: ⇧⇥ only swallowed the mode change.
+    f.ui.simulate_keystrokes("o k");
+    let view = f.view.clone();
+    f.ui.read(|cx| assert_eq!(view.read(cx).pages[0].editor.read(cx).value(), "ok"));
+}
+
+#[gpui::test]
+fn allow_all_waits_for_confirmation(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"host","approval_mode":"auto"}));
+    f.click("agent-mode");
+    f.click("agent-mode-AllowAll");
+    assert!(f.ui.has_pending_prompt());
+    f.ui.simulate_prompt_answer("Cancel");
+    f.ui.run_until_parked();
+    assert!(f.saved().is_empty());
+    assert_eq!(f.mode(), Some(AgentMode::Auto));
+
+    *f.server.borrow_mut() = json!({"backend":"host","approval_mode":"yolo"});
+    f.click("agent-mode");
+    f.click("agent-mode-AllowAll");
+    f.ui.simulate_prompt_answer("Allow all");
+    f.ui.run_until_parked();
+    assert_eq!(
+        f.saved(),
+        [json!({"plan_mode":false,"approval_mode":"yolo"})]
+    );
+    assert_eq!(f.mode(), Some(AgentMode::AllowAll));
+}

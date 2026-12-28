@@ -263,6 +263,11 @@ impl Document {
             && !self.archived
             && !self.mutating
     }
+    /// Whether the @-mention or slash menu is open over the draft.
+    pub(super) fn context_menu_open(&self, cx: &App) -> bool {
+        self.current_menu(cx).is_some()
+    }
+
     fn current_menu(&self, cx: &App) -> Option<&Menu> {
         let m = self.ctx_picker.active.as_ref()?;
         let editor = self.editor.read(cx);
