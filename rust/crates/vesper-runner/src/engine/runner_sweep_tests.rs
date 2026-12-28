@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::*;
 use crate::engine::backend::Backend;
 use crate::engine::storage::{
-    MacSandboxRunDirEntry, RunDirEntry, RunnerStorageBackend, RunnerStorageReport,
-    StoragePruneResult,
+    DesktopPlaygroundDirEntry, MacSandboxRunDirEntry, RunDirEntry, RunnerStorageBackend,
+    RunnerStorageReport, StoragePruneResult,
 };
 use crate::engine::test_support::setup;
 use crate::store::runs::{CreateRunParams, create_run};
@@ -24,6 +24,7 @@ use crate::store::runs::{CreateRunParams, create_run};
 struct MockStorageState {
     run_dirs: Vec<RunDirEntry>,
     mac_sandbox_dirs: Vec<MacSandboxRunDirEntry>,
+    desktop_playground_dirs: Vec<DesktopPlaygroundDirEntry>,
     removed_orphans: Vec<String>,
     removed_legacy_macos: Vec<String>,
     removed_mac_sandbox: Vec<String>,
@@ -91,6 +92,25 @@ impl RunnerStorageBackend for MockStorageBackend {
         });
         st.removed_mac_sandbox.push(name.to_string());
         st.eviction_log.push(format!("mac_sandbox:{name}"));
+        Ok(freed)
+    }
+
+    fn list_desktop_playground_dirs(&self) -> io::Result<Vec<DesktopPlaygroundDirEntry>> {
+        Ok(self.state.lock().unwrap().desktop_playground_dirs.clone())
+    }
+
+    fn remove_desktop_playground_dir(&self, name: &str) -> io::Result<u64> {
+        let mut st = self.state.lock().unwrap();
+        let mut freed = 0;
+        st.desktop_playground_dirs.retain(|e| {
+            if e.name == name {
+                freed = e.allocated_bytes;
+                false
+            } else {
+                true
+            }
+        });
+        st.eviction_log.push(format!("desktop_playground:{name}"));
         Ok(freed)
     }
 
@@ -519,6 +539,47 @@ async fn disk_budget_evicts_node_link_chat_without_workspace_volume() {
         .await
         .unwrap();
     assert_eq!(state, "completed");
+
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn disk_budget_counts_and_evicts_idle_desktop_playground_overlays() {
+    let Some(mut env) = setup().await else { return };
+    let storage = Arc::new(MockStorageBackend::default());
+    let now = SystemTime::now();
+    {
+        let mut st = storage.state.lock().unwrap();
+        st.desktop_playground_dirs = vec![
+            DesktopPlaygroundDirEntry {
+                name: "pg-active".into(),
+                path: PathBuf::from("/tmp/desktop-playgrounds/pg-active"),
+                modified: now - Duration::from_secs(7200),
+                allocated_bytes: 300,
+                active: true,
+            },
+            DesktopPlaygroundDirEntry {
+                name: "pg-idle-old".into(),
+                path: PathBuf::from("/tmp/desktop-playgrounds/pg-idle-old"),
+                modified: now - Duration::from_secs(3600),
+                allocated_bytes: 400,
+                active: false,
+            },
+        ];
+    }
+    {
+        let r = Arc::get_mut(&mut env.runner).unwrap();
+        r.cfg.max_runs_disk_bytes = Some(400);
+        r.caps.storage = Some(Arc::clone(&storage) as _);
+    }
+
+    env.runner.enforce_runs_disk_budget(&env.ctx).await;
+
+    let st = storage.state.lock().unwrap();
+    assert_eq!(st.eviction_log, vec!["desktop_playground:pg-idle-old"]);
+    assert_eq!(st.desktop_playground_dirs.len(), 1);
+    assert_eq!(st.desktop_playground_dirs[0].name, "pg-active");
+    drop(st);
 
     env.finish().await;
 }

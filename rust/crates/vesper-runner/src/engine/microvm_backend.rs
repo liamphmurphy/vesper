@@ -2895,13 +2895,40 @@ impl super::storage::RunnerStorageBackend for MicroVm {
         super::vm_runtime::reap_desktop_temp_artifacts(&self.cfg.state_dir, grace)
     }
 
+    fn list_desktop_playground_dirs(
+        &self,
+    ) -> io::Result<Vec<super::storage::DesktopPlaygroundDirEntry>> {
+        super::storage::scan_desktop_playground_dirs(&self.cfg.state_dir, |_| false)
+    }
+
+    fn remove_desktop_playground_dir(&self, name: &str) -> io::Result<u64> {
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid desktop playground dir name",
+            ));
+        }
+        let path = self.cfg.state_dir.join("desktop-playgrounds").join(name);
+        if !path.exists() {
+            return Ok(0);
+        }
+        let bytes = super::disk::allocated_bytes(&path).unwrap_or(0);
+        std::fs::remove_dir_all(&path)?;
+        Ok(bytes)
+    }
+
     fn storage_breakdown(&self, runs_budget_bytes: u64) -> super::storage::RunnerStorageReport {
         let cache_dir = self.cfg.cache_store.as_ref().map(|c| c.dir().to_path_buf());
         let vm_dir = self.cfg.rootfs_path.parent().map(Path::to_path_buf);
-        super::storage::inspect_state_dir_storage(
+        let blob_dir = std::env::var("BLOB_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        super::storage::inspect_state_dir_storage_with_blobs(
             &self.cfg.state_dir,
             cache_dir.as_deref(),
             vm_dir.as_deref(),
+            blob_dir.as_deref(),
             runs_budget_bytes,
         )
     }
@@ -2931,6 +2958,15 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                     }
                 }
             }
+            "desktop_overlays" => {
+                for entry in self.list_desktop_playground_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_desktop_playground_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
             "idle_vm_disks" | "orphans" | "all" => {
                 for entry in self.list_run_dirs()? {
                     if !entry.active && entry.has_legacy_macos_dir {
@@ -2945,6 +2981,13 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                 for entry in self.list_mac_sandbox_run_dirs()? {
                     if !entry.active {
                         let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                for entry in self.list_desktop_playground_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_desktop_playground_dir(&entry.name)?;
                         freed_bytes = freed_bytes.saturating_add(f);
                         removed_items += 1;
                     }

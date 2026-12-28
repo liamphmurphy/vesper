@@ -2254,13 +2254,26 @@ async fn get_runner_storage_tool(ctx: ToolContext, _args: Value) -> Result<Value
         })
     });
 
+    let categories = summary
+        .get("categories")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let blob_dir = std::env::var("BLOB_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let groups =
+        vesper_runner::engine::storage::summarize_storage_groups(&categories, blob_dir.as_deref());
+
     Ok(json!({
         "online_runners": runners_out.len(),
         "total_physical_bytes": summary.get("total_physical_bytes").cloned().unwrap_or(json!(0)),
         "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
         "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
         "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
-        "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+        "groups": groups,
+        "categories": categories,
         "runners": runners_out,
     }))
 }
@@ -2281,13 +2294,15 @@ async fn prune_runner_storage_tool(ctx: ToolContext, args: Value) -> Result<Valu
     };
     let target = match input.target.trim().to_ascii_lowercase().as_str() {
         "" => "idle_vm_disks".to_owned(),
-        t @ ("idle_vm_disks" | "legacy_macos" | "mac_sandbox" | "orphans" | "cache_crates"
-        | "cache_build" | "cache_git" | "cache_nix" | "cache_all" | "all") => t.to_owned(),
+        t @ ("idle_vm_disks" | "legacy_macos" | "mac_sandbox" | "desktop_overlays" | "orphans"
+        | "cache_crates" | "cache_build" | "cache_git" | "cache_nix" | "cache_all" | "all") => {
+            t.to_owned()
+        }
         other => {
             return Err(AppError::invalid(
                 "target",
                 format!(
-                    "unsupported prune target {}; expected idle_vm_disks, legacy_macos, mac_sandbox, orphans, cache_crates, cache_build, cache_git, cache_nix, cache_all, or all",
+                    "unsupported prune target {}; expected idle_vm_disks, legacy_macos, mac_sandbox, desktop_overlays, orphans, cache_crates, cache_build, cache_git, cache_nix, cache_all, or all",
                     go_quote(other)
                 ),
             )

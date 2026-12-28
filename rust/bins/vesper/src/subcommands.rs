@@ -804,10 +804,15 @@ pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(100);
-        let report = vesper_runner::engine::storage::inspect_state_dir_storage(
+        let blob_dir = std::env::var("BLOB_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let report = vesper_runner::engine::storage::inspect_state_dir_storage_with_blobs(
             &state_dir,
             None,
             Some(&state_dir),
+            blob_dir.as_deref(),
             max_runs_gb.saturating_mul(1 << 30),
         );
         if args.json {

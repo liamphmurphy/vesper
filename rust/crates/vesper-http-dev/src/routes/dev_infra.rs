@@ -2528,6 +2528,18 @@ async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> H
         })
     });
 
+    let categories = summary
+        .get("categories")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let blob_dir = std::env::var("BLOB_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let groups =
+        vesper_runner::engine::storage::summarize_storage_groups(&categories, blob_dir.as_deref());
+
     Ok(json_response(
         StatusCode::OK,
         &json!({
@@ -2535,7 +2547,8 @@ async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> H
             "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
             "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
             "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
-            "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+            "groups": groups,
+            "categories": categories,
             "runners": runners_out,
         }),
     ))

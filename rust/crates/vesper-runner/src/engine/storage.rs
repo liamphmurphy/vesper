@@ -69,6 +69,17 @@ pub struct MacSandboxRunDirEntry {
     pub active: bool,
 }
 
+/// One ephemeral Desktop Playground overlay directory under
+/// `StateDir/desktop-playgrounds/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopPlaygroundDirEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub modified: SystemTime,
+    pub allocated_bytes: u64,
+    pub active: bool,
+}
+
 /// Outcome of a storage prune pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoragePruneResult {
@@ -96,6 +107,18 @@ pub trait RunnerStorageBackend: Send + Sync {
 
     /// Removes an idle per-run staging directory under `StateDir/mac-sandbox/runs/`.
     fn remove_mac_sandbox_run_dir(&self, name: &str) -> io::Result<u64>;
+
+    /// Lists ephemeral Desktop Playground overlay directories under
+    /// `StateDir/desktop-playgrounds/`.
+    fn list_desktop_playground_dirs(&self) -> io::Result<Vec<DesktopPlaygroundDirEntry>> {
+        Ok(Vec::new())
+    }
+
+    /// Removes an idle ephemeral Desktop Playground overlay directory under
+    /// `StateDir/desktop-playgrounds/`. Returns freed physical bytes.
+    fn remove_desktop_playground_dir(&self, _name: &str) -> io::Result<u64> {
+        Ok(0)
+    }
 
     /// Reaps `StateDir/spares/` subdirectories not owned by an active spare VM
     /// whose mtime is older than `grace`. Returns `(freed_bytes, removed_count)`.
@@ -147,8 +170,21 @@ pub fn inspect_state_dir_storage(
     vm_dir: Option<&Path>,
     runs_budget_bytes: u64,
 ) -> RunnerStorageReport {
+    inspect_state_dir_storage_with_blobs(state_dir, cache_dir, vm_dir, None, runs_budget_bytes)
+}
+
+/// Computes the storage breakdown for a runner `state_dir` including an
+/// optional local `blob_dir` (`BLOB_DIR`).
+pub fn inspect_state_dir_storage_with_blobs(
+    state_dir: &Path,
+    cache_dir: Option<&Path>,
+    vm_dir: Option<&Path>,
+    blob_dir: Option<&Path>,
+    runs_budget_bytes: u64,
+) -> RunnerStorageReport {
     let runs_dir = state_dir.join("runs");
     let desktops_dir = state_dir.join("desktops");
+    let desktop_playgrounds_dir = state_dir.join("desktop-playgrounds");
     let custom_apps_dir = state_dir.join("custom-apps");
     let mac_sandbox_dir = state_dir.join("mac-sandbox");
     let cache_root = cache_dir
@@ -156,9 +192,10 @@ pub fn inspect_state_dir_storage(
         .unwrap_or_else(|| state_dir.join("cache"));
     let build_cache_dir = cache_root.join("build");
     let git_cache_dir = cache_root.join("git");
+    let lfs_cache_dir = cache_root.join("lfs");
 
-    // Pull-through cache excludes `build/` and `git/` subdirs so categories
-    // don't double-count.
+    // Pull-through cache excludes `build/`, `git/`, and `lfs/` subdirs so
+    // categories don't double-count.
     let mut pt_usage = DiskUsage::default();
     for bucket in ["goproxy", "npm", "nix", "oci", "crates"] {
         if let Ok(u) = disk_usage(&cache_root.join(bucket)) {
@@ -173,6 +210,11 @@ pub fn inspect_state_dir_storage(
         "desktops",
         &desktops_dir,
         Some(count_direct_entries(&desktops_dir)),
+    );
+    let desktop_overlays = category_usage(
+        "desktop_overlays",
+        &desktop_playgrounds_dir,
+        Some(count_direct_entries(&desktop_playgrounds_dir)),
     );
     let custom_apps = category_usage(
         "custom_apps",
@@ -197,6 +239,7 @@ pub fn inspect_state_dir_storage(
         &git_cache_dir,
         Some(count_direct_entries(&git_cache_dir)),
     );
+    let cache_lfs = category_usage("cache_lfs", &lfs_cache_dir, None);
 
     // VM images + templates + spares.
     let mut vm_usage = DiskUsage::default();
@@ -254,17 +297,25 @@ pub fn inspect_state_dir_storage(
         item_count: vm_usage.file_count,
     };
 
-    let runs_over_budget = runs_budget_bytes > 0 && runs.physical_bytes > runs_budget_bytes;
-    let categories = vec![
+    let budgeted_physical = runs
+        .physical_bytes
+        .saturating_add(desktop_overlays.physical_bytes);
+    let runs_over_budget = runs_budget_bytes > 0 && budgeted_physical > runs_budget_bytes;
+    let mut categories = vec![
         runs,
         desktops,
+        desktop_overlays,
         custom_apps,
         mac_sandbox,
         pull_through,
         cache_build,
         cache_git,
+        cache_lfs,
         vm_images,
     ];
+    if let Some(bd) = blob_dir.filter(|p| !p.as_os_str().is_empty() && !p.starts_with(state_dir)) {
+        categories.push(category_usage("blobs", bd, None));
+    }
     let total_physical_bytes = categories
         .iter()
         .fold(0u64, |acc, c| acc.saturating_add(c.physical_bytes));
@@ -361,6 +412,103 @@ pub fn scan_mac_sandbox_run_dirs(
         });
     }
     Ok(out)
+}
+
+/// Scans `StateDir/desktop-playgrounds/` and returns one entry per child
+/// directory.
+pub fn scan_desktop_playground_dirs(
+    state_dir: &Path,
+    is_active: impl Fn(&str) -> bool,
+) -> io::Result<Vec<DesktopPlaygroundDirEntry>> {
+    let dir = state_dir.join("desktop-playgrounds");
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let allocated_bytes = disk_usage(&path).map(|u| u.allocated_bytes).unwrap_or(0);
+        out.push(DesktopPlaygroundDirEntry {
+            active: is_active(&name),
+            modified: dir_modified(&path),
+            allocated_bytes,
+            name,
+            path,
+        });
+    }
+    Ok(out)
+}
+
+/// High-level storage grouping (`runs`, `desktop_overlays`, `cache`, `blobs`)
+/// derived from a runner storage category array (plus optional local
+/// `BLOB_DIR` fallback when the runner report omits `blobs`).
+pub fn summarize_storage_groups(
+    categories: &[serde_json::Value],
+    fallback_blob_dir: Option<&Path>,
+) -> serde_json::Value {
+    let mut runs = (0u64, 0u64, 0u64);
+    let mut desktop_overlays = (0u64, 0u64, 0u64);
+    let mut cache = (0u64, 0u64, 0u64);
+    let mut blobs = (0u64, 0u64, 0u64);
+    let mut saw_blobs = false;
+
+    for cat in categories {
+        let name = cat.get("category").and_then(|v| v.as_str()).unwrap_or("");
+        let phys = cat
+            .get("physical_bytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let app = cat
+            .get("apparent_bytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let items = cat.get("item_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let acc = match name {
+            "runs" | "mac_sandbox" => &mut runs,
+            "desktop_overlays" | "desktops" => &mut desktop_overlays,
+            "cache_pull_through" | "cache_build" | "cache_git" | "cache_lfs" => &mut cache,
+            "blobs" => {
+                saw_blobs = true;
+                &mut blobs
+            }
+            _ => continue,
+        };
+        acc.0 = acc.0.saturating_add(phys);
+        acc.1 = acc.1.saturating_add(app);
+        acc.2 = acc.2.saturating_add(items);
+    }
+
+    if !saw_blobs
+        && let Some(bd) = fallback_blob_dir.filter(|p| !p.as_os_str().is_empty())
+        && let Ok(u) = disk_usage(bd)
+    {
+        blobs = (u.allocated_bytes, u.apparent_bytes, u.file_count);
+    }
+
+    let group = |(p, a, n): (u64, u64, u64)| {
+        serde_json::json!({
+            "physical_bytes": p,
+            "apparent_bytes": a,
+            "item_count": n,
+        })
+    };
+    serde_json::json!({
+        "runs": group(runs),
+        "desktop_overlays": group(desktop_overlays),
+        "cache": group(cache),
+        "blobs": group(blobs),
+    })
 }
 
 /// Formats bytes concisely for human-readable CLI output (`vesper doctor --storage`).
@@ -542,5 +690,60 @@ mod tests {
         assert!(text.contains("OVER BUDGET"));
         assert!(text.contains("cache_build"));
         assert!(text.contains("cache_git"));
+        assert!(text.contains("cache_lfs"));
+        assert!(text.contains("desktop_overlays"));
+    }
+
+    #[test]
+    fn storage_separates_runs_desktop_overlays_cache_lfs_and_blobs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let blobs = tempfile::tempdir().expect("blobs tempdir");
+
+        std::fs::create_dir_all(tmp.path().join("runs/r1")).unwrap();
+        std::fs::write(tmp.path().join("runs/r1/disk.img"), vec![1u8; 32 << 10]).unwrap();
+        std::fs::create_dir_all(tmp.path().join("desktop-playgrounds/pg-1")).unwrap();
+        std::fs::write(
+            tmp.path().join("desktop-playgrounds/pg-1/overlay.ext4"),
+            vec![2u8; 48 << 10],
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("cache/lfs/ab/cd")).unwrap();
+        std::fs::write(
+            tmp.path().join("cache/lfs/ab/cd/obj"),
+            vec![3u8; 64 << 10],
+        )
+        .unwrap();
+        std::fs::write(blobs.path().join("asset.bin"), vec![4u8; 24 << 10]).unwrap();
+
+        let report = inspect_state_dir_storage_with_blobs(
+            tmp.path(),
+            None,
+            None,
+            Some(blobs.path()),
+            1024 * 1024,
+        );
+        let find = |name: &str| {
+            report
+                .categories
+                .iter()
+                .find(|c| c.category == name)
+                .unwrap_or_else(|| panic!("missing category {name}"))
+        };
+        assert!(find("runs").physical_bytes > 0);
+        assert!(find("desktop_overlays").physical_bytes > 0);
+        assert_eq!(find("desktop_overlays").item_count, 1);
+        assert!(find("cache_lfs").physical_bytes > 0);
+        assert!(find("blobs").physical_bytes > 0);
+
+        let cats_json: Vec<serde_json::Value> = report
+            .categories
+            .iter()
+            .map(|c| serde_json::to_value(c).unwrap())
+            .collect();
+        let groups = summarize_storage_groups(&cats_json, None);
+        assert!(groups["runs"]["physical_bytes"].as_u64().unwrap() > 0);
+        assert!(groups["desktop_overlays"]["physical_bytes"].as_u64().unwrap() > 0);
+        assert!(groups["cache"]["physical_bytes"].as_u64().unwrap() > 0);
+        assert!(groups["blobs"]["physical_bytes"].as_u64().unwrap() > 0);
     }
 }

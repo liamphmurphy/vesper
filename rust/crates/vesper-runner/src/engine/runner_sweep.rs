@@ -323,12 +323,14 @@ impl Runner {
         }
     }
 
-    /// Enforces `RUNNER_MAX_RUNS_DISK_GB` by evicting idle storage in priority
-    /// order while never touching active running turns:
+    /// Enforces `RUNNER_MAX_RUNS_DISK_GB` across `StateDir/runs/` and
+    /// `StateDir/desktop-playgrounds/` by evicting idle storage in priority
+    /// order while never touching active running turns or desktops:
     /// 1. Legacy `runs/<id>/macos/` subdirectories (oldest first)
     /// 2. Idle `mac-sandbox` per-run staging dirs (oldest first)
-    /// 3. Oldest idle chat workspaces (cleanly expiring their segment)
-    /// 4. Oldest failed/cancelled workspaces
+    /// 3. Idle ephemeral `desktop-playgrounds/` overlays (oldest first)
+    /// 4. Oldest idle chat workspaces (cleanly expiring their segment)
+    /// 5. Oldest failed/cancelled workspaces
     pub async fn enforce_runs_disk_budget(&self, ctx: &Ctx) {
         let budget = self.max_runs_disk_bytes();
         if budget == 0 {
@@ -344,9 +346,20 @@ impl Runner {
             Ok(Ok(entries)) => entries,
             _ => return,
         };
+        let st_pg = Arc::clone(&storage);
+        let mut desktop_pg_dirs =
+            match tokio::task::spawn_blocking(move || st_pg.list_desktop_playground_dirs()).await {
+                Ok(Ok(entries)) => entries,
+                _ => Vec::new(),
+            };
         let mut current_bytes: u64 = run_dirs
             .iter()
-            .fold(0u64, |acc, e| acc.saturating_add(e.allocated_bytes));
+            .fold(0u64, |acc, e| acc.saturating_add(e.allocated_bytes))
+            .saturating_add(
+                desktop_pg_dirs
+                    .iter()
+                    .fold(0u64, |acc, e| acc.saturating_add(e.allocated_bytes)),
+            );
         if current_bytes <= budget {
             return;
         }
@@ -415,7 +428,35 @@ impl Runner {
             }
         }
 
-        // Priority 3 & 4: Oldest idle chat workspaces, then oldest failed/cancelled workspaces.
+        // Priority 3: Idle ephemeral `desktop-playgrounds/` overlays (oldest first).
+        if current_bytes > budget && !ctx.is_cancelled() {
+            desktop_pg_dirs.sort_by_key(|e| e.modified);
+            for entry in desktop_pg_dirs {
+                if current_bytes <= budget || ctx.is_cancelled() {
+                    break;
+                }
+                if entry.active {
+                    continue;
+                }
+                let st_rm = Arc::clone(&storage);
+                let name = entry.name.clone();
+                if let Ok(Ok(freed)) =
+                    tokio::task::spawn_blocking(move || st_rm.remove_desktop_playground_dir(&name))
+                        .await
+                    && freed > 0
+                {
+                    current_bytes = current_bytes.saturating_sub(freed);
+                    evicted_any = true;
+                    tracing::info!(
+                        dir = %entry.name,
+                        freed_bytes = freed,
+                        "budget cap: evicted idle desktop playground overlay"
+                    );
+                }
+            }
+        }
+
+        // Priority 4 & 5: Oldest idle chat workspaces, then oldest failed/cancelled workspaces.
         if current_bytes > budget && !ctx.is_cancelled() {
             let skip = self
                 .other_backend
