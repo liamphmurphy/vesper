@@ -1395,6 +1395,8 @@ mod tests {
                     auth_profile_ids: spec.auth_profile_ids,
                     mirror_host_auth: spec.mirror_host_auth,
                     chat_id: spec.chat_id,
+                    space_id: spec.space_id,
+                    overlay_bytes: spec.overlay_bytes,
                     created_at: Utc::now(),
                     error: None,
                     snapshots: Vec::new(),
