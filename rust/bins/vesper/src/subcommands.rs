@@ -2003,6 +2003,14 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         }
     }
 
+    fn collect_logins_before_shutdown(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        // A zero-DB node queues what it reads for the link's last send;
+        // `vesper app` saves it straight to its own database.
+        Box::pin(self.mv.collect_active_logins())
+    }
+
     fn execute_turn<'a>(
         &'a self,
         ctx: vesper_node::TurnExecutionContext,

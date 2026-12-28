@@ -470,6 +470,46 @@ impl AuthCoordinator {
             }
         }
     }
+
+    /// Reads every active VM's login back at once, as the periodic sync does
+    /// one VM at a time. A runner calls it before it shuts down: a rotation
+    /// since the last sync tick otherwise dies with the VM, and its spent
+    /// refresh token is what the control plane hands the next turn.
+    pub(crate) async fn sync_all_active(&self, hooks_for: impl Fn(AuthHarness) -> AuthHooks) {
+        let slots: Vec<((String, AuthHarness), Arc<AuthSlot>)> = {
+            let map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .map(|(k, slot)| (k.clone(), Arc::clone(slot)))
+                .collect()
+        };
+        let mut reads = Vec::new();
+        for ((scope, harness), slot) in slots {
+            let st = slot.sync_mu.lock().await;
+            let Some(baseline) = st.latest.clone() else {
+                continue;
+            };
+            for (run_id, target) in &st.active_vms {
+                reads.push((
+                    scope.clone(),
+                    harness,
+                    run_id.clone(),
+                    Arc::clone(&target.vm),
+                    baseline.clone(),
+                ));
+            }
+        }
+        let futs = reads
+            .into_iter()
+            .map(|(scope, harness, run_id, vm, baseline)| {
+                let hooks = hooks_for(harness);
+                async move {
+                    let client = vm.client();
+                    self.sync_from_guest(&scope, harness, &client, &baseline, Some(&run_id), &hooks)
+                        .await
+                }
+            });
+        join_all(futs).await;
+    }
 }
 
 async fn refresh_under_lock(

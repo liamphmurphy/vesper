@@ -857,3 +857,67 @@ async fn proactive_host_refresh_mid_turn_pushes_to_running_vm() {
     assert_eq!(p.wait().await.expect("wait"), 0);
     b.close().await.expect("close");
 }
+
+/// A login a running VM rotated after the last periodic sync is read back and
+/// saved by the shutdown collection, before the VM is stopped with it.
+#[tokio::test]
+async fn shutdown_collection_saves_a_rotation_the_periodic_sync_missed() {
+    let drv = Arc::new(MultiVmDriver::default());
+    let vb = Arc::new(VmBox::default());
+    let rel = Arc::new(Notify::new());
+    vb.set_release(Some(Arc::clone(&rel)));
+    drv.queue(Arc::clone(&vb));
+
+    let exp0 = (Utc::now() + ChronoDuration::hours(1)).timestamp_millis();
+    let exp1 = (Utc::now() + ChronoDuration::hours(2)).timestamp_millis();
+    let l0 = claude_json("sk-ant-oat01-v0", "sk-ant-ort01-r0", exp0);
+    let l1 = claude_json("sk-ant-oat01-v1", "sk-ant-ort01-r1", exp1);
+
+    let saved = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let saved2 = Arc::clone(&saved);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = base_cfg(Arc::clone(&drv), tmp.path());
+    // Far past the test: only the shutdown collection can see the rotation.
+    cfg.auth_sync_interval = Duration::from_secs(3600);
+    cfg.save_claude_auth = Some(Arc::new(move |_scope, auth| {
+        let saved2 = Arc::clone(&saved2);
+        Box::pin(async move {
+            saved2.lock().unwrap_or_else(|e| e.into_inner()).push(auth);
+            Ok(())
+        })
+    }));
+    let b = MicroVm::new(cfg);
+    let ctx = CancellationToken::new();
+
+    let mut env = HashMap::new();
+    env.insert(CLAUDE_AUTH_ENV.to_string(), l0);
+    env.insert(CLAUDE_AUTH_SCOPE_ENV.to_string(), "ws-down".to_string());
+    let p = b
+        .start_process(
+            &ctx,
+            "run-down",
+            ExecSpec {
+                argv: vec!["claude".into()],
+                env,
+                ..ExecSpec::default()
+            },
+        )
+        .await
+        .expect("start");
+    drain(&*p);
+
+    let claude_path = path_join(HOME_PATH, CLAUDE_AUTH_PATH);
+    vb.set_file(&claude_path, l1.as_bytes().to_vec());
+    assert!(saved.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+    b.collect_active_logins().await;
+    assert_eq!(
+        *saved.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![l1],
+        "the rotation is saved while the VM still runs"
+    );
+
+    rel.notify_waiters();
+    assert_eq!(p.wait().await.expect("wait"), 0);
+    b.close().await.expect("close");
+}

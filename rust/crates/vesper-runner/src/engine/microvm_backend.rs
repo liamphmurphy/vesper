@@ -1917,6 +1917,16 @@ impl MicroVm {
         Ok(())
     }
 
+    /// Reads back and saves the plan logins of every VM still running a
+    /// harness, before a shutdown stops them (and with them any rotation the
+    /// periodic sync hasn't seen yet).
+    pub async fn collect_active_logins(&self) {
+        self.st
+            .auth_sync
+            .sync_all_active(|harness| self.auth_hooks(harness))
+            .await;
+    }
+
     /// Stops warming spares for good, then cleans up.
     pub async fn close(&self) -> io::Result<()> {
         self.close_spares().await;

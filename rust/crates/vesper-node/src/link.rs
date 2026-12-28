@@ -780,6 +780,11 @@ struct UnackedCompletion {
 /// it couldn't persist the completion).
 const COMPLETION_RESEND_AFTER: Duration = Duration::from_secs(15);
 
+/// How long a shutdown waits for the executor to read back its VMs' logins
+/// before the link's last send. Inside the Mac app's grace period for a
+/// runner (`ContributedRunnerSupervisor`), with room left to stop the VMs.
+const SHUTDOWN_LOGIN_COLLECT_BUDGET: Duration = Duration::from_secs(5);
+
 struct SessionState {
     preparation: Option<tokio::task::JoinHandle<()>>,
     pending_preparation: Option<Box<PreparedTurnSpec>>,
@@ -1450,7 +1455,7 @@ impl NodeLinkClient {
             loop {
                 tokio::select! {
                     () = shutdown.cancelled() => {
-                        let _ = ws_write.send(Message::Close(None)).await;
+                        self.close_for_shutdown(state, &mut ws_write).await;
                         return Ok(());
                     }
                     _ = heartbeat.tick() => {
@@ -1581,6 +1586,38 @@ impl NodeLinkClient {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Ends the session for a shutdown: reads back the logins of the VMs still
+    /// running, sends every rotated login that hasn't gone yet, then `Close`.
+    /// The runner stops its VMs only after the link is gone, so this is the
+    /// last moment a rotation can still reach the server; a refresh token is
+    /// single-use, and one left behind signs the harness out on restart.
+    /// Bounded, so a wedged VM can't hold the shutdown past its grace period.
+    async fn close_for_shutdown<S>(&self, state: &SessionState, ws_write: &mut S)
+    where
+        S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    {
+        if tokio::time::timeout(
+            SHUTDOWN_LOGIN_COLLECT_BUDGET,
+            self.executor.collect_logins_before_shutdown(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                node_id = %self.config.node_id,
+                "reading back VM logins on shutdown timed out; sending what was read"
+            );
+        }
+        if let Err(err) = self.send_refreshed_logins(state, ws_write).await {
+            tracing::warn!(
+                node_id = %self.config.node_id,
+                %err,
+                "send rotated logins on shutdown failed; they are lost with this process"
+            );
+        }
+        let _ = ws_write.send(Message::Close(None)).await;
     }
 
     fn build_heartbeat(&self, state: &SessionState) -> ClientFrame {
@@ -2850,6 +2887,69 @@ mod lease_state_tests {
             *outbox.pending.lock().unwrap(),
             vec![login],
             "a failed send hands the login back"
+        );
+    }
+
+    /// A shutdown reads back the running VMs' logins and sends them before
+    /// `Close`: the VMs stop only after the link is gone, so a rotation left
+    /// for the next heartbeat never reaches the server.
+    #[tokio::test]
+    async fn shutdown_sends_the_running_vms_logins_before_close() {
+        #[derive(Default)]
+        struct Running {
+            in_vm: std::sync::Mutex<Option<vesper_node_proto::RefreshedLogin>>,
+            pending: std::sync::Mutex<Vec<vesper_node_proto::RefreshedLogin>>,
+        }
+        impl TurnExecutor for Running {
+            fn execute_turn<'a>(&'a self, _: TurnExecutionContext) -> BoxTurnFuture<'a> {
+                panic!("no turn expected")
+            }
+            fn take_refreshed_logins(&self, _: &str) -> Vec<vesper_node_proto::RefreshedLogin> {
+                std::mem::take(&mut *self.pending.lock().unwrap())
+            }
+            fn collect_logins_before_shutdown(
+                &self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+                Box::pin(async {
+                    let read = self.in_vm.lock().unwrap().take();
+                    self.pending.lock().unwrap().extend(read);
+                })
+            }
+        }
+        let login = vesper_node_proto::RefreshedLogin {
+            harness: "claude-code".into(),
+            scope: "ws-1".into(),
+            login: "rotated-in-the-vm".into(),
+        };
+        let exec = Arc::new(Running::default());
+        *exec.in_vm.lock().unwrap() = Some(login.clone());
+        let node = NodeLinkClient::new(
+            NodeLinkConfig::new("http://127.0.0.1", "vrn_shutdown_fixture", "node"),
+            Arc::clone(&exec) as Arc<dyn TurnExecutor>,
+        )
+        .unwrap();
+        let mut state = session();
+        state.login_workspace = Some("ws-1".into());
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let mut ws = Box::pin(futures_util::sink::unfold(out_tx, |tx, msg| async move {
+            let _ = tx.send(msg);
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(tx)
+        }));
+
+        node.close_for_shutdown(&state, &mut ws).await;
+
+        let Ok(Message::Text(raw)) = out_rx.try_recv() else {
+            panic!("no RefreshedLogins frame before Close");
+        };
+        assert_eq!(
+            serde_json::from_str::<ClientFrame>(&raw).unwrap(),
+            ClientFrame::RefreshedLogins {
+                logins: vec![login]
+            }
+        );
+        assert!(
+            matches!(out_rx.try_recv(), Ok(Message::Close(None))),
+            "Close comes last"
         );
     }
 

@@ -55,6 +55,10 @@ impl<C: ControlJobs> TurnExecutor for HostControlExecutor<C> {
         self.inner.return_refreshed_logins(logins);
     }
 
+    fn collect_logins_before_shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.inner.collect_logins_before_shutdown()
+    }
+
     fn supports_tool_classifier(&self) -> bool {
         self.inner.supports_tool_classifier()
     }

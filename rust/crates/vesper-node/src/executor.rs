@@ -162,6 +162,15 @@ pub trait TurnExecutor: Send + Sync + 'static {
     /// reached the server. One rotated since is newer and is kept instead.
     fn return_refreshed_logins(&self, _logins: Vec<vesper_node_proto::RefreshedLogin>) {}
 
+    /// Reads back the logins of every VM still running, so a rotation since
+    /// the last periodic sync is waiting in [`Self::take_refreshed_logins`]
+    /// before the link closes. The link calls it once on shutdown, ahead of
+    /// its last send: VMs are stopped after the link is gone, and a login
+    /// read back then has no way left to reach the server.
+    fn collect_logins_before_shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+
     fn prepare_chat<'a>(&'a self, _ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         Box::pin(async { Ok(TurnSettlement::default()) })
     }
