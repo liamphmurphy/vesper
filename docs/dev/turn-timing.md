@@ -134,8 +134,8 @@ Postgres directly via:
   `chat_id`, `run_id`, `persona`, `harness`, `model`, `effort`, `session_mode`,
   `node_id`, `first_turn_only`, `since`, `until`, `limit`).
 - **MCP tool (every runner backend and harness)**: `list_turn_timings` (same
-  filters, callable directly over `/mcp`, inside `run_script`, or via the REST
-  Agent API `POST /api/v1/agent/tools/list_turn_timings`).
+  filters, callable directly over `/mcp` or via the REST Agent API
+  `POST /api/v1/agent/tools/list_turn_timings`).
 
 Both endpoints scope results to the caller's workspace and owned non-temporary
 chats/runs. The MCP tool omits `chat_title` on rows from other chats/personas.
