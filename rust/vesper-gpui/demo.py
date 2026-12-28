@@ -106,8 +106,8 @@ class Demo:
         if status != 303 or not header:
             raise RuntimeError("Could not redeem sign-in code")
         self.cookie = SimpleCookie(header)["vesper_session"].value
-        persona = self.api("personas", {"name": "Nova", "code_mode": False,
-                                        "suggest_followups": False, "capabilities": {
+        persona = self.api("personas", {"name": "Nova", "suggest_followups": False,
+                                        "capabilities": {
                                             "personas": True, "images": False, "code": False}})
         self.api("chat-spaces", {"name": "Desktop Lab", "persona_id": persona["id"]})
         print("Anonymous request rejected. Authenticated space created.", flush=True)

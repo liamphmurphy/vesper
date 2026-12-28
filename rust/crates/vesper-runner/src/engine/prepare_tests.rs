@@ -681,7 +681,7 @@ fn rendered_chat_with(
     use super::super::turn_compiler::execution_note;
     use crate::agents::assistant::assistant_instructions_for;
     use vesper_harness::agentdef::{
-        OPTION_CODE_MODE, OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH,
+        OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH,
     };
 
     let scopes: &[(&str, Mode)] = if coding {
@@ -692,7 +692,6 @@ fn rendered_chat_with(
     let mut s = spec(harness, scopes);
     for (k, v) in [
         (OPTION_WEB_SEARCH, "true"),
-        (OPTION_CODE_MODE, "true"),
         (OPTION_IMAGE_GENERATION, "true"),
     ] {
         s.harness_options.insert(k.into(), v.into());

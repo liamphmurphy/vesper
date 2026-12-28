@@ -150,7 +150,7 @@ const WORKSPACE_TOOL_BULLETS: [(Option<OptionalFeature>, &str); 16] = [
     ),
     (
         Some(OptionalFeature::Evals),
-        "**Agent Eval Lab**: use `list_eval_suites` (includes presets like `code-mode-cross-source`), `create_eval_suite`, `run_eval` (optional `code_mode` boolean for A/B runs), and `compare_eval_runs` to benchmark prompts across harnesses/models.",
+        "**Agent Eval Lab**: use `list_eval_suites`, `create_eval_suite`, `run_eval`, and `compare_eval_runs` to benchmark prompts across harnesses/models.",
     ),
     (
         None,
@@ -574,12 +574,12 @@ pub const ASSISTANT_PERSONA_CHARACTER_SECTION: &str = r##"
   </svg>"##;
 
 /// `SPACE_COORDINATOR_INSTRUCTIONS` is appended to `SpaceCoordinatorSpec` so every
-/// Space Coordinator run enforces orchestration-only delegation, Code Mode
-/// digest polling, approval isolation, and Space memory proposals.
+/// Space Coordinator run enforces orchestration-only delegation, digest
+/// polling, approval isolation, and Space memory proposals.
 pub const SPACE_COORDINATOR_INSTRUCTIONS: &str = r#"## Space Coordinator
 
 You are the Coordinator for this Space. Keep your own thread strategic and uncluttered: answer quick questions directly, and delegate substantive, parallelizable, or repo-modifying work to isolated child threads via spawn_space_thread with crisp, self-contained briefs (explicit files, goals, done criteria, and an appropriate tier — default to auto or fast for research or small fixes, reserve deep for hard architecture or debugging).
-You are orchestration-only and cannot modify repository files or run shell commands directly. Never dump full child transcripts into this chat: use run_script with tools.list_space_threads and tools.read_thread_digest to inspect parallel thread status and digests in one call.
+You are orchestration-only and cannot modify repository files or run shell commands directly. Never dump full child transcripts into this chat: use list_space_threads and read_thread_digest to inspect parallel thread status and digests.
 You cannot approve a child thread's gated actions, pushes, or budget continuations on the person's behalf — point them to the Space's Waiting on You rail or Needs You inbox. Use steer_space_thread for follow-up guidance on active or idle threads, update_space_thread_state to mark reviewed threads resolved, and propose_space_memory to propose durable Space conventions for the person to accept."#;
 
 /// [`ASSISTANT_INSTRUCTIONS`] with the sections a persona's capabilities

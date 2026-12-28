@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use vesper_db::testdb;
-use vesper_harness::agentdef::{
-    Budget, CODE_MODE_TOOLS, Fallback, HARNESS_CLAUDE_CODE, HARNESS_CODEX, Skill,
-};
+use vesper_harness::agentdef::{Budget, Fallback, HARNESS_CLAUDE_CODE, HARNESS_CODEX, Skill};
 
 use super::chat_checklists::{apply_checklist_state, extract_checklist_items};
 use super::*;
@@ -483,48 +481,43 @@ fn refresh_note_names_what_the_person_notices() {
     }
 }
 
-/// Code Mode follows the persona: on unless turned off, never in an aside,
-/// and a change mid-chat refreshes the segment in place and is announced.
+/// No chat is offered Code Mode's tools any more, whatever it is or where
+/// it runs, including a segment whose spec was frozen with the old option.
 #[test]
-fn chat_spec_code_mode() {
+fn chat_tools_never_include_code_mode() {
     let base = Resolved {
         harness: HARNESS_CLAUDE_CODE.to_owned(),
         ..Resolved::default()
     };
-    let on = chat_spec(
-        &base,
-        &ChatCaps {
-            code_mode: true,
-            ..ChatCaps::default()
-        },
-    );
-    let off = chat_spec(&base, &ChatCaps::default());
-    let aside = chat_spec(
-        &base,
-        &ChatCaps {
-            code_mode: true,
-            aside: true,
-            ..ChatCaps::default()
-        },
-    );
-    assert!(code_mode_on(&on) && !code_mode_on(&off) && !code_mode_on(&aside));
-    assert!(chat_tools_for(&on).iter().any(|t| t == "run_script"));
-    assert!(
-        !chat_tools_for(&off)
-            .iter()
-            .any(|t| CODE_MODE_TOOLS.contains(&t.as_str())),
-        "chat_tools_for doesn't follow Code Mode"
-    );
-    assert!(
-        same_workspace(&on, &off) && !same_capabilities(&on, &off),
-        "turning Code Mode off must refresh the segment in place"
-    );
-    let got = refresh_chat_spec(&on, &off);
-    let notice = capability_notice(&on, &got);
-    assert!(
-        !code_mode_on(&got) && notice.contains("no longer use run_script"),
-        "refresh kept Code Mode or didn't say so: {notice:?}"
-    );
+    let mut frozen = chat_spec(&base, &ChatCaps::default());
+    frozen
+        .harness_options
+        .insert("code_mode".to_owned(), "true".to_owned());
+    let specs = [
+        chat_spec(&base, &ChatCaps::default()),
+        chat_spec(
+            &base,
+            &ChatCaps {
+                code: true,
+                repo_url: "https://github.com/a/b".to_owned(),
+                ..ChatCaps::default()
+            },
+        ),
+        chat_spec(
+            &base,
+            &ChatCaps {
+                outside_space: true,
+                ..ChatCaps::default()
+            },
+        ),
+        frozen,
+    ];
+    for spec in &specs {
+        let tools = chat_tools_for(spec);
+        for gone in ["run_script", "search_tools"] {
+            assert!(!tools.iter().any(|t| t == gone), "a chat lists {gone}");
+        }
+    }
 }
 
 #[test]
@@ -570,7 +563,6 @@ fn unconfigured_cloud_harnesses_hide_vesper_web_search_tool() {
 fn optional_features_off_leave_the_chat() {
     let off = vec![OptionalFeature::Recorder, OptionalFeature::WarRoom];
     let caps = |features_off: Vec<OptionalFeature>| ChatCaps {
-        code_mode: true,
         features_off,
         ..ChatCaps::default()
     };
@@ -714,7 +706,6 @@ fn persona(name: &str) -> Persona {
         local_only: false,
         suggest_followups: false,
         pr_gates: Value::Null,
-        code_mode: true,
         vm_deps: Value::Null,
     }
 }
@@ -1214,7 +1205,6 @@ fn chat_spec_outside_a_space_drops_code_and_space_work() {
     let in_space = ChatCaps {
         code: true,
         repo_url: "https://github.com/a/b".to_owned(),
-        code_mode: true,
         ..ChatCaps::default()
     };
     let in_chat = ChatCaps {
@@ -1231,16 +1221,10 @@ fn chat_spec_outside_a_space_drops_code_and_space_work() {
         assert_eq!(chat.option("outside_space"), "true", "{h}");
         assert_eq!(chat.option("subagents"), "false", "{h}");
         assert_eq!(chat.option("readonly"), "true", "{h}");
-        assert!(!code_mode_on(&chat), "{h}: Code Mode in Chat");
         assert!(!chat.instructions.contains("## Working in code"), "{h}");
 
         let tools = chat_tools_for(&chat);
-        for gone in [
-            "run_subagents",
-            "use_repository",
-            "request_push",
-            "run_script",
-        ] {
+        for gone in ["run_subagents", "use_repository", "request_push"] {
             assert!(!tools.iter().any(|t| t == gone), "{h}: Chat lists {gone}");
         }
         for kept in [

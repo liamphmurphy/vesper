@@ -29,7 +29,7 @@ tar -C "$HOME/Applications" -xzf ".vesper-run/vesper-linux-$(uname -m).tar.gz"
 "$HOME/.local/bin/vesper-gpui" --local
 ```
 
-Without the image directory the archive includes the server, `vesper-sandbox`, bundled fonts, and PostgreSQL, and guest images must be provisioned separately. Set `VESPER_CLOUD_HYPERVISOR_BIN` / `VESPER_VIRTIOFSD_BIN` (or `VESPER_BUNDLE_KVM=1` to copy from the build host) to bundle static KVM host binaries into `bin/`; `vesper-gpui` and `vesper` check beside their own executable before falling back to `PATH`. The archive relies on system desktop services and libraries. It is distribution and architecture specific.
+Without the image directory the archive includes the server, bundled fonts, and PostgreSQL, and guest images must be provisioned separately. Set `VESPER_CLOUD_HYPERVISOR_BIN` / `VESPER_VIRTIOFSD_BIN` (or `VESPER_BUNDLE_KVM=1` to copy from the build host) to bundle static KVM host binaries into `bin/`; `vesper-gpui` and `vesper` check beside their own executable before falling back to `PATH`. The archive relies on system desktop services and libraries. It is distribution and architecture specific.
 
 To build a single-file AppImage using the same staged layout, install `appimagetool` (or set `APPIMAGETOOL`) and run:
 

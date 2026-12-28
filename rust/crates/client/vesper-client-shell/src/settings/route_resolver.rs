@@ -75,7 +75,7 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
             Some("prompt templates slash commands macros snippets clipboard variables")
         }
         "personas" => Some(
-            "personas models roles permissions capabilities reasoning effort code mode svg image engine chat switcher follow-up prompts",
+            "personas models roles permissions capabilities reasoning effort svg image engine chat switcher follow-up prompts",
         ),
         "secrets" => Some(
             "provider credentials api secrets keys tokens oauth anthropic openai google github ssh pat",

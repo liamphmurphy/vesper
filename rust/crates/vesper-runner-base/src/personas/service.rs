@@ -87,8 +87,6 @@ pub struct NewInput {
     /// Whether it may offer up to 3 clickable follow-up prompts after
     /// replies (`None` is true).
     pub suggest_followups: Option<bool>,
-    /// Whether its chats get `run_script` (`None` is true).
-    pub code_mode: Option<bool>,
     /// Persona-level check-listable PR quality gates.
     pub pr_gates: Option<Policy>,
     /// Persona-level microVM Nix package and runtime capability policy.
@@ -116,8 +114,6 @@ pub struct Patch {
     /// Whether it's offered in the chat switcher and the @ menu.
     pub in_chat_list: Option<bool>,
     pub suggest_followups: Option<bool>,
-    /// Turns `run_script` on or off for its chats.
-    pub code_mode: Option<bool>,
     /// Empty or "auto" clears back to Auto.
     pub default_harness: Option<String>,
     pub default_model: Option<String>,
@@ -478,7 +474,6 @@ impl Service {
                 repos: repos.clone(),
                 in_chat_list: p.in_chat_list,
                 suggest_followups: p.suggest_followups,
-                code_mode: p.code_mode,
                 default_harness: next_harness,
                 default_model: next_model,
                 default_effort: next_effort,
@@ -513,7 +508,6 @@ impl Service {
             || out.can_create_personas != cur.can_create_personas
             || out.can_create_svgs != cur.can_create_svgs
             || out.can_create_workflows != cur.can_create_workflows
-            || out.code_mode != cur.code_mode
         {
             notify_chats(&mut tx, id).await?;
         }
@@ -794,7 +788,6 @@ pub async fn create_locked(
             default_effort: def.effort,
             suggest_followups: input.suggest_followups,
             pr_gates,
-            code_mode: input.code_mode,
             vm_deps,
         },
     )

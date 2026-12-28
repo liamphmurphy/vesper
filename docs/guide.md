@@ -625,7 +625,7 @@ trade-offs.
 | `rust/crates/vesper-harness/` | Claude Code, Codex and Antigravity adapters: invocation and stream parsing |
 | `rust/crates/vesper-runner/` | Queue, workspaces (microVM or fake), turns, guards |
 | `rust/crates/vesper-runner-runs/` | The runs/turns state machine and chat orchestration (re-exported by `vesper-runner`) |
-| `rust/crates/vesper-runner-base/` | Runner store, agents, personas, chat models, policy, PR gates and codemode (re-exported by `vesper-runner`) |
+| `rust/crates/vesper-runner-base/` | Runner store, agents, personas, chat models, policy and PR gates (re-exported by `vesper-runner`) |
 | `rust/crates/vesper-microvm/` | microVM host drivers, egress proxy and caches (re-exported by `vesper-runner`) |
 | `deploy/agent-base/` | The image managed runs execute in |
 | `migrations/` | SQL migrations, embedded in `rust/crates/vesper-db` and applied on boot |

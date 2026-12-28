@@ -213,14 +213,6 @@
       ]
     },
     "evals_suites": {
-      "presets": [
-        {
-          "id": "code-mode-cross-source",
-          "name": "Code Mode vs. Sequential MCP (Cross-Source)",
-          "description": "5-case cross-source Vesper benchmark comparing Code Mode (run_script with batched filtering) against sequential MCP tool calls on recall, token usage, and latency.",
-          "case_count": 5
-        }
-      ],
       "suites": [
         {
           "id": "00000000-0000-4000-8000-000000000001",

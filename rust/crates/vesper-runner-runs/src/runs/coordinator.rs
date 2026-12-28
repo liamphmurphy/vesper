@@ -82,8 +82,8 @@ fn is_zero(n: &i32) -> bool {
 }
 
 /// The compact deterministic summary persisted on a child thread when a turn
-/// finishes so the Coordinator can poll parallel threads through Code Mode
-/// without pulling full transcripts into its context.
+/// finishes so the Coordinator can poll parallel threads without pulling
+/// full transcripts into its context.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CoordinatorDigest {

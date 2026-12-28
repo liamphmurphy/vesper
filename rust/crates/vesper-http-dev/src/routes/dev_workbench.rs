@@ -33,7 +33,6 @@ use vesper_dev::browserext::{
 use vesper_dev::checkpoints::{CaptureRequest as CheckpointCaptureRequest, CheckpointError};
 use vesper_dev::evals::{
     Assertion as EvalAssertion, CreateSuiteInput, RunInput as EvalRunInput, UpdateSuiteInput,
-    builtin_preset_summaries,
 };
 use vesper_dev::packs::{self, ExistingInventory, Pack, PackCustomApp, SCHEMA_VERSION_V1};
 use vesper_dev::playground::Spec as PlaygroundSpec;
@@ -2136,44 +2135,16 @@ async fn list_eval_suites(State(state): State<AppState>, ext: Extensions) -> Han
     let user = acting_user(&ext)?;
     let svc = &state.services.evals;
     let suites = svc.list_suites(user.workspace_id, user.id).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        &json!({
-            "suites": suites,
-            "presets": builtin_preset_summaries(),
-        }),
-    ))
-}
-
-#[derive(Deserialize)]
-struct CreateEvalSuiteBody {
-    preset: Option<String>,
-    #[serde(flatten)]
-    input: CreateSuiteInput,
+    Ok(no_store_json(StatusCode::OK, &json!({ "suites": suites })))
 }
 
 async fn create_eval_suite(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
     let user = acting_user(&ext)?;
-    let req: CreateEvalSuiteBody = read_json(body, MAX_JSON_BODY).await?;
-    let svc = &state.services.evals;
-    if let Some(preset_id) = req
-        .preset
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let (suite, created) = svc
-            .install_preset(user.workspace_id, user.id, preset_id)
-            .await?;
-        let status = if created {
-            StatusCode::CREATED
-        } else {
-            StatusCode::OK
-        };
-        return Ok(no_store_json(status, &suite));
-    }
-    let suite = svc
-        .create_suite(user.workspace_id, user.id, req.input)
+    let input: CreateSuiteInput = read_json(body, MAX_JSON_BODY).await?;
+    let suite = state
+        .services
+        .evals
+        .create_suite(user.workspace_id, user.id, input)
         .await?;
     Ok(no_store_json(StatusCode::CREATED, &suite))
 }

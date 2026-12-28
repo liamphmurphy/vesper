@@ -3,12 +3,14 @@ import XCTest
 @testable import VesperCore
 
 final class EvalsAPITests: XCTestCase {
-    func testEvalRunDecodesCodeMode() throws {
+    /// An older server still sends the removed Code Mode override; the run
+    /// must decode anyway.
+    func testEvalRunDecodesWithTheRemovedCodeModeField() throws {
         let json = """
         {
           "id": "run-1",
           "suite_id": "suite-1",
-          "label": "ab-on",
+          "label": "baseline",
           "harness": "antigravity",
           "model": "gemini-2.5-pro",
           "effort": "high",
@@ -37,6 +39,6 @@ final class EvalsAPITests: XCTestCase {
         XCTAssertEqual(run.id, "run-1")
         XCTAssertEqual(run.harness, "antigravity")
         XCTAssertEqual(run.personaId, "persona-1")
-        XCTAssertEqual(run.codeMode, true)
+        XCTAssertEqual(run.status, "completed")
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-mcp"
-description = "Layer 3: Vesper MCP Streamable HTTP + REST Agent API server, tool profiles, Code Mode, and Phase 0/1 persona tools with pluggable domain registration."
+description = "Layer 3: Vesper MCP Streamable HTTP + REST Agent API server, tool profiles, and Phase 0/1 persona tools with pluggable domain registration."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

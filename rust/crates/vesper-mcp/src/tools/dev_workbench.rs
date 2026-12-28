@@ -42,7 +42,6 @@ use vesper_dev::browserext::{
 use vesper_dev::checkpoints::CheckpointError;
 use vesper_dev::evals::{
     CreateSuiteInput, EvalCase, RunInput as EvalRunInput, Service as EvalsService,
-    builtin_preset_summaries,
 };
 use vesper_dev::githubpr::{
     AddCommentInput, CheckRunLog, DraftReviewInput, GitHubPrError, ProposeReviewInput,
@@ -525,13 +524,9 @@ pub fn register(reg: &mut ToolRegistry) {
         json!({
             "type": "object",
             "properties": {
-                "preset": {
-                    "type": "string",
-                    "description": "Optional built-in preset ID to install idempotently (e.g. 'code-mode-cross-source'). When set, name/description/cases are omitted."
-                },
                 "name": {
                     "type": "string",
-                    "description": "Eval suite name, e.g. 'Go Refactoring Benchmarks' (required unless preset is set)"
+                    "description": "Eval suite name, e.g. 'Go Refactoring Benchmarks'"
                 },
                 "description": {
                     "type": "string",
@@ -577,10 +572,6 @@ pub fn register(reg: &mut ToolRegistry) {
                 "persona_id": {
                     "type": "string",
                     "description": "Optional persona UUID to run the eval as (defaults to the current chat's persona)"
-                },
-                "code_mode": {
-                    "type": "boolean",
-                    "description": "Optional per-run Code Mode override (true enables run_script, false disables it for sequential MCP baseline; omit for persona default)"
                 }
             },
             "required": ["suite_id", "harness"]
@@ -686,7 +677,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_skill_mining_jobs",
-        "List recent background friction-based skill learning jobs (queued, running, proposed, skipped, or failed) for this chat or across the workspace. Callable inside run_script.",
+        "List recent background friction-based skill learning jobs (queued, running, proposed, skipped, or failed) for this chat or across the workspace.",
         json!({
             "type": "object",
             "properties": {
@@ -2234,15 +2225,12 @@ async fn list_eval_suites_tool(ctx: ToolContext, _args: Value) -> Result<Value, 
     Ok(json!({
         "suites": suites,
         "count": count,
-        "presets": builtin_preset_summaries(),
         "url": "/evals",
     }))
 }
 
 #[derive(Deserialize, Default)]
 struct CreateEvalSuiteIn {
-    #[serde(default)]
-    preset: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -2256,18 +2244,6 @@ async fn create_eval_suite_tool(ctx: ToolContext, args: Value) -> Result<Value, 
     let input: CreateEvalSuiteIn = parse_args(args)?;
     let svc = evals_service(&ctx.deps);
     let ws = ctx.caller.agent.workspace_id;
-
-    let preset_id = input.preset.trim();
-    if !preset_id.is_empty() {
-        let (suite, created) = svc.install_preset(ws, scope.user_id, preset_id).await?;
-        return Ok(json!({
-            "id": suite.id,
-            "suite": suite,
-            "created": created,
-            "preset": preset_id,
-            "url": "/evals",
-        }));
-    }
 
     let suite = svc
         .create_suite(
@@ -2299,8 +2275,6 @@ struct RunEvalIn {
     effort: String,
     #[serde(default)]
     persona_id: Option<String>,
-    #[serde(default)]
-    code_mode: Option<bool>,
 }
 
 async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -2333,7 +2307,6 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 model: input.model,
                 effort: input.effort,
                 persona_id,
-                code_mode: input.code_mode,
             },
         )
         .await?;
@@ -3240,8 +3213,7 @@ fn app_reference(filename: &str, size: i64, id: Uuid) -> Option<String> {
 mod tests {
     use super::*;
     use crate::tools::{
-        ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, k8s, knowledge, parity,
-        runs_coord,
+        ASIDE_TOOLS, chat, comms, customapps, dev_tools, k8s, knowledge, parity, runs_coord,
     };
 
     #[test]
@@ -3334,7 +3306,6 @@ mod tests {
     #[test]
     fn no_duplicate_names_with_existing_tool_modules() {
         let mut base = ToolRegistry::new();
-        codemode::register(&mut base);
         chat::register(&mut base);
         runs_coord::register(&mut base);
         dev_tools::register(&mut base);

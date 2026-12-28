@@ -26,10 +26,10 @@ use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
-    OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS,
-    OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope,
-    SECRETS_MCP_NAME, Source, caps_of, code_mode_on, features_off, mode_for,
+    CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_EVAL, OPTION_FEATURES_OFF,
+    OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS, OPTION_VESPER_WEB_SEARCH,
+    OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source, caps_of,
+    features_off, mode_for,
 };
 
 mod preparation;
@@ -110,9 +110,6 @@ pub struct ChatCaps {
     /// A chat answering a question about its parent's running reply: it
     /// reads, and changes nothing.
     pub aside: bool,
-    /// Gives the chat `run_script`: on unless the persona answering turned
-    /// it off.
-    pub code_mode: bool,
     /// Whether a real Vesper web_search backend (Brave, Tavily, or SearXNG)
     /// is configured via env vars or workspace secrets.
     pub vesper_web_search: bool,
@@ -246,12 +243,10 @@ pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
     if caps.aside {
         opts.insert(OPTION_ASIDE.to_owned(), "true".to_owned());
     } else if caps.outside_space {
-        // Chat answers directly: scripts and sub agents are Space tools, and
-        // the MCP server lists the slimmer chat profile for this option.
+        // Chat answers directly: sub agents are Space tools, and the MCP
+        // server lists the slimmer chat profile for this option.
         opts.insert(OPTION_OUTSIDE_SPACE.to_owned(), "true".to_owned());
         opts.insert(OPTION_SUBAGENTS.to_owned(), "false".to_owned());
-    } else if caps.code_mode {
-        opts.insert(OPTION_CODE_MODE.to_owned(), "true".to_owned());
     }
     if !caps.features_off.is_empty() {
         let keys: Vec<&str> = caps.features_off.iter().map(|f| f.key()).collect();
@@ -284,20 +279,19 @@ pub(crate) async fn chat_caps(
             ..ChatCaps::default()
         });
     }
-    let code_mode_only = ChatCaps {
-        code_mode: true,
+    let no_persona = ChatCaps {
         outside_space: chat.space_id.is_none(),
         features_off: features_off.clone(),
         ..ChatCaps::default()
     };
     let Some(id) = chat_speaker_id(chat) else {
-        return Ok(code_mode_only);
+        return Ok(no_persona);
     };
     let Some(p) = get_persona(&mut *conn, id, chat.workspace_id, chat.created_by)
         .await
         .map_err(db)?
     else {
-        return Ok(code_mode_only);
+        return Ok(no_persona);
     };
     // Saved repositories are discovery shortcuts. Only the coding capability
     // grants a shell; GitHub credentials decide repository access.
@@ -347,7 +341,6 @@ pub(crate) async fn chat_caps(
         secrets: !secrets.is_empty(),
         custom_apps,
         aside: false,
-        code_mode: p.code_mode,
         vesper_web_search,
         outside_space: chat.space_id.is_none(),
         features_off,
@@ -454,10 +447,9 @@ fn same_workspace(a: &Resolved, b: &Resolved) -> bool {
 
 /// The harness options a chat's capabilities set that a segment can change
 /// between turns: each invocation reads them afresh.
-const REFRESHED_OPTIONS: [&str; 4] = [
+const REFRESHED_OPTIONS: [&str; 3] = [
     OPTION_WEB_SEARCH,
     OPTION_VESPER_WEB_SEARCH,
-    OPTION_CODE_MODE,
     OPTION_FEATURES_OFF,
 ];
 
@@ -536,17 +528,6 @@ fn capability_changes(before: &Resolved, after: &Resolved) -> Vec<String> {
     let (a, b) = (after.mode("wiki:write"), before.mode("wiki:write"));
     if a != b {
         changes.push(format!("your wiki:write permission is now {}", a.as_str()));
-    }
-    let on = code_mode_on(after);
-    if on != code_mode_on(before) {
-        changes.push(
-            if on {
-                "you may now use run_script (Code Mode)"
-            } else {
-                "you may no longer use run_script (Code Mode)"
-            }
-            .to_owned(),
-        );
     }
     let (was_off, now_off) = (features_off(before), features_off(after));
     let names = |fs: &[OptionalFeature], other: &[OptionalFeature]| -> Vec<&str> {
@@ -635,8 +616,8 @@ fn missing_from(a: &[String], b: &[String]) -> Vec<String> {
 
 /// Whether two chat specs grant the same persona capabilities: the modes of
 /// wiki:write and the scopes a coding chat is granted, the sandbox,
-/// read-only, image generation, web search, aside and Code Mode options,
-/// and the connectors. Instructions and the rest of the assistant's
+/// read-only, image generation, web search and aside options, and the
+/// connectors. Instructions and the rest of the assistant's
 /// definition are left out on purpose, so editing them never ends a
 /// segment, and neither does the persona pushing a new branch.
 fn same_capabilities(a: &Resolved, b: &Resolved) -> bool {
@@ -651,7 +632,6 @@ fn same_capabilities(a: &Resolved, b: &Resolved) -> bool {
             OPTION_IMAGE_GENERATION,
             OPTION_WEB_SEARCH,
             OPTION_ASIDE,
-            OPTION_CODE_MODE,
             OPTION_FEATURES_OFF,
         ]
         .iter()
@@ -780,8 +760,6 @@ pub(crate) struct ChatTurnOptions {
     pub(crate) wisp_host: bool,
     pub(crate) fresh_context: bool,
     pub(crate) skip_first_turn_note: bool,
-    /// Optional per-turn Code Mode override (used by Eval Lab A/B runs).
-    pub(crate) code_mode_override: Option<bool>,
     /// Marks the segment as an Eval Lab turn (`OPTION_EVAL`).
     pub(crate) eval: bool,
     /// Optional extra system instructions appended to `spec.instructions`.
@@ -804,7 +782,6 @@ pub struct EvalTurnInput {
     pub model: String,
     pub effort: String,
     pub persona_id: Option<Uuid>,
-    pub code_mode: Option<bool>,
     pub system_prompt: String,
     pub prompt: String,
 }
@@ -952,8 +929,8 @@ impl Service {
     }
 
     /// Creates a hidden `purpose = 'chat'` session and queues a single Eval Lab
-    /// turn atomically with optional persona, harness/model/effort, Code Mode,
-    /// and system-prompt overrides.
+    /// turn atomically with optional persona, harness/model/effort and
+    /// system-prompt overrides.
     pub async fn start_eval_turn(
         &self,
         ws: Uuid,
@@ -1081,7 +1058,6 @@ impl Service {
         let opts = ChatTurnOptions {
             fresh_context: false,
             skip_first_turn_note: true,
-            code_mode_override: input.code_mode,
             eval: true,
             system_prompt: input.system_prompt,
             ..ChatTurnOptions::default()
@@ -1990,14 +1966,7 @@ impl Service {
                 .map_err(db)?;
             chat.agent_id = a.id;
         }
-        let mut caps = chat_caps(conn, chat).await?;
-        if let Some(code_mode) = opts.code_mode_override {
-            caps.code_mode = code_mode;
-            // An eval that names its tool surface measures that surface, so
-            // both arms of a Code Mode A/B run with the full chat tools
-            // rather than Chat's slim set (which has no Code Mode at all).
-            caps.outside_space = false;
-        }
+        let caps = chat_caps(conn, chat).await?;
         base.harness = chat.harness.clone();
         base.model = chat.model.clone();
         let mut spec = build_spec(&base, &caps);

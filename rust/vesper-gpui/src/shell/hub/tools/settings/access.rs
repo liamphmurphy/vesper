@@ -278,7 +278,6 @@ impl Workspace {
             .child(rule())
             .child(section_title("Capabilities"));
         for (key, name) in [
-            ("code_mode", "Code Mode"),
             ("code", "Repository access"),
             ("images", "Image generation"),
             ("in_chat_list", "Chat switcher and @ menu"),
@@ -288,10 +287,10 @@ impl Workspace {
             ("workflows", "Propose workflows"),
             ("connectors", "Propose connectors"),
         ] {
-            if !state.expanded && !matches!(key, "code_mode" | "code" | "images") {
+            if !state.expanded && !matches!(key, "code" | "images") {
                 continue;
             }
-            let (on, body) = if matches!(key, "in_chat_list" | "suggest_followups" | "code_mode") {
+            let (on, body) = if matches!(key, "in_chat_list" | "suggest_followups") {
                 let on = v[key].as_bool().unwrap_or(key == "in_chat_list");
                 (on, json!({"revision":v["revision"],(key):!on}))
             } else {

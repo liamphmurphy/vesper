@@ -30,7 +30,6 @@ use vesper_runner::store::{chat as chat_store, runs as run_store, subagent_jobs}
 
 use crate::error::McpError;
 use crate::proxy;
-use crate::tools::codemode::is_allowed_script_tool;
 use crate::tools::{
     ASIDE_TOOLS, CHAT_TOOLS, COORDINATOR_TOOLS, LEARNING_TOOLS, PROFILE_FULL, RESEARCH_TOOLS,
     allowed_tools_for_run, feature_off_message, is_aside_run, is_eager_tool, is_outside_space_run,
@@ -219,60 +218,10 @@ pub async fn dispatch_tool(
     invoke(deps, caller, tool, args, person).await
 }
 
-/// Audited tool dispatch for callbacks issued from inside `run_script`.
-/// Enforces script read-only eligibility and live chat/coordinator run state.
-pub(crate) async fn dispatch_script_tool(
-    deps: &Deps,
-    caller: &Caller,
-    run: &Run,
-    name: &str,
-    args: Value,
-) -> Result<Value, McpError> {
-    let tool = deps
-        .registry
-        .get(name)
-        .ok_or_else(|| McpError::not_found("no such tool"))?;
-
-    if let Some(feature) = run_feature_off(run, name) {
-        return Err(McpError::conflict(feature_off_message(name, feature)));
-    }
-    if !is_allowed_script_tool(tool, run) {
-        return Err(McpError::conflict(format!(
-            "tools.{name} isn't available in run_script, which can call only the read-only tools search_tools lists; call any other tool directly"
-        )));
-    }
-
-    // Re-read run and session so a cancelled/finished chat stops mid-script calls.
-    let live_run = run_store::get_run(&deps.pool, run.id, caller.agent.workspace_id)
-        .await?
-        .ok_or_else(|| McpError::not_found("not found"))?;
-    let session = chat_store::chat_session_for_run(&deps.pool, Some(live_run.id))
-        .await?
-        .ok_or_else(|| McpError::not_found("not found"))?;
-    if session.workspace_id != caller.agent.workspace_id {
-        return Err(McpError::not_found("not found"));
-    }
-    if TERMINAL.contains(&live_run.state.as_str()) {
-        let label = if live_run.purpose == PURPOSE_SPACE_COORDINATOR {
-            "space coordinator run"
-        } else {
-            "chat run"
-        };
-        return Err(McpError::conflict(format!("{label} is {}", live_run.state)));
-    }
-
-    invoke(deps, caller, tool, args, Some(session.created_by)).await
-}
-
 fn wisp_read_tool(name: &str, read_only: bool) -> bool {
     matches!(
         name,
-        "get_goal"
-            | "submit_goal_verdict"
-            | "report_progress"
-            | "declare_blocked"
-            | "search_tools"
-            | "run_script"
+        "get_goal" | "submit_goal_verdict" | "report_progress" | "declare_blocked"
     ) || (read_only
         && ASIDE_TOOLS.contains(&name)
         && !matches!(
@@ -308,7 +257,7 @@ async fn invoke(
     args: Value,
     person: Option<Uuid>,
 ) -> Result<Value, McpError> {
-    // Apply the same restriction to direct MCP, REST and nested script calls.
+    // Apply the same restriction to direct MCP and REST calls.
     if let Some(run) = caller.run_id
         && !wisp_read_tool(&tool.name, tool.read_only)
         && vesper_runner::store::goal_wakes::restricted_wisp_turn(

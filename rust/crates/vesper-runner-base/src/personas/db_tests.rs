@@ -82,7 +82,7 @@ async fn personas_create_update_default_and_delete() {
         (coder.default_harness.as_str(), coder.default_model.as_str()),
         ("codex", "gpt-5")
     );
-    assert!(coder.is_default && coder.can_code && coder.suggest_followups && coder.code_mode);
+    assert!(coder.is_default && coder.can_code && coder.suggest_followups);
     assert_eq!(coder.pr_gates["preset"], "fast");
     assert_eq!(coder.vm_deps, serde_json::json!({}));
     assert!(!svc.get(o, seeded.id).await.unwrap().is_default);

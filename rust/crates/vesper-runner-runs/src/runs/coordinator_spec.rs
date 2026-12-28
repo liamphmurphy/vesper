@@ -8,13 +8,12 @@ use sqlx::PgConnection;
 use vesper_harness::agentdef::{OPTION_SPACE_COORDINATOR, Resolved, tool_off};
 
 use super::chat::{ChatCaps, chat_spec};
-use super::chat_tools::{CHAT_TOOLS, without_code_mode_tools};
+use super::chat_tools::CHAT_TOOLS;
 use crate::agents::assistant::SPACE_COORDINATOR_INSTRUCTIONS;
 use crate::store::chat_spaces;
 use crate::store::models::ChatSession;
 
-/// The read-only Space Coordinator MCP tools that are also callable
-/// programmatically inside `run_script` for coordinator runs.
+/// The read-only Space Coordinator MCP tools.
 pub const COORDINATOR_READ_TOOLS: &[&str] = &["list_space_threads", "read_thread_digest"];
 
 /// The direct-only Space Coordinator MCP tools that spawn, steer, resolve
@@ -71,13 +70,13 @@ pub static COORDINATOR_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 
 /// The MCP surface of a Space Coordinator run with `spec`:
-/// [`COORDINATOR_TOOLS`], less Code Mode's tools when its persona turned
-/// Code Mode off, and less the tools of optional features the workspace
+/// [`COORDINATOR_TOOLS`], less the tools of optional features the workspace
 /// turned off.
 pub fn coordinator_tools_for(spec: &Resolved) -> Vec<String> {
-    without_code_mode_tools(&COORDINATOR_TOOLS, spec)
-        .into_iter()
+    COORDINATOR_TOOLS
+        .iter()
         .filter(|name| !tool_off(spec, name))
+        .map(|name| (*name).to_owned())
         .collect()
 }
 

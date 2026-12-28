@@ -52,7 +52,7 @@ impl Workspace {
         ]}));
         data.insert("Memory",json!({"memories":[{"id":"review","title":"Review preferences","type":"preference","summary":"Include the tests in the review.","space_name":"Engineering"}]}));
         data.insert("Personas",json!({"personas":[
-            {"id":"a","name":"Judy","color":"#554780","is_default":true,"revision":1,"code_mode":true,"capabilities":{"code":false,"images":true},"custom_instructions":"Reviews code, explains decisions and checks results.","default_harness":"codex","default_model":"gpt-6","default_effort":"high","pr_gates":crate::shell::spaces::gate_preset("standard")},
+            {"id":"a","name":"Judy","color":"#554780","is_default":true,"revision":1,"capabilities":{"code":false,"images":true},"custom_instructions":"Reviews code, explains decisions and checks results.","default_harness":"codex","default_model":"gpt-6","default_effort":"high","pr_gates":crate::shell::spaces::gate_preset("standard")},
             {"id":"b","name":"Iris","color":"#225852","tone":"Design","revision":1,"capabilities":{"images":true}},
             {"id":"c","name":"Milo","color":"#71442e","tone":"Research","revision":1,"capabilities":{"code":true}}
         ]}));

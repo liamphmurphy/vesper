@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Entitlements for bin/vesper.
-     virtualization: the microVM runner (Virtualization.framework).
-     Code Mode runs out-of-process inside the zero-JIT Rust vesper-sandbox
-     helper, so bin/vesper no longer needs allow-unsigned-executable-memory. -->
+     virtualization: the microVM runner (Virtualization.framework). -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.virtualization</key>

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use axum::Router;
@@ -10,12 +9,11 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tempfile::TempDir;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 use vesper_db::testdb::{self, TestDb};
 use vesper_harness::agentdef::{
-    Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_FEATURES_OFF, Resolved, ResolvedScope, Source,
+    Mode, OPTION_ASIDE, OPTION_FEATURES_OFF, Resolved, ResolvedScope, Source,
 };
 use vesper_mcp::{Deps, ToolDef, ToolRegistry, router};
 use vesper_realtime::hub::Hub;
@@ -286,13 +284,11 @@ async fn mcp_initialize_list_call_batch_and_steers() {
     let app = router(env.deps());
     let (chat, run_id, tok) = env.start_running_chat().await;
 
-    // Enable Code Mode on the chat run
+    // A spec frozen before Code Mode was removed still says `code_mode`; it
+    // must not bring run_script back.
     env.set_run_spec(
         run_id,
-        &spec_with_opts(
-            &[(OPTION_CODE_MODE, "true")],
-            &[("repo:read", Mode::Allowed)],
-        ),
+        &spec_with_opts(&[("code_mode", "true")], &[("repo:read", Mode::Allowed)]),
     )
     .await;
 
@@ -352,17 +348,8 @@ async fn mcp_initialize_list_call_batch_and_steers() {
         .collect();
     assert!(listed.contains(&"whoami"));
     assert!(listed.contains(&"set_plan"));
-    assert!(listed.contains(&"run_script"));
-    assert!(listed.contains(&"search_tools"));
-
-    // Verify eager metadata on Code Mode tools
-    let run_script_meta = arr[1]["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "run_script")
-        .unwrap();
-    assert_eq!(run_script_meta["_meta"]["anthropic/alwaysLoad"], true);
+    assert!(!listed.contains(&"run_script"));
+    assert!(!listed.contains(&"search_tools"));
 
     // 4. tools/call whoami
     let (status, body, _) = send_req(
@@ -440,7 +427,7 @@ async fn mcp_initialize_list_call_batch_and_steers() {
             .contains("status must be")
     );
 
-    // 6. tools/call search_tools (empty & filtered query)
+    // 6. tools/call search_tools: no longer a tool
     let (status, body, _) = send_req(
         &app,
         Method::POST,
@@ -456,18 +443,7 @@ async fn mcp_initialize_list_call_batch_and_steers() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let st_res: Value =
-        serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let st_tools = st_res["tools"].as_array().unwrap();
-    assert_eq!(st_tools.len(), 1);
-    assert_eq!(st_tools[0]["name"], "whoami");
-    assert!(
-        st_tools[0]["signature"]
-            .as_str()
-            .unwrap()
-            .starts_with("tools.whoami(")
-    );
-    assert!(st_tools[0]["input_schema"].is_object());
+    assert_eq!(body["result"]["isError"], true);
 
     // 7. Queue a mid-turn chat steer and verify MCP tools/call appends it
     env.runs
@@ -494,49 +470,6 @@ async fn mcp_initialize_list_call_batch_and_steers() {
     let steer_text = content[1]["text"].as_str().unwrap();
     assert!(steer_text.contains("<vesper_mid_turn_steer>"));
     assert!(steer_text.contains("Please focus on error paths."));
-
-    // 8. Code Mode OFF hides run_script/search_tools and refuses search_tools
-    env.set_run_spec(run_id, &spec_with_opts(&[], &[])).await;
-    let (_, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/mcp",
-        Some(&tok),
-        Some(json!({"jsonrpc":"2.0","id":7,"method":"tools/list"})),
-        &[],
-    )
-    .await;
-    let listed_no_script: Vec<&str> = body["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert!(!listed_no_script.contains(&"run_script"));
-    assert!(!listed_no_script.contains(&"search_tools"));
-    assert!(listed_no_script.contains(&"whoami"));
-
-    let (_, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/mcp",
-        Some(&tok),
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": 8,
-            "method": "tools/call",
-            "params": { "name": "search_tools", "arguments": {} }
-        })),
-        &[],
-    )
-    .await;
-    assert_eq!(body["result"]["isError"], true);
-    assert!(
-        body["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Code Mode is off")
-    );
 }
 
 #[tokio::test]
@@ -548,13 +481,10 @@ async fn aside_gating_rejects_write_tools_on_mcp_and_rest() {
     let (_chat, run_id, tok) = env.start_running_chat().await;
 
     // Mark the run as an aside
-    env.set_run_spec(
-        run_id,
-        &spec_with_opts(&[(OPTION_ASIDE, "true"), (OPTION_CODE_MODE, "true")], &[]),
-    )
-    .await;
+    env.set_run_spec(run_id, &spec_with_opts(&[(OPTION_ASIDE, "true")], &[]))
+        .await;
 
-    // tools/list on aside omits write tools and Code Mode tools
+    // tools/list on aside omits write tools
     let (status, body, _) = send_req(
         &app,
         Method::POST,
@@ -573,8 +503,6 @@ async fn aside_gating_rejects_write_tools_on_mcp_and_rest() {
         .collect();
     assert!(names.contains(&"whoami"));
     assert!(!names.contains(&"set_plan"));
-    assert!(!names.contains(&"run_script"));
-    assert!(!names.contains(&"search_tools"));
 
     // MCP tools/call set_plan -> isError: true ("aside, which only reads")
     let (status, body, _) = send_req(
@@ -695,6 +623,7 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
         "request_push",
         "run_subagent",
         "run_script",
+        "search_tools",
     ] {
         assert!(!names.iter().any(|n| n == gone), "{gone} listed in Chat");
     }
@@ -743,8 +672,8 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
             .unwrap();
     assert!(space_id.is_none(), "proposing must not move the chat");
 
-    // In a Space the profile is unchanged: the move tool is gone, code
-    // tools stay in Code Mode chats as before.
+    // In a Space the profile is unchanged: the move tool is gone and the
+    // Space's code tools are back.
     let space: Uuid = sqlx::query_scalar(
         "INSERT INTO chat_spaces (workspace_id, user_id, name) VALUES ($1, $2, 'Vesper') \
          RETURNING id",
@@ -762,16 +691,13 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
         .unwrap();
     env.set_run_spec(
         run_id,
-        &spec_with_opts(
-            &[(OPTION_CODE_MODE, "true")],
-            &[("repo:read", Mode::Allowed)],
-        ),
+        &spec_with_opts(&[], &[("repo:read", Mode::Allowed)]),
     )
     .await;
     let (_, body, _) = send_req(&app, Method::POST, "/mcp", Some(&tok), Some(list), &[]).await;
     let names = listed_tools(&body);
     assert!(!names.iter().any(|n| n == "propose_chat_move"));
-    assert!(names.iter().any(|n| n == "run_script"), "{names:?}");
+    assert!(names.iter().any(|n| n == "use_repository"), "{names:?}");
     let (status, _, _) = send_req(
         &app,
         Method::POST,
@@ -785,8 +711,8 @@ async fn chats_outside_spaces_get_the_quick_profile_and_a_move_offer() {
 }
 
 // A tool of a feature the workspace turned off is neither listed nor
-// callable (directly on either transport, or from run_script), while the
-// chat's other tools, including other optional features', stay.
+// callable on either transport, while the chat's other tools, including
+// other optional features', stay.
 #[tokio::test]
 async fn optional_features_off_hide_and_refuse_their_tools() {
     let Some(env) = TestEnv::new().await else {
@@ -820,10 +746,7 @@ async fn optional_features_off_hide_and_refuse_their_tools() {
     env.set_run_spec(
         run_id,
         &spec_with_opts(
-            &[
-                (OPTION_CODE_MODE, "true"),
-                (OPTION_FEATURES_OFF, "recorder,war_room"),
-            ],
+            &[(OPTION_FEATURES_OFF, "recorder,war_room")],
             &[("repo:read", Mode::Allowed)],
         ),
     )
@@ -870,50 +793,6 @@ async fn optional_features_off_hide_and_refuse_their_tools() {
         body["message"].as_str().unwrap().contains("War Room"),
         "{body}"
     );
-
-    // run_script's catalog leaves them out; another optional feature's stay.
-    let search = |query: &str| {
-        json!({
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "search_tools", "arguments": { "query": query } }
-        })
-    };
-    let found = |body: &Value| -> Vec<String> {
-        let res: Value =
-            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        res["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let (_, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/mcp",
-        Some(&tok),
-        Some(search("recording")),
-        &[],
-    )
-    .await;
-    let hits = found(&body);
-    assert!(
-        !hits
-            .iter()
-            .any(|n| n == "list_recordings" || n == "read_recording"),
-        "{hits:?}"
-    );
-    let (_, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/mcp",
-        Some(&tok),
-        Some(search("eval")),
-        &[],
-    )
-    .await;
-    assert!(found(&body).iter().any(|n| n == "list_eval_suites"));
 }
 
 #[tokio::test]
@@ -927,7 +806,7 @@ async fn rest_tools_steers_claim_and_tool_policy() {
     env.set_run_spec(
         run_id,
         &spec_with_opts(
-            &[(OPTION_CODE_MODE, "true")],
+            &[],
             &[("repo:read", Mode::Allowed), ("repo:write", Mode::Denied)],
         ),
     )
@@ -1121,38 +1000,14 @@ async fn rest_tools_steers_claim_and_tool_policy() {
 }
 
 #[tokio::test]
-async fn register_domain_and_run_script_callback_bridge() {
+async fn register_domain_tools_reach_the_full_profile_and_chats() {
     let Some(env) = TestEnv::new().await else {
         return;
     };
 
-    // Build a tiny fake sandbox executable that exercises the stdio JSON-line
-    // IPC protocol: reads `init`, calls `domain_lookup` (read_only custom
-    // domain tool), waits for its result, attempts to call `set_plan` (refused),
-    // and returns `done` with the lookup output + refusal error.
-    let tmp = TempDir::new().unwrap();
-    let sandbox_path = tmp.path().join("fake-sandbox.sh");
-    std::fs::write(
-        &sandbox_path,
-        r#"#!/bin/sh
-IFS= read -r _init
-printf '{"type":"call","name":"domain_lookup","args":"{\\"key\\":\\"alpha\\"}"}\n'
-IFS= read -r _ack1
-printf '{"type":"wait"}\n'
-IFS= read -r wait1
-printf '{"type":"call","name":"set_plan","args":"{\\"steps\\":[]}"}\n'
-IFS= read -r ack2
-printf '{"type":"done","value":"{\\"called\\":true,\\"wait_received\\":true,\\"write_refused\\":true}"}\n'
-"#,
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&sandbox_path).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&sandbox_path, perms).unwrap();
-
     // Register Phase 3b domain tools via ToolRegistry::register_domain:
     // 1. `search_knowledge` (in static CHAT_TOOLS & ASIDE_TOOLS allowlists)
-    // 2. `domain_lookup` (custom read_only tool for scripts & full profile)
+    // 2. `domain_lookup` (custom read_only tool for the full profile)
     let mut reg = ToolRegistry::default_phase3a();
     reg.register_domain([
         ToolDef::new(
@@ -1182,12 +1037,7 @@ printf '{"type":"done","value":"{\\"called\\":true,\\"wait_received\\":true,\\"w
             },
         ),
     ]);
-
-    let deps = env
-        .deps()
-        .with_registry(reg)
-        .with_sandbox_bin(sandbox_path.to_string_lossy().to_string());
-    let app = router(deps);
+    let app = router(env.deps().with_registry(reg));
 
     // 1. Unmanaged main agent (`PROFILE_FULL`) can list & call custom domain tool directly
     let (_agent_id, unmanaged_tok) = env.create_unmanaged_main_agent_token("domain-tester").await;
@@ -1203,12 +1053,10 @@ printf '{"type":"done","value":"{\\"called\\":true,\\"wait_received\\":true,\\"w
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "found": true, "key": "beta" }));
 
-    // 2. Chat run with Code Mode ON sees `search_knowledge` in tools/list, sees both
-    //    `search_knowledge` and `domain_lookup` in `search_tools`, and executes
-    //    `domain_lookup` inside `run_script` while refusing `set_plan`!
+    // 2. A chat run calls `search_knowledge` directly, and is refused the
+    //    custom tool its allowlist doesn't name.
     let (_chat, run_id, chat_tok) = env.start_running_chat().await;
-    env.set_run_spec(run_id, &spec_with_opts(&[(OPTION_CODE_MODE, "true")], &[]))
-        .await;
+    env.set_run_spec(run_id, &spec_with_opts(&[], &[])).await;
 
     let (status, body, _) = send_req(
         &app,
@@ -1222,93 +1070,14 @@ printf '{"type":"done","value":"{\\"called\\":true,\\"wait_received\\":true,\\"w
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "hits": ["architecture"] }));
 
-    let (status, body, _) = send_req(
+    let (status, _, _) = send_req(
         &app,
         Method::POST,
-        "/api/v1/agent/tools/search_tools",
+        "/api/v1/agent/tools/domain_lookup",
         Some(&chat_tok),
-        Some(json!({ "query": "domain" })),
+        Some(json!({ "key": "alpha" })),
         &[],
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    let matched: Vec<&str> = body["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert!(matched.contains(&"domain_lookup"));
-
-    let (status, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/api/v1/agent/tools/run_script",
-        Some(&chat_tok),
-        Some(json!({
-            "code": "return await tools.domain_lookup({ key: 'alpha' });",
-            "timeout_ms": 5000,
-            "max_tool_calls": 5
-        })),
-        &[],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["status"], "ok");
-    let calls = body["tool_calls"].as_array().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["tool"], "domain_lookup");
-    assert_eq!(calls[0]["ok"], true);
-
-    // Verify script lifecycle events were persisted to run_events
-    let script_events: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM run_events WHERE run_id = $1 AND type = 'script'")
-            .bind(run_id)
-            .fetch_one(&env.pool)
-            .await
-            .unwrap();
-    assert!(
-        script_events >= 2,
-        "expected started + finished script events, got {script_events}"
-    );
-}
-
-/// A server image without `vesper-sandbox` failed every `run_script` call, and
-/// the model was only ever told "internal error". It must hear the cause and
-/// that it can fall back to ordinary tool calls.
-#[tokio::test]
-async fn run_script_names_a_sandbox_that_did_not_start() {
-    let Some(env) = TestEnv::new().await else {
-        return;
-    };
-    let tmp = TempDir::new().unwrap();
-    let missing = tmp.path().join("vesper-sandbox");
-    let app = router(
-        env.deps()
-            .with_sandbox_bin(missing.to_string_lossy().to_string()),
-    );
-    let (_chat, run_id, chat_tok) = env.start_running_chat().await;
-    env.set_run_spec(run_id, &spec_with_opts(&[(OPTION_CODE_MODE, "true")], &[]))
-        .await;
-
-    let (status, body, _) = send_req(
-        &app,
-        Method::POST,
-        "/mcp",
-        Some(&chat_tok),
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "run_script", "arguments": { "code": "return 1 + 1;" } }
-        })),
-        &[],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["isError"], true);
-    let text = body["result"]["content"][0]["text"].as_str().unwrap();
-    assert_ne!(text, "internal error");
-    assert!(text.contains("sandbox didn't start"), "got: {text}");
-    assert!(text.contains("ordinary tool calls"), "got: {text}");
+    assert_eq!(status, StatusCode::CONFLICT);
 }

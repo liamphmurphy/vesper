@@ -816,7 +816,6 @@ fn fallbacks_round_trip_and_validate() {
     for opt in [
         OPTION_WEB_SEARCH,
         OPTION_IMAGE_GENERATION,
-        OPTION_CODE_MODE,
         OPTION_SPACE_COORDINATOR,
         OPTION_NO_MCP,
     ] {
@@ -901,43 +900,29 @@ fn guides_match_go_golden() {
 }
 
 #[test]
-fn code_mode_option() {
-    let on = Resolved {
-        harness_options: opts(&[(OPTION_CODE_MODE, "true")]),
+fn eager_tools_follow_the_run() {
+    let chat = Resolved::default();
+    assert_eq!(eager_tools_for_spec(&chat), EAGER_VESPER_TOOLS.to_vec());
+    // Specs frozen before Code Mode was removed still carry its option; it
+    // must not bring run_script or search_tools back.
+    let frozen = Resolved {
+        harness_options: opts(&[("code_mode", "true")]),
         ..Resolved::default()
     };
-    assert!(code_mode_on(&on) && code_mode_guide(&on).contains("run_script"));
-    assert!(eager_tools_for_spec(&on).contains(&"run_script"));
-    for o in [
-        opts(&[]),
-        opts(&[(OPTION_CODE_MODE, "true"), (OPTION_ASIDE, "true")]),
-        opts(&[(OPTION_CODE_MODE, "true"), (OPTION_NO_MCP, "true")]),
-    ] {
-        let off = Resolved {
-            harness_options: o,
-            ..Resolved::default()
-        };
-        assert!(!code_mode_on(&off) && code_mode_guide(&off).is_empty());
-        assert!(!eager_tools_for_spec(&off).contains(&"run_script"));
-    }
+    assert_eq!(eager_tools_for_spec(&frozen), EAGER_VESPER_TOOLS.to_vec());
     let coord = Resolved {
-        harness_options: opts(&[
-            (OPTION_CODE_MODE, "true"),
-            (OPTION_SPACE_COORDINATOR, "true"),
-        ]),
+        harness_options: opts(&[(OPTION_SPACE_COORDINATOR, "true")]),
         ..Resolved::default()
     };
     let eager = eager_tools_for_spec(&coord);
     for want in [
-        "run_script",
-        "search_tools",
         "list_space_threads",
         "read_thread_digest",
         "spawn_space_thread",
     ] {
         assert!(eager.contains(&want), "{want}");
     }
-    assert!(!eager_tools_for_spec(&on).contains(&"spawn_space_thread"));
+    assert!(!eager_tools_for_spec(&chat).contains(&"spawn_space_thread"));
 }
 
 #[test]

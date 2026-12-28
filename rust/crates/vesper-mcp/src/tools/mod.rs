@@ -4,7 +4,6 @@
 //! Each submodule owns a disjoint set of tools.
 
 pub mod chat;
-pub mod codemode;
 pub mod comms;
 pub mod customapps;
 pub mod desktop_copilot;
@@ -25,7 +24,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    self, CODE_MODE_TOOLS, EAGER_COORDINATOR_VESPER_TOOLS, EAGER_VESPER_TOOLS, Mode, OPTION_ASIDE,
+    self, EAGER_COORDINATOR_VESPER_TOOLS, EAGER_VESPER_TOOLS, Mode, OPTION_ASIDE,
     OPTION_WEB_SEARCH, OptionalFeature,
 };
 use vesper_runner::agents::service as agent_service;
@@ -34,7 +33,7 @@ use vesper_runner::runs::{
     self, PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR,
     chat_personas::chat_speaker_id,
     chat_tools::{CHAT_TOOLS as RUNNER_CHAT_TOOLS, HOST_HIDDEN_CHAT_TOOLS, chat_tool_in_place},
-    coordinator_spec::{COORDINATOR_READ_TOOLS, COORDINATOR_TOOLS as RUNNER_COORDINATOR_TOOLS},
+    coordinator_spec::COORDINATOR_TOOLS as RUNNER_COORDINATOR_TOOLS,
     learning::PURPOSE_LEARNING,
     research::PURPOSE_RESEARCH,
     spaces::chat_memory_space,
@@ -52,12 +51,9 @@ use crate::{Deps, ToolContext, ToolDef, ToolRegistry};
 
 pub const PROFILE_CHAT: &str = "chat";
 pub const PROFILE_CHAT_CODE: &str = "chat-code";
-pub const PROFILE_CHAT_NO_SCRIPT: &str = "chat-no-script";
-pub const PROFILE_CHAT_CODE_NO_SCRIPT: &str = "chat-code-no-script";
 /// A chat outside every Space: the personal-assistant tools, without Space work.
 pub const PROFILE_CHAT_QUICK: &str = "chat-quick";
 pub const PROFILE_SPACE_COORDINATOR: &str = "space-coordinator";
-pub const PROFILE_SPACE_COORDINATOR_NO_SCRIPT: &str = "space-coordinator-no-script";
 pub const PROFILE_ASIDE: &str = "aside";
 pub const PROFILE_PLANNING: &str = "planning";
 pub const PROFILE_RESEARCH: &str = "research";
@@ -183,26 +179,13 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "list_turn_checkpoints", "propose_skill", "list_skill_proposals",
     "list_skill_mining_jobs", "trigger_skill_mining", "get_pr_gate_config",
     "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
-    "propose_pr_gate_settings", "propose_execution_backend", "run_script", "search_tools", "list_space_threads",
+    "propose_pr_gate_settings", "propose_execution_backend", "list_space_threads",
     "read_thread_digest", "spawn_space_thread", "steer_space_thread",
     "update_space_thread_state", "propose_space_memory", "request_packages",
     "list_installed_packages", "propose_space_packages",
     "list_home_feed", "post_home_card", "dismiss_home_card",
     "get_runner_storage", "prune_runner_storage", "k8s_snapshot", "list_runners",
 ];
-
-/// Read-only tools a regular chat's `run_script` program may call.
-pub const SCRIPT_TOOLS: &[&str] = ASIDE_TOOLS;
-
-/// Read-only tools a Space Coordinator's `run_script` program may call
-///.
-pub static COORDINATOR_SCRIPT_TOOLS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    ASIDE_TOOLS
-        .iter()
-        .chain(COORDINATOR_READ_TOOLS.iter())
-        .copied()
-        .collect()
-});
 
 /// Opt-in workflow agent `tool_scopes`.
 fn workflow_scope_tools(scope: &str) -> &'static [&'static str] {
@@ -267,11 +250,6 @@ pub fn is_coding_chat_run(run: &Run) -> bool {
     runs::spec(run).is_ok_and(|spec| spec.mode("repo:read") != Mode::Denied)
 }
 
-/// Reports whether a run has Code Mode enabled (`agentdef::code_mode_on`).
-pub fn is_code_mode_run(run: &Run) -> bool {
-    runs::spec(run).is_ok_and(|spec| agentdef::code_mode_on(&spec))
-}
-
 /// Reports whether a workflow step has web search enabled (fail closed on unreadable spec).
 pub fn workflow_step_has_web(run: &Run) -> bool {
     match runs::spec(run) {
@@ -318,20 +296,13 @@ pub fn profile_for(run: &Run) -> &'static str {
             if is_outside_space_run(run) {
                 return PROFILE_CHAT_QUICK;
             }
-            match (is_coding_chat_run(run), is_code_mode_run(run)) {
-                (true, true) => PROFILE_CHAT_CODE,
-                (true, false) => PROFILE_CHAT_CODE_NO_SCRIPT,
-                (false, true) => PROFILE_CHAT,
-                (false, false) => PROFILE_CHAT_NO_SCRIPT,
-            }
-        }
-        PURPOSE_SPACE_COORDINATOR => {
-            if is_code_mode_run(run) {
-                PROFILE_SPACE_COORDINATOR
+            if is_coding_chat_run(run) {
+                PROFILE_CHAT_CODE
             } else {
-                PROFILE_SPACE_COORDINATOR_NO_SCRIPT
+                PROFILE_CHAT
             }
         }
+        PURPOSE_SPACE_COORDINATOR => PROFILE_SPACE_COORDINATOR,
         PURPOSE_RESEARCH => PROFILE_RESEARCH,
         PURPOSE_LEARNING => PROFILE_LEARNING,
         PURPOSE_WORKFLOW => {
@@ -349,20 +320,13 @@ pub fn profile_for(run: &Run) -> &'static str {
 pub fn profile_eager_code(profile: &str) -> bool {
     matches!(
         profile,
-        PROFILE_CHAT_CODE
-            | PROFILE_CHAT_CODE_NO_SCRIPT
-            | PROFILE_PLANNING
-            | PROFILE_SUBAGENT
-            | PROFILE_LEAD
-            | PROFILE_FULL
+        PROFILE_CHAT_CODE | PROFILE_PLANNING | PROFILE_SUBAGENT | PROFILE_LEAD | PROFILE_FULL
     )
 }
 
 /// Whether `name` should carry `_meta: { "anthropic/alwaysLoad": true }` in MCP `tools/list`.
 pub fn is_eager_tool(name: &str, _eager_code: bool) -> bool {
-    EAGER_VESPER_TOOLS.contains(&name)
-        || CODE_MODE_TOOLS.contains(&name)
-        || EAGER_COORDINATOR_VESPER_TOOLS.contains(&name)
+    EAGER_VESPER_TOOLS.contains(&name) || EAGER_COORDINATOR_VESPER_TOOLS.contains(&name)
 }
 
 /// Returns the server instructions string for `profile`.
@@ -377,17 +341,10 @@ pub fn profile_instructions(profile: &str) -> &'static str {
         PROFILE_WORKFLOW | PROFILE_WORKFLOW_WEB => {
             "You are one step of a Vesper workflow. Your task and AGENTS.md are your instructions; report through submit_workflow_output."
         }
-        PROFILE_CHAT
-        | PROFILE_CHAT_CODE
-        | PROFILE_CHAT_NO_SCRIPT
-        | PROFILE_CHAT_CODE_NO_SCRIPT
-        | PROFILE_CHAT_QUICK => {
+        PROFILE_CHAT | PROFILE_CHAT_CODE | PROFILE_CHAT_QUICK => {
             "You are answering a person in a Vesper chat. Your instructions are in AGENTS.md. Use the Vesper tools to look up context and help the person when asked."
         }
         PROFILE_SPACE_COORDINATOR => {
-            "You are the orchestration-only Space Coordinator for this Space. Your instructions are in AGENTS.md. Delegate substantive or repo-modifying work to isolated child threads with spawn_space_thread and inspect parallel threads via run_script with tools.list_space_threads and tools.read_thread_digest."
-        }
-        PROFILE_SPACE_COORDINATOR_NO_SCRIPT => {
             "You are the orchestration-only Space Coordinator for this Space. Your instructions are in AGENTS.md. Delegate substantive or repo-modifying work to isolated child threads with spawn_space_thread and inspect parallel threads with list_space_threads and read_thread_digest."
         }
         PROFILE_ASIDE => {
@@ -487,20 +444,8 @@ pub fn is_tool_allowed_in_profile(name: &str, profile: &str) -> bool {
         PROFILE_CHAT | PROFILE_CHAT_CODE => {
             CHAT_TOOLS.contains(&name) && chat_tool_in_place(name, false)
         }
-        PROFILE_CHAT_NO_SCRIPT | PROFILE_CHAT_CODE_NO_SCRIPT => {
-            CHAT_TOOLS.contains(&name)
-                && chat_tool_in_place(name, false)
-                && !CODE_MODE_TOOLS.contains(&name)
-        }
-        PROFILE_CHAT_QUICK => {
-            CHAT_TOOLS.contains(&name)
-                && chat_tool_in_place(name, true)
-                && !CODE_MODE_TOOLS.contains(&name)
-        }
+        PROFILE_CHAT_QUICK => CHAT_TOOLS.contains(&name) && chat_tool_in_place(name, true),
         PROFILE_SPACE_COORDINATOR => COORDINATOR_TOOLS.contains(&name),
-        PROFILE_SPACE_COORDINATOR_NO_SCRIPT => {
-            COORDINATOR_TOOLS.contains(&name) && !CODE_MODE_TOOLS.contains(&name)
-        }
         PROFILE_ASIDE => ASIDE_TOOLS.contains(&name),
         PROFILE_PLANNING => PLANNING_TOOLS.contains(&name),
         PROFILE_RESEARCH => RESEARCH_TOOLS.contains(&name),
@@ -770,7 +715,6 @@ pub fn register_all(reg: &mut ToolRegistry) {
         set_plan_tool,
     ));
 
-    codemode::register(reg);
     chat::register(reg);
     runs_coord::register(reg);
     dev_tools::register(reg);
