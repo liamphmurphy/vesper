@@ -346,6 +346,7 @@ impl Workspace {
                     avatar: None,
                     status: None,
                     personal,
+                    plan: d.plan_mark(n),
                     fade: is_assistant
                         && n + 1 == d.page.messages.len()
                         && !self.hub.appearance.still

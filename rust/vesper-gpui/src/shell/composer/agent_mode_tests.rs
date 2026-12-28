@@ -92,6 +92,24 @@ impl Fixture {
             .collect()
     }
 
+    /// Replaces the transcript with `meta`, as a reload from the server does.
+    fn set_meta(&mut self, meta: Vec<Value>) {
+        let view = self.view.clone();
+        self.ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let d = &mut ws.pages[0];
+                d.items = meta
+                    .iter()
+                    .filter_map(vesper_app_core::api::parse_chat_message)
+                    .collect();
+                d.meta = meta;
+                d.rebuild();
+                cx.notify();
+            })
+        });
+        self.ui.run_until_parked();
+    }
+
     fn focus_draft(&mut self) {
         let view = self.view.clone();
         self.window
@@ -305,4 +323,37 @@ fn allow_all_waits_for_confirmation(cx: &mut TestAppContext) {
         [json!({"plan_mode":false,"approval_mode":"yolo"})]
     );
     assert_eq!(f.mode(), Some(AgentMode::AllowAll));
+}
+
+fn ask(id: &str, body: &str) -> Value {
+    json!({"id":id,"role":"user","body_md":body,"created_at":"2026-12-20T10:00:00Z"})
+}
+
+/// A reply; `plan` is `Some(finished)` for one from a Plan turn.
+fn reply(id: &str, body: &str, plan: Option<bool>) -> Value {
+    let mut m = json!({"id":id,"role":"assistant","body_md":body,"created_at":"2026-12-20T10:01:00Z","persona":{"name":"Judy"}});
+    if let Some(finished) = plan {
+        m["plan_mode"] = json!(true);
+        m["plan_finished"] = json!(finished);
+    }
+    m
+}
+
+#[gpui::test]
+fn a_plan_reply_keeps_its_chip_after_plan_mode_is_off(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"host","approval_mode":"auto"}));
+    assert!(!f.shows("plan-chip"), "a Build reply has no chip");
+    f.set_meta(vec![
+        ask("u1", "How should we split the release job?"),
+        reply("r1", "1. Move signing out.", Some(true)),
+    ]);
+    assert_eq!(f.mode(), Some(AgentMode::Auto));
+    let chip =
+        f.ui.debug_bounds("plan-chip")
+            .expect("the Plan reply's chip");
+    let composer = f.ui.debug_bounds("composer").unwrap();
+    assert!(
+        chip.bottom() < composer.top(),
+        "on the reply, not the composer"
+    );
 }

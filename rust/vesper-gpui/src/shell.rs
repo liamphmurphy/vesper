@@ -39,6 +39,7 @@ mod voice;
 const SPACES: usize = 2;
 use serde_json::Value;
 mod panes;
+mod plan_turns;
 mod terminal;
 mod toolbar;
 use crate::navigation::Navigation;
