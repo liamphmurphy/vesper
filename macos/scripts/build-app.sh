@@ -2,7 +2,11 @@
 # Assembles and signs macos/build/Vesper.app (docs/dev/native-mac-app.md, "Processes and files").
 #
 #   make mac-app                 rebuild stale VM images, build Vesper.app, and install to /Applications
+#   make mac-dmg                 build viewer-only Vesper-arm64-client.dmg (no Postgres, Nix, or VM images)
+#   make mac-dmg-local           build full local stack Vesper-arm64.dmg
 #   SKIP_STAGE=1 make mac-app    reuse macos/staged as it is
+#
+# Usage: build-app.sh [--client-only] [--from-build]
 #
 # Environment:
 #   VESPER_CODESIGN_IDENTITY     a code-signing identity (see macos/README.md); default "-" (ad hoc)
@@ -11,6 +15,17 @@
 #   VESPER_PROVISIONING_PROFILE  optional .provisionprofile for Vesper.app (enables Data Protection Keychain)
 #   SKIP_STAGE=1                 don't run scripts/stage-mac-resources.sh
 set -euo pipefail
+
+client_only=0
+from_build=0
+while (($#)); do
+  case "$1" in
+    --client-only) client_only=1 ;;
+    --from-build) from_build=1 ;;
+    *) echo "Usage: $0 [--client-only] [--from-build]" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 macos_dir="$(cd "${script_dir}/.." && pwd)"
@@ -41,7 +56,9 @@ trap cleanup EXIT
 
 log() { printf '==> %s\n' "$*"; }
 
-[[ -f "${vz_entitlements}" ]] || { echo "Missing ${vz_entitlements}" >&2; exit 1; }
+if (( !client_only )); then
+  [[ -f "${vz_entitlements}" ]] || { echo "Missing ${vz_entitlements}" >&2; exit 1; }
+fi
 [[ -f "${app_entitlements}" ]] || { echo "Missing ${app_entitlements}" >&2; exit 1; }
 if [[ -n "${provisioning_profile}" ]]; then
   [[ -f "${provisioning_profile}" ]] || { echo "Missing provisioning profile: ${provisioning_profile}" >&2; exit 1; }
@@ -49,10 +66,13 @@ fi
 
 # 1. The GPUI executable and its native service host.
 desktop="${repo_root}/rust/vesper-gpui"
-(cd "$desktop" && cargo build --locked --release --target-dir "$desktop/target" --bin vesper-gpui)
-"${repo_root}/scripts/build-rust-apple.sh" --macos-only
-log "swift build -c release"
-(cd "${macos_dir}" && swift build -c release --product VesperHost)
+if (( !from_build )); then
+  (cd "$desktop" && cargo build --locked --release --target-dir "$desktop/target" --bin vesper-gpui)
+  "${repo_root}/scripts/build-rust-apple.sh" --macos-only
+  log "swift build -c release"
+  (cd "${macos_dir}" && swift build -c release --product VesperHost)
+fi
+[[ -x "$desktop/target/release/vesper-gpui" ]] || { echo "Missing $desktop/target/release/vesper-gpui" >&2; exit 1; }
 bin_dir="$(cd "${macos_dir}" && swift build -c release --show-bin-path)"
 [[ -x "${bin_dir}/VesperHost" ]] || { echo "Missing ${bin_dir}/VesperHost" >&2; exit 1; }
 # VesperCore's resources (Shiki for code blocks; CodeHighlighter.bundledScript finds them in Resources).
@@ -62,17 +82,19 @@ core_bundle="${bin_dir}/Vesper_VesperCore.bundle"
 math_bundle="${bin_dir}/Vesper_SwiftMath.bundle"
 [[ -d "${math_bundle}" ]] || { echo "Missing ${math_bundle}" >&2; exit 1; }
 
-# 2. Resources (bin/vesper, postgres, fonts, images).
-if [[ "${SKIP_STAGE:-}" != "1" ]]; then
-  log "staging resources"
-  bash "${repo_root}/scripts/stage-mac-resources.sh"
-else
-  log "SKIP_STAGE=1: reusing ${res_src}"
+# 2. Local stack resources (bin/vesper, postgres, fonts, images) — omitted for viewer-only builds.
+if (( !client_only )); then
+  if [[ "${SKIP_STAGE:-}" != "1" ]]; then
+    log "staging resources"
+    bash "${repo_root}/scripts/stage-mac-resources.sh"
+  else
+    log "SKIP_STAGE=1: reusing ${res_src}"
+  fi
+  for sub in bin postgres fonts images; do
+    [[ -d "${res_src}/${sub}" ]] || { echo "Missing ${res_src}/${sub} (run without SKIP_STAGE=1)" >&2; exit 1; }
+  done
+  [[ -x "${res_src}/bin/vesper" ]] || { echo "Missing ${res_src}/bin/vesper" >&2; exit 1; }
 fi
-for sub in bin postgres fonts images; do
-  [[ -d "${res_src}/${sub}" ]] || { echo "Missing ${res_src}/${sub} (run without SKIP_STAGE=1)" >&2; exit 1; }
-done
-[[ -x "${res_src}/bin/vesper" ]] || { echo "Missing ${res_src}/bin/vesper" >&2; exit 1; }
 
 # 3. Assemble the bundle.
 log "assembling ${app}"
@@ -83,9 +105,11 @@ cp "${bin_dir}/VesperHost" "${contents}/MacOS/VesperHost"
 chmod 0755 "${contents}/MacOS/Vesper"
 ditto "${core_bundle}" "${contents}/Resources/Vesper_VesperCore.bundle"
 ditto "${math_bundle}" "${contents}/Resources/Vesper_SwiftMath.bundle"
-for sub in bin postgres fonts images; do
-  ditto "${res_src}/${sub}" "${contents}/Resources/${sub}"
-done
+if (( !client_only )); then
+  for sub in bin postgres fonts images; do
+    ditto "${res_src}/${sub}" "${contents}/Resources/${sub}"
+  done
+fi
 cp "${macos_dir}/Resources/AppIcon.icns" "${contents}/Resources/AppIcon.icns"
 cp "${macos_dir}/Resources/tray/"*.png "${contents}/Resources/tray/"
 
@@ -154,23 +178,25 @@ if [[ "${identity}" == "-" ]]; then
 else
   log "signing with '${identity}' (hardened_runtime=${hardened_runtime}, timestamp=${codesign_timestamp})"
 fi
-count=0
-for sub in postgres; do
-  while IFS= read -r f; do
-    sign_macho "${f}" >/dev/null 2>&1 || { echo "codesign failed: ${f}" >&2; sign_macho "${f}"; exit 1; }
-    count=$((count + 1))
-  done < <(find "${contents}/Resources/${sub}" -type f ! -type l -print0 | xargs -0 file --no-pad | grep ': Mach-O' | sed 's/: Mach-O.*$//')
-done
-log "signed ${count} Mach-O files"
-sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
-if [[ -x "${contents}/Resources/bin/vesper-vz" ]]; then
-  sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper-vz" 2>&1 | grep -v 'replacing existing signature' || true
-fi
-for helper in vesper-matte vesper-pdf vesper-codegraph; do
-  if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
-    sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
+if (( !client_only )); then
+  count=0
+  for sub in postgres; do
+    while IFS= read -r f; do
+      sign_macho "${f}" >/dev/null 2>&1 || { echo "codesign failed: ${f}" >&2; sign_macho "${f}"; exit 1; }
+      count=$((count + 1))
+    done < <(find "${contents}/Resources/${sub}" -type f ! -type l -print0 | xargs -0 file --no-pad | grep ': Mach-O' | sed 's/: Mach-O.*$//')
+  done
+  log "signed ${count} Mach-O files"
+  sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
+  if [[ -x "${contents}/Resources/bin/vesper-vz" ]]; then
+    sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper-vz" 2>&1 | grep -v 'replacing existing signature' || true
   fi
-done
+  for helper in vesper-matte vesper-pdf vesper-codegraph vesper-contained-exec; do
+    if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
+      sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
+    fi
+  done
+fi
 for helper in VesperHost VesperReader VesperConfirm VesperRecorder VesperDictation; do
   case "$helper" in
     VesperHost|VesperRecorder|VesperDictation) sign_macho --entitlements "$effective_app_entitlements" "$contents/MacOS/$helper" ;;

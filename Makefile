@@ -156,12 +156,25 @@ reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blob
 	rm -rf .dev/pgdata .dev/postgres.log .vesper-run/blobs
 
 # The native macOS app lives in macos/.
+.PHONY: mac-dmg mac-dmg-local
 mac-app: ## Auto-rebuild VM images if needed, build Vesper.app, and install to /Applications
 	@scripts/install-mac-app.sh
 
-.PHONY: linux-app linux-appimage
-linux-app: ## Build the Wayland desktop archive with the local server, PostgreSQL 17, and sidecars
+mac-dmg: ## Build the macOS viewer DMG (remote control plane; no PostgreSQL, Nix, or VM images required)
+	$(MAKE) -C macos dmg
+
+mac-dmg-local: ## Build the macOS DMG with the full local server, PostgreSQL 17, sidecars, and VM kernel
+	$(MAKE) -C macos dmg-local
+
+.PHONY: linux-app linux-app-local linux-appimage linux-appimage-local
+linux-app: ## Build the Wayland desktop viewer archive (remote control plane; no PostgreSQL or Nix required)
+	./scripts/package-linux.sh --client-only
+
+linux-app-local: ## Build the Wayland desktop archive with the full local server, PostgreSQL 17, and sidecars
 	./scripts/package-linux.sh
 
-linux-appimage: ## Build the Wayland desktop AppImage with the local server, PostgreSQL 17, and sidecars
+linux-appimage: ## Build the Wayland desktop viewer AppImage (remote control plane; no PostgreSQL or Nix required)
+	./scripts/package-linux-appimage.sh --client-only
+
+linux-appimage-local: ## Build the Wayland desktop AppImage with the full local server, PostgreSQL 17, and sidecars
 	./scripts/package-linux-appimage.sh

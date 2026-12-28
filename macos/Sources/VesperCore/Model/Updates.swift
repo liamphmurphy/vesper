@@ -27,17 +27,15 @@ extension ShSetUpdateInfo {
 }
 
 public enum Updates {
-    /// Reads a GitHub "latest release" response. Drafts and pre-releases are ignored; the page URL
-    /// must be https on github.com or on the feed's host.
-    public static func pickUpdate(currentVersion: String, feedURL: String, release: Any?) -> UpdateInfo? {
+    public static func pickUpdate(currentVersion: String, feedURL: String, release: Any?, dmgAssetName: String = Updates.dmgAssetName) -> UpdateInfo? {
         guard let release, JSONSerialization.isValidJSONObject(release),
               let data = try? JSONSerialization.data(withJSONObject: release),
               let json = String(data: data, encoding: .utf8)
         else { return nil }
-        return shSetUpdatesPick(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json)
+        return shSetUpdatesPickAsset(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json, dmgAssetName: dmgAssetName)
     }
-
     public static let dmgAssetName = "Vesper-arm64.dmg"
+    public static let clientDmgAssetName = "Vesper-arm64-client.dmg"
 
     /// Parses a `shasum -a 256` checksum file (`<64-hex>  Vesper-arm64.dmg` or bare `<64-hex>`).
     /// Returns the lowercased 64-character hex digest, or nil if malformed or mismatched filename.

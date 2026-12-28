@@ -183,7 +183,36 @@ impl Workspace {
                             view.account.verify = Some(url);
                             return false;
                         }
-                        Login::Ready(profile) => view.begin(profile, false, w, cx),
+                        Login::Ready(profile) => {
+                            if host::managed()
+                                && let vesper_transport::AuthConfig::Bearer { token } = &profile.auth
+                                && !token.is_empty()
+                                && let Ok(parsed) = url::Url::parse(&profile.url)
+                            {
+                                let name = parsed.host_str().unwrap_or("Vesper Server");
+                                let port = parsed.port_or_known_default().unwrap_or(0);
+                                let _ = host::settings_request(
+                                    serde_json::json!({
+                                        "profile": {
+                                            "op": "save",
+                                            "profile": {
+                                                "id": format!("remote-{}", uuid::Uuid::new_v4()),
+                                                "name": name,
+                                                "kind": "remote_server",
+                                                "auth_mode": "bearer",
+                                                "url": profile.url,
+                                                "port": port,
+                                                "updated_at_ms": jiff::Timestamp::now().as_millisecond(),
+                                            },
+                                            "token": token,
+                                            "setActive": true,
+                                        }
+                                    }),
+                                    cx,
+                                );
+                            }
+                            view.begin(profile, false, w, cx);
+                        }
                         Login::Failed(error) => view.account.error = Some(error),
                     }
                     view.account.pending = None;

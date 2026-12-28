@@ -34,7 +34,7 @@ if ((client)); then
 fi
 
 appdir="$work/Vesper.AppDir"
-bash scripts/package-linux.sh --stage-dir "$appdir" "${pkg_args[@]}" >/dev/null
+bash scripts/package-linux.sh --stage-dir "$appdir" --no-installer "${pkg_args[@]}" >/dev/null
 
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh

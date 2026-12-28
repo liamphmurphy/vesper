@@ -17,14 +17,14 @@ public enum UpdateCheck {
     }
 
     /// The newer release, or nil when this build is current (or the feed's answer isn't a usable release).
-    public static func fetch(feedURL: String, currentVersion: String, transport: UpdateTransport = defaultTransport) async throws -> UpdateInfo? {
+    public static func fetch(feedURL: String, currentVersion: String, dmgAssetName: String = Updates.dmgAssetName, transport: UpdateTransport = defaultTransport) async throws -> UpdateInfo? {
         guard let url = URL(string: feedURL) else { throw BackupImportError("The update feed isn't a valid address.") }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue(shSetUpdatesUserAgent(currentVersion: currentVersion), forHTTPHeaderField: "User-Agent")
         let data = try await transport(request)
         guard let json = String(data: data, encoding: .utf8) else { return nil }
-        return shSetUpdatesPick(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json)
+        return shSetUpdatesPickAsset(currentVersion: currentVersion, feedUrl: feedURL, releaseJson: json, dmgAssetName: dmgAssetName)
     }
 }
 #endif

@@ -1,15 +1,15 @@
 name: release-caches
 
-# Keeps mac-release's caches warm: the guest kernel (vmlinux) and the Swift
-# release build of the app (macos/.build).
+# Keeps desktop release caches warm on `main`:
+#   - Guest kernel (vmlinux) for macOS microVM bundles
+#   - Apple Rust FFI (VesperClientFFI) + macOS Rust release crates + Swift release build (macos/.build)
+#   - Linux Rust release crates (x86_64 and aarch64) for AppImage bundles
 #
 # mac-release runs on tags, and a cache saved from one tag can't be restored by
-# another, so its caches never hit: every release rebuilt the kernel (about 12
-# minutes) and the Swift app from scratch (about 15), and saved copies no later
-# run could read. Any run can restore a cache saved from the default branch, so
-# this workflow saves them from main, and mac-release only restores them.
+# another, so tag runs restore read-only from the shared caches saved here on
+# `main` (and `ci.yml` for VesperClientFFI).
 #
-# Each cache's key and path must stay identical to mac-release.yml's.
+# Each cache key and path must stay identical to mac-release.yml's.
 
 on:
   push:
@@ -21,10 +21,18 @@ on:
       - macos/Package.swift
       - macos/Package.resolved
       - macos/scripts/build-app.sh
+      - rust-toolchain.toml
+      - rust/Cargo.toml
+      - rust/Cargo.lock
+      - rust/vesper-gpui/Cargo.toml
+      - rust/vesper-gpui/Cargo.lock
+      - rust/contained-exec/Cargo.toml
+      - rust/contained-exec/Cargo.lock
       - .github/workflows/release-caches.yml
+      - .github/workflows/mac-release.yml
   # GitHub evicts a cache nobody has restored for 7 days. Restoring them twice a
-  # week keeps them for releases that come further apart, and rebuilds the Swift
-  # cache when the runner image brings a new compiler.
+  # week keeps them warm for releases that come further apart, and rebuilds the
+  # Swift/Rust caches when the runner image brings a new compiler.
   schedule:
     - cron: "23 6 * * 1,4"
   workflow_dispatch:
@@ -59,17 +67,38 @@ jobs:
         if: steps.kernel.outputs.cache-hit != 'true'
         run: bash deploy/microvm/build-images.sh --kernel
 
-  # The same `swift build` that macos/scripts/build-app.sh starts with. A fresh
-  # checkout gives every source file a new mtime, so a release still recompiles
-  # Vesper's own modules; what this saves is compiling the packages it depends
-  # on. That's why the key is the package manifest and the compiler, not the
-  # sources: one entry per dependency set instead of one per commit.
+  # Warms mac-release's macOS builder caches: VesperClientFFI, Rust release
+  # dependencies across all three workspaces (rust, rust/vesper-gpui,
+  # rust/contained-exec), and SwiftPM's release dependency build (macos/.build).
   swift:
-    # Same runner as mac-release's dmg job, so the cache entry matches.
+    # Same runner as mac-release's dmg job, so every cache entry matches.
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Compute VesperClientFFI input stamp
+        id: ffi-stamp
+        run: echo "stamp=$(scripts/build-rust-apple.sh --print-stamp)" >> "$GITHUB_OUTPUT"
+      - name: Restore or save VesperClientFFI cache
+        uses: actions/cache@v6
+        with:
+          path: macos/staged/rust-ffi
+          key: vesper-rust-ffi-v2-${{ steps.ffi-stamp.outputs.stamp }}
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust
+            rust/vesper-gpui
+            rust/contained-exec
+          shared-key: release-macos-arm64
+          cache-on-failure: true
       - name: Identify the Swift compiler
         id: swift
         run: echo "version=$(swift --version 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -78,16 +107,56 @@ jobs:
         with:
           path: macos/.build
           key: mac-release-build-${{ runner.os }}-${{ steps.swift.outputs.version }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/scripts/build-app.sh') }}
-      - name: Read pinned Rust toolchain
-        id: rust-toolchain
-        if: steps.build.outputs.cache-hit != 'true'
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
-        if: steps.build.outputs.cache-hit != 'true'
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
-          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Build the native service host (release)
+          restore-keys: |
+            mac-release-build-${{ runner.os }}-${{ steps.swift.outputs.version }}-
+      - name: Warm macOS Rust release targets
+        run: |
+          scripts/build-rust-apple.sh --macos-only
+          cargo build --manifest-path rust/vesper-gpui/Cargo.toml --locked --release --bin vesper-gpui
+          cargo build --manifest-path rust/Cargo.toml --locked --release -p vesper --bin vesper -p vesper-codegraph --bin vesper-codegraph
+          cargo build --manifest-path rust/contained-exec/Cargo.toml --locked --release
+      - name: Warm Swift release build
         if: steps.build.outputs.cache-hit != 'true'
         working-directory: macos
-        run: ../scripts/build-rust-apple.sh && swift build -c release --product VesperHost
+        run: swift build -c release --product VesperHost
+
+  # Warms mac-release's Linux AppImage builder caches (x86_64 and aarch64) so
+  # tag releases reuse release Rust builds for both viewer and local AppImages.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libwayland-dev wayland-protocols libxkbcommon-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan-dev libx11-dev libxcb1-dev
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      # .cargo/config.toml links Linux targets with mold.
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust
+            rust/vesper-gpui
+          shared-key: release-linux-${{ matrix.arch }}
+          cache-on-failure: true
+      - name: Warm Linux release Rust binaries
+        run: |
+          cargo build --manifest-path rust/vesper-gpui/Cargo.toml --locked --release --bin vesper-gpui
+          cargo build --manifest-path rust/Cargo.toml --locked --release -p vesper --bin vesper

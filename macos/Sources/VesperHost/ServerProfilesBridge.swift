@@ -193,12 +193,23 @@ final class MacServerProfilesController {
                     try saveBearerToken(token, for: profile.id, dataDirectory: dataDirectory)
                 }
                 _ = try store.upsertProfile(profile, setActive: setActive)
+                var restartRequired = setActive
+                if setActive,
+                   let services,
+                   services.connection == nil,
+                   profile.kind != .embeddedMac,
+                   !token.isEmpty,
+                   let url = DesktopHost.endpoint(profile)
+                {
+                    services.connect(url: url, auth: .bearer(token), profile: profile)
+                    restartRequired = false
+                }
                 emit([
                     "profileEvent": [
                         "op": op,
                         "ok": true,
                         "id": profile.id,
-                        "restartRequired": setActive,
+                        "restartRequired": restartRequired,
                         "message": "Connected profile “\(profile.name)”.",
                     ]
                 ])

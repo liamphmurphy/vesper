@@ -27,6 +27,7 @@ pub struct ShSetUpdateInfo {
 
 pub const DMG_ASSET_NAME: &str = "Vesper-arm64.dmg";
 pub const DMG_SHA256_ASSET_NAME: &str = "Vesper-arm64.dmg.sha256";
+pub const CLIENT_DMG_ASSET_NAME: &str = "Vesper-arm64-client.dmg";
 
 const TRUSTED_ASSET_HOSTS: &[&str] = &[
     "github.com",
@@ -141,6 +142,23 @@ pub fn sh_set_updates_pick(
     feed_url: String,
     release_json: String,
 ) -> Option<ShSetUpdateInfo> {
+    sh_set_updates_pick_asset(
+        current_version,
+        feed_url,
+        release_json,
+        DMG_ASSET_NAME.to_string(),
+    )
+}
+
+/// Variant of `sh_set_updates_pick` selecting a specific DMG asset (e.g. `Vesper-arm64-client.dmg`
+/// for viewer-only macOS builds) and its matching `<asset>.sha256` sidecar.
+#[uniffi::export]
+pub fn sh_set_updates_pick_asset(
+    current_version: String,
+    feed_url: String,
+    release_json: String,
+    dmg_asset_name: String,
+) -> Option<ShSetUpdateInfo> {
     let val: Value = serde_json::from_str(&release_json).ok()?;
     let r = val.as_object()?;
     if r.get("draft").and_then(Value::as_bool) == Some(true)
@@ -170,6 +188,14 @@ pub fn sh_set_updates_pick(
         raw_name.chars().take(100).collect()
     };
 
+    let target_dmg = dmg_asset_name.trim();
+    let target_dmg = if target_dmg.is_empty() {
+        DMG_ASSET_NAME
+    } else {
+        target_dmg
+    };
+    let target_sha = format!("{target_dmg}.sha256");
+
     let mut dmg_url = None;
     let mut sha256_url = None;
     if let Some(assets) = r.get("assets").and_then(Value::as_array) {
@@ -186,9 +212,9 @@ pub fn sh_set_updates_pick(
             if !is_trusted_asset_url_str(dl, Some(&feed_host)) {
                 continue;
             }
-            if asset_name == DMG_ASSET_NAME {
+            if asset_name == target_dmg {
                 dmg_url = Some(dl.to_string());
-            } else if asset_name == DMG_SHA256_ASSET_NAME {
+            } else if asset_name == target_sha {
                 sha256_url = Some(dl.to_string());
             }
         }
@@ -360,13 +386,38 @@ mod tests {
             "prerelease": false,
             "assets": [
                 {"name": "Vesper-arm64.dmg", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg"},
-                {"name": "Vesper-arm64.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256"}
+                {"name": "Vesper-arm64.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64.dmg.sha256"},
+                {"name": "Vesper-arm64-client.dmg", "browser_download_url": "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64-client.dmg"},
+                {"name": "Vesper-arm64-client.dmg.sha256", "browser_download_url": "https://objects.githubusercontent.com/releases/Vesper-arm64-client.dmg.sha256"}
             ]
         });
         let picked = sh_set_updates_pick("0.7.4".into(), feed.into(), rel.to_string()).unwrap();
         assert_eq!(picked.version, "0.8.0");
-        assert!(picked.dmg_url.is_some());
+        assert_eq!(
+            picked.dmg_url.as_deref(),
+            Some(
+                "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64.dmg"
+            )
+        );
         assert!(picked.sha256_url.is_some());
+
+        let picked_client = sh_set_updates_pick_asset(
+            "0.7.4".into(),
+            feed.into(),
+            rel.to_string(),
+            CLIENT_DMG_ASSET_NAME.into(),
+        )
+        .unwrap();
+        assert_eq!(
+            picked_client.dmg_url.as_deref(),
+            Some(
+                "https://github.com/liamphmurphy/vesper/releases/download/v0.8.0/Vesper-arm64-client.dmg"
+            )
+        );
+        assert_eq!(
+            picked_client.sha256_url.as_deref(),
+            Some("https://objects.githubusercontent.com/releases/Vesper-arm64-client.dmg.sha256")
+        );
 
         let hex = "a1b2c3d4".repeat(8);
         assert_eq!(

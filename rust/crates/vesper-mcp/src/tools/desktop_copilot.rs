@@ -444,6 +444,8 @@ mod tests {
                     auth_profile_ids: Vec::new(),
                     mirror_host_auth: false,
                     chat_id: None,
+                    space_id: None,
+                    overlay_bytes: 0,
                     created_at: Utc::now(),
                     error: None,
                     snapshots: Vec::new(),

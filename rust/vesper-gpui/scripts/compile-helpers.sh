@@ -11,7 +11,7 @@ xcrun swiftc -parse-as-library src/shell/permissions/Confirm.swift -o "$confirm"
 if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
     recorder="$bundle/Contents/MacOS/VesperRecorder"
     # The original on-device diarizer shares its numeric routines with VesperClient.
-    ../../scripts/build-rust-apple.sh
+    ../../scripts/build-rust-apple.sh --macos-only
     config=${VESPER_HELPER_CONFIG:-release}
     plist="$(cd "$bundle/Contents" && pwd)/Info.plist"
     swift build --package-path ../../macos -c "$config" --product VesperRecorder \
