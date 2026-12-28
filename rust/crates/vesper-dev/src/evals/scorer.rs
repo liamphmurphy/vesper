@@ -109,21 +109,55 @@ pub struct JudgeOutcome {
     pub detail: String,
 }
 
+/// Who is grading and for which case: the judge runs as the person, on the
+/// harness and model the run chose (or its judge override).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JudgeContext {
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub suite_id: Uuid,
+    pub run_id: Uuid,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    /// The case's prompt, so the judge grades the reply against what was asked.
+    pub case_prompt: String,
+}
+
 /// Evaluates an output against a rubric assertion.
 pub trait RubricJudge: Send + Sync {
     fn judge<'a>(
         &'a self,
+        ctx: &'a JudgeContext,
         output: &'a str,
         assertion: &'a Assertion,
     ) -> Pin<Box<dyn Future<Output = Result<JudgeOutcome, String>> + Send + 'a>>;
 }
 
+/// A rubric judge together with the context it grades in.
+#[derive(Clone, Copy)]
+pub struct Grader<'a> {
+    pub judge: &'a dyn RubricJudge,
+    pub ctx: &'a JudgeContext,
+}
+
 /// Aggregate pass/score/latency/token/cost metrics across all cases in a run.
+///
+/// `failed_cases` counts every case that did not pass, including the
+/// `ungraded_cases` and `errored_cases` it overlaps with. Latency, token and
+/// cost totals cover only cases that finished: a timed-out or failed case
+/// spent an unknown amount, and counting it as zero makes the run look cheap.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
     pub total_cases: i32,
     pub passed_cases: i32,
     pub failed_cases: i32,
+    /// Cases with a check nobody could grade (a rubric with no judge).
+    #[serde(default)]
+    pub ungraded_cases: i32,
+    /// Cases whose turn failed or timed out; left out of the metric totals.
+    #[serde(default)]
+    pub errored_cases: i32,
     pub pass_rate: f64,
     pub avg_score: f64,
     pub avg_latency_ms: f64,
@@ -178,7 +212,22 @@ pub struct CaseResult {
     pub est_cost_usd: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error_text: String,
+    /// Tools the case's turn called, in order, by bare name.
+    #[serde(default)]
+    pub tool_calls: Vec<String>,
     pub created_at: DateTime<Utc>,
+}
+
+impl CaseResult {
+    /// The case's turn failed or timed out, so its metrics are unknown.
+    pub fn errored(&self) -> bool {
+        !self.error_text.trim().is_empty()
+    }
+
+    /// At least one of the case's checks could not be graded.
+    pub fn ungraded(&self) -> bool {
+        self.assertion_results.iter().any(|r| r.skipped)
+    }
 }
 
 /// Combines a [`Run`] with all of its per-case results.
@@ -204,9 +253,17 @@ pub struct CaseComparison {
     pub latency_delta_ms: i64,
     pub tokens_delta: i64,
     pub est_cost_delta_usd: f64,
+    /// The case errored in either run, or is in only one, so it is left out
+    /// of the run's metric deltas. An errored pair's own deltas are zero.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub metrics_excluded: bool,
 }
 
 /// Aggregate and per-case regression diffs between two runs.
+///
+/// Pass rate and score deltas compare the whole runs. Latency, token, cache
+/// and cost deltas compare only cases that finished in both runs, so a case
+/// that timed out on one side can't make that side look cheaper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunComparison {
     pub baseline_run: Run,
@@ -224,16 +281,25 @@ pub struct RunComparison {
     pub unchanged_count: i32,
     pub new_case_count: i32,
     pub removed_case_count: i32,
+    /// Cases the metric deltas compare (finished in both runs).
+    #[serde(default)]
+    pub metrics_case_count: i32,
+    /// Cases left out of the metric deltas.
+    #[serde(default)]
+    pub metrics_excluded_count: i32,
     pub cases: Vec<CaseComparison>,
 }
 
 /// Runs all assertions against `output` and `metrics`, returning overall pass
 /// status, weighted average score in `[0.0, 1.0]`, and per-assertion results.
+///
+/// A skipped assertion (a rubric with no `grader`) never counts as a pass: the
+/// case doesn't pass, and the score averages only the checks that ran.
 pub async fn evaluate_assertions(
     output: &str,
     metrics: CaseMetrics,
     assertions: &[Assertion],
-    judge: Option<&dyn RubricJudge>,
+    grader: Option<Grader<'_>>,
 ) -> (bool, f64, Vec<AssertionResult>) {
     if assertions.is_empty() {
         return (true, 1.0, Vec::new());
@@ -246,8 +312,10 @@ pub async fn evaluate_assertions(
 
     for a in assertions {
         let w = if a.weight <= 0.0 { 1.0 } else { a.weight };
-        let res = evaluate_one(output, metrics, a, w, judge).await;
-        if !res.skipped {
+        let res = evaluate_one(output, metrics, a, w, grader).await;
+        if res.skipped {
+            all_passed = false;
+        } else {
             if !res.passed {
                 all_passed = false;
             }
@@ -258,7 +326,7 @@ pub async fn evaluate_assertions(
     }
 
     if total_weight == 0.0 {
-        return (true, 0.0, results);
+        return (all_passed, 0.0, results);
     }
     (all_passed, clamp01(weighted_sum / total_weight), results)
 }
@@ -268,7 +336,7 @@ async fn evaluate_one(
     metrics: CaseMetrics,
     a: &Assertion,
     weight: f64,
-    judge: Option<&dyn RubricJudge>,
+    grader: Option<Grader<'_>>,
 ) -> AssertionResult {
     let kind = a.kind.trim().to_ascii_lowercase();
     let mut res = AssertionResult {
@@ -418,14 +486,14 @@ async fn evaluate_one(
             }
         }
         ASSERT_RUBRIC => {
-            let Some(j) = judge else {
+            let Some(g) = grader else {
                 res.skipped = true;
-                res.passed = true;
+                res.passed = false;
                 res.score = 0.0;
-                res.detail = "skipped: no rubric judge configured".into();
+                res.detail = "not graded: this run has no rubric judge".into();
                 return res;
             };
-            match j.judge(output, a).await {
+            match g.judge.judge(g.ctx, output, a).await {
                 Err(err) => {
                     res.passed = false;
                     res.score = 0.0;
@@ -737,7 +805,14 @@ pub fn compute_run_summary(results: &[CaseResult]) -> RunSummary {
         } else {
             s.failed_cases += 1;
         }
+        if r.ungraded() {
+            s.ungraded_cases += 1;
+        }
         score_sum += r.score;
+        if r.errored() {
+            s.errored_cases += 1;
+            continue;
+        }
         s.total_latency_ms += r.latency_ms;
         s.total_input_tokens += r.input_tokens;
         s.total_output_tokens += r.output_tokens;
@@ -747,7 +822,10 @@ pub fn compute_run_summary(results: &[CaseResult]) -> RunSummary {
     let n = s.total_cases as f64;
     s.pass_rate = s.passed_cases as f64 / n;
     s.avg_score = score_sum / n;
-    s.avg_latency_ms = s.total_latency_ms as f64 / n;
+    let finished = s.total_cases - s.errored_cases;
+    if finished > 0 {
+        s.avg_latency_ms = s.total_latency_ms as f64 / finished as f64;
+    }
     s.total_tokens = s.total_input_tokens + s.total_output_tokens;
     let denom = s.total_input_tokens + s.total_cache_read_tokens;
     if denom > 0 {
@@ -771,15 +849,45 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
         candidate.run.summary.clone()
     };
 
+    let base_by_id: HashMap<&str, &CaseResult> = baseline
+        .case_results
+        .iter()
+        .map(|r| (r.case_id.as_str(), r))
+        .collect();
+
+    // Metric deltas compare like with like: only cases that finished in both.
+    let (paired_base, paired_cand): (Vec<CaseResult>, Vec<CaseResult>) = candidate
+        .case_results
+        .iter()
+        .filter(|c| !c.errored())
+        .filter_map(|c| {
+            base_by_id
+                .get(c.case_id.as_str())
+                .filter(|b| !b.errored())
+                .map(|b| ((*b).clone(), c.clone()))
+        })
+        .unzip();
+    let paired_base_sum = compute_run_summary(&paired_base);
+    let paired_cand_sum = compute_run_summary(&paired_cand);
+    let metrics_case_count = paired_cand.len() as i32;
+    let all_case_ids: HashSet<&str> = baseline
+        .case_results
+        .iter()
+        .chain(&candidate.case_results)
+        .map(|r| r.case_id.as_str())
+        .collect();
+
     let mut comp = RunComparison {
         baseline_run: baseline.run.clone(),
         candidate_run: candidate.run.clone(),
         pass_rate_delta: cand_sum.pass_rate - base_sum.pass_rate,
         avg_score_delta: cand_sum.avg_score - base_sum.avg_score,
-        avg_latency_ms_delta: cand_sum.avg_latency_ms - base_sum.avg_latency_ms,
-        total_tokens_delta: cand_sum.total_tokens - base_sum.total_tokens,
-        cache_hit_rate_delta: cand_sum.cache_hit_rate - base_sum.cache_hit_rate,
-        est_cost_usd_delta: ((cand_sum.total_est_cost_usd - base_sum.total_est_cost_usd) * 1e8)
+        avg_latency_ms_delta: paired_cand_sum.avg_latency_ms - paired_base_sum.avg_latency_ms,
+        total_tokens_delta: paired_cand_sum.total_tokens - paired_base_sum.total_tokens,
+        cache_hit_rate_delta: paired_cand_sum.cache_hit_rate - paired_base_sum.cache_hit_rate,
+        est_cost_usd_delta: ((paired_cand_sum.total_est_cost_usd
+            - paired_base_sum.total_est_cost_usd)
+            * 1e8)
             .round()
             / 1e8,
         baseline_summary: base_sum,
@@ -789,14 +897,10 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
         unchanged_count: 0,
         new_case_count: 0,
         removed_case_count: 0,
+        metrics_case_count,
+        metrics_excluded_count: all_case_ids.len() as i32 - metrics_case_count,
         cases: Vec::with_capacity(candidate.case_results.len()),
     };
-
-    let base_by_id: HashMap<&str, &CaseResult> = baseline
-        .case_results
-        .iter()
-        .map(|r| (r.case_id.as_str(), r))
-        .collect();
     let mut seen: HashSet<&str> = HashSet::with_capacity(candidate.case_results.len());
     const EPS: f64 = 1e-9;
 
@@ -816,6 +920,7 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
                 latency_delta_ms: c.latency_ms,
                 tokens_delta: c.input_tokens + c.output_tokens,
                 est_cost_delta_usd: c.est_cost_usd,
+                metrics_excluded: true,
             });
             continue;
         };
@@ -838,6 +943,16 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
             STATUS_UNCHANGED
         };
 
+        let metrics_excluded = b.errored() || c.errored();
+        let (latency_delta_ms, tokens_delta, est_cost_delta_usd) = if metrics_excluded {
+            (0, 0, 0.0)
+        } else {
+            (
+                c.latency_ms - b.latency_ms,
+                (c.input_tokens + c.output_tokens) - (b.input_tokens + b.output_tokens),
+                ((c.est_cost_usd - b.est_cost_usd) * 1e8).round() / 1e8,
+            )
+        };
         comp.cases.push(CaseComparison {
             case_id: c.case_id.clone(),
             case_name: c.case_name.clone(),
@@ -847,9 +962,10 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
             baseline_score: b.score,
             candidate_score: c.score,
             score_delta,
-            latency_delta_ms: c.latency_ms - b.latency_ms,
-            tokens_delta: (c.input_tokens + c.output_tokens) - (b.input_tokens + b.output_tokens),
-            est_cost_delta_usd: ((c.est_cost_usd - b.est_cost_usd) * 1e8).round() / 1e8,
+            latency_delta_ms,
+            tokens_delta,
+            est_cost_delta_usd,
+            metrics_excluded,
         });
     }
 
@@ -870,6 +986,7 @@ pub fn compare_run_results(baseline: &RunDetail, candidate: &RunDetail) -> RunCo
             latency_delta_ms: -b.latency_ms,
             tokens_delta: -(b.input_tokens + b.output_tokens),
             est_cost_delta_usd: -b.est_cost_usd,
+            metrics_excluded: true,
         });
     }
 

@@ -1295,6 +1295,7 @@ pub struct EvalCaseResult {
     pub est_cost_usd: f64,
     pub error_text: String,
     pub created_at: DateTime<Utc>,
+    pub tool_calls_json: serde_json::Value,
 }
 
 /// A `eval_runs` row.
@@ -3930,7 +3931,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("design_settings", &[("canvas_id", "uuid", false), ("direct_edit", "bool", false), ("persona_paused", "bool", false), ("updated_at", "timestamptz", false)]),
     ("doc_page_redirects", &[("canvas_id", "uuid", false), ("artifact_id", "uuid", false), ("merged", "bool", false), ("seq_shift", "int4", false), ("migration_seq", "int4", false), ("original_head_id", "uuid", true), ("divergent_version_id", "uuid", true), ("cleanup_version_id", "uuid", true), ("warning", "text", false), ("indexed", "bool", false)]),
     ("dock_chats", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("scope", "text", false), ("chat_id", "uuid", false), ("attached_at", "timestamptz", false)]),
-    ("eval_case_results", &[("id", "uuid", false), ("run_id", "uuid", false), ("case_id", "text", false), ("case_name", "text", false), ("output_text", "text", false), ("passed", "bool", false), ("score", "float8", false), ("assertion_results_json", "jsonb", false), ("latency_ms", "int8", false), ("input_tokens", "int8", false), ("output_tokens", "int8", false), ("cache_read_tokens", "int8", false), ("est_cost_usd", "float8", false), ("error_text", "text", false), ("created_at", "timestamptz", false)]),
+    ("eval_case_results", &[("id", "uuid", false), ("run_id", "uuid", false), ("case_id", "text", false), ("case_name", "text", false), ("output_text", "text", false), ("passed", "bool", false), ("score", "float8", false), ("assertion_results_json", "jsonb", false), ("latency_ms", "int8", false), ("input_tokens", "int8", false), ("output_tokens", "int8", false), ("cache_read_tokens", "int8", false), ("est_cost_usd", "float8", false), ("error_text", "text", false), ("created_at", "timestamptz", false), ("tool_calls_json", "jsonb", false)]),
     ("eval_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("suite_id", "uuid", false), ("label", "text", false), ("harness", "text", false), ("model", "text", false), ("effort", "text", false), ("persona_id", "uuid", true), ("status", "text", false), ("summary_json", "jsonb", false), ("error_text", "text", false), ("started_at", "timestamptz", true), ("completed_at", "timestamptz", true), ("created_at", "timestamptz", false)]),
     ("eval_suites", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("description", "text", false), ("cases_json", "jsonb", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("execution_backend_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("proposed_by", "uuid", true), ("backend", "text", false), ("host_node_id", "text", true), ("reason", "text", false), ("approval_mode", "text", false), ("state", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true)]),
