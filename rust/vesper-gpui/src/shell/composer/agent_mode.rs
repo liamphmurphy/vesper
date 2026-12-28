@@ -258,58 +258,30 @@ impl Workspace {
             .map(|(fg, _)| fg)
     }
 
-    /// The banner above the draft while Plan, Auto or Allow all is on. In
-    /// Plan, once the plan is in, Execute plan carries it out.
-    pub(super) fn agent_mode_banner(&self, i: usize, cx: &Context<Self>) -> Option<Div> {
-        let (mode, host) = self.agent_mode(i)?;
-        let (fg, bg) = tint(mode)?;
-        let meta = cc_agent_mode_meta(mode, host);
+    /// Execute plan, beside the pill once a Plan turn's reply is in: it
+    /// turns Plan off and asks for the plan to be carried out.
+    pub(super) fn execute_plan_button(&self, i: usize, cx: &Context<Self>) -> Option<Button> {
+        let (mode, _) = self.agent_mode(i)?;
         let d = &self.pages[i];
         let idle = !d.session.as_ref().is_some_and(|s| s.busy) && !d.pending_send();
         let planned = mode == AgentMode::Plan
             && idle
             && d.items.last().is_some_and(|m| m.role == "assistant");
-        Some(
-            div()
-                .debug_selector(|| "agent-mode-banner".into())
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_1()
-                .px_2()
-                .py_1()
-                .rounded(px(9.))
-                .bg(rgb(bg))
-                .text_color(rgb(fg))
-                .text_size(rems(0.8125))
-                .child(hig::icon(glyph(mode), fg, 13.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(meta.banner),
-                )
-                .when(planned, |v| {
-                    v.child(
-                        Button::new(("execute-plan", i))
-                            .small()
-                            .primary()
-                            .label("Execute plan")
-                            .debug_selector(|| "execute-plan".into())
-                            .accessibility_label(
-                                "Execute plan: turn Plan mode off and carry it out",
-                            )
-                            .tooltip("Turns Plan mode off and asks for the plan to be carried out")
-                            .disabled(d.mutating || d.archived || d.deleted)
-                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                ws.pages[i].execute_plan();
-                                ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
-                                cx.notify();
-                            })),
-                    )
-                }),
-        )
+        planned.then(|| {
+            Button::new(("execute-plan", i))
+                .small()
+                .primary()
+                .label("Execute plan")
+                .debug_selector(|| "execute-plan".into())
+                .accessibility_label("Execute plan: turn Plan mode off and carry it out")
+                .tooltip("Turns Plan mode off and asks for the plan to be carried out")
+                .disabled(d.mutating || d.archived || d.deleted)
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.pages[i].execute_plan();
+                    ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
+                    cx.notify();
+                }))
+        })
     }
 }
 

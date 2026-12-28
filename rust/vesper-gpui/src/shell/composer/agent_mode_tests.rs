@@ -106,46 +106,48 @@ impl Fixture {
 }
 
 #[gpui::test]
-fn the_pill_shows_the_chats_mode_and_only_non_ask_modes_get_a_banner(cx: &mut TestAppContext) {
+fn the_pill_alone_shows_the_chats_mode(cx: &mut TestAppContext) {
     for width in [1280., 760.] {
-        for (execution, mode, banner) in [
+        for (execution, mode) in [
             (
                 json!({"backend":"host","approval_mode":"prompt"}),
                 AgentMode::Ask,
-                false,
             ),
             (
                 json!({"backend":"host","approval_mode":"auto"}),
                 AgentMode::Auto,
-                true,
             ),
             (
                 json!({"backend":"host","approval_mode":"yolo"}),
                 AgentMode::AllowAll,
-                true,
             ),
             (
                 json!({"backend":"host","approval_mode":"yolo","plan_mode":true}),
                 AgentMode::Plan,
-                true,
             ),
             // Off the person's machine the approval setting doesn't apply.
             (
                 json!({"backend":"microvm","approval_mode":"yolo"}),
                 AgentMode::Ask,
-                false,
             ),
         ] {
             let mut f = open(cx, width, execution);
             assert_eq!(f.mode(), Some(mode));
             assert!(f.shows("agent-mode"));
-            assert_eq!(f.shows("agent-mode-banner"), banner, "{mode:?} at {width}");
             assert_eq!(f.shows("execute-plan"), mode == AgentMode::Plan);
-            // The banner sits inside the composer, above the draft.
-            if banner {
-                let composer = f.ui.debug_bounds("composer").unwrap();
-                let shown = f.ui.debug_bounds("agent-mode-banner").unwrap();
-                assert!(composer.contains(&shown.center()));
+            // Execute plan sits in the composer's bar, level with the pill.
+            if mode == AgentMode::Plan {
+                let pill = f.ui.debug_bounds("agent-mode").unwrap();
+                let execute = f.ui.debug_bounds("execute-plan").unwrap();
+                assert!(
+                    f.ui.debug_bounds("composer")
+                        .unwrap()
+                        .contains(&execute.center())
+                );
+                assert!(
+                    (pill.center().y - execute.center().y).abs() < px(4.),
+                    "{pill:?} vs {execute:?} at {width}"
+                );
             }
         }
     }
@@ -176,7 +178,6 @@ fn choosing_plan_saves_it_and_execute_plan_sends_with_plan_off(cx: &mut TestAppC
     // Plan leaves the approval setting alone, so execution goes back to Auto.
     assert_eq!(f.saved(), [json!({"plan_mode":true})]);
     assert_eq!(f.mode(), Some(AgentMode::Plan));
-    assert!(f.shows("agent-mode-banner"));
 
     f.click("execute-plan");
     let view = f.view.clone();
@@ -208,7 +209,7 @@ fn execute_plan_waits_for_the_reply(cx: &mut TestAppContext) {
         })
     });
     f.ui.run_until_parked();
-    assert!(f.shows("agent-mode-banner"));
+    assert_eq!(f.mode(), Some(AgentMode::Plan));
     assert!(!f.shows("execute-plan"));
 }
 

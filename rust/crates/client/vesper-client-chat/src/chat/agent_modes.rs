@@ -31,8 +31,6 @@ pub struct CcAgentModeMeta {
     /// The composer pill's name for it.
     pub short: String,
     pub hint: String,
-    /// The banner above the draft while it's on; empty for none.
-    pub banner: String,
     /// Why it can't be chosen where this chat runs; `None` when it can.
     pub unavailable: Option<String>,
     /// A lasting grant for the whole chat: the person confirms it first, and
@@ -72,7 +70,6 @@ pub fn cc_agent_mode_meta(mode: CcAgentMode, host_class: bool) -> CcAgentModeMet
             label: "Plan".into(),
             short: "Plan".into(),
             hint: "Reads only. Nothing changes until you execute the plan.".into(),
-            banner: "Plan mode: reads only. The repository, Knowledge and outside services stay untouched until you execute the plan.".into(),
             unavailable: None,
             confirm: false,
         },
@@ -80,7 +77,6 @@ pub fn cc_agent_mode_meta(mode: CcAgentMode, host_class: bool) -> CcAgentModeMet
             label: "Ask before changes".into(),
             short: "Ask".into(),
             hint: "Asks before edits and commands on this machine.".into(),
-            banner: String::new(),
             unavailable: None,
             confirm: false,
         },
@@ -88,7 +84,6 @@ pub fn cc_agent_mode_meta(mode: CcAgentMode, host_class: bool) -> CcAgentModeMet
             label: "Build".into(),
             short: "Build".into(),
             hint: "Runs freely inside the isolated microVM.".into(),
-            banner: String::new(),
             unavailable: None,
             confirm: false,
         },
@@ -96,7 +91,6 @@ pub fn cc_agent_mode_meta(mode: CcAgentMode, host_class: bool) -> CcAgentModeMet
             label: "Auto".into(),
             short: "Auto".into(),
             hint: "An AI reviewer approves routine calls; risky ones still ask.".into(),
-            banner: "Auto: an AI reviewer approves routine tool calls on this machine.".into(),
             unavailable: host_only,
             confirm: false,
         },
@@ -104,7 +98,6 @@ pub fn cc_agent_mode_meta(mode: CcAgentMode, host_class: bool) -> CcAgentModeMet
             label: "Allow all".into(),
             short: "Allow all".into(),
             hint: "Every command runs without asking, for this whole chat.".into(),
-            banner: "Allow all: commands run on this machine without asking, for this chat.".into(),
             unavailable: host_only,
             confirm: true,
         },
