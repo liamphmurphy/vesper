@@ -103,20 +103,3 @@ public enum ReaderRetentionAPI {
               body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs)))
     }
 }
-
-// MARK: - Pure Logic Helpers
-
-public enum ReaderRetentionLogic: Sendable {
-    private static func encodeLocatorJSON(_ locator: [String: JSONValue]) -> String {
-        guard let data = try? JSONEncoder().encode(locator),
-              let str = String(data: data, encoding: .utf8)
-        else { return "{}" }
-        return str
-    }
-
-    /// Formats a duration in seconds as `MM:SS` or `H:MM:SS`.
-    public static func formatTimestamp(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        return klReaderFormatTimestamp(seconds: seconds)
-    }
-}

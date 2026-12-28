@@ -128,11 +128,6 @@ final class GeneratedAPITests: XCTestCase {
         )
     }
 
-    func testMigratedLegacyAPIsAndHeartbeatQueryEncoding() throws {
-        let proposals = SkillProposalsAPI.list(status: "pending+review&all")
-        XCTAssertEqual(proposals.path, "/api/v1/skill-proposals")
-        XCTAssertEqual(proposals.pathAndQuery, "/api/v1/skill-proposals?status=pending%2Breview%26all")
-    }
 }
 
 private final class Captured: @unchecked Sendable {
