@@ -54,7 +54,6 @@ const VESPER_CORE_JSON_CODEC_ALLOWLIST: &[&str] = &[
     "Model/Capture.swift",
     "Model/Drop.swift",
     "Model/InboxTray.swift",
-    "Model/InspectorLogic.swift",
     "Model/Updates.swift",
     "Native/Chat/ChatCardsLogic.swift",
     "Native/Chat/ChatStreamStore.swift",

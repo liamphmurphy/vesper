@@ -65,12 +65,8 @@ const STANDALONE_WORKSPACES: &[&str] = &["rust/vesper-gpui", "rust/contained-exe
 /// The GPUI desktop app's standalone workspace.
 const GPUI_DIR: &str = "rust/vesper-gpui";
 
-/// Files outside GPUI's packages that its gate reads: the recipe itself and
-/// the Swift route registry `scripts/check-parity.py` compares against.
-const GPUI_GLOBS: &[&str] = &[
-    "macos/Makefile",
-    "macos/Sources/VesperCore/Model/NativeRoutes.swift",
-];
+/// Files outside GPUI's packages that its gate reads: the recipe itself.
+const GPUI_GLOBS: &[&str] = &["macos/Makefile"];
 
 const SQL_MARKERS: &[&str] = &[
     "sqlx::",
@@ -1152,10 +1148,6 @@ mod tests {
             ("rust/vesper-gpui/PARITY.md", "changed"),
             ("rust/vesper-gpui/terminal/src/lib.rs", "changed"),
             ("macos/Makefile", "changed"),
-            (
-                "macos/Sources/VesperCore/Model/NativeRoutes.swift",
-                "changed",
-            ),
             ("assets/shell.css", "GPUI embeds"),
             ("rust/crates/b/src/lib.rs", "GPUI depends on b"),
             ("rust/crates/a/src/lib.rs", "GPUI depends on b"),
