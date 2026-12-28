@@ -487,6 +487,24 @@ impl Spine {
         .unwrap_or_else(|_| panic!("no reply for turn {turn_id}"))
     }
 
+    /// `GET path` on the API as the signed-in person (a browser session).
+    async fn api_get(&self, path: &str) -> serde_json::Value {
+        let session = vesper_http::session::new_session(&self.pool)
+            .await
+            .expect("browser session");
+        reqwest::Client::new()
+            .get(format!("{}{path}", self.base_url))
+            .header(reqwest::header::COOKIE, format!("vesper_session={session}"))
+            .send()
+            .await
+            .expect("request")
+            .error_for_status()
+            .expect("status")
+            .json()
+            .await
+            .expect("json")
+    }
+
     /// Connects a connector `slug` and lets the chat's persona use it, as
     /// the person does in Settings.
     async fn grant_connector(&self, chat_id: Uuid, slug: &str) {
@@ -1765,6 +1783,25 @@ async fn golden_spine_plan_mode_launches_read_only_on_the_same_segment() {
     assert!(
         after(&execute, "--allowedTools").contains("Edit"),
         "{execute:?}"
+    );
+
+    // Each reply carries the mode its own turn ran in, not the chat's
+    // current one: only the Plan turn's reply is marked, and it finished.
+    let transcript = spine
+        .api_get(&format!("/api/v1/chats/{chat}/messages"))
+        .await;
+    let replies: Vec<_> = transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| (m["plan_mode"].clone(), m["plan_finished"].clone()))
+        .collect();
+    use serde_json::Value::{Bool, Null};
+    assert_eq!(
+        replies,
+        [(Null, Null), (Bool(true), Bool(true)), (Null, Null)],
+        "{transcript}"
     );
     spine.stop().await;
 }
