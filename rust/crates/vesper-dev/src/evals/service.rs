@@ -12,9 +12,9 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 
 use super::scorer::{
-    Assertion, AssertionResult, CaseMetrics, CaseResult, EvalCase, RubricJudge, Run, RunComparison,
-    RunDetail, RunSummary, compare_run_results, compute_run_summary, estimate_cost_usd,
-    evaluate_assertions,
+    Assertion, AssertionResult, CaseMetrics, CaseResult, EvalCase, Grader, JudgeContext,
+    RubricJudge, Run, RunComparison, RunDetail, RunSummary, compare_run_results,
+    compute_run_summary, estimate_cost_usd, evaluate_assertions,
 };
 
 /// Bounds a single eval case turn (matches War Room's 4-minute turn budget so
@@ -61,6 +61,7 @@ pub fn dry_run_execute(req: &ExecRequest) -> ExecResponse {
         cache_read_tokens: 0,
         latency_ms: 0,
         model: req.model.clone(),
+        tool_calls: Vec::new(),
     }
 }
 
@@ -90,6 +91,9 @@ pub struct ExecResponse {
     /// cost estimation when the run's `model` input was left blank).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// Tools the turn called, in order, by bare name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<String>,
 }
 
 /// Runs a single eval case against a target harness/model.
@@ -146,6 +150,13 @@ pub struct RunInput {
     pub effort: String,
     #[serde(default)]
     pub persona_id: Option<Uuid>,
+    /// Harness that grades rubric checks; defaults to the run's harness.
+    #[serde(default)]
+    pub judge_harness: String,
+    /// Model that grades rubric checks; defaults to the run's model when the
+    /// judge harness is the run's harness.
+    #[serde(default)]
+    pub judge_model: String,
 }
 
 /// Manages eval suites, chat capture, benchmark runs, and comparisons.
@@ -174,6 +185,12 @@ impl Service {
     #[must_use]
     pub fn with_executor(mut self, executor: Arc<dyn CaseExecutor>) -> Self {
         self.executor = Some(executor);
+        self
+    }
+
+    #[must_use]
+    pub fn with_judge(mut self, judge: Arc<dyn RubricJudge>) -> Self {
+        self.judge = Some(judge);
         self
     }
 
@@ -542,7 +559,7 @@ impl Service {
             r#"
             SELECT id, run_id, case_id, case_name, output_text, passed, score,
                    assertion_results_json, latency_ms, input_tokens, output_tokens,
-                   cache_read_tokens, est_cost_usd, error_text, created_at
+                   cache_read_tokens, est_cost_usd, error_text, tool_calls_json, created_at
             FROM eval_case_results
             WHERE run_id = $1
             ORDER BY created_at ASC, id ASC
@@ -597,6 +614,17 @@ impl Service {
             ));
         }
         let harness = normalize_harness(&input.harness);
+        if !input.judge_harness.trim().is_empty() {
+            let judge = normalize_harness(&input.judge_harness);
+            if !is_dry_run_harness(&judge)
+                && vesper_harness::agentdef::HarnessKind::from_name(&judge).is_none()
+            {
+                return Err(AppError::invalid(
+                    "judge_harness",
+                    "must be claude-code, codex, antigravity, local or dry-run",
+                ));
+            }
+        }
         let model = input.model.trim().to_string();
         let effort = input.effort.trim().to_string();
         let label = input.label.trim().to_string();
@@ -632,6 +660,21 @@ impl Service {
         } else {
             self.case_timeout
         };
+
+        // Rubrics need a model to grade them: a dry-run judge would only echo
+        // recorded text, so such cases stay ungraded rather than passing.
+        let judge_harness = match normalize_harness(&input.judge_harness).as_str() {
+            "dry-run" if input.judge_harness.trim().is_empty() => harness.clone(),
+            other => other.to_owned(),
+        };
+        let judge_model = match input.judge_model.trim() {
+            "" if judge_harness == harness => model.clone(),
+            m => m.to_owned(),
+        };
+        let judge = self
+            .judge
+            .as_deref()
+            .filter(|_| !is_dry_run_harness(&judge_harness));
 
         let mut results = Vec::with_capacity(su.cases.len());
 
@@ -673,13 +716,22 @@ impl Service {
                         output_tokens: resp.output_tokens,
                         cache_read_tokens: resp.cache_read_tokens,
                     };
-                    let (passed, score, ar) = evaluate_assertions(
-                        &resp.output,
-                        metrics,
-                        &c.assertions,
-                        self.judge.as_deref(),
-                    )
-                    .await;
+                    let judge_ctx = JudgeContext {
+                        workspace_id: ws,
+                        user_id: user,
+                        suite_id,
+                        run_id: run.id,
+                        harness: judge_harness.clone(),
+                        model: judge_model.clone(),
+                        effort: effort.clone(),
+                        case_prompt: c.prompt.clone(),
+                    };
+                    let grader = judge.map(|judge| Grader {
+                        judge,
+                        ctx: &judge_ctx,
+                    });
+                    let (passed, score, ar) =
+                        evaluate_assertions(&resp.output, metrics, &c.assertions, grader).await;
                     (resp, passed, score, ar, String::new())
                 }
             };
@@ -702,18 +754,21 @@ impl Service {
                 resp.cache_read_tokens,
             );
             let assert_raw = serde_json::to_value(&assert_results).map_err(AppError::internal)?;
+            let tool_calls_raw =
+                serde_json::to_value(&resp.tool_calls).map_err(AppError::internal)?;
 
             let cr_row = sqlx::query(
                 r#"
                 INSERT INTO eval_case_results (
                     run_id, case_id, case_name, output_text, passed, score,
                     assertion_results_json, latency_ms, input_tokens, output_tokens,
-                    cache_read_tokens, est_cost_usd, error_text
+                    cache_read_tokens, est_cost_usd, error_text, tool_calls_json
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 RETURNING id, run_id, case_id, case_name, output_text, passed, score,
                           assertion_results_json, latency_ms, input_tokens, output_tokens,
-                          cache_read_tokens, est_cost_usd, error_text, created_at
+                          cache_read_tokens, est_cost_usd, error_text, tool_calls_json,
+                          created_at
                 "#,
             )
             .bind(run.id)
@@ -729,6 +784,7 @@ impl Service {
             .bind(resp.cache_read_tokens)
             .bind(cost_usd)
             .bind(&err_text)
+            .bind(&tool_calls_raw)
             .fetch_one(&self.pool)
             .await
             .map_err(AppError::internal)?;
@@ -854,6 +910,7 @@ impl Service {
             cache_read_tokens: 0,
             latency_ms: 0,
             model: req.model.clone(),
+            tool_calls: Vec::new(),
         })
     }
 }
@@ -946,6 +1003,7 @@ fn row_to_case_result(row: &sqlx::postgres::PgRow) -> Result<CaseResult, sqlx::E
         cache_read_tokens: row.try_get("cache_read_tokens")?,
         est_cost_usd: row.try_get("est_cost_usd")?,
         error_text: row.try_get("error_text")?,
+        tool_calls: serde_json::from_value(row.try_get("tool_calls_json")?).unwrap_or_default(),
         created_at: row.try_get("created_at")?,
     })
 }

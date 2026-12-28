@@ -30,7 +30,7 @@ use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
-pub use crate::eval_executor::ChatTurnCaseExecutor;
+pub use crate::eval_executor::{ChatTurnCaseExecutor, ChatTurnRubricJudge};
 pub use crate::proxy::{ConnectorCallExtension, ConnectorCallProvider};
 pub use crate::services::{ApplicationServices, ApplicationServicesConfig};
 use crate::tools::dev_tools::DevToolsTiming;
@@ -378,24 +378,26 @@ impl Deps {
     }
 }
 
-/// Ensures `services.evals` has the real chat-turn executor attached unless a
-/// caller (e.g. a test) already installed a custom [`vesper_dev::evals::CaseExecutor`].
+/// Ensures `services.evals` has the real chat-turn executor and rubric judge
+/// attached, keeping either one a caller (e.g. a test) already installed.
 pub fn ensure_eval_executor(
     services: Arc<ApplicationServices>,
     pool: &PgPool,
     runs: &Arc<RunsService>,
     hub: &Hub,
 ) -> Arc<ApplicationServices> {
-    if services.evals.executor.is_some() {
+    if services.evals.executor.is_some() && services.evals.judge.is_some() {
         return services;
     }
+    let chat_turns = ChatTurnCaseExecutor::new(pool.clone(), Arc::clone(runs), Some(hub.clone()));
     let mut next = (*services).clone();
     let mut evals = (*next.evals).clone();
-    evals.executor = Some(Arc::new(ChatTurnCaseExecutor::new(
-        pool.clone(),
-        Arc::clone(runs),
-        Some(hub.clone()),
-    )));
+    if evals.executor.is_none() {
+        evals.executor = Some(Arc::new(chat_turns.clone()));
+    }
+    if evals.judge.is_none() {
+        evals.judge = Some(Arc::new(ChatTurnRubricJudge::new(chat_turns)));
+    }
     next.evals = Arc::new(evals);
     Arc::new(next)
 }

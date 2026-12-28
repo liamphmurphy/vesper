@@ -545,7 +545,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "run_eval",
-        "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, and estimated cost.",
+        "Execute an Agent Eval suite against a chosen harness/model/effort and record pass rate, score, latency, token usage, estimated cost and the tools each case called. Rubric checks are graded by a separate turn on the judge harness/model; dry-run runs leave them ungraded.",
         json!({
             "type": "object",
             "properties": {
@@ -572,6 +572,14 @@ pub fn register(reg: &mut ToolRegistry) {
                 "persona_id": {
                     "type": "string",
                     "description": "Optional persona UUID to run the eval as (defaults to the current chat's persona)"
+                },
+                "judge_harness": {
+                    "type": "string",
+                    "description": "Optional harness that grades rubric checks (defaults to the run's harness); pick another to avoid a model grading itself"
+                },
+                "judge_model": {
+                    "type": "string",
+                    "description": "Optional model that grades rubric checks (defaults to the run's model when judging on the run's harness)"
                 }
             },
             "required": ["suite_id", "harness"]
@@ -2275,6 +2283,10 @@ struct RunEvalIn {
     effort: String,
     #[serde(default)]
     persona_id: Option<String>,
+    #[serde(default)]
+    judge_harness: String,
+    #[serde(default)]
+    judge_model: String,
 }
 
 async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -2307,6 +2319,8 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 model: input.model,
                 effort: input.effort,
                 persona_id,
+                judge_harness: input.judge_harness,
+                judge_model: input.judge_model,
             },
         )
         .await?;
