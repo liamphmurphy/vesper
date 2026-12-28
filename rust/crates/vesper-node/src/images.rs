@@ -3,7 +3,7 @@
 //! decides whether they become chat attachments (it checks the run may
 //! generate images); a node only stages what the compiled spec asked for.
 use crate::{NodeCasBlobClient, turn_common::TRANSCRIPT_BUCKET};
-use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS, PreparedTurnSpec, image_slot_key};
+use vesper_node_proto::{PreparedTurnSpec, image_slot_key};
 
 /// The rules file `TurnCompiler` writes when the turn may generate images.
 const OUTBOX_MARKER: &str = ".vesper-run/outbox/.keep";
@@ -13,22 +13,24 @@ pub fn enabled(spec: &PreparedTurnSpec) -> bool {
     spec.rules_files.iter().any(|f| f.path == OUTBOX_MARKER)
 }
 
-/// Uploads up to [`IMAGE_SLOTS`] outbox files, in order, to the turn's image
-/// slots. Each object is the file's basename, a NUL, then its bytes. Names
-/// that aren't plain basenames and empty or oversized files are skipped; the
-/// first failed upload ends staging, so the slots stay contiguous.
+/// Uploads up to the turn's effective outbox slot limit, in order, to the
+/// turn's image slots. Each object is the file's basename, a NUL, then its
+/// bytes. Names that aren't plain basenames and empty or oversized files are
+/// skipped; the first failed upload ends staging, so the slots stay contiguous.
 pub async fn stage(
     blobs: &NodeCasBlobClient,
     spec: &PreparedTurnSpec,
     files: impl IntoIterator<Item = (String, Vec<u8>)>,
 ) {
+    let max_slots = spec.effective_outbox_max_files();
+    let max_bytes = spec.effective_outbox_max_file_bytes();
     let mut slot = 0;
     for (name, bytes) in files {
-        if slot >= IMAGE_SLOTS {
+        if slot >= max_slots {
             break;
         }
         if bytes.is_empty()
-            || bytes.len() > IMAGE_BYTES
+            || bytes.len() > max_bytes
             || name.len() > 255
             || name.starts_with('.')
             || name.contains(['/', '\\', '\0'])

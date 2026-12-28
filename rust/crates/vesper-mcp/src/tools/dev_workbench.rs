@@ -59,7 +59,7 @@ use vesper_harness::agentdef::Service as ProjectService;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::attachments::{
-    MAX_CHAT_ATTACHMENT_BYTES, MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key,
+    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key,
     chat_attachment_name,
 };
 use vesper_runner::runs::chat_personas::chat_speaker_id;
@@ -3128,17 +3128,24 @@ async fn save_file_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
         .map_err(|e| McpError::internal(format!("file preview failed: {e}")))?;
 
     let ws = ctx.caller.agent.workspace_id;
-    let stored: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM library_items WHERE workspace_id = $1 AND user_id = $2",
+    let budget = vesper_runner::store::chat::resolve_media_quota_budget(
+        &ctx.deps.pool,
+        ws,
+        scope.user_id,
+        None,
+        Some(scope.chat_id),
     )
-    .bind(ws)
-    .bind(scope.user_id)
-    .fetch_one(&ctx.deps.pool)
     .await?;
-    if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
-        return Err(McpError::invalid(
-            "file: your Library is full (1 GB): remove items you no longer need",
-        ));
+    if !budget.can_add(size) {
+        let label = budget.limit_label();
+        let target = if budget.is_space_bucket {
+            "this Space's media storage"
+        } else {
+            "your Library"
+        };
+        return Err(McpError::invalid(format!(
+            "file: {target} is full ({label}): remove items you no longer need"
+        )));
     }
 
     let mut title = input.title.trim().to_owned();

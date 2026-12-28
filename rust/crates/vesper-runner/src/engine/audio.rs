@@ -24,7 +24,7 @@ use super::execution::{Ctx, db, is_no_rows, one};
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::ws_id;
 use super::videofiles::VideoFilesRequest;
-use crate::runs::attachments::{MAX_CHAT_ATTACHMENT_BYTES, MAX_GENERATED_IMAGE_STORAGE_BYTES};
+use crate::runs::attachments::MAX_CHAT_ATTACHMENT_BYTES;
 use crate::runs::audio::{AudioError, read_audio_info};
 use crate::runs::chat_audio::{
     AUDIO_PROGRESS_FILE, AUDIO_STAGE_SAVE, audio_dir, audio_output_paths,
@@ -242,16 +242,18 @@ impl Runner {
             .await;
             return;
         };
+        let eff = qc::resolve_effective_chat_resources(
+            &self.pool,
+            job.chat_id,
+            vesper_core::space_resources::server_default_desktop_overlay_gb(),
+        )
+        .await;
+        let max_audio_bytes = eff.audio_max_output_bytes.max(AUDIO_MAX_OUTPUT_BYTES) as u64;
         let mut found = None;
         for p in audio_output_paths(job.id) {
             match self
                 .backend
-                .open_workspace_file(
-                    &ctx.cancel,
-                    &ws_id(&c.run),
-                    &p,
-                    AUDIO_MAX_OUTPUT_BYTES as u64,
-                )
+                .open_workspace_file(&ctx.cancel, &ws_id(&c.run), &p, max_audio_bytes)
                 .await
             {
                 Ok((f, n)) => {
@@ -286,19 +288,32 @@ impl Runner {
             return;
         }
         let size = size as i64;
-        let stored =
-            match qc::chat_generated_image_bytes(&self.pool, job.workspace_id, job.user_id).await {
-                Ok(n) => n.unwrap_or(0),
-                Err(err) => {
-                    tracing::warn!(audio = %job.id, %err, "library usage");
-                    return;
-                }
+        let budget = match qc::resolve_media_quota_budget(
+            &self.pool,
+            job.workspace_id,
+            job.user_id,
+            None,
+            job.chat_id,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(audio = %job.id, %err, "library usage");
+                return;
+            }
+        };
+        if !budget.can_add(size) {
+            let label = budget.limit_label();
+            let scope = if budget.is_space_bucket {
+                "The Space media storage"
+            } else {
+                "The person's Library"
             };
-        if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
             self.fail_chat_audio(
                 job,
                 VIDEO_FAILURE_ERROR,
-                "The person's Library is full (1 GB), so the audio couldn't be saved.",
+                &format!("{scope} is full ({label}), so the audio couldn't be saved."),
             )
             .await;
             return;

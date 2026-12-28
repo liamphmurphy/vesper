@@ -3180,7 +3180,12 @@ impl ProcessTurnExecutor {
             drop(cred_guard);
 
             if crate::images::enabled(&ctx.spec) {
-                let files = safe_fs::drain_images(&workspace_dir).unwrap_or_else(|| {
+                let files = safe_fs::drain_images_with_limits(
+                    &workspace_dir,
+                    ctx.spec.effective_outbox_max_files(),
+                    ctx.spec.effective_outbox_max_file_bytes(),
+                )
+                .unwrap_or_else(|| {
                     let _ = ctx.event_tx.send(crate::images::outbox_warning());
                     Vec::new()
                 });

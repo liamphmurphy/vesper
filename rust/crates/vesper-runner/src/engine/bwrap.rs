@@ -449,6 +449,15 @@ impl Backend for BwrapBackend {
         Box::pin(async move { self.host_fs_helper().read_outbox_files(run_id) })
     }
 
+    fn read_outbox_with_limits<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+        limits: super::outbox::OutboxLimits,
+    ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
+        Box::pin(async move { self.host_fs_helper().read_outbox_files_with_limits(run_id, limits) })
+    }
+
     fn remove_outbox<'a>(
         &'a self,
         _ctx: &'a CancellationToken,

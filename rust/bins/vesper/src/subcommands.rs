@@ -1877,9 +1877,13 @@ impl MicroVmNodeTurnExecutor {
             };
 
             if !is_subagent && vesper_node::images::enabled(&ctx.spec) {
+                let limits = vesper_runner::engine::outbox::OutboxLimits {
+                    max_files: ctx.spec.effective_outbox_max_files(),
+                    max_file_bytes: ctx.spec.effective_outbox_max_file_bytes(),
+                };
                 let (files, _) = self
                     .mv
-                    .read_outbox(&ctx.cancel, &ctx.spec.run_id)
+                    .read_outbox_with_limits(&ctx.cancel, &ctx.spec.run_id, limits)
                     .await
                     .unwrap_or_else(|err| {
                         tracing::warn!(%err, "read generated image outbox");

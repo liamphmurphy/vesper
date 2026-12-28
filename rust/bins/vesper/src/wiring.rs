@@ -23,7 +23,7 @@ use vesper_runner::engine::codegraph_worker::{
 };
 use vesper_runner::engine::execution::Ctx;
 use vesper_runner::engine::microvm_git::{
-    MAX_HOST_BUNDLE_BYTES, copy_guest_file_to_host, run_host_push_bundle,
+    copy_guest_file_to_host, run_host_push_bundle,
 };
 use vesper_runner::engine::pr_gates::{
     DraftBackupRequest, DraftPr, DraftPrBackup, PrGateCodeGraph, PrGateCodeGraphIndex,
@@ -550,6 +550,13 @@ async fn push_branch_objects_inner(
             Ok(t) => t,
             Err(e) => return fail(e.to_string()),
         };
+        let eff_bundle_bytes = vesper_runner::store::chat::resolve_effective_run_resources(
+            &r.pool,
+            c.run.id,
+            vesper_core::space_resources::server_default_desktop_overlay_gb(),
+        )
+        .await
+        .max_host_bundle_bytes;
         let host_bundle = tmp.path().join("draft.bundle");
         if let Err(e) = copy_guest_file_to_host(
             &ctx.cancel,
@@ -557,7 +564,7 @@ async fn push_branch_objects_inner(
             &c.run.id.to_string(),
             guest_bundle,
             &host_bundle,
-            MAX_HOST_BUNDLE_BYTES,
+            eff_bundle_bytes,
         )
         .await
         {

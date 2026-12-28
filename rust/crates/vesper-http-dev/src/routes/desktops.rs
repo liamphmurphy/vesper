@@ -594,8 +594,35 @@ async fn create_desktop(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let user = acting_user(&ext)?;
+    let mut spec: CreateDesktopSpec = parse_desktop_json(&body)?;
+    if spec.overlay_bytes == 0 {
+        let default_gb = vesper_core::space_resources::server_default_desktop_overlay_gb();
+        let space_uuid = spec
+            .space_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let chat_uuid = spec
+            .chat_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let eff = if space_uuid.is_some() {
+            vesper_runner::store::chat::resolve_effective_space_resources(
+                &state.pool,
+                space_uuid,
+                default_gb,
+            )
+            .await
+        } else {
+            vesper_runner::store::chat::resolve_effective_chat_resources(
+                &state.pool,
+                chat_uuid,
+                default_gb,
+            )
+            .await
+        };
+        spec.overlay_bytes = eff.desktop_overlay_bytes;
+    }
     if let Some(backend) = get_backend(&state).await {
-        let spec: CreateDesktopSpec = parse_desktop_json(&body)?;
         let info = backend
             .create_desktop(spec)
             .await
@@ -610,6 +637,7 @@ async fn create_desktop(
     let pq = uri
         .path_and_query()
         .map_or_else(|| "/api/v1/desktops".to_owned(), |p| p.as_str().to_owned());
+    let forward_body = serde_json::to_vec(&spec).unwrap_or_else(|_| body.to_vec());
     proxy_desktop_http(
         &state,
         &node_id,
@@ -618,7 +646,7 @@ async fn create_desktop(
         Method::POST,
         pq,
         &headers,
-        body.to_vec(),
+        forward_body,
     )
     .await
 }

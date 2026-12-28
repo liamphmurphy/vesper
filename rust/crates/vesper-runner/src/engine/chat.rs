@@ -38,10 +38,7 @@ use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
 use crate::personas::repos::MAX_WORK_BRANCHES;
 use crate::runs;
-use crate::runs::attachments::{
-    MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key, chat_attachment_name,
-    generated_image_type,
-};
+use crate::runs::attachments::{chat_attachment_key, chat_attachment_name, generated_image_type};
 use crate::runs::chat::chat_citations;
 use crate::runs::chat::end_chat_segment;
 use crate::runs::chat_asides::end_aside;
@@ -326,24 +323,39 @@ impl Runner {
                 return Vec::new();
             }
         };
-        let mut stored =
-            match qc::chat_generated_image_bytes(&self.pool, chat.workspace_id, chat.created_by)
-                .await
-            {
-                Ok(n) => n.unwrap_or(0),
-                Err(err) => {
-                    tracing::warn!(run = %run_id, %err, "generated image usage");
-                    return Vec::new();
-                }
-            };
-        if stored >= MAX_GENERATED_IMAGE_STORAGE_BYTES {
+        let mut budget = match qc::resolve_media_quota_budget(
+            &self.pool,
+            chat.workspace_id,
+            chat.created_by,
+            chat.space_id,
+            None,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(run = %run_id, %err, "generated image usage");
+                return Vec::new();
+            }
+        };
+        if budget.is_full() {
             self.image_warning(ctx, run_id, "chat_images_skipped", json!("quota"))
                 .await;
             return Vec::new();
         }
+        let eff = qc::resolve_effective_space_resources(
+            &self.pool,
+            chat.space_id,
+            vesper_core::space_resources::server_default_desktop_overlay_gb(),
+        )
+        .await;
+        let outbox_limits = super::outbox::OutboxLimits {
+            max_files: eff.outbox_max_files,
+            max_file_bytes: eff.outbox_max_file_bytes,
+        };
         let (mut files, mut skipped) = match self
             .backend
-            .read_outbox(&ctx.cancel, &run_id.to_string())
+            .read_outbox_with_limits(&ctx.cancel, &run_id.to_string(), outbox_limits)
             .await
         {
             Ok(read) => read,
@@ -371,11 +383,11 @@ impl Runner {
                 continue;
             };
             let size = i64::try_from(f.data.len()).unwrap_or(i64::MAX);
-            if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+            if !budget.can_add(size) {
                 skipped.push(format!("{}: quota", f.name));
                 continue;
             }
-            stored += size;
+            budget.record_added(size);
             let key = chat_attachment_key(chat.workspace_id, chat.created_by);
             if let Err(err) = blobs
                 .put(&self.cfg.attachment_bucket, &key, f.data, ct)
@@ -710,17 +722,44 @@ pub async fn settle_node_chat_turn(
                 .is_some_and(|spec| spec.option(OPTION_IMAGE_GENERATION) == "true");
         match &chat {
             Some(chat) if generates => {
-                imgs = super::node_images::collect(
+                let eff = qc::resolve_effective_space_resources(
+                    pool,
+                    chat.space_id,
+                    vesper_core::space_resources::server_default_desktop_overlay_gb(),
+                )
+                .await;
+                let limits = super::outbox::OutboxLimits {
+                    max_files: eff.outbox_max_files,
+                    max_file_bytes: eff.outbox_max_file_bytes,
+                };
+                imgs = super::node_images::collect_with_limits(
                     pool,
                     store.blobs,
                     store.bucket,
                     t.run_id,
                     t.turn_id,
                     (chat.workspace_id, chat.created_by),
+                    chat.space_id,
+                    limits,
                 )
                 .await;
             }
-            _ => super::node_images::clear_slots(store.blobs, t.run_id, t.turn_id).await,
+            Some(chat) => {
+                let eff = qc::resolve_effective_space_resources(
+                    pool,
+                    chat.space_id,
+                    vesper_core::space_resources::server_default_desktop_overlay_gb(),
+                )
+                .await;
+                super::node_images::clear_slots_up_to(
+                    store.blobs,
+                    t.run_id,
+                    t.turn_id,
+                    eff.outbox_max_files,
+                )
+                .await;
+            }
+            None => super::node_images::clear_slots(store.blobs, t.run_id, t.turn_id).await,
         }
     }
     let f = TurnFinish {
