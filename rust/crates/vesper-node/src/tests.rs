@@ -3707,6 +3707,110 @@ async fn contained_turn_without_a_login_fails_fast() {
     assert!(!marker.exists(), "agy ran without a login");
 }
 
+/// A contained turn in Plan mode: the helper's policy grants the checkout
+/// read-only and only the run's cache (where builds go) read-write, and the
+/// policy hook isn't involved: the kernel holds the writes.
+#[tokio::test]
+async fn contained_plan_turn_grants_its_checkout_read_only() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let policy_log = tmp.path().join("policy.json");
+    let env_log = tmp.path().join("env.txt");
+    let fake_helper = tmp.path().join("fake-sandbox-exec.sh");
+    std::fs::write(
+        &fake_helper,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s' \"$1\" > '{}'\nshift\n[ \"$1\" = '--' ]\nshift\nexec \"$@\"\n",
+            policy_log.display()
+        ),
+    )
+    .expect("write fake helper");
+    std::fs::set_permissions(&fake_helper, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake helper");
+    let fake_bwrap = tmp.path().join("fake-bwrap.sh");
+    std::fs::write(
+        &fake_bwrap,
+        "#!/bin/sh\nwhile [ \"$1\" != '--' ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .expect("write fake bwrap");
+    std::fs::set_permissions(&fake_bwrap, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake bwrap");
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(true, Ordering::SeqCst);
+    // SAFETY: serialized across env-mutating tests in this binary via ENV_TEST_RWLOCK.
+    unsafe {
+        std::env::set_var(crate::contained::SANDBOX_EXEC_BIN_ENV, &fake_helper);
+        std::env::set_var("VESPER_BWRAP_BIN", &fake_bwrap);
+    }
+    let exec = ProcessTurnExecutor::new(
+        ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Process)
+            .with_custom_command(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("env > '{}'; echo PLAN-OK", env_log.display()),
+            ]),
+        None,
+    );
+    assert!(
+        exec.plan_write_guard_isolations().contains(&"contained"),
+        "a host node guards contained Plan turns"
+    );
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let settlement = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-plan-1".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-plan-1".into(),
+                run_id: "run-plan-1".into(),
+                backend: "command".into(),
+                prompt: "x".into(),
+                isolation: "contained".into(),
+                mcp_url: Some("http://127.0.0.1:8123/mcp".into()),
+                harness_options: BTreeMap::from([(
+                    vesper_harness::agentdef::OPTION_PLAN_MODE.to_owned(),
+                    "true".to_owned(),
+                )]),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    unsafe {
+        std::env::remove_var(crate::contained::SANDBOX_EXEC_BIN_ENV);
+        std::env::remove_var("VESPER_BWRAP_BIN");
+    }
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(false, Ordering::SeqCst);
+    let settlement = settlement.expect("contained plan turn");
+    assert_eq!(settlement.final_text.trim(), "PLAN-OK", "{settlement:?}");
+
+    let policy: crate::contained::ContainedPolicy =
+        serde_json::from_str(&std::fs::read_to_string(&policy_log).expect("policy log"))
+            .expect("policy json");
+    let data = std::fs::canonicalize(&data_dir).expect("canonical data");
+    let ws = std::fs::canonicalize(exec.workspace_dir_for_run("run-plan-1").unwrap())
+        .expect("canonical ws");
+    let cache = data.join("cache/runs/run-plan-1");
+    assert!(!policy.rw.contains(&ws), "checkout writable: {policy:?}");
+    assert!(policy.ro.contains(&ws), "checkout unreadable: {policy:?}");
+    assert!(policy.rw.contains(&cache), "{policy:?}");
+    let env = std::fs::read_to_string(&env_log).expect("env log");
+    let target = cache.join("plan/target/run-plan-1");
+    if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+        assert!(
+            env.contains(&format!("CARGO_TARGET_DIR={}", target.display())),
+            "{env}"
+        );
+    }
+    assert!(
+        env.contains(&format!("TMPDIR={}", cache.join("tmp").display())),
+        "{env}"
+    );
+}
+
 /// The policy handed to the helper: this run's workspace and cache are
 /// writable, the node data dir as a whole is not granted, the network is
 /// the turn's proxy plus Vesper's MCP port, and the child gets the proxy

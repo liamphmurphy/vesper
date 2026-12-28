@@ -339,6 +339,14 @@ impl HarnessOutputPump {
     }
 }
 
+/// Whether `spec` is a chat turn in Plan mode.
+#[must_use]
+pub fn plan_mode(spec: &PreparedTurnSpec) -> bool {
+    spec.harness_options
+        .get(vesper_harness::agentdef::OPTION_PLAN_MODE)
+        .is_some_and(|v| v == "true")
+}
+
 /// Translate the wire policy identically in process and microVM executors.
 #[must_use]
 pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::HarnessOptions {
@@ -359,13 +367,12 @@ pub fn harness_options(spec: &PreparedTurnSpec) -> vesper_harness::agentdef::Har
             "true".to_owned(),
         );
     }
+    // Only the executor that guards the launch may hand the shell back.
+    options.remove(vesper_harness::agentdef::OPTION_PLAN_SHELL);
     // Plan mode leaves the segment's workspace as it is (so the chat keeps
     // its session and checkout) and narrows each invocation instead: every
     // harness reads `readonly` and `sandbox` afresh per turn.
-    let plan_mode = options
-        .get(vesper_harness::agentdef::OPTION_PLAN_MODE)
-        .is_some_and(|v| v == "true");
-    if plan_mode
+    if plan_mode(spec)
         || matches!(
             spec.policy_mode,
             vesper_node_proto::RunnerPolicyMode::NoTools
@@ -760,6 +767,23 @@ mod tests {
                 "{backend}: Plan mode must change the launch"
             );
         }
+    }
+
+    // Only the executor that holds a Plan turn's writes may hand its shell
+    // back; a control plane (or a forged spec) can't ask for it.
+    #[test]
+    fn plan_shell_from_the_wire_is_dropped() {
+        use vesper_harness::agentdef::{OPTION_PLAN_MODE, OPTION_PLAN_SHELL};
+        let spec = PreparedTurnSpec {
+            harness_options: BTreeMap::from([
+                (OPTION_PLAN_MODE.to_owned(), "true".to_owned()),
+                (OPTION_PLAN_SHELL.to_owned(), "true".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        let options = harness_options(&spec);
+        assert!(!options.contains_key(OPTION_PLAN_SHELL), "{options:?}");
+        assert_eq!(options["readonly"], "true");
     }
 
     #[test]

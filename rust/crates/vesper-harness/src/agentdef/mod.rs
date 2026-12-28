@@ -442,6 +442,11 @@ pub const OPTION_ASIDE: &str = "aside";
 /// a chat toggles it between turns without losing its session or checkout;
 /// each invocation applies it as `readonly` (`vesper_node::turn_common`).
 pub const OPTION_PLAN_MODE: &str = "plan_mode";
+/// ("true") gives a read-only turn its harness's shell back, because the
+/// node holds the turn's writes at the OS level (`vesper_node::plan_guard`).
+/// Only the node sets it, at launch, on a Plan mode turn it guards; one
+/// arriving from the control plane is dropped.
+pub const OPTION_PLAN_SHELL: &str = "plan_shell";
 /// ("false" turns them off) gives a run Vesper-managed sub agents via the
 /// `run_subagent` MCP tool.
 pub const OPTION_SUBAGENTS: &str = "subagents";
