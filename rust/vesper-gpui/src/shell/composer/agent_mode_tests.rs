@@ -159,19 +159,93 @@ fn the_pill_alone_shows_the_chats_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn no_pill_before_the_chat_is_saved_or_its_settings_load(cx: &mut TestAppContext) {
+fn a_saved_chat_shows_no_pill_until_its_settings_load(cx: &mut TestAppContext) {
     let mut f = open(cx, 1280., json!({}));
     assert!(!f.shows("agent-mode"));
-    let view = f.view.clone();
-    f.ui.update(|_, cx| {
-        view.update(cx, |ws, cx| {
-            ws.pages[0].existing = None;
-            ws.pages[0].execution = json!({"backend":"host"});
-            cx.notify();
+}
+
+impl Fixture {
+    /// Turns the page into an unsent draft, in `space` when it has one.
+    fn draft(&mut self, space: Option<Value>) {
+        let view = self.view.clone();
+        self.ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let d = &mut ws.pages[0];
+                d.existing = None;
+                d.execution = json!({});
+                d.meta.clear();
+                d.items.clear();
+                d.space_id = space
+                    .as_ref()
+                    .and_then(|s| s["id"].as_str().map(str::to_owned));
+                d.rebuild();
+                if let Some(space) = space {
+                    ws.space_view.seed("space", space);
+                }
+                cx.notify();
+            })
+        });
+        self.ui.run_until_parked();
+    }
+
+    fn draft_choices(&mut self) -> (Option<bool>, Option<String>) {
+        let view = self.view.clone();
+        self.ui.read(|cx| {
+            let o = &view.read(cx).pages[0].options;
+            (o.plan, o.approval.clone())
         })
-    });
+    }
+}
+
+#[gpui::test]
+fn a_draft_outside_a_space_offers_plan_and_build(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({}));
+    f.draft(None);
+    // Its chat will run in a microVM, where turns run without asking.
+    assert_eq!(f.mode(), Some(AgentMode::Ask));
+    f.click("agent-mode");
+    f.click("agent-mode-Auto");
+    assert_eq!(f.mode(), Some(AgentMode::Ask), "unavailable in a microVM");
+    // The menu stays open on an option that can't be chosen.
+    f.click("agent-mode-Plan");
+    assert_eq!(f.mode(), Some(AgentMode::Plan));
+    // Nothing exists to save yet: Plan goes out with the first message.
+    assert_eq!(f.draft_choices(), (Some(true), None));
+    assert!(f.saved().is_empty());
+}
+
+#[gpui::test]
+fn a_space_draft_starts_in_the_spaces_mode_and_keeps_what_is_picked(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({}));
+    f.draft(Some(
+        json!({"id":"s1","default_backend":"host","host_approval_mode":"auto"}),
+    ));
+    assert!(f.shows("agent-mode"), "the Spaces composer has the pill");
+    assert_eq!(f.mode(), Some(AgentMode::Auto));
+
+    f.click("agent-mode");
+    f.click("agent-mode-Ask");
+    assert_eq!(f.mode(), Some(AgentMode::Ask));
+    assert_eq!(f.draft_choices(), (None, Some("prompt".into())));
+
+    // Allow all still asks first, on a draft too.
+    f.click("agent-mode");
+    f.click("agent-mode-AllowAll");
+    assert!(f.ui.has_pending_prompt());
+    f.ui.simulate_prompt_answer("Allow all");
     f.ui.run_until_parked();
-    assert!(!f.shows("agent-mode"));
+    assert_eq!(f.mode(), Some(AgentMode::AllowAll));
+    assert_eq!(f.draft_choices(), (None, Some("yolo".into())));
+    assert!(f.saved().is_empty());
+}
+
+#[gpui::test]
+fn a_locked_space_draft_runs_in_a_microvm(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({}));
+    f.draft(Some(
+        json!({"id":"s1","default_backend":"host","host_locked":true,"host_approval_mode":"yolo"}),
+    ));
+    assert_eq!(f.mode(), Some(AgentMode::Ask));
 }
 
 #[gpui::test]

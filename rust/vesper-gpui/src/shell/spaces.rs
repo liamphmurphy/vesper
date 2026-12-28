@@ -131,6 +131,11 @@ impl Workspace {
 }
 
 impl Spaces {
+    /// Stands in for a load from the server.
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(in crate::shell) fn seed(&mut self, key: &'static str, data: Value) {
+        self.data.insert(key, data);
+    }
     pub(super) fn update_pins(&mut self, id: &str, data: &Value) {
         if self.id.as_deref() == Some(id) {
             self.pin_revision += 1;
