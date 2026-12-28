@@ -95,18 +95,6 @@ public indirect enum MarkdownInline: Sendable, Equatable {
     case footnoteReference(Int)
 }
 
-/// A code block, for highlighting and Copy.
-/// A piece of math in a document: display (a `$$` block) or inline (a `$$x$$` span).
-public struct MarkdownMath: Sendable, Hashable {
-    public var tex: String
-    public var display: Bool
-
-    public init(tex: String, display: Bool) {
-        self.tex = tex
-        self.display = display
-    }
-}
-
 public struct MarkdownCodeBlock: Sendable, Hashable {
     public var code: String
     /// Shiki's language from the fence, nil for plain text.
