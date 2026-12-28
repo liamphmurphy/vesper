@@ -17,8 +17,9 @@ use regex::Regex;
 /// pure forwarders to Rust exports and generated-conformance duplicates it is ~56,868 LOC; after
 /// handing domain and opted-in OpenAPI records to Rust instead of mirroring them it is ~49,243 LOC;
 /// after deleting the Swift nothing reaches since the GPUI cutover (the old SwiftUI screens' logic)
-/// it is ~25,849 LOC.
-pub const VESPER_CORE_MAX_LOC: usize = 25_900;
+/// it is ~25,849 LOC; after deleting the types and extensions neither the iPhone app nor VesperHost
+/// reaches (found by a reachability pass, confirmed by building both) it is ~20,100 LOC.
+pub const VESPER_CORE_MAX_LOC: usize = 20_100;
 
 /// Files under `macos/Sources/VesperCore/` allowed to reference `URLSession`
 /// (byte-transport pipe, TLS pinning, process health check, backup/update transfer).
