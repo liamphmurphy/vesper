@@ -52,7 +52,8 @@ use vesper_runner::store::test_environments::get_test_environment;
 use vesper_runner::testenv::{Recipe, repo_key};
 use vesper_runner::vmdeps::{
     CAP_DOCKER, CAP_MAC, CAP_MODE_ALLOW, CAP_MODE_OFF, CAP_UNFREE, KIND_CAPABILITY,
-    KIND_NIX_PACKAGES, KIND_SPACE_PACKAGES, MAX_PREINSTALLED_PACKAGES, MAX_REQUEST_PACKAGES,
+    KIND_NIX_PACKAGES, KIND_SPACE_PACKAGES, KIND_SPACE_RESOURCES, MAX_PREINSTALLED_PACKAGES,
+    MAX_REQUEST_PACKAGES,
     MAX_SPACE_PACKAGES, NIX_POLICY_AUTO, NIX_POLICY_DISABLED, PersonaConfig, RequestProgress,
     SCOPE_AUTO, SCOPE_REPO, SCOPE_SPACE, SCOPE_TOOLBOX, STATE_APPROVED, STATE_DENIED,
     STATE_EXPIRED, STATE_FAILED, STATE_INSTALLED, STATE_INSTALLING, STATE_PENDING, SpaceConfig,
@@ -428,6 +429,32 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         false,
         propose_space_packages_tool,
+    ));
+    reg.register(ToolDef::new(
+        "propose_space_resources",
+        "Propose server-clamped Space-level storage and resource headroom overrides (Desktop VM overlay size, Space media quota, Space source storage, outbox file count/size, audio output cap, host push bundle cap). Stages an interactive approval card in chat; nothing changes until the person approves.",
+        json!({
+            "type": "object",
+            "properties": {
+                "desktop_overlay_gb": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Desktop VM sparse overlay disk size in GiB (default 4, max 64)." },
+                "generated_media_quota_gb": { "type": "integer", "minimum": 1, "maximum": 25, "description": "Dedicated Space-scoped generated media quota in GiB (default 1, max 25)." },
+                "space_storage_mb": { "type": "integer", "minimum": 10, "maximum": 2048, "description": "Space sources storage cap in MiB (default 100, max 2048)." },
+                "outbox_max_files": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Max outbox files collected per turn (default 8, max 64)." },
+                "outbox_max_file_mb": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max single outbox file size in MiB (default 20, max 100)." },
+                "audio_max_output_mb": { "type": "integer", "minimum": 1, "maximum": 150, "description": "Max generated audio output file size in MiB (default 25, max 150)." },
+                "max_host_bundle_mb": { "type": "integer", "minimum": 16, "maximum": 1024, "description": "Max host push/checkpoint bundle size in MiB (default 256, max 1024)." },
+                "clear": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional override field names to reset back to server defaults."
+                },
+                "space": { "type": "string", "description": "Optional Space name or UUID. Defaults to this chat's Space." },
+                "reason": { "type": "string", "description": "One short sentence explaining why the Space needs these resource limits, at most 500 characters." }
+            },
+            "required": ["reason"]
+        }),
+        false,
+        propose_space_resources_tool,
     ));
     reg.register(ToolDef::new(
         "get_runner_storage",
@@ -1635,6 +1662,29 @@ struct ProposeSpacePackagesIn {
     reason: String,
 }
 
+#[derive(Deserialize)]
+struct ProposeSpaceResourcesIn {
+    #[serde(default)]
+    desktop_overlay_gb: Option<u64>,
+    #[serde(default)]
+    generated_media_quota_gb: Option<u64>,
+    #[serde(default)]
+    space_storage_mb: Option<u64>,
+    #[serde(default)]
+    outbox_max_files: Option<u64>,
+    #[serde(default)]
+    outbox_max_file_mb: Option<u64>,
+    #[serde(default)]
+    audio_max_output_mb: Option<u64>,
+    #[serde(default)]
+    max_host_bundle_mb: Option<u64>,
+    #[serde(default)]
+    clear: Vec<String>,
+    #[serde(default)]
+    space: String,
+    reason: String,
+}
+
 #[derive(Serialize)]
 struct InstalledPackageEntry {
     name: String,
@@ -1975,6 +2025,7 @@ async fn request_capability(
             reason,
             state: STATE_PENDING,
             decision_scope: "",
+            resource_overrides: None,
         },
     )
     .await?;
@@ -2074,6 +2125,7 @@ async fn request_nix_packages(
                 reason,
                 state: STATE_APPROVED,
                 decision_scope: auto_scope,
+                resource_overrides: None,
             },
         )
         .await?;
@@ -2106,6 +2158,7 @@ async fn request_nix_packages(
             reason,
             state: STATE_PENDING,
             decision_scope: "",
+            resource_overrides: None,
         },
     )
     .await?;
@@ -2185,6 +2238,7 @@ async fn propose_space_packages_tool(ctx: ToolContext, args: Value) -> Result<Va
             reason: &reason,
             state: STATE_PENDING,
             decision_scope: "",
+            resource_overrides: None,
         },
     )
     .await?;
@@ -2206,6 +2260,109 @@ async fn propose_space_packages_tool(ctx: ToolContext, args: Value) -> Result<Va
         "proposed_packages": next_cfg.nix_packages,
         "tell_the_person": format!(
             "Proposed Space Nix package changes for {}. The person sees an interactive approval card in chat with Save to space and Decline; nothing changes until they approve.",
+            target_space.name
+        ),
+    }))
+}
+
+async fn propose_space_resources_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    use vesper_core::space_resources::SpaceResourceOverrides;
+
+    let input: ProposeSpaceResourcesIn = parse_args(args)?;
+    let info = load_chat_vm_deps_context(&ctx.deps, &ctx.caller).await?;
+
+    let reason = truncate_str(input.reason.trim(), 500).to_owned();
+    if reason.is_empty() {
+        return Err(AppError::invalid(
+            "reason",
+            "explain briefly why these resource overrides belong in the space",
+        )
+        .into());
+    }
+
+    let patch = SpaceResourceOverrides {
+        desktop_overlay_gb: input.desktop_overlay_gb,
+        generated_media_quota_gb: input.generated_media_quota_gb,
+        space_storage_mb: input.space_storage_mb,
+        outbox_max_files: input.outbox_max_files,
+        outbox_max_file_mb: input.outbox_max_file_mb,
+        audio_max_output_mb: input.audio_max_output_mb,
+        max_host_bundle_mb: input.max_host_bundle_mb,
+    };
+    if patch.is_empty() && input.clear.is_empty() {
+        return Err(AppError::invalid(
+            "resource_overrides",
+            "provide at least one resource override field to set or clear",
+        )
+        .into());
+    }
+    patch.validate()?;
+
+    let target_space = resolve_target_space_for_vm_deps(&ctx.deps, &info, &input.space).await?;
+    let current = SpaceResourceOverrides::parse_clamped(&target_space.resource_overrides);
+    let (next, changed) = current.apply_patch(&patch, &input.clear)?;
+    if !changed {
+        return Ok(json!({
+            "status": "no_changes",
+            "space_id": target_space.id,
+            "space_name": target_space.name,
+            "current_overrides": current,
+            "message": format!(
+                "Space {} already has the exact requested resource overrides configured.",
+                go_quote(&target_space.name)
+            ),
+        }));
+    }
+
+    let pending_count = count_pending_chat_vm_dep_requests(&ctx.deps, info.scope.chat_id).await?;
+    if pending_count >= MAX_PENDING_CHAT_VM_DEP_REQUESTS {
+        return Err(McpError::conflict(
+            "too many pending dependency approvals in this chat; wait for the person to decide",
+        ));
+    }
+
+    let next_val = serde_json::to_value(&next).map_err(AppError::internal)?;
+    let req_id = create_vm_dependency_request(
+        &ctx.deps,
+        CreateVmDepRequestParams {
+            workspace_id: info.ws,
+            user_id: info.scope.user_id,
+            chat_id: info.scope.chat_id,
+            run_id: ctx.caller.run_id,
+            persona_id: info.scope.persona_id,
+            space_id: Some(target_space.id),
+            kind: KIND_SPACE_RESOURCES,
+            packages: &[],
+            remove_packages: &[],
+            replace_packages: false,
+            capability: "",
+            flake_ref: "",
+            repo_key: &info.repo_key,
+            reason: &reason,
+            state: STATE_PENDING,
+            decision_scope: "",
+            resource_overrides: Some(&next_val),
+        },
+    )
+    .await?;
+
+    sync_coordinator_child_state_pool(
+        &ctx.deps.pool,
+        info.scope.chat_id,
+        "sync coordinator child state on space resource proposal",
+    )
+    .await;
+
+    Ok(json!({
+        "request_id": req_id,
+        "state": STATE_PENDING,
+        "space_id": target_space.id,
+        "space_name": target_space.name,
+        "current_overrides": current,
+        "proposed_overrides": next,
+        "summary": next.summary_parts(),
+        "tell_the_person": format!(
+            "Proposed Space resource override changes for {}. The person sees an interactive approval card in chat; nothing changes until they approve.",
             target_space.name
         ),
     }))
@@ -2392,21 +2549,24 @@ struct CreateVmDepRequestParams<'a> {
     reason: &'a str,
     state: &'a str,
     decision_scope: &'a str,
+    resource_overrides: Option<&'a Value>,
 }
 
 async fn create_vm_dependency_request(
     deps: &Deps,
     p: CreateVmDepRequestParams<'_>,
 ) -> Result<Uuid, McpError> {
+    let empty_overrides = json!({});
+    let overrides_val = p.resource_overrides.unwrap_or(&empty_overrides);
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO vm_dependency_requests ( \
             workspace_id, user_id, chat_id, run_id, persona_id, space_id, \
             kind, packages, remove_packages, replace_packages, capability, flake_ref, repo_key, reason, \
-            state, decision_scope, progress, decided_at \
+            state, decision_scope, progress, resource_overrides, decided_at \
          ) VALUES ( \
             $1, $2, $3, $4, $5, $6, \
             $7, $8::text[], $9::text[], $10, $11, $12, $13, $14, \
-            $15, $16, '{}'::jsonb, CASE WHEN $15 <> 'pending' THEN now() ELSE NULL END \
+            $15, $16, '{}'::jsonb, $17::jsonb, CASE WHEN $15 <> 'pending' THEN now() ELSE NULL END \
          ) RETURNING id",
     )
     .bind(p.workspace_id)
@@ -2425,6 +2585,7 @@ async fn create_vm_dependency_request(
     .bind(p.reason)
     .bind(p.state)
     .bind(p.decision_scope)
+    .bind(overrides_val)
     .fetch_one(&deps.pool)
     .await?;
     Ok(id)

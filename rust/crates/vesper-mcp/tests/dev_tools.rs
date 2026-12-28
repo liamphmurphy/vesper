@@ -177,6 +177,7 @@ fn dev_tools_registry_has_all_17_tools_with_expected_read_only_flags() {
         ("request_packages", false),
         ("list_installed_packages", true),
         ("propose_space_packages", false),
+        ("propose_space_resources", false),
     ];
     for (name, read_only) in expected {
         let def = reg
@@ -736,4 +737,87 @@ async fn run_pr_gates_returns_remote_failing_check_receipts_and_errors_on_infra_
         err.to_string()
             .contains("workspace directory does not exist")
     );
+}
+
+#[tokio::test]
+async fn propose_space_resources_validates_caps_and_stages_proposal() {
+    let Some(env) = setup_env().await else {
+        return;
+    };
+
+    let space = create_chat_space(
+        &env.deps.pool,
+        &CreateChatSpaceParams {
+            workspace_id: env.ws,
+            user_id: env.user,
+            name: "Indie Game".into(),
+            description: String::new(),
+            color: "blue".into(),
+            instructions: String::new(),
+            persona_id: None,
+            connector_ids: vec![],
+            space_memory: false,
+            vm_deps: None,
+            pr_gates: None,
+            resource_overrides: None,
+            default_backend: None,
+            host_node_id: None,
+            host_locked: None,
+            host_approval_mode: None,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let (_chat, caller) = env.create_coding_chat(true, Some(space.id)).await;
+
+    // Exceeding server hard cap fails validation clearly.
+    let err = env
+        .call(
+            &caller,
+            "propose_space_resources",
+            json!({
+                "desktop_overlay_gb": 128,
+                "reason": "Need huge overlay"
+            }),
+        )
+        .await
+        .expect_err("values above server hard caps must fail");
+    assert!(
+        err.to_string().contains("desktop_overlay_gb") && err.to_string().contains("64"),
+        "expected cap validation message, got: {err:?}"
+    );
+
+    // Valid overrides stage a pending space_resources request.
+    let res = env
+        .call(
+            &caller,
+            "propose_space_resources",
+            json!({
+                "desktop_overlay_gb": 24,
+                "outbox_max_files": 32,
+                "generated_media_quota_gb": 10,
+                "reason": "Godot 2D spritesheet batches and desktop playtest overlay"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["state"], "pending");
+    assert_eq!(res["space_id"], space.id.to_string());
+    assert_eq!(res["proposed_overrides"]["desktop_overlay_gb"], 24);
+    assert_eq!(res["proposed_overrides"]["outbox_max_files"], 32);
+    assert_eq!(res["proposed_overrides"]["generated_media_quota_gb"], 10);
+
+    let req_id: Uuid = res["request_id"].as_str().unwrap().parse().unwrap();
+    let row: (String, Value) = sqlx::query_as(
+        "SELECT kind, resource_overrides FROM vm_dependency_requests WHERE id = $1",
+    )
+    .bind(req_id)
+    .fetch_one(&env.deps.pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "space_resources");
+    assert_eq!(row.1["desktop_overlay_gb"], 24);
+    assert_eq!(row.1["outbox_max_files"], 32);
 }

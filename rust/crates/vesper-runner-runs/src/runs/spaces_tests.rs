@@ -171,19 +171,25 @@ fn space_section_renders_each_part() {
         "### Space instructions",
         "### Space sources",
         "### Space VM packages",
+        "### Space resource overrides",
     ] {
         assert!(!got.contains(absent), "empty parts rendered:\n{got}");
     }
     sp.vm_deps = serde_json::json!({"nix_packages": ["cargo", "rustc"]});
+    sp.resource_overrides = serde_json::json!({"desktop_overlay_gb": 24, "outbox_max_files": 32});
     let got = space_section(Some(&sp), &[]);
     for want in [
         "### Space VM packages",
         "`cargo`, `rustc`",
         "propose_space_packages",
+        "### Space resource overrides",
+        "desktop overlay 24 GiB",
+        "outbox 32 files",
+        "propose_space_resources",
     ] {
         assert!(
             got.contains(want),
-            "space vm_deps section lacks {want:?}:\n{got}"
+            "space section lacks {want:?}:\n{got}"
         );
     }
 }

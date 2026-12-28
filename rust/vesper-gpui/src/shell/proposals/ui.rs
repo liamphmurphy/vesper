@@ -309,6 +309,16 @@ pub(super) fn summary(t: &Ticket) -> String {
             } else {
                 String::new()
             },
+            v["resource_overrides"]
+                .as_object()
+                .filter(|m| !m.is_empty())
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, val)| format!("{}={val}", k.replace('_', " ")))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                })
+                .unwrap_or_default(),
             field(v, "repo_key").into(),
             field(v, "space_id").into(),
             field(v, "state").into(),

@@ -497,7 +497,7 @@ pub(super) fn scopes(v: &Value) -> Vec<&'static str> {
             }
             s
         }
-        "space_packages" if v["space_id"].is_string() => vec!["space"],
+        "space_packages" | "space_resources" if v["space_id"].is_string() => vec!["space"],
         "nix_packages" if !array(v, "packages").is_empty() => {
             let mut s = vec!["once"];
             if v["space_id"].is_string() {

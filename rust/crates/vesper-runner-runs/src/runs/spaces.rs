@@ -607,6 +607,17 @@ pub fn space_section_with_context(
             space_gates.enabled_gate_ids().join("`, `")
         );
     }
+    let res_overrides =
+        vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(&sp.resource_overrides);
+    let res_parts = res_overrides.summary_parts();
+    if !res_parts.is_empty() {
+        b.push_str("### Space resource overrides\n\n");
+        let _ = write!(
+            b,
+            "Active storage and resource headroom overrides for this space: `{}`. Use `propose_space_resources` to adjust or reset them.\n\n",
+            res_parts.join("`, `")
+        );
+    }
     if !live.knowledge_links.is_empty() {
         b.push_str("### Space Knowledge\n\nLive Knowledge linked to this space (read on demand with list_pages, search_knowledge, or read_page):\n");
         let mut default_folder = "";

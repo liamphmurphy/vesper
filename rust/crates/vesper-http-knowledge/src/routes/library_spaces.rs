@@ -3077,6 +3077,7 @@ struct ChatSpaceDto {
     coordinator_max_parallel: i32,
     vm_deps: vmdeps::SpaceConfig,
     pr_gates: PrGatesPolicy,
+    resource_overrides: vesper_core::space_resources::SpaceResourceOverrides,
     default_backend: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_node_id: Option<String>,
@@ -3219,6 +3220,10 @@ async fn to_spaces(
         let vm_deps_bytes = serde_json::to_vec(&sp.vm_deps).unwrap_or_default();
         let vm_deps = vmdeps::parse_space_config(&vm_deps_bytes);
         let pr_gates = parse_policy(&sp.pr_gates);
+        let resource_overrides =
+            vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(
+                &sp.resource_overrides,
+            );
 
         out.push(ChatSpaceDto {
             id: sp.id,
@@ -3246,6 +3251,7 @@ async fn to_spaces(
             coordinator_max_parallel: sp.coordinator_max_parallel,
             vm_deps,
             pr_gates,
+            resource_overrides,
             default_backend: sp.default_backend,
             host_node_id: sp.host_node_id,
             host_locked: sp.host_locked,
@@ -3297,6 +3303,8 @@ struct CreateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(default)]
+    resource_overrides: Option<Value>,
     #[serde(flatten)]
     execution: SpaceExecutionPatch,
 }
@@ -3314,6 +3322,25 @@ fn parse_space_pr_gates_input(raw: Option<Value>) -> Result<Option<Value>, ApiEr
         )
     })?;
     Ok(Some(policy.marshal_json_value()?))
+}
+
+fn parse_space_resource_overrides_input(raw: Option<Value>) -> Result<Option<Value>, ApiError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let overrides: vesper_core::space_resources::SpaceResourceOverrides =
+        serde_json::from_value(val).map_err(|e| {
+            ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("invalid resource_overrides: {e}"),
+                "resource_overrides",
+            )
+        })?;
+    overrides.validate()?;
+    let encoded = serde_json::to_value(overrides)
+        .map_err(|e| ApiError::internal("encode resource_overrides", e))?;
+    Ok(Some(encoded))
 }
 
 async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
@@ -3359,6 +3386,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let resource_overrides_val = parse_space_resource_overrides_input(req.resource_overrides)?;
     let exec = {
         let mut conn = state
             .pool
@@ -3381,7 +3409,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             space_memory: req.space_memory.unwrap_or(true),
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
-            resource_overrides: None,
+            resource_overrides: resource_overrides_val,
             default_backend: exec.default_backend,
             host_node_id: exec.host_node_id.flatten(),
             host_locked: exec.host_locked,
@@ -3426,6 +3454,8 @@ struct UpdateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(default)]
+    resource_overrides: Option<Value>,
     #[serde(flatten)]
     execution: SpaceExecutionPatch,
 }
@@ -3506,6 +3536,7 @@ async fn update_chat_space(
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let resource_overrides_val = parse_space_resource_overrides_input(req.resource_overrides)?;
     let current = own_space(&state, user.workspace_id, user.id, space_id).await?;
     let exec = {
         let mut conn = state
@@ -3531,7 +3562,7 @@ async fn update_chat_space(
             space_memory: req.space_memory,
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
-            resource_overrides: None,
+            resource_overrides: resource_overrides_val,
             default_backend: exec.default_backend,
             host_node_id: exec.host_node_id,
             host_locked: exec.host_locked,

@@ -8323,6 +8323,7 @@ components:
         coordinator_max_parallel: { type: integer, description: "Maximum active parallel child threads in this space" }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates", description: "Space-level PR quality gates enforced as a floor across every persona in this space" }
+        resource_overrides: { $ref: "#/components/schemas/SpaceResourceOverrides" }
         default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where chats here run unless a chat overrides it. Work outside chats always runs in a microVM." }
         host_node_id: { type: string, description: "The host runner node (machine) host chats here run on; absent: any online host node" }
         host_locked: { type: boolean, description: "Never allow host in this space: every chat runs in a microVM and personas can't propose a switch" }
@@ -8358,6 +8359,7 @@ components:
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        resource_overrides: { $ref: "#/components/schemas/SpaceResourceOverrides" }
         default_backend: { $ref: "#/components/schemas/ExecutionBackend" }
         host_node_id: { type: string }
         host_locked: { type: boolean }
@@ -8379,6 +8381,7 @@ components:
         coordinator_max_parallel: { type: integer, minimum: 1, maximum: 16 }
         vm_deps: { $ref: "#/components/schemas/SpaceVMDeps" }
         pr_gates: { $ref: "#/components/schemas/PersonaPRGates" }
+        resource_overrides: { $ref: "#/components/schemas/SpaceResourceOverrides" }
         default_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "422 host or contained while the space is (or becomes) locked" }
         host_node_id: { type: string, description: "A host runner node id, or empty to clear (any online host node)" }
         host_locked: { type: boolean, description: "Locking moves chats here that were switched to host back to the microVM on their next turn" }
@@ -8386,6 +8389,18 @@ components:
     SpaceCoordinatorTier:
       type: string
       enum: [auto, fast, standard, deep]
+    SpaceResourceOverrides:
+      type: object
+      description: Server-clamped per-Space storage and resource headroom overrides. Absent fields inherit server defaults.
+      additionalProperties: false
+      properties:
+        desktop_overlay_gb: { type: integer, minimum: 1, maximum: 64, description: "Sparse Desktop VM overlay disk size in GiB (default 4)" }
+        generated_media_quota_gb: { type: integer, minimum: 1, maximum: 25, description: "Dedicated Space-scoped generated media quota in GiB (default 1)" }
+        space_storage_mb: { type: integer, minimum: 10, maximum: 2048, description: "Space sources storage cap in MiB (default 100)" }
+        outbox_max_files: { type: integer, minimum: 1, maximum: 64, description: "Maximum generated outbox files collected per turn (default 8)" }
+        outbox_max_file_mb: { type: integer, minimum: 1, maximum: 100, description: "Maximum single outbox file size in MiB (default 20)" }
+        audio_max_output_mb: { type: integer, minimum: 1, maximum: 150, description: "Maximum generated audio output file size in MiB (default 25)" }
+        max_host_bundle_mb: { type: integer, minimum: 16, maximum: 1024, description: "Maximum host git push/checkpoint bundle size in MiB (default 256)" }
     SpaceCoordinatorState:
       type: string
       enum: [working, waiting_on_you, ready_for_review, paused_budget, resolved]

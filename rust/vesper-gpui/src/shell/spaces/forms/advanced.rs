@@ -122,17 +122,45 @@ fn packages(text: &str) -> std::result::Result<Value, &'static str> {
     Ok(json!({"nix_packages":names}))
 }
 
+const RESOURCES: [(&str, &str, &str, i64, i64, i64, i64); 7] = [
+    ("desktop_overlay_gb", "Desktop VM overlay", "GiB", 4, 1, 64, 4),
+    ("generated_media_quota_gb", "Space media quota", "GiB", 1, 1, 25, 1),
+    ("space_storage_mb", "Space sources", "MiB", 100, 10, 2048, 100),
+    ("outbox_max_files", "Outbox files / turn", "", 8, 1, 64, 4),
+    ("outbox_max_file_mb", "Outbox file size", "MiB", 20, 1, 100, 10),
+    ("audio_max_output_mb", "Audio output", "MiB", 25, 1, 150, 25),
+    ("max_host_bundle_mb", "Host push bundle", "MiB", 256, 16, 1024, 128),
+];
+
+pub(in crate::shell) fn resources_for(space: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = space["resource_overrides"].as_object() {
+        for &(key, _, _, _, min, max, _) in &RESOURCES {
+            if let Some(n) = obj.get(key).and_then(Value::as_i64) {
+                out.insert(key.into(), json!(n.clamp(min, max)));
+            }
+        }
+    }
+    Value::Object(out)
+}
+
 pub(super) struct Advanced {
     policy: Value,
+    resources: Value,
     sections: Entity<InputState>,
     packages: Entity<InputState>,
     customize: bool,
+    customize_resources: bool,
     nodes: Option<std::result::Result<Value, &'static str>>,
 }
 
 impl Advanced {
     pub(super) fn new(space: &Value, w: &mut Window, cx: &mut Cx) -> Self {
         let policy = policy_for(space);
+        let resources = resources_for(space);
+        let customize_resources = resources
+            .as_object()
+            .is_some_and(|m| !m.is_empty());
         Self {
             sections: input(
                 "Required sections",
@@ -147,7 +175,9 @@ impl Advanced {
                 cx,
             ),
             customize: policy["preset"] == "custom",
+            customize_resources,
             policy,
+            resources,
             nodes: None,
         }
     }
@@ -177,6 +207,9 @@ impl Advanced {
                 return Err("Use up to 12 PR sections, each at most 60 bytes.");
             }
             options["pr_gates"] = policy;
+        }
+        if self.resources != resources_for(space) {
+            options["resource_overrides"] = self.resources.clone();
         }
         Ok(())
     }
@@ -373,6 +406,157 @@ impl Advanced {
         body
     }
 
+    fn resource_control(
+        &self,
+        key: &'static str,
+        next: Option<i64>,
+        label: String,
+        on: bool,
+        cx: &mut Cx,
+    ) -> Button {
+        let suffix = next.map_or_else(|| "default".into(), |v| v.to_string());
+        selected(
+            button(
+                format!("res-{key}-{suffix}"),
+                label,
+                cx,
+                move |this, _, cx| {
+                    if let Some(a) = this
+                        .space_view
+                        .form
+                        .as_mut()
+                        .and_then(|f| f.advanced.as_mut())
+                    {
+                        if let Some(map) = a.resources.as_object_mut() {
+                            match next {
+                                Some(v) => {
+                                    map.insert(key.into(), json!(v));
+                                }
+                                None => {
+                                    map.remove(key);
+                                }
+                            }
+                        }
+                        cx.notify()
+                    }
+                },
+            ),
+            on,
+        )
+    }
+
+    fn resources_section(&self, busy: bool, cx: &mut Cx) -> Div {
+        let active: Vec<String> = RESOURCES
+            .iter()
+            .filter_map(|&(key, label, unit, _, _, _, _)| {
+                let n = self.resources.get(key)?.as_i64()?;
+                Some(if unit.is_empty() {
+                    format!("{label} {n}")
+                } else {
+                    format!("{label} {n} {unit}")
+                })
+            })
+            .collect();
+        let toggle = selected(
+            button(
+                "res-customize",
+                if self.customize_resources {
+                    "Hide overrides"
+                } else {
+                    "Customize"
+                },
+                cx,
+                |this, _, cx| {
+                    if let Some(a) = this
+                        .space_view
+                        .form
+                        .as_mut()
+                        .and_then(|f| f.advanced.as_mut())
+                    {
+                        a.customize_resources = !a.customize_resources;
+                        cx.notify()
+                    }
+                },
+            ),
+            self.customize_resources,
+        )
+        .disabled(busy);
+        let mut header = line().child(toggle);
+        if !active.is_empty() {
+            header = header.child(
+                button("res-reset-all", "Reset defaults", cx, |this, _, cx| {
+                    if let Some(a) = this
+                        .space_view
+                        .form
+                        .as_mut()
+                        .and_then(|f| f.advanced.as_mut())
+                    {
+                        a.resources = json!({});
+                        cx.notify()
+                    }
+                })
+                .disabled(busy),
+            );
+        }
+        let mut body = stack()
+            .child(heading("Resources & storage"))
+            .child(hint(
+                "Raise desktop overlay, media quota, outbox, audio or push bundle caps for asset-heavy spaces.",
+            ))
+            .child(header);
+        if active.is_empty() {
+            body = body.child(hint("Using server defaults."));
+        } else {
+            body = body.child(hint(active.join("  ·  ")));
+        }
+        if !self.customize_resources {
+            return body;
+        }
+        for &(key, label, unit, def, min, max, step) in &RESOURCES {
+            let current = self.resources.get(key).and_then(Value::as_i64);
+            let value = current.unwrap_or(def);
+            let readout = if unit.is_empty() {
+                format!("{label}  {value}")
+            } else {
+                format!("{label}  {value} {unit}")
+            };
+            let tag = if current.is_some() {
+                readout
+            } else {
+                format!("{readout} (default)")
+            };
+            body = body.child(
+                line()
+                    .child(hint(tag))
+                    .child(
+                        self.resource_control(
+                            key,
+                            Some((value - step).max(min)),
+                            "−".into(),
+                            false,
+                            cx,
+                        )
+                        .disabled(busy || value <= min),
+                    )
+                    .child(
+                        self.resource_control(
+                            key,
+                            Some((value + step).min(max)),
+                            "+".into(),
+                            false,
+                            cx,
+                        )
+                        .disabled(busy || value >= max),
+                    )
+                    .child(
+                        self.resource_control(key, None, "Default".into(), current.is_none(), cx)
+                            .disabled(busy || current.is_none()),
+                    ),
+            );
+        }
+        body
+    }
+
     pub(super) fn view(&self, options: &Value, busy: bool, cx: &mut Cx) -> Div {
         let locked = options["host_locked"] == true;
         let pick = |key: &'static str, value: &str, label: String, cx: &mut Cx| {
@@ -474,6 +658,7 @@ impl Advanced {
             .child(hint("Locking moves host chats to a microVM on their next turn and prevents switching back."))
             .child(hint("Nix packages installed in every microVM in this space"))
             .child(Input::new(&self.packages).disabled(busy))
+            .child(self.resources_section(busy, cx))
             .child(self.gates(busy,cx))
     }
 }
@@ -607,6 +792,31 @@ mod tests {
                     .join(",")
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn resource_overrides_clamp_and_diff_into_space_patch() {
+        let sp = json!({
+            "name": "Game",
+            "description": "",
+            "instructions": "",
+            "resource_overrides": {
+                "desktop_overlay_gb": 999,
+                "outbox_max_files": 0,
+                "unknown": 42
+            }
+        });
+        assert_eq!(
+            resources_for(&sp),
+            json!({"desktop_overlay_gb": 64, "outbox_max_files": 1})
+        );
+
+        let mut options = defaults(&sp);
+        options["resource_overrides"] = json!({"desktop_overlay_gb": 24, "outbox_max_files": 32});
+        assert_eq!(
+            payload(Space, &sp, options, "Game", "", "").unwrap(),
+            json!({"resource_overrides": {"desktop_overlay_gb": 24, "outbox_max_files": 32}})
         );
     }
 }

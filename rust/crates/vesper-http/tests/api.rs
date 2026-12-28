@@ -994,3 +994,92 @@ async fn events_stream_starts_with_reset() {
     assert_eq!(body_text(resp).await, "shutting down\n");
     f.db.close().await;
 }
+
+#[tokio::test]
+async fn space_resource_overrides_api_validates_caps_and_approves_proposals() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+    let cookie = sign_in(&f).await;
+
+    // 1. Create Space with valid resource_overrides.
+    let create_req = request(
+        Method::POST,
+        "/api/v1/chat-spaces",
+        Some(
+            r#"{"name":"Game Space","resource_overrides":{"desktop_overlay_gb":24,"outbox_max_files":32}}"#,
+        ),
+        &[("cookie", &cookie)],
+    );
+    let resp = app.clone().oneshot(create_req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let space_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["resource_overrides"]["desktop_overlay_gb"], 24);
+    assert_eq!(created["resource_overrides"]["outbox_max_files"], 32);
+
+    // 2. PATCH above server hard cap fails validation cleanly.
+    let bad_patch = request(
+        Method::PATCH,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(r#"{"resource_overrides":{"desktop_overlay_gb":128}}"#),
+        &[("cookie", &cookie)],
+    );
+    let resp = app.clone().oneshot(bad_patch).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Approving a pending space_resources proposal saves overrides to chat_spaces atomically.
+    let (ws_id, user_id, agent_id): (uuid::Uuid, uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "SELECT u.workspace_id, u.id, a.id FROM users u JOIN agents a ON a.workspace_id = u.workspace_id LIMIT 1",
+    )
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    let space_uuid: uuid::Uuid = space_id.parse().unwrap();
+    let chat_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, space_id) \
+         VALUES ($1, 'Sprites', $2, $3, 'codex', 'm', $4) RETURNING id",
+    )
+    .bind(ws_id)
+    .bind(user_id)
+    .bind(agent_id)
+    .bind(space_uuid)
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    let req_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO vm_dependency_requests \
+         (workspace_id, user_id, chat_id, space_id, kind, reason, state, resource_overrides) \
+         VALUES ($1, $2, $3, $4, 'space_resources', 'Need larger audio & media caps', 'pending', $5::jsonb) \
+         RETURNING id",
+    )
+    .bind(ws_id)
+    .bind(user_id)
+    .bind(chat_id)
+    .bind(space_uuid)
+    .bind(json!({"desktop_overlay_gb": 32, "audio_max_output_mb": 120, "generated_media_quota_gb": 10}))
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+
+    let decide_req = request(
+        Method::POST,
+        &format!("/api/v1/vm-dependencies/{req_id}/decide"),
+        Some(r#"{"decision":"approve","scope":"space"}"#),
+        &[("cookie", &cookie)],
+    );
+    let resp = app.clone().oneshot(decide_req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let decided: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(decided["state"], "installed");
+    assert_eq!(decided["decision_scope"], "space");
+    assert_eq!(decided["resource_overrides"]["desktop_overlay_gb"], 32);
+
+    let get_resp = get(&app, &format!("/api/v1/chat-spaces/{space_id}"), Some(&cookie)).await;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let fetched: Value = serde_json::from_slice(&to_bytes(get_resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(fetched["resource_overrides"]["desktop_overlay_gb"], 32);
+    assert_eq!(fetched["resource_overrides"]["audio_max_output_mb"], 120);
+    assert_eq!(fetched["resource_overrides"]["generated_media_quota_gb"], 10);
+
+    f.db.close().await;
+}
