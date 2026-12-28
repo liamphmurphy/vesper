@@ -586,6 +586,22 @@ pub async fn count_chat_history<'e>(
     .await
 }
 
+/// Whether the chat's latest reply came from a turn that ran in Plan mode:
+/// the plan the person's next Plan message follows up on.
+pub async fn last_reply_was_plan<'e>(
+    db: impl PgExecutor<'e>,
+    session_id: Uuid,
+) -> sqlx::Result<bool> {
+    let plan: Option<bool> = sqlx::query_scalar(
+        r#"SELECT t.plan_mode FROM chat_messages m JOIN run_turns t ON t.id = m.run_turn_id
+WHERE m.session_id = $1 AND m.role = 'assistant' ORDER BY m.seq DESC LIMIT 1"#,
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(plan.unwrap_or(false))
+}
+
 /// `ListChatsForUser`'s parameters.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListChatsForUserParams {

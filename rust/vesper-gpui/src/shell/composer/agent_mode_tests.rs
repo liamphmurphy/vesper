@@ -399,3 +399,60 @@ fn a_plan_reply_keeps_its_chip_after_plan_mode_is_off(cx: &mut TestAppContext) {
         "on the reply, not the composer"
     );
 }
+
+#[gpui::test]
+fn follow_ups_amend_one_plan_and_execute_it_as_revised(cx: &mut TestAppContext) {
+    use super::super::super::{plan_turns::PlanCard, row::PlanMark};
+    let mut f = open(cx, 1280., json!({"backend":"host","plan_mode":true}));
+    f.set_meta(vec![
+        ask("u0", "Bump the toolchain."),
+        reply("r0", "Done.", None),
+        ask("u1", "How should we split the release job?"),
+        reply(
+            "r1",
+            "1. Move signing out.\n2. Matrix the builds.",
+            Some(true),
+        ),
+        ask("u2", "Keep macOS out of the matrix."),
+        reply("r2", "Updated step 2: Linux only.", Some(true)),
+    ]);
+    let view = f.view.clone();
+    let marks = f.ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        (0..d.meta.len())
+            .map(|n| d.plan_mark(n))
+            .collect::<Vec<_>>()
+    });
+    // After a build step a Plan reply starts a plan; the next one amends it.
+    assert_eq!(
+        marks,
+        [
+            None,
+            None,
+            None,
+            Some(PlanMark::Plan),
+            None,
+            Some(PlanMark::FollowUp)
+        ]
+    );
+    // One card, on the amended plan.
+    let card = f.ui.debug_bounds("execute-plan").expect("Execute plan");
+    let follow_up = f.ui.read(|cx| view.read(cx).pages[0].plan_card(5));
+    assert_eq!(follow_up, Some(PlanCard::Ready { updated: true }));
+    assert_eq!(f.ui.read(|cx| view.read(cx).pages[0].plan_card(3)), None);
+
+    f.ui.simulate_click(card.center(), Default::default());
+    f.ui.run_until_parked();
+    f.ui.read(|cx| {
+        let sent = view.read(cx).pages[0]
+            .outgoing
+            .as_ref()
+            .and_then(|o| o.snapshot(true))
+            .expect("a send");
+        assert_eq!(sent.draft.text, outgoing::EXECUTE_REVISED_PLAN_PROMPT);
+    });
+    let mut meta = f.ui.read(|cx| view.read(cx).pages[0].meta.clone());
+    meta.push(ask("u3", outgoing::EXECUTE_REVISED_PLAN_PROMPT));
+    f.set_meta(meta);
+    assert!(f.shows("plan-executed"));
+}

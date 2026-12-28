@@ -221,12 +221,15 @@ pub(super) struct MessageChrome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlanMark {
     Plan,
+    /// It answered a follow-up on the plan before it, amending that plan.
+    FollowUp,
 }
 
 impl PlanMark {
     fn label(self) -> &'static str {
         match self {
             PlanMark::Plan => "Plan",
+            PlanMark::FollowUp => "Plan · follow-up",
         }
     }
 }

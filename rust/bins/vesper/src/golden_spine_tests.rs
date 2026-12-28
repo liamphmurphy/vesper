@@ -1774,11 +1774,26 @@ async fn golden_spine_plan_mode_launches_read_only_on_the_same_segment() {
         "{plan:?}"
     );
 
+    let follows_up = "follows up on your plan";
+    let first = spine.reply(spine.settled_turn(run, 2).await.id).await;
+    assert!(!first.contains(follows_up), "{first}");
+    // A message after the plan discusses it: the agent amends that plan.
+    send("Keep the macOS build out of the matrix.", None)
+        .await
+        .expect("follow-up turn");
+    let follow_up = spine.settled_turn(run, 3).await;
+    assert_eq!(follow_up.exit_code, Some(0));
+    let amended = spine.reply(follow_up.id).await;
+    assert!(amended.contains(follows_up), "{amended}");
+
     send("Execute the plan.", Some(false))
         .await
         .expect("execute turn");
     assert_eq!(spine.run_id(chat).await, run, "same segment");
-    assert_eq!(spine.settled_turn(run, 3).await.exit_code, Some(0));
+    let executed = spine.settled_turn(run, 4).await;
+    assert_eq!(executed.exit_code, Some(0));
+    let executed = spine.reply(executed.id).await;
+    assert!(!executed.contains(follows_up), "{executed}");
     let execute = launches().pop().expect("an execute launch");
     assert!(
         after(&execute, "--allowedTools").contains("Edit"),
@@ -1800,7 +1815,12 @@ async fn golden_spine_plan_mode_launches_read_only_on_the_same_segment() {
     use serde_json::Value::{Bool, Null};
     assert_eq!(
         replies,
-        [(Null, Null), (Bool(true), Bool(true)), (Null, Null)],
+        [
+            (Null, Null),
+            (Bool(true), Bool(true)),
+            (Bool(true), Bool(true)),
+            (Null, Null)
+        ],
         "{transcript}"
     );
     spine.stop().await;

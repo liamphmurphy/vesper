@@ -7,6 +7,9 @@ mod view;
 
 /// What Execute plan sends: the plan itself is already in the conversation.
 pub(super) const EXECUTE_PLAN_PROMPT: &str = "Execute the plan.";
+/// What it sends once follow-ups have amended the plan.
+pub(super) const EXECUTE_REVISED_PLAN_PROMPT: &str =
+    "Execute the plan, including the changes agreed in the follow-ups.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Draft {
@@ -216,12 +219,18 @@ impl Document {
     /// Executes the plan the chat made in Plan mode: one message that turns
     /// Plan mode off as it's sent, so its turn may make the changes. The
     /// draft, its attachments and context stay for the person's next message.
-    pub(super) fn execute_plan(&mut self) {
+    /// `revised`: follow-ups amended the plan, so the request covers them.
+    pub(super) fn execute_plan(&mut self, revised: bool) {
         // Nothing sends without a session, so Plan mode stays on with it.
         if self.session.is_none() {
             return;
         }
-        self.send_queued_with_plan(EXECUTE_PLAN_PROMPT.to_owned(), Some(false));
+        let prompt = if revised {
+            EXECUTE_REVISED_PLAN_PROMPT
+        } else {
+            EXECUTE_PLAN_PROMPT
+        };
+        self.send_queued_with_plan(prompt.to_owned(), Some(false));
         self.execution["plan_mode"] = Value::Bool(false);
     }
 

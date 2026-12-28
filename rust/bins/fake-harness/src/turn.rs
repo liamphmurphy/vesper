@@ -980,10 +980,12 @@ fn turn(inv: Inv) {
             "Chat reply (resumed={}, session={session}, model={model}): {prompt}",
             b(!resume.is_empty())
         );
-        let shell_prompt = match cut(&prompt, "New message from the user (answer this one):\n") {
-            (_, latest, true) => latest,
-            _ => prompt.as_str(),
-        };
+        let shell_prompt = without_vesper_notes(
+            match cut(&prompt, "New message from the user (answer this one):\n") {
+                (_, latest, true) => latest,
+                _ => prompt.as_str(),
+            },
+        );
         if let Some(cmd) = shell_prompt.strip_prefix("sh: ") {
             // Test hook: a prompt "sh: <command>" runs the command's first line in
             // the workspace, like an agent using its shell, and reports its output.
@@ -1365,10 +1367,12 @@ fn scripted(
                 fmt_v(&push_out.at("state"))
             );
         } else {
-            let shell_prompt = match cut(prompt, "New message from the user (answer this one):\n") {
-                (_, latest, true) => latest,
-                _ => prompt,
-            };
+            let shell_prompt = without_vesper_notes(
+                match cut(prompt, "New message from the user (answer this one):\n") {
+                    (_, latest, true) => latest,
+                    _ => prompt,
+                },
+            );
             if let Some(cmd) = shell_prompt.strip_prefix("sh: ") {
                 reply = shell_reply(cmd);
             }
@@ -2396,4 +2400,35 @@ fn codegraph_mode(c: &Caller, ticket: &str) {
     }
     text(&summary);
     result(false, &summary);
+}
+
+/// The person's message without the `[Vesper: …]` notes Vesper puts before
+/// it (a mode switch, a Plan follow-up), so a test hook like `sh: ` still
+/// starts the message.
+fn without_vesper_notes(mut prompt: &str) -> &str {
+    while let Some(rest) = prompt.strip_prefix("[Vesper: ") {
+        let Some(end) = rest.find("]\n\n") else {
+            break;
+        };
+        prompt = &rest[end + 3..];
+    }
+    prompt
+}
+
+#[cfg(test)]
+mod vesper_note_tests {
+    use super::without_vesper_notes;
+
+    #[test]
+    fn hooks_still_start_the_message_after_vesper_notes() {
+        assert_eq!(without_vesper_notes("sh: ls"), "sh: ls");
+        assert_eq!(
+            without_vesper_notes("[Vesper: a.]\n\n[Vesper: b.]\n\nsh: ls"),
+            "sh: ls"
+        );
+        assert_eq!(
+            without_vesper_notes("[Vesper: unclosed"),
+            "[Vesper: unclosed"
+        );
+    }
 }
