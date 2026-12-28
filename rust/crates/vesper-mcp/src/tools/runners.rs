@@ -253,24 +253,13 @@ mod tests {
     /// propose_goal's placement does `list_runners`), or the turn's runner
     /// line, names one the same chat profile mounts.
     /// Descriptions that already name a tool some chat profiles lack:
-    /// read tools suggesting `run_script` to chats with Code Mode off, and
-    /// `write_note` (shared with agents) suggesting `propose_pattern`. Their
-    /// wording is a follow-up; nothing new may join them.
-    const KNOWN_STALE_POINTERS: &[(&str, &str)] = &[
-        ("k8s_snapshot", "run_script"),
-        ("list_home_feed", "run_script"),
-        ("list_skill_mining_jobs", "run_script"),
-        ("list_turn_timings", "run_script"),
-        ("run_eval", "run_script"),
-        ("write_note", "propose_pattern"),
-    ];
+    /// `write_note` (shared with agents) suggesting `propose_pattern`. Its
+    /// wording is a follow-up; nothing new may join it.
+    const KNOWN_STALE_POINTERS: &[(&str, &str)] = &[("write_note", "propose_pattern")];
 
     #[test]
     fn chat_tools_only_point_at_tools_the_chat_has() {
-        use crate::tools::{
-            PROFILE_CHAT, PROFILE_CHAT_CODE, PROFILE_CHAT_CODE_NO_SCRIPT, PROFILE_CHAT_NO_SCRIPT,
-            is_tool_allowed_in_profile,
-        };
+        use crate::tools::{PROFILE_CHAT, PROFILE_CHAT_CODE, is_tool_allowed_in_profile};
         let reg = ToolRegistry::default_phase3a();
         let names: Vec<&str> = reg.all().iter().map(|t| t.name.as_str()).collect();
         let named_in = |text: &str| -> Vec<&str> {
@@ -297,12 +286,7 @@ mod tests {
             &[],
         )
         .expect("two runners make a choice");
-        for profile in [
-            PROFILE_CHAT,
-            PROFILE_CHAT_CODE,
-            PROFILE_CHAT_NO_SCRIPT,
-            PROFILE_CHAT_CODE_NO_SCRIPT,
-        ] {
+        for profile in [PROFILE_CHAT, PROFILE_CHAT_CODE] {
             for name in named_in(&runners) {
                 assert!(
                     is_tool_allowed_in_profile(name, profile),

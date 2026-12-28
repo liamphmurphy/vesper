@@ -14,7 +14,7 @@ use vesper_dev::evals::{
     Service as EvalsService,
 };
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, code_mode_on, is_eval_spec,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, OPTION_CODE_MODE, is_eval_spec,
 };
 use vesper_harness::core::{TurnResult, Usage};
 use vesper_mcp::{ApplicationServices, ApplicationServicesConfig, ChatTurnCaseExecutor, Deps};
@@ -154,7 +154,7 @@ async fn settle_next_eval_turn(pool: PgPool, runner: Runner, ws: Uuid, want: Set
         "eval run must carry OPTION_EVAL in resolved_spec"
     );
     assert_eq!(
-        code_mode_on(&resolved),
+        resolved.option(OPTION_CODE_MODE) == "true",
         want.expected_code_mode,
         "code_mode override mismatch for {}",
         want.expected_harness
@@ -169,11 +169,11 @@ async fn settle_next_eval_turn(pool: PgPool, runner: Runner, ws: Uuid, want: Set
     }
 
     let tools = c.run.chat_tool_names.clone().unwrap_or_default();
-    assert_eq!(
-        tools.iter().any(|t| t == "run_script"),
-        want.expected_code_mode,
-        "run_script presence in chat_tool_names must match code_mode={}",
-        want.expected_code_mode
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t == "run_script" || t == "search_tools"),
+        "Code Mode is gone, so no chat lists its tools: {tools:?}"
     );
 
     let (hidden, temporary): (bool, bool) =

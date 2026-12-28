@@ -68,7 +68,6 @@ fn full_agy_chat() -> String {
             ("readonly", "true"),
             ("web_search", "true"),
             ("image_generation", "true"),
-            ("code_mode", "true"),
         ],
         &[
             ("repo:read", "allowed"),
@@ -316,11 +315,7 @@ fn chat_outside_space_spec(harness: &str) -> Resolved {
 fn chat_in_space_spec(harness: &str) -> Resolved {
     spec(
         harness,
-        &[
-            ("sandbox", "workspace-write"),
-            ("web_search", "true"),
-            ("code_mode", "true"),
-        ],
+        &[("sandbox", "workspace-write"), ("web_search", "true")],
         &[
             ("repo:read", "allowed"),
             ("repo:write", "allowed"),
@@ -384,7 +379,12 @@ fn chats_outside_spaces_leave_space_work_out_on_every_harness() {
         assert!(space.contains("## Goal mode"), "{harness}");
         assert!(!space.contains("## Chat and Spaces"), "{harness}");
         assert!(!space.contains("propose_chat_move"), "{harness}");
-        assert!(chat.len() < space.len(), "{harness}: Chat isn't smaller");
+        // Chat swaps the Space's work sections for a short note on moving
+        // into one. Without sub agents (Local) the Space has little work to
+        // drop, so the sizes only say something where it has them.
+        if crate::agentdef::caps_of(harness).subagents {
+            assert!(chat.len() < space.len(), "{harness}: Chat isn't smaller");
+        }
     }
 }
 
@@ -639,19 +639,11 @@ fn web_guide_routes_unconfigured_cloud_harnesses_to_native_search() {
 // offered that nothing points at.
 #[test]
 fn chat_core_points_at_exactly_the_reference_skills_offered() {
-    const REFERENCES: [&str; 4] = [
-        "vesper-subagents",
-        "vesper-scripts",
-        "vesper-goals",
-        "vesper-wisps",
-    ];
+    const REFERENCES: [&str; 3] = ["vesper-subagents", "vesper-goals", "vesper-wisps"];
     for harness in crate::agentdef::HARNESSES {
         for (opts, scopes) in [
             (&[][..], &[][..]),
-            (
-                &[("code_mode", "true")][..],
-                &[("repo:write", "allowed")][..],
-            ),
+            (&[][..], &[("repo:write", "allowed")][..]),
             (
                 &[("subagents", "false")][..],
                 &[("repo:write", "denied")][..],

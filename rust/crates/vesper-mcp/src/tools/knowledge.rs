@@ -1778,7 +1778,7 @@ pub fn register(reg: &mut ToolRegistry) {
     // -----------------------------------------------------------------------
     reg.register(ToolDef::new(
         "list_home_feed",
-        "List active native SwiftUI cards on the person's Home Screen (/home), including ephemeral persona cards and live-evaluated Custom App home_feed cards, optionally filtered by lens (all, personal, engineering). Callable inside run_script.",
+        "List active native SwiftUI cards on the person's Home Screen (/home), including ephemeral persona cards and live-evaluated Custom App home_feed cards, optionally filtered by lens (all, personal, engineering).",
         json!({
             "type": "object",
             "properties": {

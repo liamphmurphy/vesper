@@ -29,7 +29,7 @@ use vesper_harness::agentdef::{
     CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
     OPTION_FEATURES_OFF, OPTION_IMAGE_GENERATION, OPTION_OUTSIDE_SPACE, OPTION_SUBAGENTS,
     OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, OptionalFeature, Resolved, ResolvedScope,
-    SECRETS_MCP_NAME, Source, caps_of, code_mode_on, features_off, mode_for,
+    SECRETS_MCP_NAME, Source, caps_of, features_off, mode_for,
 };
 
 mod preparation;
@@ -536,17 +536,6 @@ fn capability_changes(before: &Resolved, after: &Resolved) -> Vec<String> {
     let (a, b) = (after.mode("wiki:write"), before.mode("wiki:write"));
     if a != b {
         changes.push(format!("your wiki:write permission is now {}", a.as_str()));
-    }
-    let on = code_mode_on(after);
-    if on != code_mode_on(before) {
-        changes.push(
-            if on {
-                "you may now use run_script (Code Mode)"
-            } else {
-                "you may no longer use run_script (Code Mode)"
-            }
-            .to_owned(),
-        );
     }
     let (was_off, now_off) = (features_off(before), features_off(after));
     let names = |fs: &[OptionalFeature], other: &[OptionalFeature]| -> Vec<&str> {

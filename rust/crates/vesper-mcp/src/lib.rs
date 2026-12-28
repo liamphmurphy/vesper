@@ -1,8 +1,8 @@
 //! Layer 3 Agent API: Streamable HTTP MCP
-//! (`/mcp`) and REST Agent API (`/api/v1/agent/*`), tool profiles, Code Mode,
-//! and Phase 0/1 persona tools.
+//! (`/mcp`) and REST Agent API (`/api/v1/agent/*`), tool profiles and
+//! Phase 0/1 persona tools.
 //!
-//! Phase 3a implements the transport, auth/profile gating, Code Mode, and the
+//! Phase 3a implements the transport, auth/profile gating and the
 //! Phase 0/1 tool modules whose backing services are already ported in
 //! `vesper-runner`. Domain services are wired at compile time via
 //! [`ApplicationServices`] on [`Deps`].
@@ -258,7 +258,6 @@ pub struct Deps {
     pub blobs: Option<Arc<blob::Store>>,
     pub node_jobs: Option<Arc<vesper_realtime::node_jobs::NodeJobDispatcher>>,
     pub local_models: Option<Arc<LocalModelService>>,
-    pub sandbox_bin: Option<String>,
     pub web_search_endpoint: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
@@ -295,7 +294,6 @@ impl Deps {
             blobs: None,
             node_jobs: None,
             local_models: None,
-            sandbox_bin: None,
             web_search_endpoint: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
@@ -324,12 +322,6 @@ impl Deps {
     #[must_use]
     pub fn with_local_models(mut self, svc: Arc<LocalModelService>) -> Self {
         self.local_models = Some(svc);
-        self
-    }
-
-    #[must_use]
-    pub fn with_sandbox_bin(mut self, bin: impl Into<String>) -> Self {
-        self.sandbox_bin = Some(bin.into());
         self
     }
 

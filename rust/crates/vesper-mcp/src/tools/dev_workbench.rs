@@ -686,7 +686,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_skill_mining_jobs",
-        "List recent background friction-based skill learning jobs (queued, running, proposed, skipped, or failed) for this chat or across the workspace. Callable inside run_script.",
+        "List recent background friction-based skill learning jobs (queued, running, proposed, skipped, or failed) for this chat or across the workspace.",
         json!({
             "type": "object",
             "properties": {
@@ -3240,8 +3240,7 @@ fn app_reference(filename: &str, size: i64, id: Uuid) -> Option<String> {
 mod tests {
     use super::*;
     use crate::tools::{
-        ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, k8s, knowledge, parity,
-        runs_coord,
+        ASIDE_TOOLS, chat, comms, customapps, dev_tools, k8s, knowledge, parity, runs_coord,
     };
 
     #[test]
@@ -3334,7 +3333,6 @@ mod tests {
     #[test]
     fn no_duplicate_names_with_existing_tool_modules() {
         let mut base = ToolRegistry::new();
-        codemode::register(&mut base);
         chat::register(&mut base);
         runs_coord::register(&mut base);
         dev_tools::register(&mut base);

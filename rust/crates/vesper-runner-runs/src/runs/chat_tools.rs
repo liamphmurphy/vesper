@@ -1,6 +1,6 @@
 //! The chat MCP surface.
 
-use vesper_harness::agentdef::{CODE_MODE_TOOLS, Resolved, code_mode_on, outside_space, tool_off};
+use vesper_harness::agentdef::{Resolved, outside_space, tool_off};
 
 /// The whole MCP surface of a chat run: workspace context, Knowledge,
 /// memory, canvases, designs, custom apps, and wiki notes (`write_note`,
@@ -60,7 +60,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "list_messaging_bridges", "send_channel_notification", "list_turn_checkpoints",
     "propose_skill", "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
-    "propose_pr_gate_settings", "propose_execution_backend", "run_script", "search_tools", "request_packages",
+    "propose_pr_gate_settings", "propose_execution_backend", "request_packages",
     "list_installed_packages", "propose_space_packages", "list_home_feed",
     "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
     "k8s_snapshot",
@@ -90,7 +90,7 @@ pub const SPACE_ONLY_CHAT_TOOLS: &[&str] = &[
     "codegraph_package_deps", "db_inspect_schema", "db_run_readonly_query", "propose_skill",
     "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
-    "propose_pr_gate_settings", "run_script", "search_tools", "request_packages",
+    "propose_pr_gate_settings", "request_packages",
     "list_installed_packages", "propose_space_packages", "get_runner_storage",
     "prune_runner_storage", "k8s_snapshot",
 ];
@@ -120,8 +120,7 @@ pub fn runs_on_host(resolved_spec: &serde_json::Value) -> bool {
 }
 
 /// The MCP surface of a chat run with `spec`: [`CHAT_TOOLS`] for where the
-/// chat is ([`chat_tool_in_place`]), less Code Mode's tools when its persona
-/// turned Code Mode off, less [`HOST_HIDDEN_CHAT_TOOLS`] on host or
+/// chat is ([`chat_tool_in_place`]), less [`HOST_HIDDEN_CHAT_TOOLS`] on host or
 /// contained, less `web_search` on harnesses with native web search when
 /// no Vesper search backend is configured, and less the tools of optional
 /// features the workspace turned off ([`tool_off`]).
@@ -130,21 +129,12 @@ pub fn chat_tools_for(spec: &Resolved) -> Vec<String> {
     let hide_vesper_web_search = vesper_harness::agentdef::caps_of(&spec.harness).native_web_search
         && spec.option(vesper_harness::agentdef::OPTION_VESPER_WEB_SEARCH) != "true";
     let outside_space = outside_space(spec);
-    without_code_mode_tools(CHAT_TOOLS, spec)
-        .into_iter()
+    CHAT_TOOLS
+        .iter()
+        .map(|name| (*name).to_owned())
         .filter(|name| chat_tool_in_place(name, outside_space))
         .filter(|name| !host || !HOST_HIDDEN_CHAT_TOOLS.contains(&name.as_str()))
         .filter(|name| !hide_vesper_web_search || name != "web_search")
         .filter(|name| !tool_off(spec, name))
-        .collect()
-}
-
-/// `tools` as owned names, dropping Code Mode's when `spec` has it off.
-pub(crate) fn without_code_mode_tools(tools: &[&str], spec: &Resolved) -> Vec<String> {
-    let on = code_mode_on(spec);
-    tools
-        .iter()
-        .filter(|name| on || !CODE_MODE_TOOLS.contains(name))
-        .map(|name| (*name).to_owned())
         .collect()
 }

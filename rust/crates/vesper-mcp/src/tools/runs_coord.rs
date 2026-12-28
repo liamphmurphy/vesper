@@ -67,7 +67,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_space_threads",
-        "List child threads managed by this Space Coordinator with live status (working, waiting_on_you, ready_for_review, paused_budget, resolved), persona, tier, token spend vs. cap, branch/PR links, pending approval count, and taint status. Callable inside run_script.",
+        "List child threads managed by this Space Coordinator with live status (working, waiting_on_you, ready_for_review, paused_budget, resolved), persona, tier, token spend vs. cap, branch/PR links, pending approval count, and taint status.",
         json!({
             "type": "object",
             "properties": {
@@ -89,7 +89,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "read_thread_digest",
-        "Read a compact structured digest for a thread in this Space (last outcome, changed files, branch/PR status, pending approvals, optional diff stats and clipped tail messages, and untrusted taint provenance) without loading its full transcript. Callable inside run_script.",
+        "Read a compact structured digest for a thread in this Space (last outcome, changed files, branch/PR status, pending approvals, optional diff stats and clipped tail messages, and untrusted taint provenance) without loading its full transcript.",
         json!({
             "type": "object",
             "properties": {
