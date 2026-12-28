@@ -23,6 +23,24 @@ final class CompanionSharingTests: XCTestCase {
         func removeData(forAccount account: String) throws { _ = lock.withLock { items.removeValue(forKey: account) } }
     }
 
+    private final class InMemoryCompanionStore: CompanionCredentialStore, @unchecked Sendable {
+        private let lock = NSLock()
+        private var token: String?
+        private var host: CompanionPairedHost?
+
+        init(token: String? = nil, host: CompanionPairedHost? = nil) {
+            self.token = token
+            self.host = host
+        }
+
+        func loadToken() -> String? { lock.withLock { token } }
+        func saveToken(_ token: String) throws { lock.withLock { self.token = token } }
+        func deleteToken() throws { lock.withLock { self.token = nil } }
+        func loadHost() -> CompanionPairedHost? { lock.withLock { host } }
+        func saveHost(_ host: CompanionPairedHost) throws { lock.withLock { self.host = host } }
+        func deleteHost() throws { lock.withLock { self.host = nil } }
+    }
+
     private var suiteName = ""
     private var defaults: UserDefaults!
 

@@ -1009,7 +1009,6 @@ fn repo_gates_yaml_runs_gpui_tests_for_desktop_changes() {
         "rust/vesper-gpui/src/main.rs",
         "rust/vesper-gpui/PARITY.md",
         "rust/crates/client/vesper-client-store/src/lib.rs",
-        "macos/Sources/VesperCore/Model/NativeRoutes.swift",
         "macos/Makefile",
     ] {
         assert!(

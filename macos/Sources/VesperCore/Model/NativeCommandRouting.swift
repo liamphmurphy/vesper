@@ -1,14 +1,6 @@
 import Foundation
 import VesperClient
 
-/// Which shell commands belong to the screen a tab shows: its toolbar, title menu and inspector, and
-/// the sidebar's navigator when the screen publishes its own (`navigatorId`). While a native screen
-/// shows, these go to it instead of the page; everything else (navigation, the page's navigator, the
-/// rail, appearance) still goes to the page.
-/// Backed by the Rust core (`shell/nav/command_routing.rs`).
-public enum NativeCommandRouting {
-}
-
 extension NativeCommand {
     var shNavInput: ShNavCommandInput {
         switch self {

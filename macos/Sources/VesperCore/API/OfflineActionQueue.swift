@@ -5,36 +5,6 @@ import VesperClient
 /// Logical grouping of queued offline actions for UI inspection and filtering.
 public typealias OfflineActionCategory = OqActionCategory
 
-extension OqActionCategory: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .capture: "capture"
-        case .chat: "chat"
-        case .calendar: "calendar"
-        case .places: "places"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "capture": self = .capture
-        case "chat": self = .chat
-        case "calendar": self = .calendar
-        case "places": self = .places
-        default: return nil
-        }
-    }
-
-    public var label: String {
-        switch self {
-        case .capture: "Quick Captures"
-        case .chat: "Chat Drafts"
-        case .calendar: "Calendar & Reminders"
-        case .places: "Saved Places"
-        }
-    }
-}
-
 /// A user-authored action queued while offline to replay automatically once an `APIClient` reconnects.
 public enum OfflineQueuedAction: Sendable, Equatable, Identifiable {
     case quickCapture(id: UUID, text: String, createdAt: Date)

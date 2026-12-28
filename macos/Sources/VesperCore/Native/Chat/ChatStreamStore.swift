@@ -68,12 +68,6 @@ extension RbStreamingMarkdownDisplay {
     }
 }
 
-/// Stabilizes in-progress streaming markdown so code fences highlight live and incomplete rich
-/// visualization fences (`chart`, `diff`, `mermaid`, `app`, etc.) render as a stable placeholder
-/// until their closing delimiter arrives.
-public enum ChatStreamingMarkdownLogic {
-}
-
 /// Live streaming state for one chat's currently writing turn.
 /// Kept per-chat so token arrival in chat A only redraws chat A's live bubble.
 /// State transitions live in the Rust core (`store/chat_stream/stream_store.rs`).

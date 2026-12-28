@@ -3,16 +3,6 @@ import VesperClient
 
 // MARK: - Outbound SMTP & Gated Draft Models
 
-/// Lifecycle states for a human-gated outbound mail draft.
-extension MailDraftStatus {
-    public var label: String {
-        peCompDraftStatusLabel(status: rawValue)
-    }
-    public var tone: String {
-        peCompDraftStatusTone(status: rawValue)
-    }
-}
-
 /// A human-gated outbound email draft or reply.
 extension MailDraft {
     public var draftStatus: MailDraftStatus? {

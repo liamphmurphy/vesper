@@ -16,12 +16,6 @@ extension CcChatSlashCommand: Identifiable {
     }
 }
 
-extension CcChatCompareOption: Identifiable {
-    public var id: String { "\(harness):\(model)" }
-}
-
-// MARK: - @persona Mention Completion
-
 public typealias ChatMentionCandidate = CcChatMentionCandidate
 
 extension CcChatMentionCandidate: Identifiable {
@@ -87,118 +81,6 @@ public enum ChatAttachmentRules {
 }
 
 // MARK: - Context Chips & Work/Knowledge Serialization
-
-public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifiable {
-    public enum Kind: String, Codable, Sendable, Hashable {
-        case artifact
-        case section
-        case page
-        case canvas
-        case recording
-        case mail
-        case calendar
-        case annotation
-        case knowledgePage
-        case knowledgeFolder
-    }
-
-    public var id: String { key }
-    public let key: String
-    public let kind: Kind
-    public let label: String
-    public let refId: String?
-    public let refKey: String?
-    public let anchor: String?
-    public let agent: String?
-    public let pinned: Bool
-
-    public init(
-        kind: Kind,
-        label: String,
-        refId: String? = nil,
-        refKey: String? = nil,
-        anchor: String? = nil,
-        agent: String? = nil,
-        pinned: Bool = false
-    ) {
-        self.kind = kind
-        self.label = label
-        self.refId = refId
-        self.refKey = refKey
-        self.anchor = anchor
-        self.agent = agent
-        self.pinned = pinned
-        self.key = ccChatContextChipKey(
-            kind: kind.rawValue, label: label, refId: refId, refKey: refKey, anchor: anchor
-        )
-    }
-
-    public var sfSymbol: String { ccChatContextChipSymbol(kind: kind.rawValue) }
-}
-
-/// Active `[[query` inline context-pinning trigger detected at the composer caret.
-
-// MARK: - Per-Chat Draft Store
-
-public struct ChatComposerDraft: Codable, Sendable, Equatable {
-    public var text: String
-    public var chips: [ChatContextChip]
-    public var updatedAt: Date
-
-    public init(text: String, chips: [ChatContextChip] = [], updatedAt: Date = Date()) {
-        self.text = text
-        self.chips = chips
-        self.updatedAt = updatedAt
-    }
-
-    public var isEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chips.isEmpty
-    }
-}
-
-public final class ChatDraftStore: @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let keyPrefix: String
-    private let lock = NSLock()
-
-    public init(defaults: UserDefaults = .standard, keyPrefix: String = "VesperNativeChatDraft.") {
-        self.defaults = defaults
-        self.keyPrefix = keyPrefix
-    }
-
-    private func storageKey(for chatId: String?) -> String {
-        let suffix = (chatId?.isEmpty == false) ? chatId! : "__new__"
-        return keyPrefix + suffix
-    }
-
-    public func load(chatId: String?) -> ChatComposerDraft? {
-        lock.withLock {
-            guard let data = defaults.data(forKey: storageKey(for: chatId)) else { return nil }
-            return try? JSONDecoder().decode(ChatComposerDraft.self, from: data)
-        }
-    }
-
-    public func save(_ draft: ChatComposerDraft, chatId: String?) {
-        lock.withLock {
-            let key = storageKey(for: chatId)
-            if draft.isEmpty {
-                defaults.removeObject(forKey: key)
-                return
-            }
-            if let data = try? JSONEncoder().encode(draft) {
-                defaults.set(data, forKey: key)
-            }
-        }
-    }
-
-    public func clear(chatId: String?) {
-        lock.withLock {
-            defaults.removeObject(forKey: storageKey(for: chatId))
-        }
-    }
-}
-
-// MARK: - Send Modes & Harness Usage Formatting
 
 public typealias ChatSendMode = CcChatSendMode
 
@@ -387,11 +269,4 @@ public enum ChatModelEffortPickerLogic {
             shouldDismiss: model.efforts.isEmpty
         )
     }
-}
-
-// MARK: - Responsive Composer Controls Layout
-
-extension CcChatControlFrame {
-    public var maxX: Double { x + width }
-    public var maxY: Double { y + height }
 }

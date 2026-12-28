@@ -112,12 +112,6 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
 
 public typealias PalettePreset = ShSetPalettePreset
 
-extension ShSetPalettePreset: Identifiable {}
-
-extension ShSetContrastWarning: Identifiable {
-    public var id: String { name }
-}
-
 /// Swift adapter backed by `rust/vesper-client/src/shell/settings/palette_tokens.rs`.
 public enum PaletteTokens {
     public static let presets: [PalettePreset] = shSetPalettePresets()

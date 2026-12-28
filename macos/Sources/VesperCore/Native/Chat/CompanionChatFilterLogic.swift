@@ -46,22 +46,3 @@ public enum CompanionChatFilterLogic {
         return chats.filter { matching.contains($0.id) }
     }
 }
-
-extension CcChatMidTurnSendMode: Identifiable {
-    public var rawValue: String {
-        switch self {
-        case .queue: "queue"
-        case .steer: "steer"
-        }
-    }
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        ccChatCompanionMidTurnModeMeta(mode: self).label
-    }
-
-    public var placeholder: String {
-        ccChatCompanionMidTurnModeMeta(mode: self).placeholder
-    }
-}

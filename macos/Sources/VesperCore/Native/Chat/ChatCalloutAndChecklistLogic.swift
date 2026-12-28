@@ -58,15 +58,3 @@ public struct ChatCalloutBlock: Sendable, Equatable, Hashable {
 extension ChatChecklistItem: Identifiable {
     public var id: Int { index }
 }
-
-extension ChatChecklistBlock {
-    public func isChecked(_ item: ChatChecklistItem, state: [String: Bool]?) -> Bool {
-        if let override = state?[String(item.index)] {
-            return override
-        }
-        return item.defaultChecked
-    }
-    public func completedCount(state: [String: Bool]?) -> Int {
-        items.filter { isChecked($0, state: state) }.count
-    }
-}

@@ -46,16 +46,6 @@ extension ShBrStackAction: RawRepresentable, Encodable, Decodable {
 
 public typealias StackExitInfo = ShBrStackExitInfo
 
-extension ShBrStackExitInfo {
-    public init(code: Int32? = nil, signal: Int32? = nil) {
-        self.init(code: code, signal: signal, stderrTail: "")
-    }
-
-    public init(code: Int32? = nil, stderrTail: String) {
-        self.init(code: code, signal: nil, stderrTail: stderrTail)
-    }
-}
-
 public struct StackHealthInput: Sendable {
     public var arch: String
     /// Darwin kernel major (`uname -r`), e.g. 24 for macOS 15.
@@ -91,10 +81,6 @@ public struct StackHealthInput: Sendable {
 
 /// Live first-run sandbox preparation snapshot rendered by the window pill, Welcome Wizard, and Chat.
 public typealias SandboxPrepState = ShBrSandboxPrepState
-
-extension ShBrSandboxPrepState {
-    public typealias Stage = ShBrSandboxPrepStage
-}
 
 private extension StackPhase {
     var rustPhase: ShBrStackPhase {

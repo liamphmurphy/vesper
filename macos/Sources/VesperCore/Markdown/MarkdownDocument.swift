@@ -95,18 +95,6 @@ public indirect enum MarkdownInline: Sendable, Equatable {
     case footnoteReference(Int)
 }
 
-/// A code block, for highlighting and Copy.
-/// A piece of math in a document: display (a `$$` block) or inline (a `$$x$$` span).
-public struct MarkdownMath: Sendable, Hashable {
-    public var tex: String
-    public var display: Bool
-
-    public init(tex: String, display: Bool) {
-        self.tex = tex
-        self.display = display
-    }
-}
-
 public struct MarkdownCodeBlock: Sendable, Hashable {
     public var code: String
     /// Shiki's language from the fence, nil for plain text.
@@ -117,33 +105,6 @@ public struct MarkdownCodeBlock: Sendable, Hashable {
         self.language = language
     }
 }
-
-extension MarkdownDocument {
-    /// Every block, depth first in reading order, footnotes last: the order the renderer numbers
-    /// code blocks in.
-    public var allBlocks: [MarkdownBlock] {
-        func walk(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
-            blocks.flatMap { block -> [MarkdownBlock] in
-                switch block {
-                case .blockquote(let inner): return [block] + walk(inner)
-                case .list(let list): return [block] + list.items.flatMap { walk($0.blocks) }
-                default: return [block]
-                }
-            }
-        }
-        return walk(blocks) + footnotes.flatMap { walk($0.blocks) }
-    }
-
-    /// The code blocks, indexed as `MarkdownRenderOptions.highlights` keys them.
-    public var codeBlocks: [MarkdownCodeBlock] {
-        allBlocks.compactMap { block in
-            guard case .code(let info, let code) = block else { return nil }
-            return MarkdownCodeBlock(code: code, language: keMarkdownSourceLanguageFromFence(info: info))
-        }
-    }
-}
-
-// MARK: - Snapshots
 
 extension MarkdownDocument {
     /// The document as JSON-compatible values in the normalized mdast shape

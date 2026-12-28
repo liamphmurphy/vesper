@@ -888,8 +888,8 @@ final class OnDeviceSpeakerDiarizer: @unchecked Sendable {
         )
     }
 
-    /// Returns neural cluster centroids (256-D WeSpeaker embeddings) formatted for
-    /// `RecordingsAPI.matchSpeakers(...)` (never includes `"Multiple"`).
+    /// Returns neural cluster centroids (256-D WeSpeaker embeddings) formatted for server-side
+    /// speaker matching (never includes `"Multiple"`).
     func clusterEmbeddings() -> [LocalCluster] {
         state.withLock { st in
             st.clusters.map { cluster in

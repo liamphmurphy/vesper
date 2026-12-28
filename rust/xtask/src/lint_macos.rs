@@ -17,8 +17,9 @@ use regex::Regex;
 /// pure forwarders to Rust exports and generated-conformance duplicates it is ~56,868 LOC; after
 /// handing domain and opted-in OpenAPI records to Rust instead of mirroring them it is ~49,243 LOC;
 /// after deleting the Swift nothing reaches since the GPUI cutover (the old SwiftUI screens' logic)
-/// it is ~25,849 LOC.
-pub const VESPER_CORE_MAX_LOC: usize = 25_900;
+/// it is ~25,849 LOC; after deleting the types and extensions neither the iPhone app nor VesperHost
+/// reaches (found by a reachability pass, confirmed by building both) it is ~20,100 LOC.
+pub const VESPER_CORE_MAX_LOC: usize = 20_100;
 
 /// Files under `macos/Sources/VesperCore/` allowed to reference `URLSession`
 /// (byte-transport pipe, TLS pinning, process health check, backup/update transfer).
@@ -41,7 +42,6 @@ const VESPER_CORE_URLSESSION_ALLOWLIST: &[&str] = &[
 const VESPER_CORE_JSON_CODEC_ALLOWLIST: &[&str] = &[
     "API/APIClient.swift",
     "API/LiveUpdates.swift",
-    "API/ReaderRetentionAPI.swift",
     "Bridge/CustomAppOSProtocol.swift",
     "Bridge/Protocol.swift",
     "Companion/CompanionConnectionManager.swift",
@@ -54,19 +54,14 @@ const VESPER_CORE_JSON_CODEC_ALLOWLIST: &[&str] = &[
     "Model/Capture.swift",
     "Model/Drop.swift",
     "Model/InboxTray.swift",
-    "Model/InspectorLogic.swift",
     "Model/Updates.swift",
     "Native/Chat/ChatCardsLogic.swift",
-    "Native/Chat/ChatComposerLogic.swift",
     "Native/Chat/ChatStreamStore.swift",
     "Native/Chat/ChatTurnActivity.swift",
-    "Native/Chat/RichBlocks/ChatRichBlocksTabletop+Rules.swift",
-    "Native/CommandPaletteLogic.swift",
     "Native/CompanionActivityLogic.swift",
     "Native/CompanionKnowledgeLogic.swift",
     "Native/KnowledgeAPI.swift",
     "Native/KnowledgeShellLogic.swift",
-    "Native/NodeGraph/RunGraphLogic.swift",
     "Native/ScheduledLogic.swift",
     "Native/SpeechFallback.swift",
     "Settings/NativeSettings.swift",
@@ -86,7 +81,6 @@ const VESPER_CORE_CODABLE_ALLOWLIST: &[&str] = &[
     "API/PRWorkbenchAPI.swift",
     "API/ReaderRetentionAPI.swift",
     "API/RunMonitor.swift",
-    "API/SkillProposalsAPI.swift",
     "Bridge/CustomAppOSProtocol.swift",
     "Bridge/Protocol.swift",
     "Companion/CompanionLiveActivityLogic.swift",
@@ -94,16 +88,9 @@ const VESPER_CORE_CODABLE_ALLOWLIST: &[&str] = &[
     "Model/SplitPaneTree.swift",
     "Model/Thermal.swift",
     "Native/ActivitySceneModel.swift",
-    "Native/Chat/ChatComposerLogic.swift",
     "Native/Chat/ChatTurnActivity.swift",
-    "Native/Chat/DockChatsAPI.swift",
     "Native/Chat/RichBlocks/ChatRichBlocksTabletop+Rules.swift",
-    "Native/Chat/RichBlocks/ChatRichBlocksTabletop.swift",
-    "Native/CommandPaletteLogic.swift",
-    "Native/CustomAppStandaloneLogic.swift",
-    "Native/HttpClientAPI.swift",
     "Native/KnowledgeAPI.swift",
-    "Native/NodeGraph/ELKLayoutEngine.swift",
     "Native/SpeechFallback.swift",
     "Settings/NativeSettings.swift",
     "Settings/PaletteTokens.swift",
