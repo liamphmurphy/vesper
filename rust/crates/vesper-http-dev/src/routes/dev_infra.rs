@@ -1544,8 +1544,7 @@ async fn decide_push_request(
                 )
                 .await;
             } else {
-                let staged_lfs =
-                    vesper_core::lfs::parse_staged_lfs_objects(&declined.lfs_objects);
+                let staged_lfs = vesper_core::lfs::parse_staged_lfs_objects(&declined.lfs_objects);
                 if !staged_lfs.is_empty() {
                     vesper_dev::pushreq::cleanup_staged_lfs_objects(&blobs, &staged_lfs).await;
                 }

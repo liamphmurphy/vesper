@@ -225,9 +225,8 @@ pub async fn upload_staged_lfs_objects(
                         staged.oid
                     )),
                 })?;
-            let mut bytes = Vec::with_capacity(
-                usize::try_from(staged.size.min(64 << 20)).unwrap_or(0),
-            );
+            let mut bytes =
+                Vec::with_capacity(usize::try_from(staged.size.min(64 << 20)).unwrap_or(0));
             blob_obj.body.read_to_end(&mut bytes).await.map_err(|e| {
                 PushReqError::Refusal(format!(
                     "Failed to read staged Git LFS object {}: {e}",

@@ -160,7 +160,10 @@ pub fn format_lfs_size(bytes: u64) -> String {
 /// `[Git LFS · 4.2 MiB · sha256:9f3a1b2c…]`).
 pub fn format_lfs_badge(ptr: &LfsPointer) -> String {
     let short = ptr.oid.get(..8).unwrap_or(&ptr.oid);
-    format!("[Git LFS · {} · sha256:{short}…]", format_lfs_size(ptr.size))
+    format!(
+        "[Git LFS · {} · sha256:{short}…]",
+        format_lfs_size(ptr.size)
+    )
 }
 
 /// Parses a `push_requests.lfs_objects` JSONB value into verified entries.
@@ -179,9 +182,8 @@ mod tests {
     #[test]
     fn parse_valid_and_invalid_lfs_pointers() {
         let oid = "9f3a1b2c0000000000000000000000000000000000000000000000000000abcd";
-        let ptr_text = format!(
-            "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4404019\n"
-        );
+        let ptr_text =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4404019\n");
         let parsed = parse_lfs_pointer(ptr_text.as_bytes()).expect("valid pointer");
         assert_eq!(parsed.oid, oid);
         assert_eq!(parsed.size, 4_404_019);

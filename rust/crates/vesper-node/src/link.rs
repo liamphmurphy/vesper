@@ -1194,7 +1194,9 @@ impl NodeLinkClient {
         }
         if (self.config.isolation == ISOLATION_MICROVM
             || crate::git::detect_verified_git_lfs_binary().is_some())
-            && !caps.iter().any(|c| c == vesper_node_proto::NODE_CAP_GIT_LFS)
+            && !caps
+                .iter()
+                .any(|c| c == vesper_node_proto::NODE_CAP_GIT_LFS)
         {
             caps.push(vesper_node_proto::NODE_CAP_GIT_LFS.to_string());
         }

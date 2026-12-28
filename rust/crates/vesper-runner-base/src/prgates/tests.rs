@@ -632,7 +632,10 @@ lfs_required_globs:
     )
     .expect("valid binary policy yaml");
     assert_eq!(cfg.max_non_lfs_binary_bytes, Some(5_242_880));
-    assert_eq!(cfg.lfs_required_globs, vec!["assets/**/*.png", "assets/**/*.glb"]);
+    assert_eq!(
+        cfg.lfs_required_globs,
+        vec!["assets/**/*.png", "assets/**/*.glb"]
+    );
 
     // Reject max_non_lfs_binary_bytes: 0
     assert!(parse_yaml(b"version: 1\nmax_non_lfs_binary_bytes: 0\n").is_err());
@@ -670,7 +673,12 @@ lfs_required_globs:
     assert_eq!(paired.status, STATUS_SKIPPED);
 
     // 2. Game source extensions (.gd, .lua, .wgsl, .glsl, .hlsl) still require paired tests.
-    for ext in ["scripts/player.gd", "scripts/ai.lua", "shaders/water.wgsl", "shaders/bloom.glsl"] {
+    for ext in [
+        "scripts/player.gd",
+        "scripts/ai.lua",
+        "shaders/water.wgsl",
+        "shaders/bloom.glsl",
+    ] {
         let code_only = [diff(ext, "modified", 12, 2)];
         let res = check_test_paired(&cfg, &code_only);
         assert_eq!(

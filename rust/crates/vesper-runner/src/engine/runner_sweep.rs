@@ -614,23 +614,19 @@ impl Runner {
         let Some(blobs) = &self.blobs else {
             return;
         };
-        let rows = match crate::store::code_review::stale_lfs_staged_push_requests(&self.pool, 50)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                tracing::warn!(%err, "sweep stale lfs staging");
-                return;
-            }
-        };
+        let rows =
+            match crate::store::code_review::stale_lfs_staged_push_requests(&self.pool, 50).await {
+                Ok(rows) => rows,
+                Err(err) => {
+                    tracing::warn!(%err, "sweep stale lfs staging");
+                    return;
+                }
+            };
         for (req_id, raw_objs) in rows {
             let staged = vesper_core::lfs::parse_staged_lfs_objects(&raw_objs);
             for obj in &staged {
                 if let Err(err) = blobs
-                    .delete(
-                        vesper_core::config::BLOB_LFS_STAGING_BUCKET,
-                        &obj.blob_key,
-                    )
+                    .delete(vesper_core::config::BLOB_LFS_STAGING_BUCKET, &obj.blob_key)
                     .await
                 {
                     tracing::warn!(

@@ -794,6 +794,10 @@ diff --git a/mode.sh b/mode.sh\nold mode 100644\nnew mode 100755\n"
 
         let old_lfs = got[2].lfs.as_ref().expect("deleted lfs");
         assert_eq!(old_lfs.old_oid.as_deref(), Some(oid1));
-        assert!(old_lfs.summary.starts_with("- assets/old.glb [Git LFS · 512.0 KiB"));
+        assert!(
+            old_lfs
+                .summary
+                .starts_with("- assets/old.glb [Git LFS · 512.0 KiB")
+        );
     }
 }

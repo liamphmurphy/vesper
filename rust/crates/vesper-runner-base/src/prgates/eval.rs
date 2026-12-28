@@ -920,10 +920,7 @@ pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateR
     let unscanned_note = if binary_unscanned_files.is_empty() {
         String::new()
     } else {
-        format!(
-            " · binary_unscanned_files={}",
-            binary_unscanned_files.len()
-        )
+        format!(" · binary_unscanned_files={}", binary_unscanned_files.len())
     };
 
     if !violations.is_empty() {
@@ -932,7 +929,9 @@ pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateR
             "{secret_hits} secret hit(s), {pattern_hits} forbidden pattern hit(s)"
         )];
         if binary_policy_hits > 0 {
-            parts.push(format!("{binary_policy_hits} binary/LFS policy violation(s)"));
+            parts.push(format!(
+                "{binary_policy_hits} binary/LFS policy violation(s)"
+            ));
         }
         res.summary = format!("{}{unscanned_note}", parts.join(" · "));
         if violations.len() > 12 {
@@ -978,9 +977,7 @@ fn patch_is_lfs_pointer(patch: &str) -> bool {
         return true;
     }
     let added = extract_added_lines(patch);
-    if !added.is_empty()
-        && vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")).is_some()
-    {
+    if !added.is_empty() && vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")).is_some() {
         return true;
     }
     false

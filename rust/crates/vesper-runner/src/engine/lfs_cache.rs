@@ -331,7 +331,10 @@ impl LfsCacheStore {
         }
 
         self.misses.fetch_add(1, Ordering::Relaxed);
-        if let Err(resp) = self.fetch_and_verify_into_cache(client, &grant, oid, &obj_path).await {
+        if let Err(resp) = self
+            .fetch_and_verify_into_cache(client, &grant, oid, &obj_path)
+            .await
+        {
             return resp;
         }
 
@@ -617,7 +620,9 @@ pub(crate) async fn handle_lfs_batch_proxy(
 
     let mut upstream_url = upstream_base.clone();
     let base = upstream_url.path().trim_end_matches('/').to_string();
-    upstream_url.set_path(&format!("{base}/{owner}/{bare_repo}.git/info/lfs/objects/batch"));
+    upstream_url.set_path(&format!(
+        "{base}/{owner}/{bare_repo}.git/info/lfs/objects/batch"
+    ));
     upstream_url.set_query(None);
 
     let mut rb = client
@@ -763,11 +768,7 @@ async fn read_bounded_response(resp: reqwest::Response, max_bytes: usize) -> Res
     Ok(out)
 }
 
-fn passthrough_error_response(
-    status: StatusCode,
-    headers: &HeaderMap,
-    body: Vec<u8>,
-) -> Response {
+fn passthrough_error_response(status: StatusCode, headers: &HeaderMap, body: Vec<u8>) -> Response {
     let mut out = Response::builder().status(status);
     for (k, v) in headers {
         if matches!(

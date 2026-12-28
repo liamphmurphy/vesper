@@ -2493,10 +2493,7 @@ impl Runner {
             let mut files_for_scan = input.files.clone();
             if secrets_cfg.max_non_lfs_binary_bytes.is_some() && is_commit(&input.head_sha) {
                 for f in &mut files_for_scan {
-                    if f.status != "deleted"
-                        && f.binary
-                        && !f.lfs_pointer
-                        && f.size_bytes.is_none()
+                    if f.status != "deleted" && f.binary && !f.lfs_pointer && f.size_bytes.is_none()
                     {
                         let spec = format!("{}:{}", input.head_sha, f.path);
                         if let Ok((out, _, 0)) = self

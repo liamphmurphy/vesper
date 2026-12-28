@@ -912,7 +912,10 @@ fn bundle_script_with_lfs_extracts_verified_manifest_and_rejects_missing_or_corr
     let repo = ws.join("repo");
     std::fs::create_dir_all(&ws).unwrap();
 
-    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(
+        tmp.path(),
+        &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+    );
     git(&ws, &["clone", "-q", bare.to_str().unwrap(), "repo"]);
     git(&repo, &["config", "user.name", "Test"]);
     git(&repo, &["config", "user.email", "test@example.com"]);
@@ -925,9 +928,8 @@ fn bundle_script_with_lfs_extracts_verified_manifest_and_rejects_missing_or_corr
     let payload = b"godot-binary-sprite-payload-9876543210";
     let oid = hex::encode(Sha256::digest(payload));
     let size = payload.len() as u64;
-    let pointer = format!(
-        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n"
-    );
+    let pointer =
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n");
     std::fs::create_dir_all(repo.join("assets")).unwrap();
     std::fs::write(repo.join("assets/hero.png"), &pointer).unwrap();
     git(&repo, &["add", "assets/hero.png"]);
@@ -935,7 +937,12 @@ fn bundle_script_with_lfs_extracts_verified_manifest_and_rejects_missing_or_corr
 
     let bundle_rel = ".vesper-run/push/test1.bundle";
     let manifest_rel = ".vesper-run/push/test1.lfs.json";
-    let script = bundle_script_with_lfs("repo", "refs/heads/feat/lfs-asset", bundle_rel, Some(manifest_rel));
+    let script = bundle_script_with_lfs(
+        "repo",
+        "refs/heads/feat/lfs-asset",
+        bundle_rel,
+        Some(manifest_rel),
+    );
 
     // 1. Missing local .git/lfs/objects/... MUST fail with exit 8.
     let out_missing = Command::new("sh")

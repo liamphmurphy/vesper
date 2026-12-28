@@ -1134,9 +1134,11 @@ async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> 
         };
         let owner = owner.to_owned();
         let bare_repo = repo_seg.strip_suffix(".git").unwrap_or(repo_seg).to_owned();
-        let Ok(body_bytes) =
-            axum::body::to_bytes(req.into_body(), super::lfs_cache::MAX_LFS_BATCH_REQUEST_BYTES)
-                .await
+        let Ok(body_bytes) = axum::body::to_bytes(
+            req.into_body(),
+            super::lfs_cache::MAX_LFS_BATCH_REQUEST_BYTES,
+        )
+        .await
         else {
             return proxy_error(
                 StatusCode::BAD_REQUEST,

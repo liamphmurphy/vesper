@@ -237,7 +237,8 @@ pub(super) const ASSISTANT_PR_GATES_SECTION: &str = r#"
 - When a gate fails, fix the root cause, commit and run `run_pr_gates` again until it passes. If staging still catches a failure after `request_push`, Vesper may start follow-up remediation turns for you to fix it.
 - Skip the gates only when the person asks: don't run `run_pr_gates`; call `request_push` with `skip_gates: true` and `skip_gates_reason` quoting what they said. The secrets scan still runs and the push still waits for their approval.
 - Call request_push only for branches made in this chat. Never force-push. Say the push is requested, not done, and share the branch name and PR URL once it's open.
-- Gate config: `get_pr_gate_config`, `infer_repo_gates`, `validate_gates_yaml` and `propose_pr_gate_settings`. Never edit `.vesper/gates.yaml` when gate storage is `internal`, and ask the person first when it's `unset`."#;
+- Git LFS: new LFS objects are SHA-256-verified and held in Vesper's `lfs-staging` bucket during staging and uploaded to GitHub's LFS Batch API only upon push approval or auto-ship. Binary/LFS asset-only PRs pass `test_paired`, and `no_secrets_and_patterns` reports `binary_unscanned_files` explicitly.
+- Gate config: `get_pr_gate_config`, `infer_repo_gates`, `validate_gates_yaml` and `propose_pr_gate_settings`. Optional binary guardrails in `.vesper/gates.yaml`: `max_non_lfs_binary_bytes` (defaults to 5 MiB when `.gitattributes` uses `filter=lfs`) and `lfs_required_globs`. Never edit `.vesper/gates.yaml` when gate storage is `internal`, and ask the person first when it's `unset`."#;
 
 pub(super) const ASSISTANT_VIDEO_SECTION: &str = r#"
 

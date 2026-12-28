@@ -1769,12 +1769,14 @@ async fn git_lfs_proxy_blocks_uploads_enforces_auth_isolation_and_caches_verifie
     );
 
     // 3. First download is a cache miss (fetches & verifies SHA-256); second is a cache HIT.
-    let (st_get1, bytes1) = send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
+    let (st_get1, bytes1) =
+        send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
     assert_eq!(st_get1, StatusCode::OK);
     assert_eq!(bytes1.as_bytes(), blob_payload.as_slice());
     assert_eq!(download_hits.load(Ordering::SeqCst), 1);
 
-    let (st_get2, bytes2) = send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
+    let (st_get2, bytes2) =
+        send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
     assert_eq!(st_get2, StatusCode::OK);
     assert_eq!(bytes2.as_bytes(), blob_payload.as_slice());
     assert_eq!(
@@ -1864,7 +1866,11 @@ fn inject_microvm_lfs_git_config_env_binds_trusted_binary_and_respects_disabled(
 
     // Disabled injects nothing.
     let mut disabled = env.clone();
-    inject_microvm_lfs_git_config_env(&mut disabled, "disabled", Some("https://github.com/acme/game.git"));
+    inject_microvm_lfs_git_config_env(
+        &mut disabled,
+        "disabled",
+        Some("https://github.com/acme/game.git"),
+    );
     assert_eq!(disabled["GIT_CONFIG_COUNT"], base_count.to_string());
 
     // Auto/enabled appends trusted /usr/bin/git-lfs entries and lfs.url.
@@ -1879,7 +1885,10 @@ fn inject_microvm_lfs_git_config_env_binds_trusted_binary_and_respects_disabled(
             )
         })
         .collect();
-    assert_eq!(pairs["filter.lfs.process"], "/usr/bin/git-lfs filter-process");
+    assert_eq!(
+        pairs["filter.lfs.process"],
+        "/usr/bin/git-lfs filter-process"
+    );
     assert_eq!(pairs["filter.lfs.clean"], "/usr/bin/git-lfs clean -- %f");
     assert_eq!(pairs["filter.lfs.smudge"], "/usr/bin/git-lfs smudge -- %f");
     assert_eq!(pairs["filter.lfs.required"], "true");
