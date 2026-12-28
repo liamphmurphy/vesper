@@ -36,8 +36,9 @@ use crate::error::NodeError;
 use crate::git::{
     capture_and_push_shadow_checkpoint, check_git_clean_worktree,
     cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns, host_ssh_configured,
-    prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
-    resolve_host_repo_checkouts, resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
+    prepare_isolated_subagent_worktree, prepare_repo_checkouts, refresh_origin_for_plan,
+    resolve_and_push_branch, resolve_host_repo_checkouts, resolve_repo_target_dir,
+    synthesize_and_cleanup_subagent_worktree,
 };
 use crate::redact::{redactor_for_env, redactor_for_tokens};
 use crate::safe_fs;
@@ -3010,6 +3011,21 @@ impl ProcessTurnExecutor {
                     &ctx.cancel,
                 )
                 .await?;
+                // A Plan turn can't fetch (its checkout is read-only to it),
+                // so it reads origin as the node just fetched it.
+                if !prepare_only && crate::turn_common::plan_mode(&ctx.spec) {
+                    let notes = refresh_origin_for_plan(
+                        &workspace_dir,
+                        &checkout_repos,
+                        cred_guard.env(),
+                        &ctx.cancel,
+                    )
+                    .await;
+                    if !notes.is_empty() {
+                        ctx.spec.prompt =
+                            format!("[Vesper: {}.]\n\n{}", notes.join("; "), ctx.spec.prompt);
+                    }
+                }
             }
 
             crate::turn_code::record_bases(&workspace_dir, &ctx.spec.repo_checkouts).await;

@@ -346,6 +346,7 @@ impl Workspace {
                     avatar: None,
                     status: None,
                     personal,
+                    plan: d.plan_mark(n),
                     fade: is_assistant
                         && n + 1 == d.page.messages.len()
                         && !self.hub.appearance.still
@@ -456,6 +457,7 @@ impl Workspace {
             row = row.child(self.chat_attachment(i, file, m.author == "You", cx));
         }
         row.children(cards)
+            .children(self.plan_card(i, n, cx))
             .children(asides)
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))

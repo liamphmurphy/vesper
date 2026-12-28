@@ -454,6 +454,11 @@ fn same_workspace(a: &Resolved, b: &Resolved) -> bool {
     key(a) == key(b)
 }
 
+/// Prefixed to a Plan message that follows a Plan reply: the person is
+/// discussing the plan they have, so the reply amends it rather than
+/// starting over. Whether they asked for a new one is the model's call.
+pub(crate) const PLAN_FOLLOW_UP_NOTE: &str = "[Vesper: this message follows up on your plan. Answer it and amend the plan where it changes, restating only the steps that change; write a fresh plan only if the person asks for one.]\n\n";
+
 /// The harness options a chat's capabilities set that a segment can change
 /// between turns: each invocation reads them afresh.
 const REFRESHED_OPTIONS: [&str; 4] = [
@@ -1504,6 +1509,13 @@ impl Service {
         }
         if input.research {
             prompt = format!("{RESEARCH_PLAN_NOTE}{prompt}");
+        }
+        if chat.plan_mode
+            && qc::last_reply_was_plan(&mut *conn, chat.id)
+                .await
+                .map_err(db)?
+        {
+            prompt = format!("{PLAN_FOLLOW_UP_NOTE}{prompt}");
         }
         // A mention picks who answers (and queues the rest); otherwise
         // whoever spoke last carries on. The message may also set how long
