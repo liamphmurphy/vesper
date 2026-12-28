@@ -756,7 +756,7 @@ fn subagent_core(spec: &Resolved) -> String {
 /// this turn (`turn_common::harness_options`, the tool policy and the MCP
 /// server), so this only says what to hand back instead.
 const PLAN_MODE_CORE: &str = "## Plan mode\n\n\
-Plan mode is on: this turn only reads. Investigate, then reply with a plan the person can approve: the steps, what each one changes, and the risks and open questions. Don't edit files, push, write to Knowledge or act on outside services; Vesper blocks those tools while Plan mode is on, and this overrides standing instructions to make changes or open a PR. The person carries out the plan by turning Plan mode off.\n\n";
+Plan mode is on: this turn only reads. Investigate, then reply with a plan the person can approve: the steps, what each one changes, and the risks and open questions. Don't edit files, push, write to Knowledge or act on outside services; Vesper blocks those tools while Plan mode is on, and this overrides standing instructions to make changes or open a PR. If you have a shell, the checkout is read-only: builds and tests still run (their output goes to scratch), and a command that changes the checkout fails. The person carries out the plan by turning Plan mode off.\n\n";
 
 const GOAL_MODE_CORE: &str = "## Goal mode\n\n\
 For multi-turn engineering work with a checkable end state that will take 3+ turns (ports, migrations), you can suggest Goal mode once per task. Read the `vesper-goals` skill before calling `propose_goal` and during a Goal run.\n\n";
