@@ -900,3 +900,99 @@ async fn host_backend_prefers_ssh_for_bundle_push_and_falls_back_to_https() {
     assert_eq!(outcome_fb.head_sha.as_deref(), Some(head.as_str()));
     e.finish().await;
 }
+
+#[test]
+fn bundle_script_with_lfs_extracts_verified_manifest_and_rejects_missing_or_corrupt_objects() {
+    use sha2::{Digest as _, Sha256};
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bare = tmp.path().join("origin.git");
+    let ws = tmp.path().join("ws");
+    let repo = ws.join("repo");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&ws, &["clone", "-q", bare.to_str().unwrap(), "repo"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-qm", "init"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+
+    git(&repo, &["checkout", "-q", "-b", "feat/lfs-asset"]);
+    let payload = b"godot-binary-sprite-payload-9876543210";
+    let oid = hex::encode(Sha256::digest(payload));
+    let size = payload.len() as u64;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n"
+    );
+    std::fs::create_dir_all(repo.join("assets")).unwrap();
+    std::fs::write(repo.join("assets/hero.png"), &pointer).unwrap();
+    git(&repo, &["add", "assets/hero.png"]);
+    git(&repo, &["commit", "-qm", "Add hero sprite"]);
+
+    let bundle_rel = ".vesper-run/push/test1.bundle";
+    let manifest_rel = ".vesper-run/push/test1.lfs.json";
+    let script = bundle_script_with_lfs("repo", "refs/heads/feat/lfs-asset", bundle_rel, Some(manifest_rel));
+
+    // 1. Missing local .git/lfs/objects/... MUST fail with exit 8.
+    let out_missing = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&ws)
+        .output()
+        .expect("run sh");
+    assert_eq!(out_missing.status.code(), Some(8));
+    assert!(
+        String::from_utf8_lossy(&out_missing.stderr).contains("missing local Git LFS object"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_missing.stderr)
+    );
+
+    // 2. Corrupt object bytes MUST fail SHA-256 verification with exit 8.
+    let lfs_obj_path = repo
+        .join(".git/lfs/objects")
+        .join(&oid[0..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    std::fs::create_dir_all(lfs_obj_path.parent().unwrap()).unwrap();
+    let mut corrupt = payload.to_vec();
+    corrupt[0] ^= 0xff;
+    std::fs::write(&lfs_obj_path, &corrupt).unwrap();
+    let out_corrupt = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&ws)
+        .output()
+        .expect("run sh");
+    assert_eq!(out_corrupt.status.code(), Some(8));
+    assert!(
+        String::from_utf8_lossy(&out_corrupt.stderr).contains("SHA-256 verification"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_corrupt.stderr)
+    );
+
+    // 3. Valid object passes and emits verified manifest JSON.
+    std::fs::write(&lfs_obj_path, payload).unwrap();
+    let out_ok = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&ws)
+        .output()
+        .expect("run sh");
+    assert!(
+        out_ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_ok.stdout).contains(BUNDLE_MARKER));
+    let manifest_raw = std::fs::read_to_string(ws.join(manifest_rel)).expect("manifest");
+    let entries: Vec<vesper_core::lfs::GuestLfsObject> =
+        serde_json::from_str(&manifest_raw).expect("valid json");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].oid, oid);
+    assert_eq!(entries[0].size, size);
+    assert_eq!(entries[0].path, "assets/hero.png");
+}

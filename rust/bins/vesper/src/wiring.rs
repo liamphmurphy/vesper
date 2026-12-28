@@ -40,10 +40,22 @@ use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 /// resolution, and skill usage telemetry. `github_api_url` is `GITHUB_API_URL`
 /// ("" means api.github.com).
 pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
+    wire_runner_collaborators_with_blobs(runner, github_api_url, None);
+}
+
+/// Like [`wire_runner_collaborators`], also providing `blobs` so auto-ship
+/// push requests can upload staged Git LFS objects from `lfs-staging` and clean
+/// them up afterwards.
+pub fn wire_runner_collaborators_with_blobs(
+    runner: &mut Runner,
+    github_api_url: &str,
+    blobs: Option<Arc<vesper_core::blob::Store>>,
+) {
     let pool = runner.pool.clone();
-    runner.push_github = Some(Arc::new(PushGitHubAdapter::new(
+    runner.push_github = Some(Arc::new(PushGitHubAdapter::with_blobs(
         pool.clone(),
         github_api_url,
+        blobs,
     )));
     runner.draft_pr_backup = Some(Arc::new(DraftBackupAdapter::new(github_api_url)));
     runner.pr_gate_code_graph = Some(Arc::new(PrGateCodeGraphAdapter));
@@ -179,13 +191,23 @@ pub struct PushGitHubAdapter {
     pool: PgPool,
     /// "" is api.github.com.
     base_url: String,
+    blobs: Option<Arc<vesper_core::blob::Store>>,
 }
 
 impl PushGitHubAdapter {
     pub fn new(pool: PgPool, base_url: impl Into<String>) -> Self {
+        Self::with_blobs(pool, base_url, None)
+    }
+
+    pub fn with_blobs(
+        pool: PgPool,
+        base_url: impl Into<String>,
+        blobs: Option<Arc<vesper_core::blob::Store>>,
+    ) -> Self {
         Self {
             pool,
             base_url: base_url.into(),
+            blobs,
         }
     }
 
@@ -267,11 +289,12 @@ impl PushGitHub for PushGitHubAdapter {
         Box::pin(async move {
             let gh = self.gh(token);
             let pool = self.pool.clone();
+            let blobs = self.blobs.clone();
             let req = to_db_request(claimed);
             // Once shipping starts, the outcome must be recorded even if the
             // turn is cancelled, so it runs in its own task.
             let task = tokio::spawn(async move {
-                let shipped = pushreq::ship(&gh, &req).await;
+                let shipped = pushreq::ship_with_blobs(&gh, blobs.as_deref(), &req).await;
                 let ok = shipped.is_ok();
                 let done = pushreq::finish(&pool, &req, shipped.as_ref()).await;
                 (done, ok)

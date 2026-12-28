@@ -1529,10 +1529,26 @@ async fn decide_push_request(
         })?;
         // Like shipping, the follow-up runs in its own task so a dropped
         // client can't leak the staging ref or skip the coordinator sync.
-        let (pool, id, chat_id) = (state.pool.clone(), declined.id, declined.chat_id);
+        let (pool, blobs, id, chat_id) = (
+            state.pool.clone(),
+            Arc::clone(&state.blobs),
+            declined.id,
+            declined.chat_id,
+        );
         tokio::spawn(async move {
             if !token.is_empty() {
-                vesper_dev::pushreq::discard(&github_client(&token), &declined).await;
+                vesper_dev::pushreq::discard_with_blobs(
+                    &github_client(&token),
+                    Some(&blobs),
+                    &declined,
+                )
+                .await;
+            } else {
+                let staged_lfs =
+                    vesper_core::lfs::parse_staged_lfs_objects(&declined.lfs_objects);
+                if !staged_lfs.is_empty() {
+                    vesper_dev::pushreq::cleanup_staged_lfs_objects(&blobs, &staged_lfs).await;
+                }
             }
             sync_push_coordinator(&pool, chat_id).await;
         })
@@ -1648,9 +1664,10 @@ async fn decide_push_request(
     // Shipping, recording and the coordinator sync run in their own task so a
     // dropped HTTP client can't cancel them mid-flight.
     let pool = state.pool.clone();
+    let blobs = Arc::clone(&state.blobs);
     let gh = github_client(&token);
     let handle = tokio::spawn(async move {
-        let res = vesper_dev::pushreq::ship(&gh, &claimed).await;
+        let res = vesper_dev::pushreq::ship_with_blobs(&gh, Some(&blobs), &claimed).await;
         let done = vesper_dev::pushreq::finish(&pool, &claimed, res.as_ref()).await?;
         let has_pr = done.pr_url.as_deref().is_some_and(|s| !s.is_empty());
         if res.is_ok() && done.state == "pushed" && has_pr {

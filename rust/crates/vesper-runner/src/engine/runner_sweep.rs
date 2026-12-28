@@ -187,6 +187,7 @@ impl Runner {
         Box::pin(self.sweep_orphan_run_dirs(ctx)).await;
         Box::pin(self.enforce_runs_disk_budget(ctx)).await;
         Box::pin(self.prune_nix_cache_lru(ctx)).await;
+        Box::pin(self.sweep_stale_lfs_staging(ctx)).await;
         Box::pin(self.refresh_nixpkgs_pins(ctx)).await;
         if self.workflows.is_some() || self.scheduled.is_some() {
             Box::pin(self.sweep_link_previews(ctx)).await;
@@ -603,6 +604,47 @@ impl Runner {
         for k in keys.into_iter().filter(|k| !k.is_empty()) {
             if let Err(err) = store.delete(&self.cfg.attachment_bucket, &k).await {
                 tracing::warn!(key = %k, %err, "delete link preview object");
+            }
+        }
+    }
+
+    /// Reaps orphaned blobs in `lfs-staging` belonging to declined, failed,
+    /// pushed, or expired (>7d) push requests.
+    pub async fn sweep_stale_lfs_staging(&self, _ctx: &Ctx) {
+        let Some(blobs) = &self.blobs else {
+            return;
+        };
+        let rows = match crate::store::code_review::stale_lfs_staged_push_requests(&self.pool, 50)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(%err, "sweep stale lfs staging");
+                return;
+            }
+        };
+        for (req_id, raw_objs) in rows {
+            let staged = vesper_core::lfs::parse_staged_lfs_objects(&raw_objs);
+            for obj in &staged {
+                if let Err(err) = blobs
+                    .delete(
+                        vesper_core::config::BLOB_LFS_STAGING_BUCKET,
+                        &obj.blob_key,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        push_request = %req_id,
+                        blob_key = %obj.blob_key,
+                        %err,
+                        "delete stale lfs-staging blob"
+                    );
+                }
+            }
+            if let Err(err) =
+                crate::store::code_review::clear_push_request_lfs_objects(&self.pool, req_id).await
+            {
+                tracing::warn!(push_request = %req_id, %err, "clear push_requests.lfs_objects");
             }
         }
     }

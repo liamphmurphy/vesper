@@ -199,6 +199,17 @@ impl<'a> GateReportSummary<'a> {
 /// Points the request's branch at its reviewed commit and opens its PR (or
 /// marks an existing draft PR ready for review when `r.draft` is false).
 pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqError> {
+    ship_with_blobs(gh, None, r).await
+}
+
+/// Like [`ship`], uploading any staged Git LFS objects from `blobs`
+/// (`lfs-staging` bucket) to GitHub's LFS Batch API right before promoting the
+/// git branch ref, and deleting the staged LFS blobs once shipped.
+pub async fn ship_with_blobs(
+    gh: &GitHub,
+    blobs: Option<&vesper_core::blob::Store>,
+    r: &PushRequest,
+) -> Result<ShipResult, PushReqError> {
     let Some((owner, name)) = parse_repo(&r.repo_url) else {
         return Err(PushReqError::Refusal(
             "Vesper only pushes to github.com repositories.".to_owned(),
@@ -266,6 +277,19 @@ pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqErr
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, base, "base comparison failed; shipping anyway"),
         }
+    }
+
+    let staged_lfs = vesper_core::lfs::parse_staged_lfs_objects(&r.lfs_objects);
+    if !staged_lfs.is_empty() {
+        let Some(blobs) = blobs else {
+            return Err(PushReqError::Refusal(
+                "This push carries staged Git LFS objects, but blob storage is unavailable on the server."
+                    .to_owned(),
+            ));
+        };
+        super::lfs::upload_staged_lfs_objects(gh, blobs, &r.repo_url, &staged_lfs)
+            .await
+            .map_err(refuse)?;
     }
 
     push_branch_ref(gh, &owner, &name, &r.branch, sha).await?;
@@ -360,11 +384,32 @@ pub async fn ship(gh: &GitHub, r: &PushRequest) -> Result<ShipResult, PushReqErr
     if let Some(staging) = r.staging_ref.as_deref().filter(|s| !s.is_empty()) {
         gh.delete_checkpoint(&owner, &name, staging).await;
     }
+    if let Some(blobs) = blobs
+        && !staged_lfs.is_empty()
+    {
+        super::lfs::cleanup_staged_lfs_objects(blobs, &staged_lfs).await;
+    }
     Ok(out)
 }
 
 /// Drops a declined or replaced request's staging ref, best effort.
 pub async fn discard(gh: &GitHub, r: &PushRequest) {
+    discard_with_blobs(gh, None, r).await;
+}
+
+/// Like [`discard`], also deleting any staged Git LFS blobs held in `blobs`
+/// (`lfs-staging` bucket) so rejected pushes never leak local storage.
+pub async fn discard_with_blobs(
+    gh: &GitHub,
+    blobs: Option<&vesper_core::blob::Store>,
+    r: &PushRequest,
+) {
+    if let Some(blobs) = blobs {
+        let staged_lfs = vesper_core::lfs::parse_staged_lfs_objects(&r.lfs_objects);
+        if !staged_lfs.is_empty() {
+            super::lfs::cleanup_staged_lfs_objects(blobs, &staged_lfs).await;
+        }
+    }
     let Some((owner, name)) = parse_repo(&r.repo_url) else {
         return;
     };

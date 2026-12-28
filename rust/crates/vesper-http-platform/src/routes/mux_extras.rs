@@ -40,7 +40,9 @@ use vesper_core::secrets::SecretBox;
 use vesper_db::identity::User;
 use vesper_db::models::PushRequest;
 use vesper_db::secrets::Service as SecretsService;
-use vesper_dev::pushreq::{GitHub, discard as discard_push_request};
+use vesper_dev::pushreq::{
+    GitHub, cleanup_staged_lfs_objects, discard_with_blobs as discard_push_request_with_blobs,
+};
 use vesper_http_runs::routes::{chats_runs, personas_workflows};
 use vesper_knowledge::artifacts::{PageChange, Service as ArtifactService};
 use vesper_knowledge::wiki::Service as WikiService;
@@ -1135,9 +1137,15 @@ async fn clear_mission_queue(
                             std::env::var("GITHUB_API_URL").unwrap_or_default(),
                             token,
                         );
-                        discard_push_request(&gh, &declined).await;
+                        discard_push_request_with_blobs(&gh, Some(&state.blobs), &declined).await;
                     }
-                    Ok(_) | Err(AppError::NotFound | AppError::NoSecretsKey(_)) => {}
+                    Ok(_) | Err(AppError::NotFound | AppError::NoSecretsKey(_)) => {
+                        let staged_lfs =
+                            vesper_core::lfs::parse_staged_lfs_objects(&declined.lfs_objects);
+                        if !staged_lfs.is_empty() {
+                            cleanup_staged_lfs_objects(&state.blobs, &staged_lfs).await;
+                        }
+                    }
                     Err(e) => return Err(e.into()),
                 }
                 let mut conn = state

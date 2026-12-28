@@ -295,6 +295,39 @@ WHERE id = $1 AND state = 'pending' RETURNING {PUSH_REQUEST_COLUMNS}"
     .await
 }
 
+/// Returns push requests that are no longer active (`declined`, `failed`,
+/// `pushed`, or older than 7 days and not currently `pushing`) while still
+/// referencing staged Git LFS objects in `lfs_objects`.
+pub async fn stale_lfs_staged_push_requests<'e>(
+    db: impl PgExecutor<'e>,
+    limit: i64,
+) -> sqlx::Result<Vec<(Uuid, serde_json::Value)>> {
+    sqlx::query_as(
+        "SELECT id, lfs_objects FROM push_requests \
+         WHERE jsonb_typeof(lfs_objects) = 'array' \
+           AND jsonb_array_length(lfs_objects) > 0 \
+           AND (state IN ('declined', 'failed', 'pushed') \
+                OR (state != 'pushing' AND created_at < now() - interval '7 days')) \
+         ORDER BY created_at ASC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Clears `push_requests.lfs_objects` after staged blobs have been deleted from
+/// the `lfs-staging` bucket.
+pub async fn clear_push_request_lfs_objects<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE push_requests SET lfs_objects = '[]'::jsonb WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// `PushedChatPRsForRepo` (`code_review.sql`).
 pub async fn pushed_chat_prs_for_repo<'e>(
     db: impl PgExecutor<'e>,

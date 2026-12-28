@@ -58,9 +58,10 @@ use super::microvm_backend::{GitProxy, MicroVm, path_clean, path_join, proxy_cli
 use super::pr_gates::{PR_GATE_MAX_FILE_BYTES, PushGateBase, split_non_empty_lines};
 use super::push_staging::{
     BASE_MARKER, BUNDLE_MARKER, HostGitPusher, PUSH_ROOT, STAGED_MARKER, WORKFLOWS_MARKER,
-    bundle_path, bundle_script, https_url, last_line, marker_value, parse_repo,
-    parse_target_tip_markers, push_bundle_script, push_checkpoint_bundle_script, push_error_detail,
-    redact_and_budget_code_changes, stage_dir, staging_branch,
+    bundle_path, bundle_script, bundle_script_with_lfs, https_url, last_line, lfs_manifest_path,
+    marker_value, parse_repo, parse_target_tip_markers, push_bundle_script,
+    push_checkpoint_bundle_script, push_error_detail, redact_and_budget_code_changes, stage_dir,
+    staging_branch,
 };
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::subagent_worktree::last_lines;
@@ -1890,6 +1891,14 @@ impl PushGateBase for WorkspaceBaseTreeHost<'_> {
     }
 }
 
+async fn cleanup_partial_lfs(blobs: &dyn super::runner_lifecycle::Blobs, keys: &[String]) {
+    for key in keys {
+        let _ = blobs
+            .delete(vesper_core::config::BLOB_LFS_STAGING_BUCKET, key)
+            .await;
+    }
+}
+
 impl Runner {
     /// Stages a push request from the host: bundles the branch in the guest with no credentials,
     /// copies the bundle to a private host directory, pushes to the staging ref from the host with
@@ -1907,13 +1916,25 @@ impl Runner {
     ) -> Result<PushRequest, String> {
         let id = req.id.to_string();
         let guest_bundle = bundle_path(&id);
+        let guest_lfs_manifest = lfs_manifest_path(&id);
         let res = self
-            .stage_on_host_inner(ctx, c, req, dir, repo_url, token, &id, &guest_bundle)
+            .stage_on_host_inner(
+                ctx,
+                c,
+                req,
+                dir,
+                repo_url,
+                token,
+                &id,
+                &guest_bundle,
+                &guest_lfs_manifest,
+            )
             .await;
         let cleanup = format!(
-            "rm -rf {} {}",
+            "rm -rf {} {} {}",
             shell_quote(&stage_dir(&id)),
-            shell_quote(&guest_bundle)
+            shell_quote(&guest_bundle),
+            shell_quote(&guest_lfs_manifest)
         );
         let _ = self
             .run_script(
@@ -1927,6 +1948,167 @@ impl Runner {
         res
     }
 
+    /// Reads the credential-free LFS manifest produced inside the workspace,
+    /// streams each referenced `.git/lfs/objects/<aa>/<bb>/<oid>` file to the
+    /// host, re-verifies its SHA-256 digest and size against server caps, and
+    /// stores the verified bytes in Vesper's `lfs-staging` blob bucket (never
+    /// uploading to GitHub until push approval / auto-ship).
+    pub(super) async fn stage_lfs_objects_from_workspace(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        req: &PushRequest,
+        dir: &str,
+        guest_lfs_manifest: &str,
+    ) -> Result<Vec<vesper_core::lfs::StagedLfsObject>, String> {
+        use std::collections::HashSet;
+        use vesper_core::config::BLOB_LFS_STAGING_BUCKET;
+        use vesper_core::lfs::{
+            GuestLfsObject, MAX_LFS_OBJECT_BYTES, MAX_LFS_PUSH_TOTAL_BYTES, StagedLfsObject,
+            is_valid_lfs_oid,
+        };
+
+        const MAX_LFS_MANIFEST_BYTES: u64 = 4 << 20;
+        let host_tmp = HostTempDir::new("vesper-lfs-stage-").map_err(|e| e.to_string())?;
+        let host_manifest = host_tmp.path().join("lfs.json");
+        if let Err(err) = copy_guest_file_to_host(
+            &ctx.cancel,
+            self.backend.as_ref(),
+            &c.run.id.to_string(),
+            guest_lfs_manifest,
+            &host_manifest,
+            MAX_LFS_MANIFEST_BYTES,
+        )
+        .await
+        {
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(Vec::new());
+            }
+            return Err(format!("read staged LFS manifest: {err}"));
+        }
+        let raw_manifest = tokio::fs::read(&host_manifest)
+            .await
+            .map_err(|e| format!("read staged LFS manifest: {e}"))?;
+        if raw_manifest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries: Vec<GuestLfsObject> = serde_json::from_slice(&raw_manifest)
+            .map_err(|e| format!("parse staged LFS manifest: {e}"))?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(blobs) = &self.blobs else {
+            return Err(
+                "This push includes Git LFS objects, but blob storage is not configured on this server."
+                    .to_string(),
+            );
+        };
+
+        let mut staged: Vec<StagedLfsObject> = Vec::with_capacity(entries.len());
+        let mut uploaded_keys: Vec<String> = Vec::new();
+        let mut seen_oids: HashSet<String> = HashSet::new();
+        let mut total_bytes: u64 = 0;
+
+        for entry in entries {
+            if !is_valid_lfs_oid(&entry.oid) {
+                cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                return Err(format!(
+                    "Invalid Git LFS object id {:?} in staged manifest.",
+                    entry.oid
+                ));
+            }
+            if entry.size > MAX_LFS_OBJECT_BYTES {
+                cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                return Err(format!(
+                    "Git LFS object {} ({}) exceeds the {} MiB per-object staging limit.",
+                    entry.path,
+                    vesper_core::lfs::format_lfs_size(entry.size),
+                    MAX_LFS_OBJECT_BYTES >> 20
+                ));
+            }
+            let blob_key = format!("{}/{}", req.id, entry.oid);
+            if seen_oids.insert(entry.oid.clone()) {
+                total_bytes = total_bytes.saturating_add(entry.size);
+                if total_bytes > MAX_LFS_PUSH_TOTAL_BYTES {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Staged Git LFS objects exceed the {} GiB per-push limit.",
+                        MAX_LFS_PUSH_TOTAL_BYTES >> 30
+                    ));
+                }
+                let rel_obj = format!(
+                    ".git/lfs/objects/{}/{}/{}",
+                    &entry.oid[0..2],
+                    &entry.oid[2..4],
+                    entry.oid
+                );
+                let guest_obj_rel = if dir == "." || dir.is_empty() {
+                    rel_obj
+                } else {
+                    path_join(dir, &rel_obj)
+                };
+                let host_obj_path = host_tmp.path().join(format!("{}.bin", entry.oid));
+                if let Err(err) = copy_guest_file_to_host(
+                    &ctx.cancel,
+                    self.backend.as_ref(),
+                    &c.run.id.to_string(),
+                    &guest_obj_rel,
+                    &host_obj_path,
+                    entry.size.min(MAX_LFS_OBJECT_BYTES),
+                )
+                .await
+                {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Failed to read Git LFS object {} ({}): {err}",
+                        entry.oid, entry.path
+                    ));
+                }
+                let bytes = match tokio::fs::read(&host_obj_path).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                        return Err(format!(
+                            "Failed to read host temp LFS object {}: {err}",
+                            entry.oid
+                        ));
+                    }
+                };
+                let actual_oid = hex::encode(Sha256::digest(&bytes));
+                if actual_oid != entry.oid || bytes.len() as u64 != entry.size {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Git LFS object {} ({}) failed host SHA-256 verification.",
+                        entry.oid, entry.path
+                    ));
+                }
+                if let Err(err) = blobs
+                    .put(
+                        BLOB_LFS_STAGING_BUCKET,
+                        &blob_key,
+                        bytes,
+                        "application/octet-stream",
+                    )
+                    .await
+                {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Failed to stage Git LFS object {} in Vesper blob store: {err}",
+                        entry.oid
+                    ));
+                }
+                uploaded_keys.push(blob_key.clone());
+            }
+            staged.push(StagedLfsObject {
+                oid: entry.oid,
+                size: entry.size,
+                path: entry.path,
+                blob_key,
+            });
+        }
+        Ok(staged)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn stage_on_host_inner(
         &self,
@@ -1938,6 +2120,7 @@ impl Runner {
         token: &str,
         id: &str,
         guest_bundle: &str,
+        guest_lfs_manifest: &str,
     ) -> Result<PushRequest, String> {
         let staging = staging_branch(req.id);
         let (out, err) = self
@@ -1945,7 +2128,12 @@ impl Runner {
                 ctx,
                 c.run.id,
                 "vesper-push-bundle",
-                &bundle_script(dir, &format!("refs/heads/{}", req.branch), guest_bundle),
+                &bundle_script_with_lfs(
+                    dir,
+                    &format!("refs/heads/{}", req.branch),
+                    guest_bundle,
+                    Some(guest_lfs_manifest),
+                ),
                 &HashMap::new(),
             )
             .await;
@@ -1988,6 +2176,10 @@ impl Runner {
         )
         .await
         .map_err(|e| format!("read staged bundle: {e}"))?;
+
+        let staged_lfs = self
+            .stage_lfs_objects_from_workspace(ctx, c, req, dir, guest_lfs_manifest)
+            .await?;
 
         let host_bare = host_tmp.path().join("stage.git");
         let (out, err) = run_host_push_bundle(
@@ -2093,6 +2285,7 @@ impl Runner {
             &commits,
             &display_files,
             gate_report,
+            Some(serde_json::to_value(&staged_lfs).unwrap_or_else(|_| serde_json::json!([]))),
         )
         .await
     }
@@ -2109,6 +2302,7 @@ impl Runner {
         commits: &[Commit],
         files: &[CodeChange],
         gate_report: Option<Value>,
+        lfs_objects: Option<Value>,
     ) -> Result<PushRequest, String> {
         let p = SetPushRequestStagedParams {
             id: req.id,
@@ -2119,7 +2313,7 @@ impl Runner {
             commits: serde_json::to_value(commits).unwrap_or(Value::Null),
             files: serde_json::to_value(files).unwrap_or(Value::Null),
             gate_report,
-            lfs_objects: None,
+            lfs_objects,
         };
         match cancellable(ctx, async {
             set_push_request_staged(&self.pool, &p).await.map_err(db)
@@ -2244,6 +2438,7 @@ impl Runner {
             &commits,
             &display,
             gate_report,
+            None,
         )
         .await
         .map(Some)
