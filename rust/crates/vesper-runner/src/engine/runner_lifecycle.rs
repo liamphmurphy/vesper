@@ -1087,6 +1087,9 @@ impl Runner {
         let _ = cancellable(ctx, async {
             qr::set_run_workspace(&self.pool, run_id, None)
                 .await
+                .map_err(db)?;
+            qr::set_run_workspace_host_path(&self.pool, run_id, None)
+                .await
                 .map_err(db)
         })
         .await;

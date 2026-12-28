@@ -1182,6 +1182,11 @@ pub enum ClientFrame {
         turn_id: String,
         run_id: String,
         lease_id: String,
+        /// Host filesystem path of the run's checkout directory on the
+        /// executing node, when it keeps checkouts directly on the host.
+        /// Older nodes and servers omit/ignore this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_host_path: Option<String>,
     },
     LeaseReject {
         turn_id: String,
@@ -1672,6 +1677,7 @@ mod tests {
                 turn_id: "turn-1".into(),
                 run_id: "run-1".into(),
                 lease_id: "lease-1".into(),
+                workspace_host_path: Some("/var/lib/vesper/workspaces/run-1".into()),
             },
             ClientFrame::LeaseReject {
                 turn_id: "turn-2".into(),
@@ -1780,6 +1786,20 @@ mod tests {
             let decoded: ClientFrame = serde_json::from_str(&raw).unwrap();
             assert_eq!(&decoded, frame);
         }
+        // Older nodes omit `workspace_host_path`; deserialization stays compatible.
+        let legacy: ClientFrame = serde_json::from_str(
+            r#"{"type":"lease_accept","turn_id":"t1","run_id":"r1","lease_id":"l1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy,
+            ClientFrame::LeaseAccept {
+                turn_id: "t1".into(),
+                run_id: "r1".into(),
+                lease_id: "l1".into(),
+                workspace_host_path: None,
+            }
+        );
     }
 
     #[test]

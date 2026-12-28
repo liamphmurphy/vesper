@@ -287,6 +287,7 @@ pub async fn tick_workspace_cleanup_via_node(
             .await
         {
             Ok(res) if res.ok => {
+                let _ = qr::set_run_workspace_host_path(pool, row.run_id, None).await;
                 let _ = qs::add_run_event(
                     pool,
                     row.run_id,
@@ -430,17 +431,23 @@ pub async fn tick_workspace_release_via_node(
                 continue;
             }
         };
-        let event = match outcome {
-            Ok(o) if o.removed || o.missing => json!({
-                "state": "workspace_cleaned",
-                "node_id": row.node_id,
-                "via": "release",
-            }),
-            Ok(o) if !o.kept.is_empty() => json!({
-                "state": "workspace_kept",
-                "node_id": row.node_id,
-                "files": o.kept,
-            }),
+        let (removed, event) = match outcome {
+            Ok(o) if o.removed || o.missing => (
+                true,
+                json!({
+                    "state": "workspace_cleaned",
+                    "node_id": row.node_id,
+                    "via": "release",
+                }),
+            ),
+            Ok(o) if !o.kept.is_empty() => (
+                false,
+                json!({
+                    "state": "workspace_kept",
+                    "node_id": row.node_id,
+                    "files": o.kept,
+                }),
+            ),
             // Neither removed nor kept: nothing to record, try again later.
             Ok(_) => continue,
             Err(err) => {
@@ -448,6 +455,9 @@ pub async fn tick_workspace_release_via_node(
                 continue;
             }
         };
+        if removed {
+            let _ = qr::set_run_workspace_host_path(pool, row.run_id, None).await;
+        }
         if let Err(err) = qs::add_run_event(pool, row.run_id, "lifecycle", &event).await {
             tracing::warn!(run = %row.run_id, %err, "host_job_workers: record workspace release");
         }

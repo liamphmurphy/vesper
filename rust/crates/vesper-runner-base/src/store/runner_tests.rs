@@ -399,6 +399,29 @@ async fn holds_and_run_bookkeeping() {
         }]
     );
 
+    // Node Link runs never set `workspace_volume`; `run_workspace_host_paths`
+    // must still return `workspace_host_path` until cleanup clears it.
+    set_run_workspace(db, run, None).await.unwrap();
+    assert_eq!(
+        run_workspace_host_paths(db, &[run]).await.unwrap(),
+        [RunWorkspaceHostPathsRow {
+            id: run,
+            path: "/host/run".into()
+        }]
+    );
+    set_run_workspace_host_path(db, run, None).await.unwrap();
+    assert!(
+        run_workspace_host_paths(db, &[run])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Restore for the ended_runs_with_workspace assertions below.
+    set_run_workspace(db, run, Some("vol-1")).await.unwrap();
+    set_run_workspace_host_path(db, run, Some("/host/run"))
+        .await
+        .unwrap();
+
     assert!(ended_runs_with_workspace(db, &[]).await.unwrap().is_empty());
     sqlx::query("UPDATE runs SET state = 'completed' WHERE id = $1")
         .bind(run)

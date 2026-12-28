@@ -469,6 +469,13 @@ async fn runs_list_get_events_cancel_and_costs() {
     let list = json_body(resp).await;
     assert!(list["runs"].is_array());
 
+    // Node Link runs record `workspace_host_path` without setting `workspace_volume`.
+    sqlx::query("UPDATE runs SET workspace_host_path = '/tmp/vesper-test-checkout', workspace_volume = NULL WHERE id = $1")
+        .bind(uuid::Uuid::parse_str(&run_id).unwrap())
+        .execute(f.pool())
+        .await
+        .unwrap();
+
     // GET /api/v1/runs/{id}
     let resp = send_json(
         &app,
@@ -481,6 +488,7 @@ async fn runs_list_get_events_cancel_and_costs() {
     assert_eq!(resp.status(), StatusCode::OK);
     let got = json_body(resp).await;
     assert_eq!(got["run"]["id"], run_id);
+    assert_eq!(got["run"]["workspace_path"], "/tmp/vesper-test-checkout");
     assert!(!got["events"].as_array().unwrap().is_empty());
 
     // GET /api/v1/runs/{id}/events

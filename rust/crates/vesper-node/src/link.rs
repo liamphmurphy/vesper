@@ -2135,6 +2135,12 @@ impl NodeLinkClient {
     {
         let turn_id = spec.turn_id.clone();
         let run_id = spec.run_id.clone();
+        let workspace_host_path =
+            if !lease_id.starts_with("subagent-") && spec.parent_workspace_run_id.is_none() {
+                self.executor.workspace_host_path(&run_id)
+            } else {
+                None
+            };
 
         if let Some(active) = state.active_turns.get_mut(&turn_id) {
             // Idempotent re-assignment of a turn already running here (the
@@ -2150,6 +2156,7 @@ impl NodeLinkClient {
                 turn_id,
                 run_id,
                 lease_id,
+                workspace_host_path,
             };
             return send_client_frame(ws_write, &accept).await;
         }
@@ -2203,6 +2210,7 @@ impl NodeLinkClient {
             turn_id: turn_id.clone(),
             run_id: run_id.clone(),
             lease_id: lease_id.clone(),
+            workspace_host_path,
         };
         send_client_frame(ws_write, &accept).await?;
 

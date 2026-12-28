@@ -1722,6 +1722,7 @@ async fn handle_node_text_frame(
             turn_id,
             run_id,
             lease_id,
+            workspace_host_path,
         } => {
             let accepted = match state.node_leases.handle_lease_accept(
                 authed_node_id,
@@ -1736,7 +1737,17 @@ async fn handle_node_text_frame(
                 }
             };
             match persist_lease_accept(&state.pool, &accepted).await {
-                Ok(true) => true,
+                Ok(true) => {
+                    if let Some(path) = workspace_host_path.as_deref().map(str::trim).filter(|p| {
+                        p.starts_with('/') && p.len() <= 4096 && !p.chars().any(char::is_control)
+                    }) && let Ok(rid) = Uuid::parse_str(&accepted.run_id)
+                        && let Err(err) =
+                            qrunner::set_run_workspace_host_path(&state.pool, rid, Some(path)).await
+                    {
+                        tracing::warn!(run = %rid, %err, "record node run workspace host path");
+                    }
+                    true
+                }
                 Ok(false) => {
                     // The turn is no longer running (or not in this node's
                     // workspace): the lease is void, so the node must stop.
@@ -4006,6 +4017,7 @@ mod tests {
                 turn_id: turn_id.to_string(),
                 run_id: run.id.to_string(),
                 lease_id: lease_id.clone(),
+                workspace_host_path: None,
             })
             .unwrap()
             .into(),
@@ -5807,6 +5819,7 @@ mod tests {
                 turn_id: turn_id.to_string(),
                 run_id: run_id.to_string(),
                 lease_id: lease_id.clone(),
+                workspace_host_path: None,
             },
         )
         .await;
@@ -6052,6 +6065,7 @@ mod tests {
                 turn_id: turn_id.to_string(),
                 run_id: run_id.to_string(),
                 lease_id: lease_id.clone(),
+                workspace_host_path: None,
             },
         )
         .await;

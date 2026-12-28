@@ -43,6 +43,10 @@ impl<C: ControlJobs> HostControlExecutor<C> {
 }
 
 impl<C: ControlJobs> TurnExecutor for HostControlExecutor<C> {
+    fn workspace_host_path(&self, run_id: &str) -> Option<String> {
+        self.inner.workspace_host_path(run_id)
+    }
+
     fn clear_idle_sessions(&self) {
         self.inner.clear_idle_sessions();
     }

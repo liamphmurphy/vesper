@@ -2195,10 +2195,7 @@ async fn to_runs(pool: &PgPool, ws: Uuid, rows: &[Run]) -> Result<Vec<RunDto>, A
             (None, None, None)
         };
 
-        let workspace_path = r
-            .workspace_volume
-            .as_ref()
-            .and_then(|_| r.workspace_host_path.clone());
+        let workspace_path = r.workspace_host_path.clone();
         let dispatched_by = r
             .dispatched_by_user_id
             .and_then(|uid| dir.users.get(&uid))
