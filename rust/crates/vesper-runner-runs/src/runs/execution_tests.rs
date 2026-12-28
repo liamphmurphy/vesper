@@ -2721,3 +2721,122 @@ async fn plan_mode_sticks_to_the_chat_and_blocks_writes_on_the_same_segment() {
         .unwrap();
     assert_eq!(d.decision, "allow", "{}", d.reason);
 }
+
+// Plan mode's shell rides on the node: only a turn on a node that holds its
+// writes (`plan_write_guard:<isolation>`) runs shell commands, and then
+// under the chat's own approval mode. Commits and pushes, file edits and a
+// subagent's calls stay refused either way.
+#[tokio::test]
+async fn plan_mode_shell_runs_only_where_the_node_holds_writes() {
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, Some("studio")).await;
+    let chat = e.chat(Some(sp.id), "look around").await;
+    // Allow all: an allowed call answers at once instead of waiting on a card.
+    sqlx::query(
+        "UPDATE chat_sessions SET host_approval_mode = 'yolo', plan_mode = true WHERE id = $1",
+    )
+    .bind(chat.id)
+    .execute(e.pool())
+    .await
+    .unwrap();
+    e.release(chat.id).await;
+    let input = ChatMessageInput {
+        body: "plan the migration".into(),
+        ..ChatMessageInput::default()
+    }
+    .from_person();
+    e.svc
+        .post_chat_message(e.ws, e.user, chat.id, input)
+        .await
+        .unwrap();
+    let run = e.running(chat.id).await;
+    let (_, spec) = e.current_spec(chat.id).await;
+    assert_eq!(spec["harness_options"]["plan_mode"], "true");
+    sqlx::query("UPDATE runs SET assigned_node_id = 'studio' WHERE id = $1")
+        .bind(run)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    let run_row = q::get_run(e.pool(), run, e.ws).await.unwrap().unwrap();
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run_row.agent_id,
+        run_id: Some(run),
+    };
+    let policy = ToolPolicyService::new(e.pool().clone());
+    let check = |tool: &str, input: Value| ToolCheck {
+        tool: tool.into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        project_dir: None,
+        wait: Duration::ZERO,
+    };
+    let decide = |tool: &'static str, input: Value| {
+        let (policy, caller, check) = (policy.clone(), caller.clone(), check(tool, input));
+        async move { policy.check_tool(&caller, &check).await.unwrap() }
+    };
+    let set_caps = |caps: Vec<String>| {
+        let pool = e.pool().clone();
+        async move {
+            sqlx::query("UPDATE runner_nodes SET capabilities = $1 WHERE id = 'studio'")
+                .bind(caps)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let build = || json!({"command": "cargo check --workspace"});
+
+    // A node that doesn't hold writes (an older one, or Linux host mode).
+    set_caps(vec!["contained_guard_elsewhere".into()]).await;
+    let d = decide("Bash", build()).await;
+    assert_eq!(d.decision, "deny");
+    assert_eq!(d.reason, crate::policy::tool::PLAN_MODE_DENIAL);
+    // A guard for another isolation doesn't vouch for this one.
+    // (The wire value nodes advertise: `vesper_node_proto::plan_write_guard_capability`.)
+    set_caps(vec!["plan_write_guard:contained".into()]).await;
+    assert_eq!(decide("Bash", build()).await.decision, "deny");
+
+    set_caps(vec!["plan_write_guard:host".into()]).await;
+    let d = decide("Bash", build()).await;
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    let d = decide("Bash", json!({"command": "git log --oneline -5"})).await;
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+    for (tool, input) in [
+        ("Bash", json!({"command": "git push origin HEAD"})),
+        ("Bash", json!({"command": "git commit -am wip"})),
+        ("Edit", json!({"file_path": "src/lib.rs"})),
+        ("Write", json!({"file_path": "src/lib.rs"})),
+    ] {
+        let d = decide(tool, input.clone()).await;
+        assert_eq!(d.decision, "deny", "{tool} {input}");
+        assert_eq!(
+            d.reason,
+            crate::policy::tool::PLAN_MODE_DENIAL,
+            "{tool} {input}"
+        );
+    }
+    // A subagent is judged on its own spec, and its node never guards it.
+    let mut sub: Resolved = serde_json::from_value(spec.clone()).unwrap();
+    sub.harness_options.insert(
+        vesper_harness::agentdef::OPTION_PLAN_MODE.into(),
+        "true".into(),
+    );
+    let d = policy
+        .check_tool_with_spec(&caller, &sub, &check("Bash", build()))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "deny", "{}", d.reason);
+
+    // A revoked node vouches for nothing.
+    sqlx::query("UPDATE runner_nodes SET revoked_at = now() WHERE id = 'studio'")
+        .execute(e.pool())
+        .await
+        .unwrap();
+    assert_eq!(decide("Bash", build()).await.decision, "deny");
+}

@@ -79,6 +79,14 @@ pub struct ToolCheck {
     pub wait: Duration,
 }
 
+/// Which turn a policy check is for: a run's own, or a subagent's (judged
+/// against the subagent's spec, and never write-guarded by its node).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Main,
+    Subagent,
+}
+
 /// Authenticated caller context for a tool policy check.
 #[derive(Clone, Debug)]
 pub struct PolicyCaller {
@@ -586,7 +594,8 @@ impl ToolPolicyService {
             return Ok(ToolDecision::deny(check_tool_run_deny_reason(caller)));
         };
         let spec: Resolved = serde_json::from_value(run.resolved_spec.clone()).unwrap_or_default();
-        self.check_tool_with_run(caller, &run, &spec, check).await
+        self.check_tool_with_run(caller, &run, &spec, check, Turn::Main)
+            .await
     }
 
     pub async fn check_tool_with_spec(
@@ -598,7 +607,8 @@ impl ToolPolicyService {
         let Some(run) = self.fetch_live_run(caller).await? else {
             return Ok(ToolDecision::deny(check_tool_run_deny_reason(caller)));
         };
-        self.check_tool_with_run(caller, &run, spec, check).await
+        self.check_tool_with_run(caller, &run, spec, check, Turn::Subagent)
+            .await
     }
 
     async fn fetch_live_run(&self, caller: &PolicyCaller) -> Result<Option<RunRow>, sqlx::Error> {
@@ -616,12 +626,31 @@ impl ToolPolicyService {
         Ok(run.filter(|r| r.agent_id == caller.agent_id && r.state == "running"))
     }
 
+    /// Whether the node running `run` holds the writes of its Plan mode
+    /// turns at the OS level for the run's isolation: it advertises
+    /// [`vesper_node_proto::plan_write_guard_capability`], read live like
+    /// the approval mode below.
+    async fn plan_writes_held(&self, run: &RunRow) -> Result<bool, sqlx::Error> {
+        let capability =
+            vesper_node_proto::plan_write_guard_capability(run_isolation(&run.resolved_spec));
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM runs r JOIN runner_nodes n \
+               ON n.id = r.assigned_node_id AND n.workspace_id = r.workspace_id \
+             WHERE r.id = $1 AND n.revoked_at IS NULL AND $2 = ANY(n.capabilities))",
+        )
+        .bind(run.id)
+        .bind(capability)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     async fn check_tool_with_run(
         &self,
         caller: &PolicyCaller,
         run: &RunRow,
         spec: &Resolved,
         check: &ToolCheck,
+        turn: Turn,
     ) -> Result<ToolDecision, sqlx::Error> {
         if spec.option(agentdef::OPTION_NO_TOOLS) == "true" {
             return Ok(ToolDecision::deny("This turn has no tools"));
@@ -752,7 +781,20 @@ impl ToolPolicyService {
         }
 
         let scopes = tool_scopes(&check.tool, &check.input).unwrap_or_default();
-        if (agentdef::reads_only(spec) || step_running) && !scopes.is_empty() {
+        // A Plan mode turn whose node holds its writes runs shell commands
+        // like any other turn (scopes, then the person's approval mode):
+        // the checkout stays read-only whatever the command does. A command
+        // that plainly changes the repo (commit, push) is still refused up
+        // front, and a segment that only reads never gets a shell.
+        let held_plan_shell = turn == Turn::Main
+            && !step_running
+            && agentdef::plan_mode_on(spec)
+            && spec.option("readonly") != "true"
+            && is_shell_tool(&check.tool)
+            && !scopes.is_empty()
+            && scopes.iter().all(|s| s == "repo:read" || s == "tests:run")
+            && self.plan_writes_held(run).await?;
+        if !held_plan_shell && (agentdef::reads_only(spec) || step_running) && !scopes.is_empty() {
             if scopes.len() == 1 && scopes[0] == "repo:read" {
                 return Ok(ToolDecision::allow());
             }
