@@ -12628,6 +12628,7 @@ components:
         current_backend: { $ref: "#/components/schemas/ExecutionBackend", description: "Where the chat's current segment runs; absent with no segment" }
         host_node: { $ref: "#/components/schemas/HostNode", description: "The machine host turns run on; absent: any online host node" }
         approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+        plan_mode: { type: boolean, description: "The chat is in Plan mode: its turns only read and plan, and change nothing in the repository, Knowledge or outside services." }
         waiting_for_host: { type: boolean, description: "A turn is waiting for its host machine to come online" }
         waiting_since: { type: string, format: date-time }
         host_run_ids: { type: array, items: { type: string, format: uuid }, description: "This chat's segments that ran on the person's machine (host or contained); assistant messages with these run ids get a HOST badge (SANDBOXED when also in contained_run_ids)" }
@@ -12656,6 +12657,7 @@ components:
         backend: { type: string, enum: [microvm, host, contained, default], description: "default follows the space default. 409 host or contained in a locked space." }
         host_node_id: { type: string, description: "A host runner node id, or empty for the space's machine" }
         approval_mode: { $ref: "#/components/schemas/HostApprovalMode" }
+        plan_mode: { type: boolean, description: "Turns Plan mode on or off from the chat's next turn. A running turn keeps the mode it began in." }
         remove_host_tool_allows: { type: array, items: { type: string }, description: "Labels of allow-in-this-chat entries to remove" }
         clear_host_tool_allows: { type: boolean, description: "Remove every allow-in-this-chat entry" }
     ExecutionBackendProposal:

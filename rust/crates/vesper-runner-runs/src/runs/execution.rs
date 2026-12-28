@@ -273,6 +273,9 @@ pub struct ChatExecutionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_node: Option<HostNodeView>,
     pub approval_mode: String,
+    /// The chat is in Plan mode: its turns only read and plan.
+    #[serde(default)]
+    pub plan_mode: bool,
     pub waiting_for_host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<DateTime<Utc>>,
@@ -392,9 +395,13 @@ pub struct ChatExecutionUpdate {
     /// A host runner node id, or empty for the space's machine.
     #[serde(default)]
     pub host_node_id: Option<String>,
-    /// `prompt` or `yolo`.
+    /// `prompt`, `auto` or `yolo`.
     #[serde(default)]
     pub approval_mode: Option<String>,
+    /// Turns Plan mode on or off from the chat's next turn: its turns read
+    /// and plan, and change nothing. A running turn keeps the mode it began in.
+    #[serde(default)]
+    pub plan_mode: Option<bool>,
     /// Labels of "allow in this chat" entries to remove (`npm test`).
     #[serde(default)]
     pub remove_host_tool_allows: Option<Vec<String>>,
@@ -719,6 +726,11 @@ impl Service {
         )
         .await
         .map_err(db)?;
+        if let Some(plan) = input.plan_mode
+            && plan != chat.plan_mode
+        {
+            one(qc::set_chat_plan_mode(&mut *tx, chat.id, plan).await)?;
+        }
         let clear = input.clear_host_tool_allows.unwrap_or(false);
         if clear || input.remove_host_tool_allows.is_some() {
             let labels = input.remove_host_tool_allows.clone().unwrap_or_default();
@@ -1340,6 +1352,7 @@ pub async fn chat_execution_view_with_pinned(
         current_backend,
         host_node,
         approval_mode: resolved.approval_mode.to_owned(),
+        plan_mode: chat.plan_mode,
         waiting_for_host,
         waiting_since,
         host_run_ids,

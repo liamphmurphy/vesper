@@ -2647,8 +2647,24 @@ async fn plan_mode_sticks_to_the_chat_and_blocks_writes_on_the_same_segment() {
         .from_person();
         e.svc.post_chat_message(e.ws, e.user, chat.id, input)
     };
+    // The composer's mode pill sets it on the chat before anything is sent.
+    let view = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                plan_mode: Some(true),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(view.plan_mode);
+    assert!(e.get(chat.id).await.plan_mode);
     e.release(chat.id).await;
-    post(Some(true), "plan the migration").await.unwrap();
+    post(None, "plan the migration").await.unwrap();
     assert!(e.get(chat.id).await.plan_mode);
     let (run, spec) = e.current_spec(chat.id).await;
     assert_eq!(run, run1, "Plan mode keeps the chat's session and checkout");
