@@ -262,10 +262,13 @@ fn isolate_home(real_home: &Path) -> Result<PathBuf, LaunchError> {
     let gemini = join(real_home, ".gemini");
     let iso_gemini = join(&iso, ".gemini");
     link_except(&gemini, &iso_gemini, &["antigravity-cli", "config"])?;
+    // `mcp/` is agy's per-server tool-schema cache, rewritten every launch.
+    // Shared, a turn could read another turn's (or the person's own) tool
+    // list, and turns running at once would overwrite each other's files.
     link_except(
         &join(&gemini, "antigravity-cli"),
         &join(&iso_gemini, "antigravity-cli"),
-        &["settings.json"],
+        &["settings.json", "mcp"],
     )?;
     link_except(
         &join(&gemini, "config"),
@@ -553,6 +556,28 @@ mod tests {
         assert_eq!(policy_hook_timeout(Some("0".into())), 20);
         assert_eq!(policy_hook_timeout(Some("junk".into())), 20);
         assert_eq!(policy_hook_timeout(Some("600".into())), 615);
+    }
+
+    #[test]
+    fn isolated_home_keeps_its_own_settings_and_tool_schema_cache() {
+        let real = std::env::temp_dir().join(format!("vesper-agy-real-{}", random_suffix()));
+        let cli = real.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(cli.join("mcp").join("vesper")).expect("mcp dir");
+        fs::create_dir_all(cli.join("brain")).expect("brain dir");
+        fs::write(cli.join("settings.json"), "{}").expect("settings");
+        fs::write(cli.join("mcp").join("vesper").join("whoami.json"), "{}").expect("schema");
+
+        let iso = isolate_home(&real).expect("isolate home");
+        let iso_cli = iso.join(".gemini").join("antigravity-cli");
+        let brain = fs::symlink_metadata(iso_cli.join("brain")).expect("brain linked");
+        let mcp = fs::symlink_metadata(iso_cli.join("mcp"));
+        let settings = fs::symlink_metadata(iso_cli.join("settings.json"));
+        fs::remove_dir_all(&iso).expect("remove isolated home");
+        fs::remove_dir_all(&real).expect("remove real home");
+
+        assert!(brain.file_type().is_symlink());
+        assert!(mcp.is_err(), "mcp/ must not be shared with the real home");
+        assert!(settings.is_err(), "settings.json must not be shared");
     }
 
     #[test]
