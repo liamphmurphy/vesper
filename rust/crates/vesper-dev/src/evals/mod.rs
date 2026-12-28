@@ -1,15 +1,10 @@
 //! Agent Eval, Replay & Harness Benchmark Lab: deterministic and rubric-based
 //! assertion scoring, model cost estimation, regression comparison across runs,
-//! built-in presets, and Postgres-backed suite/run execution.
+//! and Postgres-backed suite/run execution.
 
-pub mod presets;
 pub mod scorer;
 pub mod service;
 
-pub use presets::{
-    CODE_MODE_BENCHMARK_SUITE_NAME, PRESET_ID_CODE_MODE_BENCHMARK, PresetSummary, SuitePreset,
-    builtin_preset_summaries, code_mode_benchmark_preset, lookup_preset,
-};
 pub use scorer::{
     ASSERT_CONTAINS, ASSERT_EXACT, ASSERT_JSON_PATH_EQUALS, ASSERT_JSON_VALID,
     ASSERT_MAX_LATENCY_MS, ASSERT_MAX_LENGTH, ASSERT_MAX_TOKENS, ASSERT_MIN_LENGTH,
@@ -101,7 +96,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn db_preset_install_execute_and_compare_roundtrip() {
+    async fn db_suite_execute_and_compare_roundtrip() {
         let db = match vesper_db::testdb::new().await {
             Ok(db) => db,
             Err(e) if e.is_skip() => return,
@@ -124,19 +119,36 @@ mod tests {
         .expect("insert user");
 
         let svc = Service::new(db.pool.clone());
-        let (suite, created) = svc
-            .install_preset(ws_id, user_id, PRESET_ID_CODE_MODE_BENCHMARK)
+        let cases = ["Findings", "Backlinks", "Preferences"]
+            .iter()
+            .enumerate()
+            .map(|(i, heading)| EvalCase {
+                id: format!("case_{i}"),
+                name: format!("{heading} section"),
+                prompt: format!("Answer under a `## {heading}` heading."),
+                expected_output: format!("## {heading}\n- recorded answer"),
+                assertions: vec![Assertion {
+                    kind: ASSERT_CONTAINS.into(),
+                    value: format!("## {heading}"),
+                    weight: 1.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let suite = svc
+            .create_suite(
+                ws_id,
+                user_id,
+                CreateSuiteInput {
+                    name: "Roundtrip".into(),
+                    description: String::new(),
+                    cases,
+                },
+            )
             .await
-            .expect("install preset");
-        assert!(created);
-        assert_eq!(suite.cases.len(), 5);
-
-        let (suite2, created2) = svc
-            .install_preset(ws_id, user_id, PRESET_ID_CODE_MODE_BENCHMARK)
-            .await
-            .expect("install preset idempotent");
-        assert!(!created2);
-        assert_eq!(suite2.id, suite.id);
+            .expect("create suite");
+        assert_eq!(suite.cases.len(), 3);
 
         for harness in ["claude-code", "codex", "antigravity", "local"] {
             let stale = RunInput {
@@ -165,8 +177,8 @@ mod tests {
             .await
             .expect("execute run1");
         assert_eq!(run1.run.status, "completed");
-        assert_eq!(run1.case_results.len(), 5);
-        assert_eq!(run1.run.summary.passed_cases, 5);
+        assert_eq!(run1.case_results.len(), 3);
+        assert_eq!(run1.run.summary.passed_cases, 3);
 
         let run2 = svc
             .execute_run(
@@ -186,7 +198,7 @@ mod tests {
             .compare_runs(ws_id, user_id, run1.run.id, run2.run.id)
             .await
             .expect("compare runs");
-        assert_eq!(cmp.unchanged_count, 5);
+        assert_eq!(cmp.unchanged_count, 3);
         assert_eq!(cmp.regressed_count, 0);
 
         // Regression test: real harnesses must never silently return canned
@@ -207,7 +219,7 @@ mod tests {
                 .expect("execute run without executor");
             assert_eq!(unconfigured.run.harness, real_harness);
             assert_eq!(unconfigured.run.summary.passed_cases, 0);
-            assert_eq!(unconfigured.run.summary.failed_cases, 5);
+            assert_eq!(unconfigured.run.summary.failed_cases, 3);
             for cr in &unconfigured.case_results {
                 assert!(!cr.passed);
                 assert!(

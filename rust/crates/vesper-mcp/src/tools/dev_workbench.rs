@@ -42,7 +42,6 @@ use vesper_dev::browserext::{
 use vesper_dev::checkpoints::CheckpointError;
 use vesper_dev::evals::{
     CreateSuiteInput, EvalCase, RunInput as EvalRunInput, Service as EvalsService,
-    builtin_preset_summaries,
 };
 use vesper_dev::githubpr::{
     AddCommentInput, CheckRunLog, DraftReviewInput, GitHubPrError, ProposeReviewInput,
@@ -525,13 +524,9 @@ pub fn register(reg: &mut ToolRegistry) {
         json!({
             "type": "object",
             "properties": {
-                "preset": {
-                    "type": "string",
-                    "description": "Optional built-in preset ID to install idempotently (e.g. 'code-mode-cross-source'). When set, name/description/cases are omitted."
-                },
                 "name": {
                     "type": "string",
-                    "description": "Eval suite name, e.g. 'Go Refactoring Benchmarks' (required unless preset is set)"
+                    "description": "Eval suite name, e.g. 'Go Refactoring Benchmarks'"
                 },
                 "description": {
                     "type": "string",
@@ -2230,15 +2225,12 @@ async fn list_eval_suites_tool(ctx: ToolContext, _args: Value) -> Result<Value, 
     Ok(json!({
         "suites": suites,
         "count": count,
-        "presets": builtin_preset_summaries(),
         "url": "/evals",
     }))
 }
 
 #[derive(Deserialize, Default)]
 struct CreateEvalSuiteIn {
-    #[serde(default)]
-    preset: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -2252,18 +2244,6 @@ async fn create_eval_suite_tool(ctx: ToolContext, args: Value) -> Result<Value, 
     let input: CreateEvalSuiteIn = parse_args(args)?;
     let svc = evals_service(&ctx.deps);
     let ws = ctx.caller.agent.workspace_id;
-
-    let preset_id = input.preset.trim();
-    if !preset_id.is_empty() {
-        let (suite, created) = svc.install_preset(ws, scope.user_id, preset_id).await?;
-        return Ok(json!({
-            "id": suite.id,
-            "suite": suite,
-            "created": created,
-            "preset": preset_id,
-            "url": "/evals",
-        }));
-    }
 
     let suite = svc
         .create_suite(
