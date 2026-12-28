@@ -613,6 +613,23 @@ pub fn is_host_class(raw: &str) -> bool {
     isolation_class(raw) == ISOLATION_HOST
 }
 
+/// Prefix of the node capability [`plan_write_guard_capability`] names.
+pub const NODE_CAPABILITY_PLAN_WRITE_GUARD: &str = "plan_write_guard";
+
+/// The capability a node advertises when it runs Plan mode turns of
+/// `isolation` with their writes held by the OS: the checkout read-only,
+/// only scratch space and the harness's own state writable. The node then
+/// gives those turns a shell, and the control plane's tool policy lets
+/// their shell calls through. Both sides go by this one value, so a turn the
+/// node can't guard never gets the looser policy.
+#[must_use]
+pub fn plan_write_guard_capability(isolation: &str) -> String {
+    format!(
+        "{NODE_CAPABILITY_PLAN_WRITE_GUARD}:{}",
+        normalize_isolation(isolation)
+    )
+}
+
 /// Sequence-numbered turn event item streamed in [`ClientFrame::TurnEvents`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnEventItem {
@@ -1453,6 +1470,22 @@ impl fmt::Debug for NodeJobRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An unknown or empty isolation names the microVM guard, never a host
+    // one: a node's host guard must not vouch for a turn it may not run.
+    #[test]
+    fn plan_write_guard_capability_is_per_normalized_isolation() {
+        assert_eq!(plan_write_guard_capability("host"), "plan_write_guard:host");
+        assert_eq!(
+            plan_write_guard_capability(" Contained "),
+            "plan_write_guard:contained"
+        );
+        assert_eq!(plan_write_guard_capability(""), "plan_write_guard:microvm");
+        assert_eq!(
+            plan_write_guard_capability("bwrap"),
+            "plan_write_guard:microvm"
+        );
+    }
 
     #[test]
     fn isolation_defaults_to_microvm_and_is_omitted_when_empty() {

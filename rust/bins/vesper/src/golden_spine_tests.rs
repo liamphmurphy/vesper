@@ -786,6 +786,10 @@ impl TurnExecutor for LoopbackGitTurnExecutor {
         self.inner.supports_tool_classifier()
     }
 
+    fn plan_write_guard_isolations(&self) -> Vec<&'static str> {
+        self.inner.plan_write_guard_isolations()
+    }
+
     fn classify_tool<'a>(
         &'a self,
         req: vesper_node_proto::ClassifyToolRequest,

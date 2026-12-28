@@ -172,6 +172,14 @@ pub trait TurnExecutor: Send + Sync + 'static {
         false
     }
 
+    /// The isolations whose Plan mode turns this executor runs with their
+    /// writes held by the OS, advertised as
+    /// [`vesper_node_proto::plan_write_guard_capability`]. None by default:
+    /// those turns then keep their read-only tools and no shell.
+    fn plan_write_guard_isolations(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Runs a tool-less sidecar classification request independent of turn `slot_limit`.
     fn classify_tool<'a>(
         &'a self,
