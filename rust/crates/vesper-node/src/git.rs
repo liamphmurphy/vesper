@@ -2320,6 +2320,67 @@ pub async fn prepare_repo_checkouts(
     Ok(())
 }
 
+/// How long a Plan turn waits for each checkout's `git fetch`.
+const PLAN_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Before a Plan turn: fetches each checkout's `origin`, so the plan reads
+/// the remote as it is now (`git diff HEAD origin/main`). The turn can't
+/// fetch itself: its checkout, `.git` included, is read-only to it, and
+/// letting it write refs would let it forge `origin/*` for the next Build
+/// turn to merge. Only remote-tracking refs move; the branch and files stay.
+///
+/// Best effort: a checkout that couldn't be refreshed (offline, a bad
+/// login, a slow remote) gets a note for the turn, never an error. Notes
+/// leave out git's output, which the prompt has no business carrying.
+pub async fn refresh_origin_for_plan(
+    workspace_dir: &Path,
+    repos: &[RepoCheckoutSpec],
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for repo in repos {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok(dir) = resolve_repo_target_dir(workspace_dir, &repo.target_dir) else {
+            continue;
+        };
+        if fs::symlink_metadata(dir.join(".git")).await.is_err() {
+            continue;
+        }
+        let fetch = run_git(
+            &dir,
+            cred_env,
+            &[],
+            &["fetch", "--quiet", "origin"],
+            Some(cancel),
+        );
+        let why = match tokio::time::timeout(PLAN_FETCH_TIMEOUT, fetch).await {
+            Ok(Ok(out)) if out.success => continue,
+            Ok(Ok(out)) => {
+                tracing::warn!(repo = %repo.name, detail = %out.error_detail("git fetch failed"), "plan turn: origin not refreshed");
+                "git fetch failed"
+            }
+            Ok(Err(NodeError::Cancelled)) => break,
+            Ok(Err(e)) => {
+                tracing::warn!(repo = %repo.name, error = %e, "plan turn: origin not refreshed");
+                "git fetch couldn't run"
+            }
+            Err(_) => "git fetch timed out",
+        };
+        let name = if repo.name.trim().is_empty() {
+            "the repository"
+        } else {
+            repo.name.trim()
+        };
+        notes.push(format!(
+            "origin for {name} couldn't be refreshed before this Plan turn ({why}), so its origin/* branches may be stale"
+        ));
+    }
+    notes
+}
+
 /// Captures the entire dirty working tree in `checkout_dir` into a commit object
 /// using a temporary shadow `GIT_INDEX_FILE` under `scratch_root` without touching
 /// the user's `HEAD` or `.git/index`, and force-pushes `<commit_sha>:refs/vesper/checkpoints/<branch>`
@@ -3789,6 +3850,102 @@ mod hardening_tests {
         )
         .await
         .expect("subsequent turn on initialized empty remote should succeed");
+    }
+
+    #[tokio::test]
+    async fn a_plan_turn_sees_origin_as_it_is_now_and_a_failed_fetch_only_notes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("remote.git");
+        git(
+            tmp.path(),
+            &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+        );
+        let author = tmp.path().join("author");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                author.to_str().unwrap(),
+            ],
+        );
+        let commit = |msg: &str| {
+            git(
+                &author,
+                &[
+                    "-c",
+                    "user.name=A",
+                    "-c",
+                    "user.email=a@example.com",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    msg,
+                ],
+            );
+            git(&author, &["push", "-q", "origin", "HEAD:main"]);
+            git(&author, &["rev-parse", "HEAD"])
+        };
+        commit("first");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let repos = vec![RepoCheckoutSpec {
+            repo_id: "r".into(),
+            name: "app".into(),
+            clone_url: bare.to_str().unwrap().to_owned(),
+            target_dir: "app".into(),
+            default_branch: Some("main".into()),
+            checkout_ref: None,
+            checkpoint_branch: None,
+            writable: true,
+        }];
+        let (env, cancel) = (BTreeMap::new(), CancellationToken::new());
+        prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &env,
+            "T",
+            "t@example.com",
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let dir = ws.join("app");
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+
+        let newer = commit("second");
+        let notes = refresh_origin_for_plan(&ws, &repos, &env, &cancel).await;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(git(&dir, &["rev-parse", "origin/main"]), newer);
+        assert_eq!(
+            git(&dir, &["rev-parse", "HEAD"]),
+            head,
+            "the branch stays put"
+        );
+
+        git(
+            &dir,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                tmp.path().join("gone.git").to_str().unwrap(),
+            ],
+        );
+        let notes = refresh_origin_for_plan(&ws, &repos, &env, &cancel).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("app") && notes[0].contains("git fetch failed"),
+            "{notes:?}"
+        );
+        assert!(
+            !notes[0].contains("gone.git"),
+            "git's output stays out of the note"
+        );
     }
 
     #[test]
