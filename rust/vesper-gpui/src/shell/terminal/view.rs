@@ -594,6 +594,39 @@ impl Terminal {
                     .child(div().flex().gap_2().child(button(cx,"Cancel",Cancel)).child(Button::new("step-into").small().primary().label("Open shared checkout")
                         .on_click(cx.listener(move|t,_,w,cx|{t.open_launch(t.remote_launch(&dest),w,cx);}))))
             }
+            Panel::Checkout(path) => {
+                let dir = path.clone();
+                root.child("Open checkout folder in Terminal?")
+                    .child(
+                        div()
+                            .font_family("Menlo")
+                            .text_color(rgb(MUTED))
+                            .child(path.display().to_string()),
+                    )
+                    .child("This checkout is outside your remembered folders. Opening it starts a local shell there.")
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button(cx, "Cancel", Cancel))
+                            .child(
+                                Button::new("open-checkout-confirm")
+                                    .debug_selector(|| "open-checkout-confirm".into())
+                                    .small()
+                                    .primary()
+                                    .label("Open in Terminal")
+                                    .on_click(cx.listener(move |t, _, w, cx| {
+                                        let launch = local::checkout(&dir).and_then(|cwd| {
+                                            local::host().map(|mut h| {
+                                                h.cwd = cwd;
+                                                h.into()
+                                            })
+                                        });
+                                        t.open_launch(launch, w, cx);
+                                    })),
+                            ),
+                    )
+            }
             Panel::Lazy(remove) => {
                 let remove = *remove;
                 root.child(if remove{"Remove the isolated LazyVim profile? Its configuration moves to a backup. Plugin data is retained."}else{"Download LazyVim/starter from GitHub into vesper-lazyvim? Neovim installs plugins on first launch. Your existing configuration stays separate."})

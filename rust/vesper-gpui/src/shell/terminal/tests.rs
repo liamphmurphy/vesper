@@ -698,3 +698,148 @@ fn host_terminal_window_profile_and_idle_close_skip_confirmation(cx: &mut TestAp
     assert!(cx.read(|cx| term.read(cx).panel.is_none()));
     assert!(cx.read(|cx| !term.read(cx).visible));
 }
+
+#[gpui::test]
+fn run_checkout_picker_explains_empty_filter_and_confirms_unremembered_checkout(
+    cx: &mut TestAppContext,
+) {
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_component::init);
+    cx.update(install_menu);
+    let tmp = tempfile::tempdir().unwrap();
+    let remembered = tmp.path().join("remembered");
+    let unremembered = tmp.path().join("unremembered");
+    std::fs::create_dir(&remembered).unwrap();
+    std::fs::create_dir(&unremembered).unwrap();
+    let remembered = remembered.canonicalize().unwrap();
+    let unremembered = unremembered.canonicalize().unwrap();
+
+    let mut view = None;
+    let handle = cx.open_window(size(px(960.), px(760.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.terminal.update(cx, |t, _| {
+                t.preferences.folders.push(local::Folder {
+                    path: remembered.clone(),
+                    space: None,
+                });
+            });
+        });
+        view = Some(ws.clone());
+        Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let term = cx.read(|cx| ws.read(cx).terminal.clone());
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+    // Clicking "Open checkout in Terminal" for a run with no matching target
+    // shows a clear run-specific explanation and a one-click reset button.
+    let run_id = "01a2bdbc-4836-7c51-8c07-a7ea92ce1177";
+    ui.update(|w, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.terminal_picker(format!("run {run_id}"), w, cx);
+        });
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("destination-run-empty").is_some());
+    let clear_btn = ui
+        .debug_bounds("clear-destination-filter")
+        .expect("empty run filter should offer Show all destinations")
+        .center();
+    ui.simulate_click(clear_btn, Modifiers::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("destination-run-empty").is_none());
+    cx.read(|cx| {
+        assert!(!term.read(cx).choices(cx).is_empty());
+    });
+
+    // Picking a checkout outside remembered folders requires explicit
+    // confirmation instead of silently spawning or failing with a dead end.
+    ui.update(|w, cx| {
+        term.update(cx, |t, cx| {
+            t.pick(
+                destinations::Choice::Checkout(run_id.into(), unremembered.clone()),
+                w,
+                cx,
+            );
+        });
+    });
+    ui.run_until_parked();
+    assert!(cx.read(|cx| matches!(term.read(cx).panel, Some(Panel::Checkout(_)))));
+    assert!(cx.read(|cx| term.read(cx).tabs.items().is_empty()));
+    let confirm_btn = ui
+        .debug_bounds("open-checkout-confirm")
+        .expect("checkout confirmation button should be visible")
+        .center();
+    ui.simulate_click(confirm_btn, Modifiers::default());
+    ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert!(t.panel.is_none());
+        assert!(t.error.is_none(), "unexpected error: {:?}", t.error);
+        let tab = t.tabs.current().expect("checkout shell should open");
+        assert_eq!(tab.launch.local().map(|h| &h.cwd), Some(&unremembered));
+    });
+
+    // Picking a checkout already inside a remembered folder opens immediately.
+    let remembered_sub = remembered.join("sub");
+    std::fs::create_dir(&remembered_sub).unwrap();
+    ui.update(|w, cx| {
+        term.update(cx, |t, cx| {
+            t.pick(
+                destinations::Choice::Checkout("run-remembered".into(), remembered_sub.clone()),
+                w,
+                cx,
+            );
+        });
+    });
+    ui.run_until_parked();
+    cx.read(|cx| {
+        let t = term.read(cx);
+        assert!(t.panel.is_none());
+        assert_eq!(t.tabs.items().len(), 2);
+        assert_eq!(
+            t.tabs.current().unwrap().launch.local().map(|h| &h.cwd),
+            Some(&remembered_sub)
+        );
+    });
+
+    // Picking a missing/remote checkout path reports a clear error.
+    let missing = tmp.path().join("remote-only-run");
+    ui.update(|w, cx| {
+        term.update(cx, |t, cx| {
+            t.pick(
+                destinations::Choice::Checkout("run-remote".into(), missing),
+                w,
+                cx,
+            );
+        });
+    });
+    ui.run_until_parked();
+    cx.read(|cx| {
+        let err = term.read(cx).error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("isn’t available on this Mac"),
+            "unexpected error: {err:?}"
+        );
+    });
+
+    // Clicking Refresh while a `run <id>` filter is active keeps the filter
+    // instead of wiping it.
+    ui.update(|w, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.terminal_picker(format!("run {run_id}"), w, cx);
+        });
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        term.update(cx, |t, cx| t.act(TerminalAction::Picker, w, cx));
+    });
+    ui.run_until_parked();
+    cx.read(|cx| {
+        let Some(Panel::Edit { field, .. }) = &term.read(cx).panel else {
+            panic!("picker should remain open after refresh");
+        };
+        assert_eq!(field.read(cx).value().trim(), format!("run {run_id}"));
+    });
+}

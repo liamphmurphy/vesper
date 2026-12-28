@@ -796,6 +796,10 @@ struct LoopbackGitTurnExecutor {
 }
 
 impl TurnExecutor for LoopbackGitTurnExecutor {
+    fn workspace_host_path(&self, run_id: &str) -> Option<String> {
+        self.inner.workspace_host_path(run_id)
+    }
+
     fn clear_idle_sessions(&self) {
         self.inner.clear_idle_sessions();
     }
@@ -1127,6 +1131,20 @@ async fn golden_spine_loopback_node_link_turns() {
     // The workspace the turns ran in passes the clean_worktree gate even
     // though every turn writes `.agents/rules/vesper-01.md` and `.vesper-run/`.
     let ws = spine.workspace(run_id);
+    let expected_ws = std::fs::canonicalize(&ws)
+        .unwrap_or_else(|_| ws.clone())
+        .to_string_lossy()
+        .into_owned();
+    let recorded_paths =
+        vesper_runner::store::runner::run_workspace_host_paths(&spine.pool, &[run_id])
+            .await
+            .expect("query run workspace host path");
+    assert_eq!(
+        recorded_paths.len(),
+        1,
+        "Node Link LeaseAccept must record workspace_host_path even with workspace_volume NULL"
+    );
+    assert_eq!(recorded_paths[0].path, expected_ws);
     assert!(
         ws.join(".agents/rules/vesper-01.md").is_file(),
         "turns write the generated rule file into {}",

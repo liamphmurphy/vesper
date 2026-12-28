@@ -46,6 +46,7 @@ enum TerminalAction {
 
 enum Panel {
     Step(crate::live::terminal::Remote),
+    Checkout(std::path::PathBuf),
     Lazy(bool),
     Profile(profiles::Form),
     Confirm(Target),
@@ -263,8 +264,26 @@ impl Terminal {
                 let initial = if rename {
                     initial
                 } else {
-                    self.refresh(cx);
-                    std::mem::take(&mut self.catalog.filter)
+                    let next = std::mem::take(&mut self.catalog.filter);
+                    let query = if !next.is_empty() {
+                        next
+                    } else if let Some(Panel::Edit {
+                        rename: false,
+                        field,
+                        ..
+                    }) = &self.panel
+                    {
+                        field.read(cx).value().to_string()
+                    } else {
+                        String::new()
+                    };
+                    let run_filter = query
+                        .trim()
+                        .strip_prefix("run ")
+                        .map(str::trim)
+                        .filter(|id| crate::shell::inspector::valid(id));
+                    self.refresh(run_filter, cx);
+                    query
                 };
                 let field = cx.new(|cx| {
                     InputState::new(w, cx)

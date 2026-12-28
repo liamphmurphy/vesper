@@ -797,15 +797,16 @@ pub struct RunWorkspaceHostPathsRow {
     pub path: String,
 }
 
-/// RunWorkspaceHostPaths: host folders of runs that still have their
-/// workspace.
+/// RunWorkspaceHostPaths: host folders of runs whose workspace path is still
+/// recorded. Node Link runs never set `workspace_volume`; cleanup clears
+/// `workspace_host_path` when the workspace is removed.
 pub async fn run_workspace_host_paths<'e>(
     db: impl PgExecutor<'e>,
     ids: &[Uuid],
 ) -> sqlx::Result<Vec<RunWorkspaceHostPathsRow>> {
     sqlx::query_as(
         "SELECT id, workspace_host_path::text AS path FROM runs
-WHERE id = ANY($1::uuid[]) AND workspace_host_path IS NOT NULL AND workspace_volume IS NOT NULL",
+WHERE id = ANY($1::uuid[]) AND workspace_host_path IS NOT NULL",
     )
     .bind(ids)
     .fetch_all(db)

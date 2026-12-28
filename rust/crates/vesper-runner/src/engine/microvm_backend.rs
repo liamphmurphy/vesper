@@ -718,7 +718,7 @@ impl MicroVm {
         run_dir(&self.cfg.state_dir, run_id)
     }
 
-    pub(crate) fn host_workspace_path(&self, run_id: &str) -> Option<PathBuf> {
+    pub fn host_workspace_path(&self, run_id: &str) -> Option<PathBuf> {
         host_workspace_path(&self.cfg.state_dir, run_id)
     }
 

@@ -1986,6 +1986,12 @@ impl MicroVmNodeTurnExecutor {
 }
 
 impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
+    fn workspace_host_path(&self, run_id: &str) -> Option<String> {
+        self.mv
+            .host_workspace_path(run_id)
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
     fn clear_idle_sessions(&self) {
         self.sessions.clear();
     }

@@ -146,6 +146,12 @@ pub struct TurnSettlement {
 
 /// Pluggable turn execution engine driven by [`crate::link::NodeLinkClient`].
 pub trait TurnExecutor: Send + Sync + 'static {
+    /// Host filesystem path of the run's checkout directory on this node, when
+    /// the executor keeps workspaces directly on the host filesystem.
+    fn workspace_host_path(&self, _run_id: &str) -> Option<String> {
+        None
+    }
+
     /// Drop idle processes on disconnect. Active turns still follow Node
     /// Link's existing lease recovery and event replay protocol.
     fn clear_idle_sessions(&self) {}
@@ -3206,6 +3212,18 @@ impl ProcessTurnExecutor {
 }
 
 impl TurnExecutor for ProcessTurnExecutor {
+    fn workspace_host_path(&self, run_id: &str) -> Option<String> {
+        let dir = self.workspace_dir_for_run(run_id).ok()?;
+        let rel = dir.file_name()?;
+        let root = host_path(&self.cfg.data_dir);
+        Some(
+            root.join("workspaces")
+                .join(rel)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
     fn clear_idle_sessions(&self) {
         self.sessions.clear();
         self.classifier.clear();
@@ -3327,5 +3345,19 @@ mod host_ssh_tests {
             Some(tmp.path()),
             None,
         ));
+    }
+
+    #[test]
+    fn process_executor_reports_canonical_workspace_host_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let exec = ProcessTurnExecutor::new(ProcessTurnExecutorConfig::from_env(tmp.path()), None);
+        let expected = host_path(tmp.path())
+            .join("workspaces")
+            .join("run-123")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(exec.workspace_host_path("run-123"), Some(expected));
+        assert_eq!(exec.workspace_host_path("../escape"), None);
+        assert_eq!(exec.workspace_host_path(""), None);
     }
 }
