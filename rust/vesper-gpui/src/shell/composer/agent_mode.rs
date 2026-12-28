@@ -257,32 +257,6 @@ impl Workspace {
             .and_then(|(mode, _)| tint(mode))
             .map(|(fg, _)| fg)
     }
-
-    /// Execute plan, beside the pill once a Plan turn's reply is in: it
-    /// turns Plan off and asks for the plan to be carried out.
-    pub(super) fn execute_plan_button(&self, i: usize, cx: &Context<Self>) -> Option<Button> {
-        let (mode, _) = self.agent_mode(i)?;
-        let d = &self.pages[i];
-        let idle = !d.session.as_ref().is_some_and(|s| s.busy) && !d.pending_send();
-        let planned = mode == AgentMode::Plan
-            && idle
-            && d.items.last().is_some_and(|m| m.role == "assistant");
-        planned.then(|| {
-            Button::new(("execute-plan", i))
-                .small()
-                .primary()
-                .label("Execute plan")
-                .debug_selector(|| "execute-plan".into())
-                .accessibility_label("Execute plan: turn Plan mode off and carry it out")
-                .tooltip("Turns Plan mode off and asks for the plan to be carried out")
-                .disabled(d.mutating || d.archived || d.deleted)
-                .on_click(cx.listener(move |ws, _, w, cx| {
-                    ws.pages[i].execute_plan();
-                    ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
-                    cx.notify();
-                }))
-        })
-    }
 }
 
 #[cfg(all(test, feature = "snapshots"))]

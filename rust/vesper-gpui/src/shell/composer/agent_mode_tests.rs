@@ -152,21 +152,8 @@ fn the_pill_alone_shows_the_chats_mode(cx: &mut TestAppContext) {
             let mut f = open(cx, width, execution);
             assert_eq!(f.mode(), Some(mode));
             assert!(f.shows("agent-mode"));
-            assert_eq!(f.shows("execute-plan"), mode == AgentMode::Plan);
-            // Execute plan sits in the composer's bar, level with the pill.
-            if mode == AgentMode::Plan {
-                let pill = f.ui.debug_bounds("agent-mode").unwrap();
-                let execute = f.ui.debug_bounds("execute-plan").unwrap();
-                assert!(
-                    f.ui.debug_bounds("composer")
-                        .unwrap()
-                        .contains(&execute.center())
-                );
-                assert!(
-                    (pill.center().y - execute.center().y).abs() < px(4.),
-                    "{pill:?} vs {execute:?} at {width}"
-                );
-            }
+            // Switching modes alone offers nothing to execute.
+            assert!(!f.shows("execute-plan"), "{mode:?} at {width}");
         }
     }
 }
@@ -188,7 +175,7 @@ fn no_pill_before_the_chat_is_saved_or_its_settings_load(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn choosing_plan_saves_it_and_execute_plan_sends_with_plan_off(cx: &mut TestAppContext) {
+fn choosing_plan_offers_nothing_until_a_plan_is_in(cx: &mut TestAppContext) {
     let mut f = open(cx, 1280., json!({"backend":"host","approval_mode":"auto"}));
     *f.server.borrow_mut() = json!({"backend":"host","approval_mode":"auto","plan_mode":true});
     f.click("agent-mode");
@@ -196,6 +183,19 @@ fn choosing_plan_saves_it_and_execute_plan_sends_with_plan_off(cx: &mut TestAppC
     // Plan leaves the approval setting alone, so execution goes back to Auto.
     assert_eq!(f.saved(), [json!({"plan_mode":true})]);
     assert_eq!(f.mode(), Some(AgentMode::Plan));
+    // The last reply was a build step, so there is no plan yet.
+    assert!(!f.shows("execute-plan"));
+
+    f.set_meta(vec![
+        ask("u1", "How should we split the release job?"),
+        reply("r1", "1. Move signing out.", Some(true)),
+    ]);
+    let card = f.ui.debug_bounds("execute-plan").expect("Execute plan");
+    let composer = f.ui.debug_bounds("composer").unwrap();
+    assert!(
+        card.bottom() < composer.top(),
+        "in the chat, not the composer"
+    );
 
     f.click("execute-plan");
     let view = f.view.clone();
@@ -213,12 +213,26 @@ fn choosing_plan_saves_it_and_execute_plan_sends_with_plan_off(cx: &mut TestAppC
     assert_eq!(f.mode(), Some(AgentMode::Auto));
     // Turning Plan off rides on the message; nothing else is saved.
     assert!(f.saved().is_empty());
+    assert!(!f.shows("execute-plan"), "gone while it sends");
+
+    // Once the message is in, the plan says it was executed.
+    f.set_meta(vec![
+        ask("u1", "How should we split the release job?"),
+        reply("r1", "1. Move signing out.", Some(true)),
+        ask("u2", outgoing::EXECUTE_PLAN_PROMPT),
+    ]);
     assert!(!f.shows("execute-plan"));
+    assert!(f.shows("plan-executed"));
 }
 
 #[gpui::test]
 fn execute_plan_waits_for_the_reply(cx: &mut TestAppContext) {
     let mut f = open(cx, 1280., json!({"backend":"host","plan_mode":true}));
+    f.set_meta(vec![
+        ask("u1", "Plan the split."),
+        reply("r1", "1. Move signing out.", Some(true)),
+    ]);
+    assert!(f.shows("execute-plan"));
     let view = f.view.clone();
     f.ui.update(|_, cx| {
         view.update(cx, |ws, cx| {
@@ -229,6 +243,34 @@ fn execute_plan_waits_for_the_reply(cx: &mut TestAppContext) {
     f.ui.run_until_parked();
     assert_eq!(f.mode(), Some(AgentMode::Plan));
     assert!(!f.shows("execute-plan"));
+}
+
+#[gpui::test]
+fn only_the_latest_whole_plan_can_be_executed(cx: &mut TestAppContext) {
+    let mut f = open(cx, 1280., json!({"backend":"host","plan_mode":true}));
+    // A stopped or failed Plan turn left part of a plan.
+    f.set_meta(vec![
+        ask("u1", "Plan the split."),
+        reply("r1", "1. Move sig", Some(false)),
+    ]);
+    assert!(f.shows("plan-chip"));
+    assert!(!f.shows("execute-plan"));
+    // A plan the person moved on from without executing offers nothing.
+    f.set_meta(vec![
+        ask("u1", "Plan the split."),
+        reply("r1", "1. Move signing out.", Some(true)),
+        ask("u2", "Thanks, I'll do it myself."),
+        reply("r2", "Sounds good.", None),
+    ]);
+    assert!(!f.shows("execute-plan"));
+    assert!(!f.shows("plan-executed"));
+    // Notes Vesper adds after a plan don't hide its card.
+    f.set_meta(vec![
+        ask("u1", "Plan the split."),
+        reply("r1", "1. Move signing out.", Some(true)),
+        json!({"id":"s1","role":"system","body_md":"Tools changed.","created_at":"2026-12-20T10:02:00Z"}),
+    ]);
+    assert!(f.shows("execute-plan"));
 }
 
 #[gpui::test]
