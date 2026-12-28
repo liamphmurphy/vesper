@@ -5,21 +5,27 @@ cd "$(dirname "$0")/.."
 profile=release
 build=1
 client=0
+installer=1
 stage_dir=""
 while (($#)); do
     case "$1" in
         --debug) profile=debug ;;
         --from-build) build=0 ;;
         --client-only) client=1 ;;
+        --no-installer) installer=0 ;;
         --stage-dir)
             [[ $# -ge 2 ]] || { echo "Missing path for --stage-dir." >&2; exit 2; }
             stage_dir="$2"
             shift
             ;;
-        *) echo "Usage: $0 [--debug] [--from-build] [--client-only] [--stage-dir DIR]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--debug] [--from-build] [--client-only] [--no-installer] [--stage-dir DIR]" >&2; exit 2 ;;
     esac
     shift
 done
+command -v desktop-file-validate >/dev/null 2>&1 || {
+    echo "desktop-file-validate not found (install desktop-file-utils)." >&2
+    exit 1
+}
 out="${VESPER_PACKAGE_DIR:-$PWD/.vesper-run}"
 mkdir -p "$out"
 work="$(mktemp -d "$out/package.XXXXXXXX")"
@@ -83,7 +89,11 @@ if ((!client)); then
     install_binary rust vesper
     mkdir -p "$stage/fonts"
     cp -R assets/fonts/. "$stage/fonts/"
-    bash scripts/bundle-postgres-linux.sh "$stage/postgres"
+    pg_args=()
+    if [[ -n "${VESPER_PG_DIR:-}" ]]; then
+        pg_args+=(--pg-dir "$VESPER_PG_DIR")
+    fi
+    bash scripts/bundle-postgres-linux.sh "${pg_args[@]}" "$stage/postgres"
     kvm_ch="${VESPER_CLOUD_HYPERVISOR_BIN:-}"
     kvm_vfs="${VESPER_VIRTIOFSD_BIN:-}"
     if [[ "${VESPER_BUNDLE_KVM:-0}" == "1" ]]; then
@@ -114,7 +124,9 @@ if ((client)); then
 fi
 desktop-file-validate "$entry"
 install -Dm644 assets/logo.svg "$stage/share/icons/hicolor/scalable/apps/dev.vesper.Desktop.svg"
-install -m755 linux/install.sh "$stage/"
+if ((installer)); then
+    install -m755 linux/install.sh "$stage/"
+fi
 if [[ -n "$stage_dir" ]]; then
     echo "$stage"
     exit 0
