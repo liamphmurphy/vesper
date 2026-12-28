@@ -17,16 +17,3 @@ extension MermaidGantt {
         }
     }
 }
-
-struct GanttDateFormat {
-    let pattern: String
-
-    init(_ pattern: String) {
-        self.pattern = pattern
-    }
-
-    func parse(_ input: String) -> Int64? {
-        emGanttParseDate(pattern: pattern, input: input)
-    }
-}
-
