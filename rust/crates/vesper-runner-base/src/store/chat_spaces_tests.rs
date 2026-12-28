@@ -62,6 +62,7 @@ impl Env {
                 space_memory: true,
                 vm_deps: None,
                 pr_gates: None,
+                resource_overrides: None,
                 default_backend: None,
                 host_node_id: None,
                 host_locked: None,
@@ -145,6 +146,7 @@ async fn spaces_crud_and_stats() {
             space_memory: Some(false),
             vm_deps: Some(json!({"apt": ["jq"]})),
             pr_gates: Some(json!({"preset": "standard"})),
+            resource_overrides: Some(json!({"desktop_overlay_gb": 24, "outbox_max_files": 32})),
             default_backend: None,
             host_node_id: None,
             host_locked: None,
@@ -163,12 +165,28 @@ async fn spaces_crud_and_stats() {
     assert!(!up.space_memory);
     assert_eq!(up.vm_deps, json!({"apt": ["jq"]}));
     assert_eq!(up.pr_gates, json!({"preset": "standard"}));
+    assert_eq!(
+        up.resource_overrides,
+        json!({"desktop_overlay_gb": 24, "outbox_max_files": 32})
+    );
 
     let pg = set_chat_space_pr_gates(p, &json!({"preset": "strict"}), a.id, e.ws, e.me)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(pg.pr_gates, json!({"preset": "strict"}));
+
+    let ro = set_chat_space_resource_overrides(
+        p,
+        &json!({"desktop_overlay_gb": 16}),
+        a.id,
+        e.ws,
+        e.me,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ro.resource_overrides, json!({"desktop_overlay_gb": 16}));
 
     // A chat in the space, with an assistant reply.
     let chat = e.chat("Chat A", None).await;

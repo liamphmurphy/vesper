@@ -10,7 +10,7 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 /// The columns of a `vm_dependency_requests` row (sqlc's expansion of `*`).
-const VM_DEP_COLUMNS: &str = "id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages";
+const VM_DEP_COLUMNS: &str = "id, workspace_id, user_id, chat_id, run_id, persona_id, kind, packages, capability, flake_ref, repo_key, reason, state, decision_scope, progress, created_at, decided_at, completed_at, space_id, remove_packages, replace_packages, resource_overrides";
 
 /// The columns of a `runner_cache_jobs` row.
 const CACHE_JOB_COLUMNS: &str =
@@ -106,6 +106,7 @@ pub struct CreateVmDependencyRequestParams {
     pub state: String,
     pub decision_scope: String,
     pub progress: Option<serde_json::Value>,
+    pub resource_overrides: Option<serde_json::Value>,
 }
 
 /// CreateVMDependencyRequest.
@@ -117,12 +118,12 @@ pub async fn create_vm_dependency_request<'e>(
         "INSERT INTO vm_dependency_requests (
   workspace_id, user_id, chat_id, run_id, persona_id, space_id,
   kind, packages, remove_packages, replace_packages, capability, flake_ref, repo_key, reason,
-  state, decision_scope, progress, decided_at
+  state, decision_scope, progress, resource_overrides, decided_at
 )
 VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, COALESCE($8::text[], '{{}}'), COALESCE($9::text[], '{{}}'), $10, $11, $12, $13, $14,
-  $15, $16, COALESCE($17::jsonb, '{{}}'::jsonb),
+  $15, $16, COALESCE($17::jsonb, '{{}}'::jsonb), COALESCE($18::jsonb, '{{}}'::jsonb),
   CASE WHEN $15 <> 'pending' THEN now() ELSE NULL END
 )
 RETURNING {VM_DEP_COLUMNS}"
@@ -144,6 +145,7 @@ RETURNING {VM_DEP_COLUMNS}"
     .bind(&p.state)
     .bind(&p.decision_scope)
     .bind(&p.progress)
+    .bind(&p.resource_overrides)
     .fetch_one(db)
     .await
 }

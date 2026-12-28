@@ -133,6 +133,9 @@ pub struct RunnerConfig {
     /// Soft physical disk cap on `StateDir/runs/` in GiB (`RUNNER_MAX_RUNS_DISK_GB`,
     /// default 100; 0 = unlimited).
     pub max_runs_disk_gb: u64,
+    /// Default sparse overlay disk size for newly created Desktop VMs in GiB
+    /// (`RUNNER_DESKTOP_OVERLAY_GB`, default 4, hard max 64).
+    pub desktop_overlay_gb: u64,
     /// Cap on the shared `crates.io` pull-through cache in GiB
     /// (`RUNNER_CRATES_CACHE_MAX_GB`, default 8; 0 = unlimited).
     pub crates_cache_max_gb: u64,
@@ -304,6 +307,7 @@ impl RunnerConfig {
             failed_workspace_ttl: Duration::ZERO,
             checkpoint_retry_ttl: Duration::ZERO,
             max_runs_disk_gb: 0,
+            desktop_overlay_gb: crate::space_resources::DEFAULT_DESKTOP_OVERLAY_GB,
             crates_cache_max_gb: 0,
             build_cache_max_gb: 0,
             build_cache_max_age_days: 0,
@@ -446,6 +450,22 @@ impl RunnerConfig {
             return Err(err("config: RUNNER_MAX_RUNS_DISK_GB can't be negative"));
         }
         self.max_runs_disk_gb = u64::try_from(max_runs_gb).unwrap_or(0);
+        let desktop_overlay_gb = env.int(
+            "RUNNER_DESKTOP_OVERLAY_GB",
+            crate::space_resources::DEFAULT_DESKTOP_OVERLAY_GB as i64,
+        )?;
+        if !(crate::space_resources::MIN_DESKTOP_OVERLAY_GB as i64
+            ..=crate::space_resources::MAX_DESKTOP_OVERLAY_GB as i64)
+            .contains(&desktop_overlay_gb)
+        {
+            return Err(err(format!(
+                "config: RUNNER_DESKTOP_OVERLAY_GB must be between {} and {}",
+                crate::space_resources::MIN_DESKTOP_OVERLAY_GB,
+                crate::space_resources::MAX_DESKTOP_OVERLAY_GB,
+            )));
+        }
+        self.desktop_overlay_gb = u64::try_from(desktop_overlay_gb)
+            .unwrap_or(crate::space_resources::DEFAULT_DESKTOP_OVERLAY_GB);
         let crates_max_gb = env.int("RUNNER_CRATES_CACHE_MAX_GB", 8)?;
         if crates_max_gb < 0 {
             return Err(err("config: RUNNER_CRATES_CACHE_MAX_GB can't be negative"));
@@ -1022,5 +1042,18 @@ mod tests {
                 .to_string(),
             "config: ROLLOVER_CONTEXT_TOKENS=-1 must be 0 (off) or a token count"
         );
+    }
+
+    #[test]
+    fn desktop_overlay_gb_defaults_and_validates_bounds() {
+        let c = load(&[]).expect("default");
+        assert_eq!(
+            c.runner.desktop_overlay_gb,
+            crate::space_resources::DEFAULT_DESKTOP_OVERLAY_GB
+        );
+        let c = load(&[("RUNNER_DESKTOP_OVERLAY_GB", "24")]).expect("24 GiB");
+        assert_eq!(c.runner.desktop_overlay_gb, 24);
+        assert!(load(&[("RUNNER_DESKTOP_OVERLAY_GB", "0")]).is_err());
+        assert!(load(&[("RUNNER_DESKTOP_OVERLAY_GB", "65")]).is_err());
     }
 }

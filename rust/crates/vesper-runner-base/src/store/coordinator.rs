@@ -412,7 +412,7 @@ pub async fn lock_chat_space<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces
+    sqlx::query_as(r#"SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 FOR UPDATE"#)
         .bind(id)
@@ -505,7 +505,7 @@ pub async fn set_chat_space_coordinator<'e>(
   coordinator_max_parallel = coalesce($6::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = $7 AND workspace_id = $8 AND user_id = $9
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, default_backend, host_node_id, host_locked, host_approval_mode"#)
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode"#)
         .bind(p.clear_coordinator)
         .bind(p.coordinator_chat_id)
         .bind(&p.coordinator_default_tier)

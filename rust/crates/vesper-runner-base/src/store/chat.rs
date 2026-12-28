@@ -1043,6 +1043,246 @@ pub async fn chat_generated_image_bytes<'e>(
     .await
 }
 
+/// Generated media bytes stored by chats belonging to a specific Space.
+pub async fn space_generated_media_bytes<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    space_id: Uuid,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        r#"SELECT COALESCE(sum(size_bytes), 0)::bigint AS total FROM (
+  SELECT a.blob_key, a.size_bytes
+  FROM chat_attachments a
+  JOIN chat_sessions c ON c.id = a.chat_id
+  WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.source = 'generated' AND c.space_id = $3
+  UNION
+  SELECT l.blob_key, l.size_bytes
+  FROM library_items l
+  JOIN chat_sessions c ON c.id = l.chat_id
+  WHERE l.workspace_id = $1 AND l.user_id = $2 AND c.space_id = $3
+) stored"#,
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .bind(space_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Personal generated media bytes excluding items produced inside Spaces that
+/// define their own `generated_media_quota_gb` bucket.
+pub async fn personal_generated_media_bytes<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        r#"SELECT COALESCE(sum(size_bytes), 0)::bigint AS total FROM (
+  SELECT a.blob_key, a.size_bytes
+  FROM chat_attachments a
+  LEFT JOIN chat_sessions c ON c.id = a.chat_id
+  LEFT JOIN chat_spaces s ON s.id = c.space_id
+  WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.source = 'generated'
+    AND (s.id IS NULL OR NOT (s.resource_overrides ? 'generated_media_quota_gb'))
+  UNION
+  SELECT l.blob_key, l.size_bytes
+  FROM library_items l
+  LEFT JOIN chat_sessions c ON c.id = l.chat_id
+  LEFT JOIN chat_spaces s ON s.id = c.space_id
+  WHERE l.workspace_id = $1 AND l.user_id = $2
+    AND (s.id IS NULL OR NOT (s.resource_overrides ? 'generated_media_quota_gb'))
+  UNION
+  SELECT i.blob_key, i.size_bytes
+  FROM workflow_step_images i
+  JOIN workflow_runs r ON r.id = i.run_id
+  WHERE r.workspace_id = $1 AND r.user_id = $2
+) stored"#,
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Resolved media storage budget for either a Space-scoped media bucket or the
+/// user's baseline personal Library, always bounded by the global safety cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaQuotaBudget {
+    pub used_bytes: i64,
+    pub limit_bytes: i64,
+    pub global_used_bytes: i64,
+    pub global_limit_bytes: i64,
+    pub is_space_bucket: bool,
+}
+
+impl MediaQuotaBudget {
+    pub fn can_add(&self, additional_bytes: i64) -> bool {
+        self.used_bytes.saturating_add(additional_bytes) <= self.limit_bytes
+            && self.global_used_bytes.saturating_add(additional_bytes) <= self.global_limit_bytes
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.used_bytes >= self.limit_bytes || self.global_used_bytes >= self.global_limit_bytes
+    }
+
+    pub fn record_added(&mut self, additional_bytes: i64) {
+        self.used_bytes = self.used_bytes.saturating_add(additional_bytes);
+        self.global_used_bytes = self.global_used_bytes.saturating_add(additional_bytes);
+    }
+
+    pub fn limit_label(&self) -> String {
+        let limit = if self.global_used_bytes >= self.global_limit_bytes {
+            self.global_limit_bytes
+        } else {
+            self.limit_bytes
+        };
+        format!("{} GB", (limit >> 30).max(1))
+    }
+}
+
+/// Resolves the effective media storage budget for `(workspace_id, user_id)`
+/// with optional `space_id` (or `chat_id` to look up its Space).
+pub async fn resolve_media_quota_budget(
+    pool: &sqlx::PgPool,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    space_id: Option<Uuid>,
+    chat_id: Option<Uuid>,
+) -> sqlx::Result<MediaQuotaBudget> {
+    use vesper_core::space_resources::{
+        DEFAULT_DESKTOP_OVERLAY_GB, DEFAULT_GENERATED_MEDIA_QUOTA_GB,
+        MAX_GLOBAL_GENERATED_MEDIA_STORAGE_BYTES, SpaceResourceOverrides,
+    };
+
+    let resolved_space_id = match space_id {
+        Some(sid) => Some(sid),
+        None => match chat_id {
+            Some(cid) => sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT space_id FROM chat_sessions WHERE id = $1",
+            )
+            .bind(cid)
+            .fetch_optional(pool)
+            .await?
+            .flatten(),
+            None => None,
+        },
+    };
+
+    let global_used = chat_generated_image_bytes(pool, workspace_id, user_id)
+        .await?
+        .unwrap_or(0);
+
+    if let Some(sid) = resolved_space_id
+        && let Some(raw) = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT resource_overrides FROM chat_spaces WHERE id = $1",
+        )
+        .bind(sid)
+        .fetch_optional(pool)
+        .await?
+    {
+        let overrides = SpaceResourceOverrides::parse_clamped(&raw);
+        let eff = overrides.resolve(DEFAULT_DESKTOP_OVERLAY_GB);
+        if eff.has_custom_media_quota {
+            let space_used = space_generated_media_bytes(pool, workspace_id, user_id, sid)
+                .await?
+                .unwrap_or(0);
+            return Ok(MediaQuotaBudget {
+                used_bytes: space_used,
+                limit_bytes: eff.generated_media_quota_bytes,
+                global_used_bytes: global_used,
+                global_limit_bytes: MAX_GLOBAL_GENERATED_MEDIA_STORAGE_BYTES,
+                is_space_bucket: true,
+            });
+        }
+    }
+
+    let personal_used = personal_generated_media_bytes(pool, workspace_id, user_id)
+        .await?
+        .unwrap_or(0);
+    Ok(MediaQuotaBudget {
+        used_bytes: personal_used,
+        limit_bytes: (DEFAULT_GENERATED_MEDIA_QUOTA_GB as i64) << 30,
+        global_used_bytes: global_used,
+        global_limit_bytes: MAX_GLOBAL_GENERATED_MEDIA_STORAGE_BYTES,
+        is_space_bucket: false,
+    })
+}
+
+/// Resolves the effective [`vesper_core::space_resources::EffectiveSpaceResources`]
+/// for a Space id (or falls back to server defaults if absent).
+pub async fn resolve_effective_space_resources(
+    pool: &sqlx::PgPool,
+    space_id: Option<Uuid>,
+    default_desktop_overlay_gb: u64,
+) -> vesper_core::space_resources::EffectiveSpaceResources {
+    use vesper_core::space_resources::SpaceResourceOverrides;
+    if let Some(sid) = space_id
+        && let Ok(Some(raw)) = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT resource_overrides FROM chat_spaces WHERE id = $1",
+        )
+        .bind(sid)
+        .fetch_optional(pool)
+        .await
+    {
+        return SpaceResourceOverrides::parse_clamped(&raw).resolve(default_desktop_overlay_gb);
+    }
+    SpaceResourceOverrides::default().resolve(default_desktop_overlay_gb)
+}
+
+/// Resolves the effective [`vesper_core::space_resources::EffectiveSpaceResources`]
+/// for a chat id (looking up its Space if any).
+pub async fn resolve_effective_chat_resources(
+    pool: &sqlx::PgPool,
+    chat_id: Option<Uuid>,
+    default_desktop_overlay_gb: u64,
+) -> vesper_core::space_resources::EffectiveSpaceResources {
+    let space_id = match chat_id {
+        Some(cid) => sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT space_id FROM chat_sessions WHERE id = $1",
+        )
+        .bind(cid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten(),
+        None => None,
+    };
+    resolve_effective_space_resources(pool, space_id, default_desktop_overlay_gb).await
+}
+
+/// Resolves the effective [`vesper_core::space_resources::EffectiveSpaceResources`]
+/// for a run id (looking up its chat's Space if any).
+pub async fn resolve_effective_run_resources(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+    default_desktop_overlay_gb: u64,
+) -> vesper_core::space_resources::EffectiveSpaceResources {
+    let space_id = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT cs.space_id FROM chat_sessions cs WHERE cs.current_run_id = $1 LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    let space_id = match space_id {
+        Some(sid) => Some(sid),
+        None => sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT cs.space_id FROM chat_messages m JOIN chat_sessions cs ON cs.id = m.session_id WHERE m.run_id = $1 LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten(),
+    };
+    resolve_effective_space_resources(pool, space_id, default_desktop_overlay_gb).await
+}
+
 /// `DeleteStaleChatAttachments` (`chat.sql`): Removes up to row_limit uploads never sent (or detached by a chat's
 /// deletion) that are older than the cutoff, returning their blob keys. SKIP
 /// LOCKED lets several runners sweep at once; a row a message is binding at
