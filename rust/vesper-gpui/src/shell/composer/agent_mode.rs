@@ -199,7 +199,6 @@ impl Workspace {
                                     .justify_start()
                                     .disabled(item.unavailable.is_some())
                                     .accessibility_label(format!("{} · {hint}", item.label))
-                                    .tooltip(hint.clone())
                                     .when(mode == active, |b| b.bg(rgb(hig::SELECTED)))
                                     .child(hig::icon(glyph(mode), color, 15.))
                                     .child(
