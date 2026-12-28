@@ -20,9 +20,10 @@ use vesper_node_proto::harness_caps::harness_compatible;
 use vesper_node_proto::{
     ClassifyToolRequest, ClassifyToolResult, ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
     DEFAULT_NODE_LEASE_TTL_SECS, MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_REFRESHED_LOGINS,
-    NODE_FEATURE_TOOL_CLASSIFIER, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
-    NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
-    RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
+    NODE_FEATURE_REFRESHED_LOGINS_ACK, NODE_FEATURE_TOOL_CLASSIFIER,
+    NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodePowerState,
+    NodeResourceStats, NodeSandboxKind, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
+    RunningLease, ServerFrame, TurnEventItem,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
@@ -809,6 +810,7 @@ impl NodeLeaseCoordinator {
             features: vec![
                 NODE_FEATURE_TURN_COMPLETE_ACK.to_owned(),
                 NODE_FEATURE_REFRESHED_LOGINS.to_owned(),
+                NODE_FEATURE_REFRESHED_LOGINS_ACK.to_owned(),
                 NODE_FEATURE_TOOL_CLASSIFIER.to_owned(),
             ],
         };

@@ -35,9 +35,13 @@ private final class FakeContributedRunnerProcess: ContributedRunnerProcessHandle
     private(set) var terminateCount = 0
     private(set) var forceKillCount = 0
     private let onExit: @Sendable (Int32) -> Void
+    /// How long the runner takes to exit after `SIGTERM`, as a real one does
+    /// while it saves its VMs' logins; `nil` never exits on its own.
+    private let exitDelayOnTerminate: Duration?
 
-    init(pid: Int32, onExit: @escaping @Sendable (Int32) -> Void) {
+    init(pid: Int32, exitDelayOnTerminate: Duration? = .zero, onExit: @escaping @Sendable (Int32) -> Void) {
         self.processIdentifier = pid
+        self.exitDelayOnTerminate = exitDelayOnTerminate
         self.onExit = onExit
     }
 
@@ -46,14 +50,15 @@ private final class FakeContributedRunnerProcess: ContributedRunnerProcessHandle
     }
 
     func terminate() {
-        let shouldExit = lock.withLock { () -> Bool in
-            terminateCount += 1
-            guard running else { return false }
-            running = false
-            return true
-        }
-        if shouldExit {
-            onExit(0)
+        lock.withLock { terminateCount += 1 }
+        guard let delay = exitDelayOnTerminate else { return }
+        if delay == .zero {
+            crash(code: 0)
+        } else {
+            Task {
+                try? await Task.sleep(for: delay)
+                self.crash(code: 0)
+            }
         }
     }
 
@@ -399,6 +404,68 @@ struct ServerProfileConnectionTests {
         #expect(!supervisor.isProcessRunning)
         #expect(spawnedHandles[4].terminateCount == 1)
         #expect(spawnedHandles[5].terminateCount == 1)
+    }
+
+    @Test("Stopping signals every runner, waits out the grace period while they save their VMs' logins, then kills the rest")
+    func stoppingWaitsTheGracePeriodThenKills() async throws {
+        // A runner reads back and sends its VMs' plan logins on SIGTERM (up
+        // to 5s); killed before that, a spent refresh token signs it out.
+        #expect(ContributedRunnerSupervisor.defaultStopGracePeriod >= .seconds(10))
+
+        for (exitDelay, killed) in [(Duration?.some(.milliseconds(300)), false), (nil, true)] {
+            let dataDir = try makeTempDataDirectory()
+            defer { try? FileManager.default.removeItem(at: dataDir) }
+            let remoteClient = try contributedRunnerClient(RecordedHTTPRequests(), connected: ConnectedRunnerNodes())
+            var spawned: [FakeContributedRunnerProcess] = []
+            var nextPid: Int32 = 4300
+            let grace: Duration = .milliseconds(800)
+            let supervisor = ContributedRunnerSupervisor(
+                initialOnBattery: false,
+                baseEnvironmentProvider: { ["PATH": "/usr/bin:/bin"] },
+                hostNameProvider: { "Studio’s Mac" },
+                binaryLocator: {
+                    (URL(fileURLWithPath: "/tmp/fixture/Vesper.app/Contents/Resources/bin/vesper"), nil)
+                },
+                launcher: { _, onExit in
+                    nextPid += 1
+                    let handle = FakeContributedRunnerProcess(pid: nextPid, exitDelayOnTerminate: exitDelay, onExit: onExit)
+                    spawned.append(handle)
+                    return handle
+                },
+                autoRestartDelay: nil,
+                connectionPollInterval: nil,
+                stopGracePeriod: grace
+            )
+            let profile = crProfileRemoteAuthenticated(
+                id: "remote-studio",
+                name: "Studio Server",
+                url: "https://vesper.tailnet.ts.net",
+                deviceId: "dev-studio",
+                deviceName: "Studio-Mac",
+                tailscaleHosts: ["vesper.tailnet.ts.net"],
+                contributeLocalRunner: true,
+                runnerAcOnly: false
+            )
+            await supervisor.reconcile(profile: profile, client: remoteClient, dataDirectory: dataDir, onBattery: false)
+            #expect(spawned.count == 2)
+
+            let started = ContinuousClock.now
+            await supervisor.stop()
+            let took = ContinuousClock.now - started
+
+            #expect(!supervisor.isProcessRunning)
+            for handle in spawned {
+                #expect(handle.terminateCount == 1)
+                #expect(handle.forceKillCount == (killed ? 1 : 0))
+            }
+            if killed {
+                // Both were signalled at once and shared one grace period.
+                #expect(took >= grace)
+                #expect(took < grace * 2)
+            } else {
+                #expect(took < grace)
+            }
+        }
     }
 
     @Test("A contributed runner that exits shows its logged error, backs off, and doesn't re-mint tokens in a loop")

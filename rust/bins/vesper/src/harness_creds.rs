@@ -198,8 +198,11 @@ fn auth_saver(secrets: &Arc<WorkspaceSecrets>, harness: &'static str) -> SaveAut
         let secrets = Arc::clone(&secrets);
         Box::pin(async move {
             let (ws, _) = parse_codex_auth_scope(&scope).map_err(io::Error::other)?;
+            // A refusal is logged by `save_refreshed_login`; only a failed
+            // write is worth the backend retrying.
             save_refreshed_login(&secrets.0, ws, harness, &auth)
                 .await
+                .map(drop)
                 .map_err(|e| io::Error::other(e.to_string()))
         })
     })
