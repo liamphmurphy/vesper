@@ -455,9 +455,6 @@ pub const OPTION_SUBAGENT_TIER_ROUTING: &str = "subagent_tier_routing";
 pub const SUBAGENT_TIER_FAST: &str = "fast";
 pub const SUBAGENT_TIER_STANDARD: &str = "standard";
 pub const SUBAGENT_TIER_DEEP: &str = "deep";
-/// ("true") gives a chat Code Mode. Only the Personal Assistant's chat spec
-/// sets it.
-pub const OPTION_CODE_MODE: &str = "code_mode";
 /// ("true") marks a Space Coordinator run's frozen spec.
 pub const OPTION_SPACE_COORDINATOR: &str = "space_coordinator";
 /// ("true") marks an Eval Lab chat turn: no follow-up prompts, no persona
@@ -634,9 +631,6 @@ fn valid_options(field: &str, opts: &HarnessOptions) -> Result<(), ValidationErr
     }
     if opts.contains_key(OPTION_ASIDE) {
         return Err(assistant_only(OPTION_ASIDE));
-    }
-    if opts.contains_key(OPTION_CODE_MODE) {
-        return Err(assistant_only(OPTION_CODE_MODE));
     }
     if opts.contains_key(OPTION_EVAL) {
         return Err(assistant_only(OPTION_EVAL));

@@ -577,10 +577,6 @@ pub fn register(reg: &mut ToolRegistry) {
                 "persona_id": {
                     "type": "string",
                     "description": "Optional persona UUID to run the eval as (defaults to the current chat's persona)"
-                },
-                "code_mode": {
-                    "type": "boolean",
-                    "description": "Optional per-run Code Mode override (true enables run_script, false disables it for sequential MCP baseline; omit for persona default)"
                 }
             },
             "required": ["suite_id", "harness"]
@@ -2299,8 +2295,6 @@ struct RunEvalIn {
     effort: String,
     #[serde(default)]
     persona_id: Option<String>,
-    #[serde(default)]
-    code_mode: Option<bool>,
 }
 
 async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -2333,7 +2327,6 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 model: input.model,
                 effort: input.effort,
                 persona_id,
-                code_mode: input.code_mode,
             },
         )
         .await?;

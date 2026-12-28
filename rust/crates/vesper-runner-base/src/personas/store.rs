@@ -46,7 +46,6 @@ pub struct Persona {
     pub suggest_followups: bool,
     /// jsonb: a `prgates.Policy`.
     pub pr_gates: serde_json::Value,
-    pub code_mode: bool,
     /// jsonb: a `vmdeps.PersonaConfig`.
     pub vm_deps: serde_json::Value,
 }
@@ -179,8 +178,6 @@ pub struct CreatePersonaParams {
     pub suggest_followups: Option<bool>,
     /// `None` stores `{}`.
     pub pr_gates: Option<serde_json::Value>,
-    /// `None` takes the column default (true).
-    pub code_mode: Option<bool>,
     /// `None` stores `{}`.
     pub vm_deps: Option<serde_json::Value>,
 }
@@ -191,8 +188,8 @@ pub async fn create_persona<'e>(
     p: &CreatePersonaParams,
 ) -> sqlx::Result<Persona> {
     sqlx::query_as(
-        "INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, code_mode, vm_deps)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::boolean, true), COALESCE($21::jsonb, '{}'::jsonb)) RETURNING *",
+        "INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, vm_deps)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::jsonb, '{}'::jsonb)) RETURNING *",
     )
     .bind(p.workspace_id)
     .bind(p.user_id)
@@ -213,7 +210,6 @@ pub async fn create_persona<'e>(
     .bind(&p.default_effort)
     .bind(p.suggest_followups)
     .bind(&p.pr_gates)
-    .bind(p.code_mode)
     .bind(&p.vm_deps)
     .fetch_one(db)
     .await
@@ -339,7 +335,6 @@ pub struct UpdatePersonaParams {
     pub repos: Option<Vec<String>>,
     pub in_chat_list: Option<bool>,
     pub suggest_followups: Option<bool>,
-    pub code_mode: Option<bool>,
     pub default_harness: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
@@ -371,15 +366,14 @@ pub async fn update_persona<'e>(
            repos = COALESCE($15::text[], repos),
            in_chat_list = COALESCE($16::boolean, in_chat_list),
            suggest_followups = COALESCE($17::boolean, suggest_followups),
-           code_mode = COALESCE($18::boolean, code_mode),
-           default_harness = COALESCE($19::text, default_harness),
-           default_model = COALESCE($20::text, default_model),
-           default_effort = COALESCE($21::text, default_effort),
-           voice_mode = COALESCE($22::text, voice_mode),
-           voice_name = COALESCE($23::text, voice_name),
-           voice_style = COALESCE($24::text, voice_style),
-           pr_gates = COALESCE($25::jsonb, pr_gates),
-           vm_deps = COALESCE($26::jsonb, vm_deps),
+           default_harness = COALESCE($18::text, default_harness),
+           default_model = COALESCE($19::text, default_model),
+           default_effort = COALESCE($20::text, default_effort),
+           voice_mode = COALESCE($21::text, voice_mode),
+           voice_name = COALESCE($22::text, voice_name),
+           voice_style = COALESCE($23::text, voice_style),
+           pr_gates = COALESCE($24::jsonb, pr_gates),
+           vm_deps = COALESCE($25::jsonb, vm_deps),
            revision = revision + 1, updated_at = now()
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND revision = $4
          RETURNING *",
@@ -401,7 +395,6 @@ pub async fn update_persona<'e>(
     .bind(&p.repos)
     .bind(p.in_chat_list)
     .bind(p.suggest_followups)
-    .bind(p.code_mode)
     .bind(&p.default_harness)
     .bind(&p.default_model)
     .bind(&p.default_effort)

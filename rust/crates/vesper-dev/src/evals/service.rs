@@ -75,8 +75,6 @@ pub struct ExecRequest {
     pub effort: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_mode: Option<bool>,
     pub case: EvalCase,
 }
 
@@ -148,8 +146,6 @@ pub struct RunInput {
     pub effort: String,
     #[serde(default)]
     pub persona_id: Option<Uuid>,
-    #[serde(default)]
-    pub code_mode: Option<bool>,
 }
 
 /// Manages eval suites, chat capture, benchmark runs, and comparisons.
@@ -506,7 +502,7 @@ impl Service {
         let rows = sqlx::query(
             r#"
             SELECT id, workspace_id, user_id, suite_id, label, harness, model, effort,
-                   persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
+                   persona_id, status, summary_json, error_text, started_at, completed_at, created_at
             FROM eval_runs
             WHERE suite_id = $1 AND workspace_id = $2 AND user_id = $3
             ORDER BY created_at DESC, id DESC
@@ -528,7 +524,7 @@ impl Service {
         let row = sqlx::query(
             r#"
             SELECT id, workspace_id, user_id, suite_id, label, harness, model, effort,
-                   persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
+                   persona_id, status, summary_json, error_text, started_at, completed_at, created_at
             FROM eval_runs
             WHERE id = $1 AND workspace_id = $2 AND user_id = $3
             "#,
@@ -610,11 +606,11 @@ impl Service {
             r#"
             INSERT INTO eval_runs (
                 workspace_id, user_id, suite_id, label, harness, model, effort,
-                persona_id, code_mode, status, started_at
+                persona_id, status, started_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'running', $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9)
             RETURNING id, workspace_id, user_id, suite_id, label, harness, model, effort,
-                      persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
+                      persona_id, status, summary_json, error_text, started_at, completed_at, created_at
             "#,
         )
         .bind(ws)
@@ -625,7 +621,6 @@ impl Service {
         .bind(&model)
         .bind(&effort)
         .bind(input.persona_id)
-        .bind(input.code_mode)
         .bind(now)
         .fetch_one(&self.pool)
         .await
@@ -650,7 +645,6 @@ impl Service {
                 model: model.clone(),
                 effort: effort.clone(),
                 persona_id: input.persona_id,
-                code_mode: input.code_mode,
                 case: c.clone(),
             };
 
@@ -752,7 +746,7 @@ impl Service {
             SET status = 'completed', summary_json = $1, error_text = '', completed_at = $2
             WHERE id = $3
             RETURNING id, workspace_id, user_id, suite_id, label, harness, model, effort,
-                      persona_id, code_mode, status, summary_json, error_text, started_at, completed_at, created_at
+                      persona_id, status, summary_json, error_text, started_at, completed_at, created_at
             "#,
         )
         .bind(&summary_raw)
@@ -924,7 +918,6 @@ fn row_to_run(row: &sqlx::postgres::PgRow) -> Result<Run, sqlx::Error> {
         model: row.try_get("model")?,
         effort: row.try_get("effort")?,
         persona_id: row.try_get("persona_id")?,
-        code_mode: row.try_get("code_mode")?,
         status: row.try_get("status")?,
         summary,
         error_text: row.try_get("error_text")?,

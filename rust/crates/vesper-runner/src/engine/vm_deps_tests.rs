@@ -330,7 +330,6 @@ async fn vm_deps_tick_installs_approved_packages_and_capability() {
             default_effort: String::new(),
             suggest_followups: None,
             pr_gates: None,
-            code_mode: None,
             vm_deps: Some(persona_cfg),
         },
     )

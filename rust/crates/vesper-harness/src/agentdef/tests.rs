@@ -816,7 +816,6 @@ fn fallbacks_round_trip_and_validate() {
     for opt in [
         OPTION_WEB_SEARCH,
         OPTION_IMAGE_GENERATION,
-        OPTION_CODE_MODE,
         OPTION_SPACE_COORDINATOR,
         OPTION_NO_MCP,
     ] {

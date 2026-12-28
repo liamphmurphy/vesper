@@ -2,7 +2,7 @@
 //!
 //! Runs each non-dry-run case as an isolated, hidden `purpose = 'chat'` turn
 //! through Vesper's runner across Claude Code, Codex, Antigravity, and Local
-//! harnesses, honors per-run `persona_id` and `code_mode` overrides as well as
+//! harnesses, honors the per-run `persona_id` override and
 //! `case.system_prompt`, waits for the turn to settle, extracts reply text,
 //! token usage, and latency, and always cleans up the hidden chat session
 //! (including on timeout or cancellation).
@@ -93,7 +93,6 @@ impl ChatTurnCaseExecutor {
                     model: req.model.clone(),
                     effort: req.effort.clone(),
                     persona_id: req.persona_id,
-                    code_mode: req.code_mode,
                     system_prompt: req.case.system_prompt.clone(),
                     prompt: req.case.prompt.clone(),
                 },

@@ -563,7 +563,6 @@ fn unconfigured_cloud_harnesses_hide_vesper_web_search_tool() {
 fn optional_features_off_leave_the_chat() {
     let off = vec![OptionalFeature::Recorder, OptionalFeature::WarRoom];
     let caps = |features_off: Vec<OptionalFeature>| ChatCaps {
-        code_mode: true,
         features_off,
         ..ChatCaps::default()
     };
@@ -707,7 +706,6 @@ fn persona(name: &str) -> Persona {
         local_only: false,
         suggest_followups: false,
         pr_gates: Value::Null,
-        code_mode: true,
         vm_deps: Value::Null,
     }
 }
@@ -1207,7 +1205,6 @@ fn chat_spec_outside_a_space_drops_code_and_space_work() {
     let in_space = ChatCaps {
         code: true,
         repo_url: "https://github.com/a/b".to_owned(),
-        code_mode: true,
         ..ChatCaps::default()
     };
     let in_chat = ChatCaps {

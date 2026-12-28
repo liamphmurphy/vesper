@@ -34,7 +34,6 @@ fn space_coordinator_spec_is_orchestration_only() {
             code: true,
             repo_url: "https://github.com/example/repo".into(),
             work_branches: vec!["feat/a".into()],
-            code_mode: true,
             ..ChatCaps::default()
         },
     );

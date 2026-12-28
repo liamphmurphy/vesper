@@ -149,8 +149,6 @@ pub struct Run {
     pub effort: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_mode: Option<bool>,
     pub status: String,
     pub summary: RunSummary,
     #[serde(default, skip_serializing_if = "String::is_empty")]

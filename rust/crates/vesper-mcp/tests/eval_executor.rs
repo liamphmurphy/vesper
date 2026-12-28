@@ -14,7 +14,7 @@ use vesper_dev::evals::{
     Service as EvalsService,
 };
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, OPTION_CODE_MODE, is_eval_spec,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, is_eval_spec,
 };
 use vesper_harness::core::{TurnResult, Usage};
 use vesper_mcp::{ApplicationServices, ApplicationServicesConfig, ChatTurnCaseExecutor, Deps};
@@ -46,8 +46,8 @@ async fn seed_eval_env(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
     .await
     .expect("insert user");
     let persona_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO personas (workspace_id, user_id, name, custom_instructions, is_default, code_mode) \
-         VALUES ($1, $2, 'Judy', 'Playful master engineer.', true, true) \
+        "INSERT INTO personas (workspace_id, user_id, name, custom_instructions, is_default) \
+         VALUES ($1, $2, 'Judy', 'Playful master engineer.', true) \
          RETURNING id",
     )
     .bind(ws)
@@ -98,7 +98,6 @@ fn test_runner(pool: PgPool) -> Runner {
 
 struct SettleSpec {
     expected_harness: &'static str,
-    expected_code_mode: bool,
     expected_system_prompt_fragment: &'static str,
     reply_text: String,
     usage: Usage,
@@ -153,12 +152,6 @@ async fn settle_next_eval_turn(pool: PgPool, runner: Runner, ws: Uuid, want: Set
         is_eval_spec(&resolved),
         "eval run must carry OPTION_EVAL in resolved_spec"
     );
-    assert_eq!(
-        resolved.option(OPTION_CODE_MODE) == "true",
-        want.expected_code_mode,
-        "code_mode override mismatch for {}",
-        want.expected_harness
-    );
     if !want.expected_system_prompt_fragment.is_empty() {
         assert!(
             resolved
@@ -173,7 +166,7 @@ async fn settle_next_eval_turn(pool: PgPool, runner: Runner, ws: Uuid, want: Set
         !tools
             .iter()
             .any(|t| t == "run_script" || t == "search_tools"),
-        "Code Mode is gone, so no chat lists its tools: {tools:?}"
+        "eval chats get no Code Mode tools: {tools:?}"
     );
 
     let (hidden, temporary): (bool, bool) =
@@ -222,7 +215,7 @@ async fn settle_next_eval_turn(pool: PgPool, runner: Runner, ws: Uuid, want: Set
 }
 
 #[tokio::test]
-async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mode_ab() {
+async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_and_compares_runs() {
     let db = match vesper_db::testdb::new().await {
         Ok(db) => db,
         Err(e) if e.is_skip() => return,
@@ -262,7 +255,7 @@ async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mod
                     id: "case_live_1".into(),
                     name: "Cross-source synthesis".into(),
                     system_prompt: "Cite pages strictly with [[...]] links.".into(),
-                    prompt: "Summarize Code Mode decisions.".into(),
+                    prompt: "Summarize recent decisions.".into(),
                     expected_output: "CANNED_DRY_RUN_OUTPUT".into(),
                     assertions: vec![
                         Assertion {
@@ -301,42 +294,41 @@ async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mod
         .expect("dry-run execute");
     assert_eq!(dry.case_results[0].output_text, "CANNED_DRY_RUN_OUTPUT");
 
-    // 2. Real turns across all three harnesses + Code Mode A/B comparison.
+    // 2. Real turns across all three harnesses, then a baseline/candidate
+    //    comparison of the two Claude Code runs.
     let matrix = [
-        (HARNESS_CLAUDE_CODE, "claude", Some(false), 1200, 200, 300),
+        (HARNESS_CLAUDE_CODE, "claude", "baseline", 1200, 200, 300, 4),
         (
             HARNESS_CLAUDE_CODE,
             "claude-code",
-            Some(true),
+            "candidate",
             1000,
             700,
             150,
+            1,
         ),
-        (HARNESS_CODEX, "codex", Some(true), 900, 500, 140),
-        (HARNESS_ANTIGRAVITY, "agy", Some(true), 800, 400, 120),
+        (HARNESS_CODEX, "codex", "candidate", 900, 500, 140, 1),
+        (HARNESS_ANTIGRAVITY, "agy", "candidate", 800, 400, 120, 1),
     ];
 
-    let mut claude_off_run_id = None;
-    let mut claude_on_run_id = None;
+    let mut claude_baseline_run_id = None;
+    let mut claude_candidate_run_id = None;
 
-    for (canonical_harness, req_harness, code_mode, total_in, cached_in, out_tok) in matrix {
-        let want_cm = code_mode.unwrap_or(true);
-        let reply =
-            format!("## Findings\nLive answer from {canonical_harness} (code_mode={want_cm})");
+    for (canonical_harness, req_harness, arm, total_in, cached_in, out_tok, tool_calls) in matrix {
+        let reply = format!("## Findings\nLive answer from {canonical_harness} ({arm})");
         let worker = tokio::spawn(settle_next_eval_turn(
             pool.clone(),
             test_runner(pool.clone()),
             ws,
             SettleSpec {
                 expected_harness: canonical_harness,
-                expected_code_mode: want_cm,
                 expected_system_prompt_fragment: "Cite pages strictly with [[...]] links.",
                 reply_text: reply.clone(),
                 usage: Usage {
                     input_tokens: total_in,
                     cached_tokens: cached_in,
                     output_tokens: out_tok,
-                    tool_calls: if want_cm { 1 } else { 4 },
+                    tool_calls,
                     ..Usage::default()
                 },
                 is_error: false,
@@ -350,10 +342,9 @@ async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mod
                 user,
                 suite.id,
                 RunInput {
-                    label: format!("{canonical_harness}-cm-{want_cm}"),
+                    label: format!("{canonical_harness}-{arm}"),
                     harness: req_harness.into(),
                     persona_id: Some(persona_id),
-                    code_mode,
                     ..Default::default()
                 },
             )
@@ -363,7 +354,6 @@ async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mod
         worker.await.expect("runner worker task");
 
         assert_eq!(detail.run.harness, canonical_harness);
-        assert_eq!(detail.run.code_mode, code_mode);
         assert_eq!(detail.run.persona_id, Some(persona_id));
         assert_eq!(detail.run.status, "completed");
         assert_eq!(detail.case_results.len(), 1);
@@ -395,31 +385,30 @@ async fn real_chat_turn_executor_runs_claude_codex_and_antigravity_with_code_mod
             "eval chat session leaked after {canonical_harness} run"
         );
 
-        if canonical_harness == HARNESS_CLAUDE_CODE && !want_cm {
-            claude_off_run_id = Some(detail.run.id);
-        }
-        if canonical_harness == HARNESS_CLAUDE_CODE && want_cm {
-            claude_on_run_id = Some(detail.run.id);
+        if canonical_harness == HARNESS_CLAUDE_CODE {
+            match arm {
+                "baseline" => claude_baseline_run_id = Some(detail.run.id),
+                _ => claude_candidate_run_id = Some(detail.run.id),
+            }
         }
     }
 
-    // Compare Code Mode OFF baseline against Code Mode ON candidate.
     let cmp = evals
         .compare_runs(
             ws,
             user,
-            claude_off_run_id.expect("off run"),
-            claude_on_run_id.expect("on run"),
+            claude_baseline_run_id.expect("baseline run"),
+            claude_candidate_run_id.expect("candidate run"),
         )
         .await
-        .expect("compare A/B runs");
+        .expect("compare runs");
     assert!(
         cmp.total_tokens_delta < 0,
-        "Code Mode ON should show fewer non-cached tokens than OFF: {cmp:?}"
+        "the candidate used fewer non-cached tokens than the baseline: {cmp:?}"
     );
     assert!(
         cmp.cache_hit_rate_delta > 0.0,
-        "Code Mode ON should reflect higher cache hit rate delta: {cmp:?}"
+        "the candidate's cache hit rate is higher: {cmp:?}"
     );
 
     db.close().await;
@@ -466,9 +455,6 @@ async fn real_chat_turn_executor_propagates_turn_failures_and_cleans_up() {
         ws,
         SettleSpec {
             expected_harness: HARNESS_CODEX,
-            // No override: the eval chat runs as a chat outside a Space
-            // does, which has no Code Mode.
-            expected_code_mode: false,
             expected_system_prompt_fragment: "",
             reply_text: String::new(),
             usage: Usage::default(),

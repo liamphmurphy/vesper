@@ -150,7 +150,7 @@ const WORKSPACE_TOOL_BULLETS: [(Option<OptionalFeature>, &str); 16] = [
     ),
     (
         Some(OptionalFeature::Evals),
-        "**Agent Eval Lab**: use `list_eval_suites` (includes presets like `code-mode-cross-source`), `create_eval_suite`, `run_eval` (optional `code_mode` boolean for A/B runs), and `compare_eval_runs` to benchmark prompts across harnesses/models.",
+        "**Agent Eval Lab**: use `list_eval_suites` (includes presets like `code-mode-cross-source`), `create_eval_suite`, `run_eval`, and `compare_eval_runs` to benchmark prompts across harnesses/models.",
     ),
     (
         None,

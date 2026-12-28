@@ -293,8 +293,6 @@ struct PersonaDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     suggest_followups: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    code_mode: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     default_harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_model: Option<String>,
@@ -343,7 +341,6 @@ struct NewPersonaReq {
     default_model: Option<String>,
     default_effort: Option<String>,
     suggest_followups: Option<bool>,
-    code_mode: Option<bool>,
     pr_gates: Option<Value>,
     vm_deps: Option<VmDepsConfig>,
 }
@@ -359,7 +356,6 @@ struct PersonaPatchReq {
     repos: Option<Vec<String>>,
     in_chat_list: Option<bool>,
     suggest_followups: Option<bool>,
-    code_mode: Option<bool>,
     default_harness: Option<String>,
     default_model: Option<String>,
     default_effort: Option<String>,
@@ -479,7 +475,6 @@ async fn to_personas(pool: &PgPool, rows: &[Persona]) -> Result<Vec<PersonaDto>,
             name: p.name.clone(),
             in_chat_list: p.in_chat_list,
             suggest_followups: Some(p.suggest_followups),
-            code_mode: Some(p.code_mode),
             default_harness,
             default_model,
             default_effort,
@@ -567,7 +562,6 @@ async fn create_persona(
         default_effort: req.default_effort,
         character_svg: None,
         suggest_followups: req.suggest_followups,
-        code_mode: req.code_mode,
         pr_gates,
         vm_deps: req.vm_deps,
     };
@@ -639,7 +633,6 @@ async fn update_persona(
         image_engine,
         in_chat_list: req.in_chat_list,
         suggest_followups: req.suggest_followups,
-        code_mode: req.code_mode,
         default_harness: req.default_harness,
         default_model: req.default_model,
         default_effort: req.default_effort,

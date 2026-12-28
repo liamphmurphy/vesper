@@ -12,7 +12,7 @@ The Mac editor column identifies functionality that opens in an additional windo
 | Appearance | System, light and dark modes, presets, interface and reading scales, avatar size, secondary tools and pins | Custom colors, variants, preview, contrast, import, export and reset |
 | Memory | Recall sources, local-only access, folder and mailbox exclusions, browse, filter and edit memories | Bulk operations, import and export |
 | Prompt Templates | Filter and edit templates | Variables, scope, slash commands and preview |
-| Personas | Model and effort defaults, chat and mention visibility, follow-ups, Code Mode, image engine, SVG and proposal permissions | Avatar, approval rules, PR gates and memory |
+| Personas | Model and effort defaults, chat and mention visibility, follow-ups, image engine, SVG and proposal permissions | Avatar, approval rules, PR gates and memory |
 | Credentials & API Secrets | Credential and API secret lists | Provider authorization, secret details and host restrictions |
 | Connectors & Plugins | Connection tests, persona access and per-tool Ask, Allow and Off policies | Integrations, local plugin installation, space bindings and diagnostics |
 | Mail Butler | Account and rule controls | Mailbox, server, triage and delivery configuration |

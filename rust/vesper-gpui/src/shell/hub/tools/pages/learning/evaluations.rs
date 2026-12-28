@@ -7,20 +7,15 @@ use vesper_client_workbenches::personal::agents::evals::{
 const DEFAULT_HARNESS: &str = "dry-run";
 
 fn run_input(values: &[String]) -> Result<Value, String> {
-    let [label, harness, model, effort, persona, code] = values else {
+    let [label, harness, model, effort, persona] = values else {
         return Err("Review the evaluation settings.".into());
     };
     if !AVAILABLE_HARNESSES.contains(&harness.as_str()) {
         return Err("Choose an evaluation harness.".into());
     }
-    let code_mode = match code.as_str() {
-        "On" => Some(true),
-        "Off" => Some(false),
-        _ => None,
-    };
     Ok(
         json!({"label":label.trim(),"harness":harness,"model":model.trim(),"effort":if effort=="Default"{""}else{effort.as_str()},
-        "persona_id":(!persona.is_empty()).then_some(persona),"code_mode":code_mode}),
+        "persona_id":(!persona.is_empty()).then_some(persona)}),
     )
 }
 
@@ -49,11 +44,6 @@ impl Workspace {
             .line("Model (optional)", "", w, cx)
             .pick("Effort", &["Default", "low", "medium", "high"], "Default")
             .choices("Persona", personas, vec![String::new()], false)
-            .pick(
-                "Code mode",
-                &["Persona default", "On", "Off"],
-                "Persona default",
-            )
             .action("Start run", move |s, values, w, cx| {
                 if s.selected(Evals) != id || s.hub.data("Suite") != &reviewed {
                     return Err("The suite changed. Review the cases again.".into());
@@ -478,24 +468,15 @@ fn absent_scores_are_not_zeroes() {
 #[cfg(test)]
 #[test]
 fn recorded_scoring_is_default_and_live_settings_are_explicit() {
-    let mut values = [
-        "Baseline",
-        DEFAULT_HARNESS,
-        "",
-        "Default",
-        "",
-        "Persona default",
-    ]
-    .map(str::to_owned);
+    let mut values = ["Baseline", DEFAULT_HARNESS, "", "Default", ""].map(str::to_owned);
     let default = run_input(&values).unwrap();
     assert_eq!(default["harness"], "dry-run");
-    assert!(default["persona_id"].is_null() && default["code_mode"].is_null());
+    assert!(default["persona_id"].is_null());
     values[1] = "codex".into();
     values[4] = "persona".into();
-    values[5] = "Off".into();
     let live = run_input(&values).unwrap();
     assert_eq!(live["persona_id"], "persona");
-    assert_eq!(live["code_mode"], false);
+    assert!(live.get("code_mode").is_none());
     values[1].clear();
     assert!(run_input(&values).is_err());
 }
