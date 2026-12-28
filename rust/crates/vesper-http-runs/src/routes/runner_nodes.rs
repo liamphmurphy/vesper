@@ -5049,6 +5049,40 @@ mod tests {
         assert_eq!(answer["execution_backend"], "microvm");
         assert_eq!(answer["context_tokens"], 1800);
         assert!(
+            answer.get("plan_mode").is_none(),
+            "a Build reply isn't marked"
+        );
+
+        // Had the turn run in Plan mode and been stopped, its reply says so
+        // and its plan isn't whole.
+        sqlx::query("UPDATE run_turns SET plan_mode = true, exit_code = 143 WHERE id = $1")
+            .bind(turn_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        let response = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/chats/{}/messages", chat.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let stopped: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let answer = stopped["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["body_md"] == "Two runs are going.")
+            .unwrap();
+        assert_eq!(answer["plan_mode"], true);
+        assert_eq!(answer["plan_finished"], false);
+        assert!(
             messages
                 .iter()
                 .filter(|m| m["role"] == "user")

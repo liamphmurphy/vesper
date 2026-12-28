@@ -6,6 +6,16 @@ use std::net::TcpListener;
 use vesper_client_api::client::ApiAuthMethod;
 
 fn receive(listener: &TcpListener, expected: &str, status: &str, response: &str) -> Vec<u8> {
+    receive_method(listener, "POST", expected, status, response)
+}
+
+fn receive_method(
+    listener: &TcpListener,
+    method: &str,
+    expected: &str,
+    status: &str,
+    response: &str,
+) -> Vec<u8> {
     let (mut socket, _) = listener.accept().unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -14,7 +24,7 @@ fn receive(listener: &TcpListener, expected: &str, status: &str, response: &str)
     let mut request = String::new();
     input.read_line(&mut request).unwrap();
     assert!(
-        request.starts_with(&format!("POST {expected} ")),
+        request.starts_with(&format!("{method} {expected} ")),
         "{request}"
     );
     let mut size = 0;
@@ -823,4 +833,98 @@ async fn observe_emits_context_changed_when_polled_revision_advances() {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     server.join().unwrap();
+}
+
+/// A draft picked Allow all and Plan: the chat is created plain, its
+/// approval mode is set, and only then does the first message, carrying
+/// Plan, go out.
+#[tokio::test]
+async fn a_drafts_mode_is_set_before_its_first_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let server = std::thread::spawn(move || {
+        let created = receive(
+            &listener,
+            "/api/v1/chats",
+            "200 OK",
+            r#"{"chat":{"id":"c1","space_id":"s"}}"#,
+        );
+        let mode = receive_method(
+            &listener,
+            "PUT",
+            "/api/v1/chats/c1/execution",
+            "200 OK",
+            "{}",
+        );
+        let message = receive(
+            &listener,
+            "/api/v1/chats/c1/messages",
+            "422 Unprocessable Entity",
+            "{}",
+        );
+        [created, mode, message].map(|b| serde_json::from_slice::<Value>(&b).unwrap())
+    });
+    let send = Intent::Send {
+        text: "Plan the split.".into(),
+        options: Box::new(Choices {
+            space: Some("s".into()),
+            plan: Some(true),
+            approval: Some("yolo".into()),
+            ..Default::default()
+        }),
+        edit: false,
+        delivery: None,
+    };
+    let (events, _updates) = async_channel::unbounded();
+    let mut id = None;
+    assert!(run(&app, &mut id, send, &events, None).await.is_err());
+    assert_eq!(id.as_deref(), Some("c1"));
+    let [created, mode, message] = server.join().unwrap();
+    assert_eq!(created, json!({"space_id":"s"}));
+    assert_eq!(mode, json!({"approval_mode":"yolo"}));
+    assert_eq!(message["plan"], true, "{message}");
+    assert_eq!(message["body"], "Plan the split.");
+}
+
+/// If the mode can't be set, the message isn't sent: its turn must not run
+/// with leeway the person didn't pick.
+#[tokio::test]
+async fn a_draft_whose_mode_cant_be_set_sends_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let server = std::thread::spawn(move || {
+        receive(
+            &listener,
+            "/api/v1/chats",
+            "200 OK",
+            r#"{"chat":{"id":"c1"}}"#,
+        );
+        receive_method(
+            &listener,
+            "PUT",
+            "/api/v1/chats/c1/execution",
+            "500 Internal Server Error",
+            "{}",
+        );
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        listener.accept().is_err()
+    });
+    let send = Intent::Send {
+        text: "Go.".into(),
+        options: Box::new(Choices {
+            approval: Some("prompt".into()),
+            ..Default::default()
+        }),
+        edit: false,
+        delivery: None,
+    };
+    let (events, _updates) = async_channel::unbounded();
+    let err = run(&app, &mut None, send, &events, None).await.err();
+    assert_eq!(err, Some("Couldn't set what the agent may do"));
+    assert!(server.join().unwrap(), "no message was posted");
 }

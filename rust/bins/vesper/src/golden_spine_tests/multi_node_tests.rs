@@ -1504,6 +1504,13 @@ async fn plan_mode_shell_on_a_host_node(instant: bool) {
         )
         .await
         .expect("host chat in Plan mode");
+    let bare = create_bare_origin_repo(spine._dir.path(), "plan-repo");
+    attach_chat_repo(
+        &spine.pool,
+        chat,
+        &format!("ssh://127.0.0.1{}", bare.display()),
+    )
+    .await;
 
     // Record each Claude launch's argv.
     let args = spine._dir.path().join("plan-host-args");
@@ -1557,6 +1564,25 @@ async fn plan_mode_shell_on_a_host_node(instant: bool) {
         );
     }
 
+    // Someone pushes to origin between Plan turns. The turn can't fetch (its
+    // checkout is read-only to it), so the node fetches before the next one.
+    let seed = spine._dir.path().join("plan-repo-seed");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&seed)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "pushed meanwhile"]);
+    git(&["push", "-q", "origin", "main"]);
+    let pushed = git(&["rev-parse", "HEAD"]);
+    if !guarded {
+        post_from_person(&spine, chat, "Look again.").await;
+        assert_eq!(spine.settled_turn(run, 2).await.exit_code, Some(0));
+    }
     if guarded {
         post_from_person(
             &spine,
@@ -1581,6 +1607,17 @@ async fn plan_mode_shell_on_a_host_node(instant: bool) {
         assert!(reply.contains("No such file"), "{reply}");
         assert!(reply.contains("tmp-ok"), "scratch stays writable: {reply}");
     }
+    let checkout = node.workspace(run);
+    let origin = Command::new("git")
+        .args(["rev-parse", "origin/main"])
+        .current_dir(&checkout)
+        .output()
+        .expect("read origin/main");
+    assert_eq!(
+        String::from_utf8_lossy(&origin.stdout).trim(),
+        pushed,
+        "the Plan turn read origin as it is now"
+    );
 
     // The fake Claude session answers one turn per process (later lines
     // steer it), so a warm session can't carry the turns below; the cold
@@ -1602,7 +1639,7 @@ async fn plan_mode_shell_on_a_host_node(instant: bool) {
         .await
         .expect("execute the plan");
     assert_eq!(spine.run_id(chat).await, run, "same segment");
-    let mut seq = if guarded { 3 } else { 2 };
+    let mut seq = 3;
     assert_eq!(spine.settled_turn(run, seq).await.exit_code, Some(0));
     post_from_person(&spine, chat, "sh: echo built > built.txt && cat built.txt").await;
     seq += 1;

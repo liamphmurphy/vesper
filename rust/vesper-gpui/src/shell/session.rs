@@ -524,6 +524,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.receive_dock(page, &update, window, cx);
+        // What the draft's chat starts with, shown until its own settings load.
+        let draft_execution = matches!(update, Update::Opened(_))
+            .then(|| self.draft_chat_execution(page))
+            .flatten();
         let tab = &mut self.pages[page];
         if tab.deleted {
             return;
@@ -555,6 +559,15 @@ impl Workspace {
                 session.preparation = None;
             }
             tab.adopt(chat);
+            if first {
+                // The draft's mode went with the chat's creation and first
+                // message; later messages leave the chat's mode alone.
+                tab.options.plan = None;
+                tab.options.approval = None;
+                if let Some(execution) = draft_execution {
+                    tab.execution = execution;
+                }
+            }
             self.refresh_speaker(page, window, cx);
             if first {
                 #[cfg(target_os = "macos")]

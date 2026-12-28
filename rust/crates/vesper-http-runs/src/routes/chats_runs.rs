@@ -604,6 +604,13 @@ struct ChatMessageDto {
     execution_backend: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_tokens: Option<i64>,
+    /// Present (true) on a reply whose turn ran in Plan mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_mode: Option<bool>,
+    /// On a Plan reply: whether its turn finished cleanly (not stopped or
+    /// failed), so the plan is whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_finished: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1811,6 +1818,8 @@ async fn to_messages(
         effort_reasons: Vec<String>,
         execution_backend: Option<String>,
         context_tokens: Option<Value>,
+        plan_mode: bool,
+        finished: bool,
     }
     let ids: Vec<_> = msgs.iter().filter_map(|m| m.run_turn_id).collect();
     let mut turns_by_id = HashMap::new();
@@ -1818,7 +1827,9 @@ async fn to_messages(
         let turns = sqlx::query_as::<_, MessageTurn>(
             "SELECT t.id, t.run_id, t.seq, t.effort, t.effort_level, t.effort_reasons,
                     r.resolved_spec #>> '{harness_options,isolation}' AS execution_backend,
-                    t.usage -> 'context_tokens' AS context_tokens
+                    t.usage -> 'context_tokens' AS context_tokens,
+                    t.plan_mode,
+                    (t.status = 'done' AND t.exit_code IS NOT DISTINCT FROM 0) AS finished
              FROM run_turns t JOIN runs r ON r.id = t.run_id
              WHERE t.id = ANY($1) AND r.workspace_id = $2",
         )
@@ -1901,6 +1912,7 @@ async fn to_messages(
         let mut turn_seq = None;
         let mut execution_backend = None;
         let mut context_tokens = None;
+        let mut plan_finished = None;
         let mut effort = None;
         let mut effort_level = None;
         let mut effort_reasons = None;
@@ -1921,6 +1933,7 @@ async fn to_messages(
                     .as_ref()
                     .and_then(Value::as_i64)
                     .filter(|n| *n > 0);
+                plan_finished = t.plan_mode.then_some(t.finished);
                 effort = t.effort.clone();
                 if let Some(lvl) = &t.effort_level {
                     effort_level = Some(lvl.clone());
@@ -2046,6 +2059,8 @@ async fn to_messages(
             turn_seq,
             execution_backend,
             context_tokens,
+            plan_mode: plan_finished.map(|_| true),
+            plan_finished,
             harness: m.harness.clone(),
             model: m.model.clone(),
             effort,

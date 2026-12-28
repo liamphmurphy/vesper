@@ -38,6 +38,9 @@ pub struct Choices {
     /// Switches the chat's Plan mode with this message (Execute plan turns it
     /// off as it sends); `None` leaves the chat's mode as it is.
     pub plan: Option<bool>,
+    /// The host approval mode a new chat starts with, picked on its draft;
+    /// set before the message is posted so its first turn runs in it.
+    pub approval: Option<String>,
 }
 
 impl Choices {
@@ -857,6 +860,24 @@ async fn run(
         events.send(Update::Opened(chat)).await.ok();
     }
     let chat = id.as_deref().ok_or("Missing conversation")?;
+    if let Intent::Send {
+        options,
+        edit: false,
+        ..
+    } = &command
+        && let Some(approval) = &options.approval
+    {
+        // Failing here fails the send (a retry sets it again): the first
+        // turn must not run with more or less leeway than the person chose.
+        request(
+            app,
+            Method::PUT,
+            &format!("/api/v1/chats/{chat}/execution"),
+            Some(&json!({ "approval_mode": approval })),
+        )
+        .await
+        .map_err(|_| "Couldn't set what the agent may do")?;
+    }
     // Subscribe before submitting so a fast first delta isn't lost.
     let stream = app.subscribe_sse();
     match command {

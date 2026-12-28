@@ -29,23 +29,61 @@ fn glyph(mode: AgentMode) -> Glyph {
 }
 
 impl Workspace {
-    /// The saved chat's mode and whether its turns run on the person's
-    /// machine; `None` before its execution settings have loaded.
+    /// The chat's mode and whether its turns run on the person's machine;
+    /// `None` before a saved chat's execution settings have loaded. A draft
+    /// shows what its chat will start with.
     pub(super) fn agent_mode(&self, i: usize) -> Option<(AgentMode, bool)> {
         let d = &self.pages[i];
-        d.existing.as_ref()?;
-        let backend = d.execution["backend"].as_str()?;
+        let draft;
+        let execution = if d.existing.is_some() {
+            &d.execution
+        } else {
+            draft = self.draft_chat_execution(i)?;
+            &draft
+        };
+        let backend = execution["backend"].as_str()?;
         let host = matches!(backend, "host" | "contained");
         let approval = cc_host_approval_mode(
-            d.execution["approval_mode"]
+            execution["approval_mode"]
                 .as_str()
                 .unwrap_or("prompt")
                 .to_owned(),
         );
         Some((
-            cc_agent_mode(d.execution["plan_mode"] == true, approval, host),
+            cc_agent_mode(execution["plan_mode"] == true, approval, host),
             host,
         ))
+    }
+
+    /// The execution settings a chat started from draft `i` gets: its
+    /// space's default backend and approval mode (a chat outside a space
+    /// runs in a microVM), with the mode picked on the draft. `None` while
+    /// the space hasn't loaded.
+    pub(in crate::shell) fn draft_chat_execution(&self, i: usize) -> Option<Value> {
+        let d = &self.pages[i];
+        let (backend, approval) = match d.space_id.as_deref() {
+            None => ("microvm", "prompt"),
+            Some(id) => {
+                let space = self.space_view.get("space");
+                if space["id"].as_str() != Some(id) {
+                    return None;
+                }
+                let backend = if space["host_locked"] == true {
+                    "microvm"
+                } else {
+                    space["default_backend"].as_str().unwrap_or("microvm")
+                };
+                (
+                    backend,
+                    space["host_approval_mode"].as_str().unwrap_or("prompt"),
+                )
+            }
+        };
+        Some(json!({
+            "backend": backend,
+            "approval_mode": d.options.approval.as_deref().unwrap_or(approval),
+            "plan_mode": d.options.plan == Some(true),
+        }))
     }
 
     /// Picks `mode` for the chat's next turn. Allow all lasts for the whole
@@ -65,11 +103,9 @@ impl Workspace {
         if mode == current || meta.unavailable.is_some() || d.mutating || d.archived {
             return;
         }
-        let Some(chat) = d.existing.clone() else {
-            return;
-        };
+        let chat = d.existing.clone();
         if !meta.confirm {
-            self.apply_agent_mode(i, &chat, mode, host, w, cx);
+            self.set_agent_mode(i, chat.as_deref(), mode, host, w, cx);
             return;
         }
         let answer = w.prompt(
@@ -85,14 +121,36 @@ impl Workspace {
         cx.spawn_in(w, async move |this, cx| {
             if matches!(answer.await, Ok(1)) {
                 let _ = this.update_in(cx, |this, w, cx| {
-                    if this.pages.get(i).and_then(|d| d.existing.as_deref()) == Some(chat.as_str())
-                    {
-                        this.apply_agent_mode(i, &chat, mode, host, w, cx);
+                    if this.pages.get(i).map(|d| d.existing.as_deref()) == Some(chat.as_deref()) {
+                        this.set_agent_mode(i, chat.as_deref(), mode, host, w, cx);
                     }
                 });
             }
         })
         .detach();
+    }
+
+    /// A saved chat saves the mode; a draft keeps it for the chat it starts:
+    /// Plan rides on the first message, an approval mode is set just before.
+    fn set_agent_mode(
+        &mut self,
+        i: usize,
+        chat: Option<&str>,
+        mode: AgentMode,
+        host: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = chat {
+            self.apply_agent_mode(i, chat, mode, host, w, cx);
+            return;
+        }
+        let update = cc_agent_mode_update(mode, host);
+        let d = &mut self.pages[i];
+        d.options.plan = update.plan_mode.then_some(true);
+        d.options.approval = update.approval_mode;
+        d.editor.update(cx, |s, cx| s.focus(w, cx));
+        cx.notify();
     }
 
     fn apply_agent_mode(
@@ -256,32 +314,6 @@ impl Workspace {
         self.agent_mode(i)
             .and_then(|(mode, _)| tint(mode))
             .map(|(fg, _)| fg)
-    }
-
-    /// Execute plan, beside the pill once a Plan turn's reply is in: it
-    /// turns Plan off and asks for the plan to be carried out.
-    pub(super) fn execute_plan_button(&self, i: usize, cx: &Context<Self>) -> Option<Button> {
-        let (mode, _) = self.agent_mode(i)?;
-        let d = &self.pages[i];
-        let idle = !d.session.as_ref().is_some_and(|s| s.busy) && !d.pending_send();
-        let planned = mode == AgentMode::Plan
-            && idle
-            && d.items.last().is_some_and(|m| m.role == "assistant");
-        planned.then(|| {
-            Button::new(("execute-plan", i))
-                .small()
-                .primary()
-                .label("Execute plan")
-                .debug_selector(|| "execute-plan".into())
-                .accessibility_label("Execute plan: turn Plan mode off and carry it out")
-                .tooltip("Turns Plan mode off and asks for the plan to be carried out")
-                .disabled(d.mutating || d.archived || d.deleted)
-                .on_click(cx.listener(move |ws, _, w, cx| {
-                    ws.pages[i].execute_plan();
-                    ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
-                    cx.notify();
-                }))
-        })
     }
 }
 

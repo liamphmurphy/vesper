@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
+use gpui_kit_assets::IconName as Glyph;
 
 pub(super) fn compact_tokens(n: u64) -> String {
     if n < 1_000 {
@@ -212,6 +213,41 @@ pub(super) struct MessageChrome {
     pub status: Option<AnyElement>,
     pub fade: bool,
     pub personal: bool,
+    /// How the name line marks a reply whose turn ran in Plan mode.
+    pub plan: Option<PlanMark>,
+}
+
+/// The chip on a Plan turn's name line: the turn only read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlanMark {
+    Plan,
+    /// It answered a follow-up on the plan before it, amending that plan.
+    FollowUp,
+}
+
+impl PlanMark {
+    fn label(self) -> &'static str {
+        match self {
+            PlanMark::Plan => "Plan",
+            PlanMark::FollowUp => "Plan · follow-up",
+        }
+    }
+}
+
+fn plan_chip(mark: PlanMark) -> Div {
+    div()
+        .debug_selector(|| "plan-chip".into())
+        .flex()
+        .items_center()
+        .gap_1()
+        .px(px(7.))
+        .rounded_full()
+        .bg(rgb(hig::POSITIVE))
+        .text_color(rgb(hig::GREEN))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(hig::icon(Glyph::ClipboardList, hig::GREEN, 11.))
+        .child(mark.label())
 }
 
 /// The avatar's size in a reply, which the work rail runs under.
@@ -238,6 +274,7 @@ pub(super) fn message(
         status,
         fade,
         personal,
+        plan,
     }: MessageChrome,
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
@@ -280,6 +317,7 @@ pub(super) fn message(
         .flex_wrap()
         .when(personal, |v| v.child(avatar.take().unwrap()))
         .child(author.to_owned())
+        .when_some(plan, |v, mark| v.child(plan_chip(mark)))
         .when_some(
             meta["created_at"]
                 .as_str()

@@ -700,6 +700,8 @@ pub async fn set_turn_effort_reasons<'e>(
 /// A turn started here continues work on its run and so keeps the run's
 /// isolation (`harness_options.isolation`): a chat's backend is only chosen
 /// when `Service::start_chat_turn` picks or starts a segment.
+/// It also records whether it runs in Plan mode (`harness_options.plan_mode`),
+/// which the chat refreshes on the run's spec before it starts a turn.
 pub async fn start_turn<'e>(
     db: impl PgExecutor<'e>,
     run_id: Uuid,
@@ -707,12 +709,13 @@ pub async fn start_turn<'e>(
     input_message: &str,
     effort_level: Option<&str>,
 ) -> sqlx::Result<Option<RunTurn>> {
-    sqlx::query_as(r#"INSERT INTO run_turns (run_id, seq, trigger, input_message, status, effort, effort_level)
+    sqlx::query_as(r#"INSERT INTO run_turns (run_id, seq, trigger, input_message, status, effort, effort_level, plan_mode)
 VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM run_turns WHERE run_id = $1), $2, $3,
   CASE WHEN (SELECT mode FROM runs WHERE id = $1) = 'managed' THEN 'pending' ELSE 'done' END,
   (SELECT resolved_spec->'harness_options'->>'effort' FROM runs WHERE id = $1),
   CASE WHEN $2 = 'comment' THEN $4::text
-    ELSE coalesce($4::text, (SELECT effort_level FROM run_turns WHERE run_id = $1 ORDER BY seq DESC LIMIT 1)) END)
+    ELSE coalesce($4::text, (SELECT effort_level FROM run_turns WHERE run_id = $1 ORDER BY seq DESC LIMIT 1)) END,
+  coalesce((SELECT resolved_spec->'harness_options'->>'plan_mode' FROM runs WHERE id = $1) = 'true', false))
 RETURNING id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, status, process_started_at, log_key, usage, effort, effort_level, effort_reasons, execution_token, execution_expires_at, spoken"#)
         .bind(run_id)
         .bind(trigger)

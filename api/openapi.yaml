@@ -11047,6 +11047,8 @@ components:
         run_id: { type: string, format: uuid }
         execution_backend: { type: string, description: "Execution environment recorded for the run that produced this reply" }
         context_tokens: { type: integer, format: int64, description: "Context size reported for the turn that produced this reply" }
+        plan_mode: { type: boolean, description: "Present (true) on a reply whose turn ran in Plan mode: it only read" }
+        plan_finished: { type: boolean, description: "On a Plan reply: whether its turn finished cleanly (not stopped or failed)" }
         turn_seq: { type: integer, description: "The run turn that produced an assistant message, or that a system message ended (the turn failed)" }
         context_refs: { type: array, items: { $ref: "#/components/schemas/ChatContextRef" } }
         citations: { type: array, items: { $ref: "#/components/schemas/ChatCitation" } }

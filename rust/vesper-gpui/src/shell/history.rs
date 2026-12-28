@@ -338,6 +338,7 @@ impl Workspace {
                         status: active.then(|| self.live_status(index)),
                         fade: false,
                         personal,
+                        plan: tab.live_plan_mark(),
                     },
                 );
                 // Asides asked during this turn wait under it, never inside the reply.
