@@ -134,6 +134,7 @@ fn to_db_request(r: &RunnerPushRequest) -> vesper_db::models::PushRequest {
         pr_state: r.pr_state.clone(),
         pr_synced_at: r.pr_synced_at,
         gate_report: r.gate_report.clone(),
+        lfs_objects: r.lfs_objects.clone(),
     }
 }
 
@@ -169,6 +170,7 @@ fn to_runner_request(r: vesper_db::models::PushRequest) -> RunnerPushRequest {
         pr_state: r.pr_state,
         pr_synced_at: r.pr_synced_at,
         gate_report: r.gate_report,
+        lfs_objects: r.lfs_objects,
     }
 }
 

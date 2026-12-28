@@ -153,6 +153,7 @@ pub(super) async fn settle(
             files: serde_json::to_value(apply_code_change_budget(review.files))
                 .map_err(|_| INCOMPLETE)?,
             gate_report: Some(serde_json::to_value(report).map_err(|_| INCOMPLETE)?),
+            lfs_objects: None,
         },
     )
     .await

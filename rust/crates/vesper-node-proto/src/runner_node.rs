@@ -186,6 +186,9 @@ pub const NODE_FEATURE_REFRESHED_LOGINS_ACK: &str = "refreshed_logins_ack";
 /// [`ClientFrame::ClassifyToolResult`] on a sidecar lane independent of
 /// turn `slot_limit`.
 pub const NODE_FEATURE_TOOL_CLASSIFIER: &str = "tool_classifier";
+/// Capability advertised by runner nodes when a verified `git-lfs` binary is
+/// available for trusted LFS filter binding.
+pub const NODE_CAP_GIT_LFS: &str = "git:lfs";
 
 /// Extra `running_leases` entries a node may report beyond its `slot_limit`
 /// (turns still waiting for their completion ack); the control plane ignores
@@ -616,6 +619,9 @@ pub struct TurnResourceLimits {
     pub audio_max_output_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_host_bundle_bytes: Option<u64>,
+    /// Git LFS activation mode (`"auto"` | `"enabled"` | `"disabled"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfs_mode: Option<String>,
 }
 
 impl TurnResourceLimits {
@@ -625,10 +631,25 @@ impl TurnResourceLimits {
             && self.outbox_max_file_bytes.is_none()
             && self.audio_max_output_bytes.is_none()
             && self.max_host_bundle_bytes.is_none()
+            && self.lfs_mode.is_none()
     }
 }
 
 impl PreparedTurnSpec {
+    /// Effective Git LFS activation mode (`"auto"`, `"enabled"`, or
+    /// `"disabled"`), defaulting to `"auto"` when unset or unrecognized.
+    pub fn effective_lfs_mode(&self) -> &str {
+        match self
+            .resource_limits
+            .as_ref()
+            .and_then(|l| l.lfs_mode.as_deref())
+            .map(str::trim)
+        {
+            Some("enabled") => "enabled",
+            Some("disabled") => "disabled",
+            _ => "auto",
+        }
+    }
     pub fn effective_outbox_max_files(&self) -> usize {
         self.resource_limits
             .as_ref()
@@ -2102,6 +2123,7 @@ mod nix_fields_tests {
             outbox_max_file_bytes: Some(50 << 20),
             audio_max_output_bytes: Some(120 << 20),
             max_host_bundle_bytes: Some(512 << 20),
+            lfs_mode: Some("enabled".into()),
         });
         let raw = serde_json::to_string(&spec).unwrap();
         let decoded: PreparedTurnSpec = serde_json::from_str(&raw).unwrap();
@@ -2110,6 +2132,7 @@ mod nix_fields_tests {
         assert_eq!(decoded.effective_outbox_max_file_bytes(), 50 << 20);
         assert_eq!(decoded.effective_audio_max_output_bytes(), 120 << 20);
         assert_eq!(decoded.effective_max_host_bundle_bytes(), 512 << 20);
+        assert_eq!(decoded.effective_lfs_mode(), "enabled");
 
         // Over-limit values from untrusted/stale specs clamp defensively.
         let mut huge = decoded;
@@ -2119,12 +2142,14 @@ mod nix_fields_tests {
             outbox_max_file_bytes: Some(999 << 20),
             audio_max_output_bytes: Some(999 << 20),
             max_host_bundle_bytes: Some(9999 << 20),
+            lfs_mode: Some("bogus".into()),
         });
         assert_eq!(huge.effective_desktop_overlay_bytes(), 64 << 30);
         assert_eq!(huge.effective_outbox_max_files(), MAX_IMAGE_SLOTS);
         assert_eq!(huge.effective_outbox_max_file_bytes(), MAX_IMAGE_BYTES);
         assert_eq!(huge.effective_audio_max_output_bytes(), 150 << 20);
         assert_eq!(huge.effective_max_host_bundle_bytes(), 1024 << 20);
+        assert_eq!(huge.effective_lfs_mode(), "auto");
     }
 }
 

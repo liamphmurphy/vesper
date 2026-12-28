@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::AppError;
+use crate::lfs::LfsMode;
 
 pub const DEFAULT_DESKTOP_OVERLAY_GB: u64 = 4;
 pub const MIN_DESKTOP_OVERLAY_GB: u64 = 1;
@@ -44,7 +45,7 @@ pub const MIN_MAX_HOST_BUNDLE_MB: u64 = 16;
 pub const MAX_MAX_HOST_BUNDLE_MB: u64 = 1024;
 
 /// Every override field name recognized in `clear` lists and validation errors.
-pub const OVERRIDE_FIELD_NAMES: [&str; 7] = [
+pub const OVERRIDE_FIELD_NAMES: [&str; 8] = [
     "desktop_overlay_gb",
     "generated_media_quota_gb",
     "space_storage_mb",
@@ -52,6 +53,7 @@ pub const OVERRIDE_FIELD_NAMES: [&str; 7] = [
     "outbox_max_file_mb",
     "audio_max_output_mb",
     "max_host_bundle_mb",
+    "lfs_mode",
 ];
 
 /// Sparse per-Space overrides persisted in `chat_spaces.resource_overrides`.
@@ -72,6 +74,8 @@ pub struct SpaceResourceOverrides {
     pub audio_max_output_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_host_bundle_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfs_mode: Option<LfsMode>,
 }
 
 /// Resolved concrete byte/count limits for a Space (or server defaults when no
@@ -86,6 +90,7 @@ pub struct EffectiveSpaceResources {
     pub outbox_max_file_bytes: usize,
     pub audio_max_output_bytes: i64,
     pub max_host_bundle_bytes: u64,
+    pub lfs_mode: LfsMode,
 }
 
 impl Default for EffectiveSpaceResources {
@@ -122,6 +127,7 @@ impl SpaceResourceOverrides {
             && self.outbox_max_file_mb.is_none()
             && self.audio_max_output_mb.is_none()
             && self.max_host_bundle_mb.is_none()
+            && self.lfs_mode.is_none()
     }
 
     /// Strict validation used on API writes and MCP proposals; rejects any
@@ -205,6 +211,7 @@ impl SpaceResourceOverrides {
             max_host_bundle_mb: self
                 .max_host_bundle_mb
                 .map(|v| v.clamp(MIN_MAX_HOST_BUNDLE_MB, MAX_MAX_HOST_BUNDLE_MB)),
+            lfs_mode: self.lfs_mode,
         }
     }
 
@@ -215,6 +222,10 @@ impl SpaceResourceOverrides {
             return Self::default();
         };
         let get_u64 = |k: &str| obj.get(k).and_then(Value::as_u64);
+        let lfs_mode = obj
+            .get("lfs_mode")
+            .and_then(Value::as_str)
+            .and_then(LfsMode::parse_str);
         Self {
             desktop_overlay_gb: get_u64("desktop_overlay_gb"),
             generated_media_quota_gb: get_u64("generated_media_quota_gb"),
@@ -223,6 +234,7 @@ impl SpaceResourceOverrides {
             outbox_max_file_mb: get_u64("outbox_max_file_mb"),
             audio_max_output_mb: get_u64("audio_max_output_mb"),
             max_host_bundle_mb: get_u64("max_host_bundle_mb"),
+            lfs_mode,
         }
         .clamped()
     }
@@ -247,6 +259,7 @@ impl SpaceResourceOverrides {
                 "outbox_max_file_mb" => next.outbox_max_file_mb = None,
                 "audio_max_output_mb" => next.audio_max_output_mb = None,
                 "max_host_bundle_mb" => next.max_host_bundle_mb = None,
+                "lfs_mode" => next.lfs_mode = None,
                 other => {
                     return Err(AppError::invalid(
                         "clear",
@@ -278,6 +291,9 @@ impl SpaceResourceOverrides {
         }
         if let Some(v) = patch.max_host_bundle_mb {
             next.max_host_bundle_mb = Some(v);
+        }
+        if let Some(v) = patch.lfs_mode {
+            next.lfs_mode = Some(v);
         }
         let changed = next != *self;
         Ok((next, changed))
@@ -315,6 +331,7 @@ impl SpaceResourceOverrides {
             outbox_max_file_bytes: (outbox_mb as usize).saturating_mul(1 << 20),
             audio_max_output_bytes: (audio_mb as i64).saturating_mul(1 << 20),
             max_host_bundle_bytes: bundle_mb.saturating_mul(1 << 20),
+            lfs_mode: clamped.lfs_mode.unwrap_or_default(),
         }
     }
 
@@ -342,6 +359,9 @@ impl SpaceResourceOverrides {
         }
         if let Some(v) = self.max_host_bundle_mb {
             parts.push(format!("push bundle {v} MiB"));
+        }
+        if let Some(v) = self.lfs_mode {
+            parts.push(format!("git LFS {}", v.as_str()));
         }
         parts
     }
@@ -429,6 +449,7 @@ mod tests {
             outbox_max_file_mb: Some(MAX_OUTBOX_MAX_FILE_MB),
             audio_max_output_mb: Some(MAX_AUDIO_MAX_OUTPUT_MB),
             max_host_bundle_mb: Some(MAX_MAX_HOST_BUNDLE_MB),
+            lfs_mode: Some(LfsMode::Enabled),
         };
         assert!(at_max.validate().is_ok());
     }

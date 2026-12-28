@@ -443,6 +443,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 "outbox_max_file_mb": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max single outbox file size in MiB (default 20, max 100)." },
                 "audio_max_output_mb": { "type": "integer", "minimum": 1, "maximum": 150, "description": "Max generated audio output file size in MiB (default 25, max 150)." },
                 "max_host_bundle_mb": { "type": "integer", "minimum": 16, "maximum": 1024, "description": "Max host push/checkpoint bundle size in MiB (default 256, max 1024)." },
+                "lfs_mode": { "type": "string", "enum": ["auto", "enabled", "disabled"], "description": "Git LFS filter binding policy for turns in this Space (default auto: activates when .gitattributes declares filter=lfs)." },
                 "clear": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -1679,6 +1680,8 @@ struct ProposeSpaceResourcesIn {
     #[serde(default)]
     max_host_bundle_mb: Option<u64>,
     #[serde(default)]
+    lfs_mode: Option<vesper_core::lfs::LfsMode>,
+    #[serde(default)]
     clear: Vec<String>,
     #[serde(default)]
     space: String,
@@ -2288,6 +2291,7 @@ async fn propose_space_resources_tool(ctx: ToolContext, args: Value) -> Result<V
         outbox_max_file_mb: input.outbox_max_file_mb,
         audio_max_output_mb: input.audio_max_output_mb,
         max_host_bundle_mb: input.max_host_bundle_mb,
+        lfs_mode: input.lfs_mode,
     };
     if patch.is_empty() && input.clear.is_empty() {
         return Err(AppError::invalid(

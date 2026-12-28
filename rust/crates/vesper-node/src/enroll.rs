@@ -60,6 +60,10 @@ impl EnrollNodeRequest {
     pub fn detect(data_dir: impl Into<PathBuf>) -> Self {
         let hostname = detect_hostname();
         let node_id = format!("node-{hostname}");
+        let mut capabilities = Vec::new();
+        if crate::git::detect_verified_git_lfs_binary().is_some() {
+            capabilities.push(vesper_node_proto::NODE_CAP_GIT_LFS.to_string());
+        }
         Self {
             data_dir: data_dir.into(),
             node_id: node_id.clone(),
@@ -68,7 +72,7 @@ impl EnrollNodeRequest {
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             backends: default_node_backends(),
-            capabilities: Vec::new(),
+            capabilities,
             slot_limit: 4,
             power_state: NodePowerState::Unknown,
             ac_only: false,

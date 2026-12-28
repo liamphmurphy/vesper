@@ -197,10 +197,16 @@ pub const EXCLUDED_PREFIXES: &[(&str, &str)] = &[(
     "River's job queue: its own migrations create it, and queued jobs are runtime state",
 )];
 
-pub const EXCLUDED_BLOB_PREFIXES: &[(&str, &str)] = &[(
-    "custom-app-media/",
-    "custom-app downloaded media: large video files that apps can re-download",
-)];
+pub const EXCLUDED_BLOB_PREFIXES: &[(&str, &str)] = &[
+    (
+        "custom-app-media/",
+        "custom-app downloaded media: large video files that apps can re-download",
+    ),
+    (
+        "lfs-staging/",
+        "ephemeral staged Git LFS objects awaiting push request approval; uploaded on approve or reaped on decline/expiry",
+    ),
+];
 
 /// Returns why a table isn't exported, or `None` when it is exported.
 pub fn exclude_reason(table: &str) -> Option<&'static str> {

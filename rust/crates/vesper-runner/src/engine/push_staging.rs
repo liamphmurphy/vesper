@@ -1074,6 +1074,7 @@ impl Runner {
             commits: serde_json::to_value(commits).unwrap_or(Value::Null),
             files: serde_json::to_value(files).unwrap_or(Value::Null),
             gate_report,
+            lfs_objects: None,
         };
         match cancellable(ctx, async {
             set_push_request_staged(&self.pool, &p).await.map_err(db)

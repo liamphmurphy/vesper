@@ -5,6 +5,7 @@ pub mod blob; // local-directory blob store
 pub mod config; // environment configuration
 pub mod error; // domain errors
 pub mod httpclient; // SSRF-safe client
+pub mod lfs; // Git LFS pointer parsing, validation, and staging manifest types
 pub mod pageview; // trusted knowledge viewer
 pub mod pgembed; // embedded Postgres
 pub mod secrets; // secret encryption (Box only)

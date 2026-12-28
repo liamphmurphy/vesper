@@ -1501,6 +1501,7 @@ impl TurnCompiler {
                     outbox_max_file_bytes: Some(eff.outbox_max_file_bytes),
                     audio_max_output_bytes: Some(eff.audio_max_output_bytes as u64),
                     max_host_bundle_bytes: Some(eff.max_host_bundle_bytes),
+                    lfs_mode: overrides.lfs_mode.map(|m| m.as_str().to_string()),
                 });
             }
         }

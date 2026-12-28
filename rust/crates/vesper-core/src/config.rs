@@ -151,6 +151,9 @@ pub struct RunnerConfig {
     /// Max age for unreferenced bare git mirrors in days
     /// (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`, default 30; 0 = unlimited).
     pub git_cache_max_age_days: u64,
+    /// Cap on the host pull-through Git LFS object cache in GiB
+    /// (`RUNNER_LFS_CACHE_MAX_GB`, default 16; 0 = unlimited).
+    pub lfs_cache_max_gb: u64,
     pub macos: MacOsConfig,
 }
 
@@ -160,6 +163,13 @@ pub struct MacOsConfig {
     /// `sandbox` (default) or `off` (`RUNNER_MACOS_MODE`).
     pub mode: String,
 }
+
+/// Blob store bucket holding staged Git LFS objects awaiting push request
+/// approval or auto-ship.
+pub const BLOB_LFS_STAGING_BUCKET: &str = "lfs-staging";
+
+/// Default comma-separated `BLOB_BUCKETS` list created at startup.
+pub const DEFAULT_BLOB_BUCKETS: &str = "artifacts,run-logs,lfs-staging";
 
 /// Configures the local-directory blob store: one subdirectory per bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +223,7 @@ impl Config {
             ),
             blob: BlobConfig {
                 dir: PathBuf::from(env.str("BLOB_DIR", ".vesper-run/blobs")),
-                buckets: split_list(&env.str("BLOB_BUCKETS", "artifacts,run-logs")),
+                buckets: split_list(&env.str("BLOB_BUCKETS", DEFAULT_BLOB_BUCKETS)),
                 artifact_bucket: env.str("BLOB_ARTIFACT_BUCKET", "artifacts"),
             },
             search_index_dir: PathBuf::new(),
@@ -313,6 +323,7 @@ impl RunnerConfig {
             build_cache_max_age_days: 0,
             git_cache_max_gb: 0,
             git_cache_max_age_days: 0,
+            lfs_cache_max_gb: crate::lfs::DEFAULT_LFS_CACHE_MAX_GB,
             macos: MacOsConfig {
                 mode: String::new(),
             },
@@ -495,6 +506,14 @@ impl RunnerConfig {
             ));
         }
         self.git_cache_max_age_days = u64::try_from(git_max_age_days).unwrap_or(0);
+        let lfs_max_gb = env.int(
+            "RUNNER_LFS_CACHE_MAX_GB",
+            i64::try_from(crate::lfs::DEFAULT_LFS_CACHE_MAX_GB).unwrap_or(16),
+        )?;
+        if lfs_max_gb < 0 {
+            return Err(err("config: RUNNER_LFS_CACHE_MAX_GB can't be negative"));
+        }
+        self.lfs_cache_max_gb = u64::try_from(lfs_max_gb).unwrap_or(0);
         Ok(())
     }
 }

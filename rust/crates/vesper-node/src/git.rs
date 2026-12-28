@@ -744,6 +744,127 @@ async fn harden_repo(repo_dir: &Path, root: &Path) -> Result<RepoGitPaths, NodeE
     Ok(paths)
 }
 
+/// Hardcoded path of the SHA-256-verified `git-lfs` binary installed in
+/// `deploy/agent-base/Dockerfile`.
+pub const GUEST_GIT_LFS_BIN: &str = "/usr/bin/git-lfs";
+
+/// Well-known trusted system locations searched for a host `git-lfs` binary.
+/// Never searches relative directories or agent workspaces.
+const TRUSTED_GIT_LFS_PATHS: &[&str] = &[
+    "/usr/bin/git-lfs",
+    "/usr/local/bin/git-lfs",
+    "/opt/homebrew/bin/git-lfs",
+    "/run/current-system/sw/bin/git-lfs",
+];
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Detects a trusted system-installed `git-lfs` binary on this host.
+///
+/// Checks well-known system paths first, then absolute `PATH` directories that
+/// live under trusted prefixes (`/usr/`, `/opt/`, `/nix/`, or `.nix-profile/`),
+/// never trusting relative entries or arbitrary workspace directories.
+pub fn detect_verified_git_lfs_binary() -> Option<PathBuf> {
+    for raw in TRUSTED_GIT_LFS_PATHS {
+        let p = Path::new(raw);
+        if is_executable_file(p) {
+            return Some(p.to_path_buf());
+        }
+    }
+    let path_env = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let s = dir.to_string_lossy();
+        let trusted_dir = s.starts_with("/usr/")
+            || s.starts_with("/opt/")
+            || s.starts_with("/nix/")
+            || s.contains("/.nix-profile/");
+        if !trusted_dir {
+            continue;
+        }
+        let candidate = dir.join("git-lfs");
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Returns `true` when `.gitattributes` (at repo root or `.git/info/attributes`)
+/// declares `filter=lfs`.
+pub fn repo_uses_lfs_attributes(repo_dir: &Path) -> bool {
+    for rel in [".gitattributes", ".git/info/attributes"] {
+        let p = repo_dir.join(rel);
+        if let Ok(raw) = std::fs::read_to_string(&p)
+            && raw.lines().any(|line| {
+                let trimmed = line.trim();
+                !trimmed.starts_with('#')
+                    && trimmed
+                        .split_whitespace()
+                        .skip(1)
+                        .any(|attr| attr == "filter=lfs")
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Appends trusted system-only `filter.lfs.*` entries (and optional `lfs.url`)
+/// to `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` in `env`.
+///
+/// Because `GIT_CONFIG_*` environment variables take highest precedence in Git
+/// and [`scrub_config_file`] removes untrusted `filter.*` keys from
+/// `.git/config`, this activates Git LFS solely via the verified `git_lfs_bin`
+/// without ever trusting repository config.
+pub fn inject_trusted_lfs_git_config_env(
+    env: &mut HashMap<String, String>,
+    git_lfs_bin: &Path,
+    lfs_url: Option<&str>,
+) {
+    let bin = git_lfs_bin.to_string_lossy();
+    let mut idx: usize = env
+        .get("GIT_CONFIG_COUNT")
+        .and_then(|raw| raw.parse::<isize>().ok())
+        .filter(|&n| n > 0)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let mut entries = vec![
+        ("filter.lfs.process", format!("{bin} filter-process")),
+        ("filter.lfs.clean", format!("{bin} clean -- %f")),
+        ("filter.lfs.smudge", format!("{bin} smudge -- %f")),
+        ("filter.lfs.required", "true".to_string()),
+    ];
+    if let Some(url) = lfs_url.map(str::trim).filter(|u| !u.is_empty()) {
+        entries.push(("lfs.url", url.to_string()));
+    }
+    for (k, v) in entries {
+        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
+        idx += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+}
+
 /// Whether the agent-written checkout at `dir` (under `root`) holds work no
 /// remote has: uncommitted or untracked files, a stash, commits with no
 /// `origin` to push them to, or commits on HEAD or a branch that neither a
