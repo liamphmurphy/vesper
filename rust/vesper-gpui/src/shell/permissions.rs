@@ -128,8 +128,24 @@ impl Workspace {
                         {
                             linux::notify(&p.chat, "A conversation needs your approval.", cx);
                         }
-                        p.rows[kind as usize] = rows.unwrap_or_default();
+                        let rows = rows.unwrap_or_default();
+                        // The execution view names the backend of the chat's current
+                        // run, which the read when the chat opened can predate. Which
+                        // grants a tool approval offers depends on it, so re-read it
+                        // for every approval this card hasn't shown yet.
+                        let unseen = kind == Kind::Tool
+                            && rows.iter().any(|row| {
+                                !p.rows[kind as usize]
+                                    .iter()
+                                    .any(|old| old["id"] == row["id"])
+                            });
+                        p.rows[kind as usize] = rows;
+                        if unseen {
+                            this.refresh_execution(i, w, cx);
+                        }
                     }
+                    let d = &mut this.pages[i];
+                    let p = &mut d.permissions;
                     if p.remaining != 0 {
                         return;
                     }
@@ -366,6 +382,32 @@ impl Workspace {
         );
     }
 
+    fn refresh_execution(&self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.pages[i].existing.clone() else {
+            return;
+        };
+        let path = format!("/api/v1/chats/{chat}/execution");
+        self.request_background(
+            Method::GET,
+            path,
+            None,
+            w,
+            cx,
+            move |this, result, _, cx| {
+                let d = &mut this.pages[i];
+                // A grant compares the execution the person reviewed, so never swap
+                // it under an open confirmation; the decision re-reads it afterwards.
+                if d.deleted || d.existing.as_ref() != Some(&chat) || d.permissions.deciding {
+                    return;
+                }
+                if let Ok(execution) = result {
+                    d.execution = execution;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     fn finish_permission(
         &mut self,
         i: usize,
@@ -439,6 +481,52 @@ mod tests {
             requests.try_recv().ok(),
             Some(("/api/v1/approvals/t/approve".into(), Value::Null))
         );
+    }
+
+    /// The chat's execution view names the backend of its *current run*, so one
+    /// read when the chat opened predates the host turn that raised the approval.
+    /// The broader grants must be offered on that first approval, not only after
+    /// "Allow once" happens to refresh the execution view.
+    #[gpui::test]
+    fn first_host_approval_offers_broader_grants(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let (client, _) = crate::live::review_fixture_with(cx, |path| match path {
+                "/api/v1/chats/review/tool-approvals" => json!({"approvals":[{
+                    "id":"t","chat_id":"review","state":"pending","scope":"Vesper repository",
+                    "action_summary":"Run the desktop tests",
+                    "risk_summary":"The tests can write build files on your Mac.",
+                    "action_detail":{"command":"cargo test"},
+                    "allow_in_chat_label":"cargo test"
+                }]}),
+                "/api/v1/chats/review/execution" => json!({"current_backend":"host"}),
+                _ => json!({"approvals":[],"proposals":[],"requests":[],"audio":[],"videos":[],"modules":[],"runs":[],"jobs":[],"canvases":[],"followups":[],"asides":[]}),
+            });
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.client = Some(client);
+                let d = &mut ws.pages[0];
+                d.existing = Some("review".into());
+                // Read when the chat opened, before its first host run existed.
+                d.execution = json!({"backend":"host"});
+                d.page.messages.clear();
+                d.items.clear();
+                d.meta.clear();
+                ws.sync_permissions(0, w, cx);
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        visual.update(|w, _| w.activate_window());
+        visual.run_until_parked();
+        for selector in ["Tool-Deny", "Tool-InChat", "Tool-AllInChat", "Tool-Once"] {
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{selector} missing from the first host approval"
+            );
+        }
     }
 
     /// A host approval carries the most context: the machine, risk, flags, an
