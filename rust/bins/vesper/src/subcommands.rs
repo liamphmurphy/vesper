@@ -804,10 +804,15 @@ pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(100);
-        let report = vesper_runner::engine::storage::inspect_state_dir_storage(
+        let blob_dir = std::env::var("BLOB_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let report = vesper_runner::engine::storage::inspect_state_dir_storage_with_blobs(
             &state_dir,
             None,
             Some(&state_dir),
+            blob_dir.as_deref(),
             max_runs_gb.saturating_mul(1 << 30),
         );
         if args.json {
@@ -1877,9 +1882,13 @@ impl MicroVmNodeTurnExecutor {
             };
 
             if !is_subagent && vesper_node::images::enabled(&ctx.spec) {
+                let limits = vesper_runner::engine::outbox::OutboxLimits {
+                    max_files: ctx.spec.effective_outbox_max_files(),
+                    max_file_bytes: ctx.spec.effective_outbox_max_file_bytes(),
+                };
                 let (files, _) = self
                     .mv
-                    .read_outbox(&ctx.cancel, &ctx.spec.run_id)
+                    .read_outbox_with_limits(&ctx.cancel, &ctx.spec.run_id, limits)
                     .await
                     .unwrap_or_else(|err| {
                         tracing::warn!(%err, "read generated image outbox");

@@ -17,6 +17,37 @@ pub const OUTBOX_DIR: &str = ".vesper-run/outbox";
 pub const OUTBOX_MAX_FILES: usize = 8;
 pub const OUTBOX_MAX_FILE_BYTES: usize = 20 << 20;
 
+/// Server-clamped limits applied when reading a turn's outbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutboxLimits {
+    pub max_files: usize,
+    pub max_file_bytes: usize,
+}
+
+impl Default for OutboxLimits {
+    fn default() -> Self {
+        Self {
+            max_files: OUTBOX_MAX_FILES,
+            max_file_bytes: OUTBOX_MAX_FILE_BYTES,
+        }
+    }
+}
+
+impl OutboxLimits {
+    pub fn clamped(self) -> Self {
+        Self {
+            max_files: self.max_files.clamp(
+                vesper_core::space_resources::MIN_OUTBOX_MAX_FILES as usize,
+                vesper_core::space_resources::MAX_OUTBOX_MAX_FILES as usize,
+            ),
+            max_file_bytes: self.max_file_bytes.clamp(
+                (vesper_core::space_resources::MIN_OUTBOX_MAX_FILE_MB as usize) << 20,
+                (vesper_core::space_resources::MAX_OUTBOX_MAX_FILE_MB as usize) << 20,
+            ),
+        }
+    }
+}
+
 /// One regular file found directly in a run's outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxFile {
@@ -32,6 +63,17 @@ impl Fake {
     /// now, but its files are still untrusted: nothing is followed out of the
     /// workspace.
     pub fn read_outbox_files(&self, run_id: &str) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
+        self.read_outbox_files_with_limits(run_id, OutboxLimits::default())
+    }
+
+    /// Reads the regular files directly in the outbox using caller-supplied
+    /// server-clamped limits.
+    pub fn read_outbox_files_with_limits(
+        &self,
+        run_id: &str,
+        limits: OutboxLimits,
+    ) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
+        let limits = limits.clamped();
         let root = Root::open(Path::new(&self.workspace_dir(run_id)))?;
         let mut entries = match root.read_dir(Path::new(OUTBOX_DIR)) {
             Ok(e) => e,
@@ -51,9 +93,10 @@ impl Fake {
                 skipped.push(format!("{name}: not a regular file"));
                 continue;
             }
-            if files.len() >= OUTBOX_MAX_FILES {
+            if files.len() >= limits.max_files {
                 skipped.push(format!(
-                    "{name}: more than {OUTBOX_MAX_FILES} files in one turn"
+                    "{name}: more than {} files in one turn",
+                    limits.max_files
                 ));
                 continue;
             }
@@ -67,13 +110,13 @@ impl Fake {
             };
             let mut data = Vec::new();
             match f
-                .take(OUTBOX_MAX_FILE_BYTES as u64 + 1)
+                .take(limits.max_file_bytes as u64 + 1)
                 .read_to_end(&mut data)
             {
                 Err(e) => skipped.push(format!("{name}: {e}")),
-                Ok(_) if data.len() > OUTBOX_MAX_FILE_BYTES => skipped.push(format!(
+                Ok(_) if data.len() > limits.max_file_bytes => skipped.push(format!(
                     "{name}: larger than {} MiB",
-                    OUTBOX_MAX_FILE_BYTES >> 20
+                    limits.max_file_bytes >> 20
                 )),
                 Ok(_) => files.push(OutboxFile { name, data }),
             }
@@ -102,12 +145,17 @@ impl Fake {
     }
 }
 
-fn fill(template: &str) -> String {
+fn fill_with_limits(template: &str, limits: OutboxLimits) -> String {
+    let limits = limits.clamped();
     template
         .replace("@DIR@", OUTBOX_DIR)
-        .replace("@MAXFILES@", &OUTBOX_MAX_FILES.to_string())
-        .replace("@MAXBYTES@", &OUTBOX_MAX_FILE_BYTES.to_string())
-        .replace("@MAXMIB@", &(OUTBOX_MAX_FILE_BYTES >> 20).to_string())
+        .replace("@MAXFILES@", &limits.max_files.to_string())
+        .replace("@MAXBYTES@", &limits.max_file_bytes.to_string())
+        .replace("@MAXMIB@", &(limits.max_file_bytes >> 20).to_string())
+}
+
+fn fill(template: &str) -> String {
+    fill_with_limits(template, OutboxLimits::default())
 }
 
 /// The script a backend that can only start processes (the microVM) runs: it
@@ -116,7 +164,11 @@ fn fill(template: &str) -> String {
 /// links), and reports what it skipped on stderr as "skip<TAB>name<TAB>reason".
 /// The tar's headers are checked again by [`parse_outbox_tar`].
 pub fn outbox_script() -> String {
-    fill(
+    outbox_script_with_limits(OutboxLimits::default())
+}
+
+pub fn outbox_script_with_limits(limits: OutboxLimits) -> String {
+    fill_with_limits(
         r#"if [ -L .vesper-run ] || [ -L @DIR@ ]; then exit 0; fi
 cd @DIR@ 2>/dev/null || exit 0
 n=0
@@ -134,6 +186,7 @@ done
 [ "$#" -gt 0 ] || exit 0
 exec tar -cf - -- "$@"
 "#,
+        limits,
     )
 }
 
@@ -366,6 +419,16 @@ pub(crate) fn path_base(p: &str) -> String {
 
 /// Reads the regular files directly named in the script's tar.
 pub fn parse_outbox_tar(data: &[u8]) -> io::Result<Vec<OutboxFile>> {
+    parse_outbox_tar_with_limits(data, OutboxLimits::default())
+}
+
+/// Reads the regular files directly named in the script's tar using explicit
+/// server-clamped limits.
+pub fn parse_outbox_tar_with_limits(
+    data: &[u8],
+    limits: OutboxLimits,
+) -> io::Result<Vec<OutboxFile>> {
+    let limits = limits.clamped();
     let mut out: Vec<OutboxFile> = Vec::new();
     let mut pos = 0usize;
     let mut pax_path: Option<String> = None;
@@ -458,10 +521,10 @@ pub fn parse_outbox_tar(data: &[u8]) -> io::Result<Vec<OutboxFile>> {
         let has_body = matches!(typeflag, b'0' | 0 | b'7');
         let clean = path_clean(&name);
         let keep = regular
-            && size <= OUTBOX_MAX_FILE_BYTES as u64
+            && size <= limits.max_file_bytes as u64
             && clean == path_base(&clean)
             && !clean.starts_with('.')
-            && out.len() < OUTBOX_MAX_FILES;
+            && out.len() < limits.max_files;
         if !keep {
             if has_body {
                 take_body(&mut pos, size)?;
@@ -484,6 +547,17 @@ pub async fn outbox_exec(
     run_id: &str,
     argv: Vec<String>,
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    outbox_exec_with_limit(ctx, b, run_id, argv, OutboxLimits::default()).await
+}
+
+async fn outbox_exec_with_limit(
+    ctx: &CancellationToken,
+    b: &dyn Backend,
+    run_id: &str,
+    argv: Vec<String>,
+    limits: OutboxLimits,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let limits = limits.clamped();
     let short = &uuid::Uuid::new_v4().to_string()[..8];
     let proc = b
         .start(
@@ -497,7 +571,9 @@ pub async fn outbox_exec(
         )
         .await?;
     // Bounded: the script already limits what it emits, this stops anything else.
-    const LIMIT: u64 = (OUTBOX_MAX_FILES * (OUTBOX_MAX_FILE_BYTES + 1024) + (1 << 20)) as u64;
+    let limit: u64 = (limits.max_files as u64)
+        .saturating_mul((limits.max_file_bytes as u64).saturating_add(1024))
+        .saturating_add(1 << 20);
     let stdout = proc.take_stdout();
     let stderr = proc.take_stderr();
     let read = |r: Option<super::backend::ProcessReader>, limit: u64| async move {
@@ -507,7 +583,7 @@ pub async fn outbox_exec(
         }
         buf
     };
-    let (out_b, err_b) = tokio::join!(read(stdout, LIMIT), read(stderr, 1 << 20));
+    let (out_b, err_b) = tokio::join!(read(stdout, limit), read(stderr, 1 << 20));
     let waited = proc.wait().await;
     proc.close();
     let code = waited?;
@@ -526,8 +602,22 @@ pub async fn read_outbox_exec(
     b: &dyn Backend,
     run_id: &str,
 ) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
-    let argv = ["sh", "-c", &outbox_script()].map(String::from).to_vec();
-    let (out, err_out) = outbox_exec(ctx, b, run_id, argv).await?;
+    read_outbox_exec_with_limits(ctx, b, run_id, OutboxLimits::default()).await
+}
+
+/// Reads the outbox through a start-only backend using explicit server-clamped
+/// limits.
+pub async fn read_outbox_exec_with_limits(
+    ctx: &CancellationToken,
+    b: &dyn Backend,
+    run_id: &str,
+    limits: OutboxLimits,
+) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
+    let limits = limits.clamped();
+    let argv = ["sh", "-c", &outbox_script_with_limits(limits)]
+        .map(String::from)
+        .to_vec();
+    let (out, err_out) = outbox_exec_with_limit(ctx, b, run_id, argv, limits).await?;
     let mut skipped = Vec::new();
     for line in String::from_utf8_lossy(&err_out).lines() {
         let parts: Vec<&str> = line.splitn(3, '\t').collect();
@@ -535,7 +625,7 @@ pub async fn read_outbox_exec(
             skipped.push(format!("{}: {}", parts[1], parts[2]));
         }
     }
-    let files = parse_outbox_tar(&out)?;
+    let files = parse_outbox_tar_with_limits(&out, limits)?;
     Ok((files, skipped))
 }
 
@@ -819,5 +909,41 @@ mod tests {
         assert!(parse_outbox_tar(&[0u8; 1024]).expect("empty").is_empty());
         assert_eq!(path_base("a/b/"), "b");
         assert_eq!(path_clean("./a//b/../c"), "a/c");
+    }
+
+    #[tokio::test]
+    async fn custom_outbox_limits_collect_20_frame_spritesheet_batch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let l = Fake::new(tmp.path());
+        let ctx = CancellationToken::new();
+        l.ensure_workspace(&ctx, "run").await.expect("ensure");
+        let outbox = Path::new(&l.workspace_dir("run")).join(OUTBOX_DIR);
+        fs::create_dir_all(&outbox).expect("mkdir");
+        for i in 0..20 {
+            fs::write(outbox.join(format!("frame_{i:02}.png")), format!("F{i}")).expect("write");
+        }
+
+        // Default limit (8) skips frames beyond 8.
+        let (default_files, default_skipped) =
+            read_outbox_exec(&ctx, &l, "run").await.expect("default");
+        assert_eq!(default_files.len(), OUTBOX_MAX_FILES);
+        assert_eq!(default_skipped.len(), 20 - OUTBOX_MAX_FILES);
+
+        // Space override (32) collects all 20 frames cleanly across both direct and exec paths.
+        let limits = OutboxLimits {
+            max_files: 32,
+            max_file_bytes: OUTBOX_MAX_FILE_BYTES,
+        };
+        let (exec_files, exec_skipped) = read_outbox_exec_with_limits(&ctx, &l, "run", limits)
+            .await
+            .expect("exec 20");
+        assert_eq!(exec_files.len(), 20);
+        assert!(exec_skipped.is_empty(), "{exec_skipped:?}");
+
+        let (direct_files, direct_skipped) = l
+            .read_outbox_files_with_limits("run", limits)
+            .expect("direct 20");
+        assert_eq!(direct_files.len(), 20);
+        assert!(direct_skipped.is_empty(), "{direct_skipped:?}");
     }
 }

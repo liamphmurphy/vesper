@@ -25,7 +25,7 @@ use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::runner_start::ws_id;
 use super::videofiles::{VIDEO_MAX_OUTPUT_BYTES, VideoFile, VideoFilesRequest};
-use crate::runs::attachments::{MAX_GENERATED_IMAGE_STORAGE_BYTES, generated_image_type};
+use crate::runs::attachments::generated_image_type;
 use crate::runs::chat_videos::{
     VIDEO_FAILURE_ERROR, VIDEO_FAILURE_STOPPED, VIDEO_MAX_STILLS, VIDEO_OUTPUT_FILE,
     VIDEO_POSTER_FILE, VIDEO_PREVIEW_FILE, VIDEO_PROGRESS_FILE, VIDEO_STAGE_ENCODE,
@@ -537,19 +537,32 @@ impl Runner {
             return;
         }
         let size = size as i64;
-        let stored =
-            match qc::chat_generated_image_bytes(&self.pool, job.workspace_id, job.user_id).await {
-                Ok(n) => n.unwrap_or(0),
-                Err(err) => {
-                    tracing::warn!(video = %job.id, %err, "library usage");
-                    return;
-                }
+        let budget = match qc::resolve_media_quota_budget(
+            &self.pool,
+            job.workspace_id,
+            job.user_id,
+            None,
+            job.chat_id,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(video = %job.id, %err, "library usage");
+                return;
+            }
+        };
+        if !budget.can_add(size) {
+            let label = budget.limit_label();
+            let scope = if budget.is_space_bucket {
+                "The Space media storage"
+            } else {
+                "The person's Library"
             };
-        if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
             self.fail_chat_video(
                 job,
                 VIDEO_FAILURE_ERROR,
-                "The person's Library is full (1 GB), so the video couldn't be saved.",
+                &format!("{scope} is full ({label}), so the video couldn't be saved."),
             )
             .await;
             return;

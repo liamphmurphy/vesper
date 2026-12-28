@@ -1783,6 +1783,13 @@ impl Runner {
             ));
         }
 
+        let eff_bundle_bytes = crate::store::chat::resolve_effective_run_resources(
+            &self.pool,
+            c.run.id,
+            vesper_core::space_resources::server_default_desktop_overlay_gb(),
+        )
+        .await
+        .max_host_bundle_bytes;
         let host_tmp = HostTempDir::new("vesper-stage-").map_err(|e| e.to_string())?;
         let host_bundle = host_tmp.path().join("push.bundle");
         copy_guest_file_to_host(
@@ -1791,7 +1798,7 @@ impl Runner {
             &c.run.id.to_string(),
             guest_bundle,
             &host_bundle,
-            MAX_HOST_BUNDLE_BYTES,
+            eff_bundle_bytes,
         )
         .await
         .map_err(|e| format!("read staged bundle: {e}"))?;
@@ -2161,6 +2168,13 @@ impl Runner {
             return Ok(commit_out.to_string());
         }
 
+        let eff_bundle_bytes = crate::store::chat::resolve_effective_run_resources(
+            &self.pool,
+            run_id,
+            vesper_core::space_resources::server_default_desktop_overlay_gb(),
+        )
+        .await
+        .max_host_bundle_bytes;
         let host_tmp = HostTempDir::new("vesper-ckpt-").map_err(AppError::internal)?;
         let host_bundle = host_tmp.path().join("push.bundle");
         if let Err(e) = copy_guest_file_to_host(
@@ -2169,7 +2183,7 @@ impl Runner {
             run_id_str,
             guest_bundle,
             &host_bundle,
-            MAX_HOST_BUNDLE_BYTES,
+            eff_bundle_bytes,
         )
         .await
         {
@@ -2189,7 +2203,7 @@ impl Runner {
                 .await
                 .unwrap_or_default();
             return Err(AppError::internal(checkpoint_too_large_reason(
-                MAX_HOST_BUNDLE_BYTES,
+                eff_bundle_bytes,
                 &largest,
             )));
         }

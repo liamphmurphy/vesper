@@ -369,10 +369,24 @@ fn open_existing_parent(root: &Path, rel: &Path) -> Option<(OwnedFd, CString)> {
 /// links, then unlinked before it is read: a file that still has a link
 /// afterwards was hard-linked from elsewhere (say, a secret outside the
 /// workspace) and is skipped, as is anything that isn't a regular file.
+#[cfg(test)]
 pub(crate) fn drain_images(root: &Path) -> Option<Vec<(String, Vec<u8>)>> {
+    use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS};
+    drain_images_with_limits(root, IMAGE_SLOTS, IMAGE_BYTES)
+}
+
+/// Empties the turn's outbox (`.vesper-run/outbox`) using caller-supplied
+/// server-clamped limits (`max_files`, `max_file_bytes`).
+pub(crate) fn drain_images_with_limits(
+    root: &Path,
+    max_files: usize,
+    max_file_bytes: usize,
+) -> Option<Vec<(String, Vec<u8>)>> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS};
+    use vesper_node_proto::{MAX_IMAGE_BYTES, MAX_IMAGE_SLOTS};
+    let max_files = max_files.clamp(1, MAX_IMAGE_SLOTS);
+    let max_file_bytes = max_file_bytes.clamp(1, MAX_IMAGE_BYTES);
     let (dir, _) = open_existing_parent(root, Path::new(".vesper-run/outbox/.keep"))?;
     // Enumerate the pinned directory itself. Darwin's /dev/fd entries cannot
     // be listed with read_dir, and reopening the workspace path would race
@@ -399,19 +413,19 @@ pub(crate) fn drain_images(root: &Path) -> Option<Vec<(String, Vec<u8>)>> {
             continue;
         };
         let file = File::from(fd);
-        if files.len() >= IMAGE_SLOTS
+        if files.len() >= max_files
             || !file
                 .metadata()
-                .is_ok_and(|m| m.is_file() && m.nlink() == 0 && m.len() <= IMAGE_BYTES as u64)
+                .is_ok_and(|m| m.is_file() && m.nlink() == 0 && m.len() <= max_file_bytes as u64)
         {
             continue;
         }
         let mut bytes = vec![];
         if file
-            .take(IMAGE_BYTES as u64 + 1)
+            .take(max_file_bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .is_ok()
-            && bytes.len() <= IMAGE_BYTES
+            && bytes.len() <= max_file_bytes
         {
             files.push((name.to_owned(), bytes));
         }
@@ -521,6 +535,20 @@ mod tests {
         assert_eq!(drain_images(&root), Some(vec![]));
         // An absent prepared outbox is different from an empty one.
         assert!(drain_images(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn drain_images_with_limits_collects_larger_sprite_batch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ws");
+        let outbox = root.join(".vesper-run/outbox");
+        std::fs::create_dir_all(&outbox).expect("mkdir");
+        std::fs::write(outbox.join(".keep"), b"").expect("keep");
+        for i in 0..20 {
+            std::fs::write(outbox.join(format!("frame_{i:02}.png")), b"png").expect("frame");
+        }
+        let files = drain_images_with_limits(&root, 32, 20 << 20).expect("read outbox");
+        assert_eq!(files.len(), 20);
     }
 
     #[test]

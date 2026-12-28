@@ -495,7 +495,7 @@ pub fn receipt_verb(kind: &str, state: &str) -> String {
             "failed" => "Failed".to_string(),
             other => capitalize_first(other),
         }
-    } else if kind == "space_packages" {
+    } else if kind == "space_packages" || kind == "space_resources" {
         match state {
             "installed" => "Saved".to_string(),
             "denied" => "Declined".to_string(),
@@ -520,6 +520,8 @@ pub fn receipt_subject(kind: &str, capability: &str, packages: &[String]) -> Str
         (None, _) => {
             if kind == "space_packages" {
                 "space packages".to_string()
+            } else if kind == "space_resources" {
+                "space resource overrides".to_string()
             } else {
                 "package".to_string()
             }
@@ -1083,6 +1085,12 @@ mod tests {
         assert_eq!(receipt_verb("space_packages", "installed"), "Saved");
         assert_eq!(receipt_verb("space_packages", "denied"), "Declined");
         assert_eq!(receipt_subject("space_packages", "", &[]), "space packages");
+        assert_eq!(receipt_verb("space_resources", "installed"), "Saved");
+        assert_eq!(receipt_verb("space_resources", "denied"), "Declined");
+        assert_eq!(
+            receipt_subject("space_resources", "", &[]),
+            "space resource overrides"
+        );
         assert_eq!(
             receipt_subject("space_packages", "", &["cargo".into(), "rustc".into()]),
             "cargo, rustc"

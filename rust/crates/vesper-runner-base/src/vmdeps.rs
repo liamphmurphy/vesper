@@ -34,6 +34,7 @@ pub const CAP_MAC: &str = "vm:mac";
 pub const KIND_NIX_PACKAGES: &str = "nix_packages";
 pub const KIND_CAPABILITY: &str = "capability";
 pub const KIND_SPACE_PACKAGES: &str = "space_packages";
+pub const KIND_SPACE_RESOURCES: &str = "space_resources";
 
 // Request lifecycle states for vm_dependency_requests.
 pub const STATE_PENDING: &str = "pending";

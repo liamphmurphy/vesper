@@ -141,6 +141,16 @@ pub trait Backend: Send + Sync {
         ctx: &'a CancellationToken,
         run_id: &'a str,
     ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>>;
+    /// An image-generating chat's outbox files under explicit server-clamped
+    /// limits (from a Space's `resource_overrides`).
+    fn read_outbox_with_limits<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        _limits: super::outbox::OutboxLimits,
+    ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
+        self.read_outbox(ctx, run_id)
+    }
     fn remove_outbox<'a>(
         &'a self,
         ctx: &'a CancellationToken,
@@ -532,6 +542,14 @@ impl Backend for Fake {
         run_id: &'a str,
     ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
         Box::pin(async move { self.read_outbox_files(run_id) })
+    }
+    fn read_outbox_with_limits<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+        run_id: &'a str,
+        limits: super::outbox::OutboxLimits,
+    ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
+        Box::pin(async move { self.read_outbox_files_with_limits(run_id, limits) })
     }
     fn remove_outbox<'a>(
         &'a self,

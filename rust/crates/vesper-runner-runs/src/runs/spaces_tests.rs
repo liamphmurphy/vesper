@@ -59,6 +59,7 @@ fn space(name: &str) -> ChatSpace {
         coordinator_max_parallel: 4,
         vm_deps: serde_json::json!({}),
         pr_gates: serde_json::json!({}),
+        resource_overrides: serde_json::json!({}),
         default_backend: "microvm".to_owned(),
         host_node_id: None,
         host_locked: false,
@@ -170,20 +171,23 @@ fn space_section_renders_each_part() {
         "### Space instructions",
         "### Space sources",
         "### Space VM packages",
+        "### Space resource overrides",
     ] {
         assert!(!got.contains(absent), "empty parts rendered:\n{got}");
     }
     sp.vm_deps = serde_json::json!({"nix_packages": ["cargo", "rustc"]});
+    sp.resource_overrides = serde_json::json!({"desktop_overlay_gb": 24, "outbox_max_files": 32});
     let got = space_section(Some(&sp), &[]);
     for want in [
         "### Space VM packages",
         "`cargo`, `rustc`",
         "propose_space_packages",
+        "### Space resource overrides",
+        "desktop overlay 24 GiB",
+        "outbox 32 files",
+        "propose_space_resources",
     ] {
-        assert!(
-            got.contains(want),
-            "space vm_deps section lacks {want:?}:\n{got}"
-        );
+        assert!(got.contains(want), "space section lacks {want:?}:\n{got}");
     }
 }
 

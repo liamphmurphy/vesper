@@ -516,7 +516,7 @@ fn image_slot_turn(name: &str) -> Option<&str> {
         && slot.bytes().all(|b| b.is_ascii_digit())
         && slot
             .parse::<usize>()
-            .is_ok_and(|s| s < vesper_node_proto::IMAGE_SLOTS);
+            .is_ok_and(|s| s < vesper_node_proto::MAX_IMAGE_SLOTS);
     in_range.then_some(turn)
 }
 
@@ -2208,7 +2208,7 @@ mod tests {
     #[test]
     fn image_slots_are_scoped_to_their_turn() {
         let id = Uuid::new_v4();
-        let max = vesper_node_proto::IMAGE_SLOTS;
+        let max = vesper_node_proto::MAX_IMAGE_SLOTS;
         assert_eq!(
             transcript_turn_ref(&format!("runs/r/turns/{id}.image-0")),
             Some(Some(id))

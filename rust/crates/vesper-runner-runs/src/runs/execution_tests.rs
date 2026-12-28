@@ -295,6 +295,7 @@ impl Env {
                 space_memory: false,
                 vm_deps: None,
                 pr_gates: None,
+                resource_overrides: None,
                 default_backend: Some(default_backend.into()),
                 host_node_id: node.map(ToOwned::to_owned),
                 host_locked: Some(locked),

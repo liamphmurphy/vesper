@@ -182,7 +182,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "propose_pr_gate_settings", "propose_execution_backend", "list_space_threads",
     "read_thread_digest", "spawn_space_thread", "steer_space_thread",
     "update_space_thread_state", "propose_space_memory", "request_packages",
-    "list_installed_packages", "propose_space_packages",
+    "list_installed_packages", "propose_space_packages", "propose_space_resources",
     "list_home_feed", "post_home_card", "dismiss_home_card",
     "get_runner_storage", "prune_runner_storage", "k8s_snapshot", "list_runners",
 ];

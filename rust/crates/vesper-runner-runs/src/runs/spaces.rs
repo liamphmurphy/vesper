@@ -175,6 +175,7 @@ pub struct SpaceInput {
     pub coordinator_max_parallel: Option<i32>,
     pub vm_deps: Option<vmdeps::SpaceConfig>,
     pub pr_gates: Option<PrGatesPolicy>,
+    pub resource_overrides: Option<vesper_core::space_resources::SpaceResourceOverrides>,
     /// Where chats in the space run (validated by
     /// [`super::execution::check_space_execution`]).
     pub execution: super::execution::SpaceExecutionPatch,
@@ -192,6 +193,7 @@ struct SpaceFields {
     connectors: Option<Vec<Uuid>>,
     vm_deps: Option<serde_json::Value>,
     pr_gates: Option<serde_json::Value>,
+    resource_overrides: Option<serde_json::Value>,
 }
 
 fn db(e: sqlx::Error) -> AppError {
@@ -310,6 +312,10 @@ async fn check_space(
     if let Some(gates) = &input.pr_gates {
         f.pr_gates = Some(gates.marshal_json_value()?);
     }
+    if let Some(res) = &input.resource_overrides {
+        res.validate()?;
+        f.resource_overrides = Some(serde_json::to_value(res).map_err(AppError::internal)?);
+    }
     Ok(f)
 }
 
@@ -347,6 +353,7 @@ impl Service {
             space_memory: input.space_memory.unwrap_or(true),
             vm_deps: f.vm_deps,
             pr_gates: f.pr_gates,
+            resource_overrides: f.resource_overrides,
             default_backend: x.default_backend,
             host_node_id: x.host_node_id.flatten(),
             host_locked: x.host_locked,
@@ -403,6 +410,7 @@ impl Service {
                 space_memory: input.space_memory,
                 vm_deps: f.vm_deps,
                 pr_gates: f.pr_gates,
+                resource_overrides: f.resource_overrides,
                 default_backend: x.default_backend,
                 host_node_id: x.host_node_id,
                 host_locked: x.host_locked,
@@ -597,6 +605,17 @@ pub fn space_section_with_context(
             space_gates.enabled_count(),
             crate::personas::prgates_policy::TOTAL_GATES,
             space_gates.enabled_gate_ids().join("`, `")
+        );
+    }
+    let res_overrides =
+        vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(&sp.resource_overrides);
+    let res_parts = res_overrides.summary_parts();
+    if !res_parts.is_empty() {
+        b.push_str("### Space resource overrides\n\n");
+        let _ = write!(
+            b,
+            "Active storage and resource headroom overrides for this space: `{}`. Use `propose_space_resources` to adjust or reset them.\n\n",
+            res_parts.join("`, `")
         );
     }
     if !live.knowledge_links.is_empty() {

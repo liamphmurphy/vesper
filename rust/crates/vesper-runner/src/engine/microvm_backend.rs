@@ -52,7 +52,9 @@ use super::microvm_spare::{
     take_spare,
 };
 use super::microvm_trust::{GUEST_CA_BUNDLE_PATH, apply_trust_env, install_extra_ca_certs};
-use super::outbox::{OutboxFile, read_outbox_exec, remove_outbox_exec};
+use super::outbox::{
+    OutboxFile, OutboxLimits, read_outbox_exec, read_outbox_exec_with_limits, remove_outbox_exec,
+};
 use super::sandbox_shared::{CLAUDE_AUTH_PATH, CODEX_AUTH_PATH, HOME_PATH, WORKSPACE_PATH};
 use super::terminal_shared::{DEV_PROFILE_PATH, DEV_TERMINAL_LANG};
 use super::videofiles::{
@@ -328,6 +330,9 @@ impl MicroVm {
                 kernel_path: self.cfg.kernel_path.clone(),
                 desktop_rootfs_path,
                 runtime: Some(runtime),
+                default_overlay_bytes:
+                    vesper_core::space_resources::server_default_desktop_overlay_gb()
+                        .saturating_mul(1 << 30),
             },
         ));
         *slot = Some(Arc::clone(&mgr));
@@ -1893,6 +1898,15 @@ impl MicroVm {
         read_outbox_exec(ctx, self, run_id).await
     }
 
+    pub async fn read_outbox_with_limits(
+        &self,
+        ctx: &CancellationToken,
+        run_id: &str,
+        limits: OutboxLimits,
+    ) -> io::Result<(Vec<OutboxFile>, Vec<String>)> {
+        read_outbox_exec_with_limits(ctx, self, run_id, limits).await
+    }
+
     pub async fn remove_outbox(
         &self,
         ctx: &CancellationToken,
@@ -2657,6 +2671,15 @@ impl Backend for MicroVm {
         Box::pin(MicroVm::read_outbox(self, ctx, run_id))
     }
 
+    fn read_outbox_with_limits<'a>(
+        &'a self,
+        ctx: &'a CancellationToken,
+        run_id: &'a str,
+        limits: OutboxLimits,
+    ) -> BoxFuture<'a, io::Result<(Vec<OutboxFile>, Vec<String>)>> {
+        Box::pin(MicroVm::read_outbox_with_limits(self, ctx, run_id, limits))
+    }
+
     fn remove_outbox<'a>(
         &'a self,
         ctx: &'a CancellationToken,
@@ -2873,13 +2896,40 @@ impl super::storage::RunnerStorageBackend for MicroVm {
         super::vm_runtime::reap_desktop_temp_artifacts(&self.cfg.state_dir, grace)
     }
 
+    fn list_desktop_playground_dirs(
+        &self,
+    ) -> io::Result<Vec<super::storage::DesktopPlaygroundDirEntry>> {
+        super::storage::scan_desktop_playground_dirs(&self.cfg.state_dir, |_| false)
+    }
+
+    fn remove_desktop_playground_dir(&self, name: &str) -> io::Result<u64> {
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid desktop playground dir name",
+            ));
+        }
+        let path = self.cfg.state_dir.join("desktop-playgrounds").join(name);
+        if !path.exists() {
+            return Ok(0);
+        }
+        let bytes = super::disk::allocated_bytes(&path).unwrap_or(0);
+        std::fs::remove_dir_all(&path)?;
+        Ok(bytes)
+    }
+
     fn storage_breakdown(&self, runs_budget_bytes: u64) -> super::storage::RunnerStorageReport {
         let cache_dir = self.cfg.cache_store.as_ref().map(|c| c.dir().to_path_buf());
         let vm_dir = self.cfg.rootfs_path.parent().map(Path::to_path_buf);
-        super::storage::inspect_state_dir_storage(
+        let blob_dir = std::env::var("BLOB_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        super::storage::inspect_state_dir_storage_with_blobs(
             &self.cfg.state_dir,
             cache_dir.as_deref(),
             vm_dir.as_deref(),
+            blob_dir.as_deref(),
             runs_budget_bytes,
         )
     }
@@ -2909,6 +2959,15 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                     }
                 }
             }
+            "desktop_overlays" => {
+                for entry in self.list_desktop_playground_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_desktop_playground_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+            }
             "idle_vm_disks" | "orphans" | "all" => {
                 for entry in self.list_run_dirs()? {
                     if !entry.active && entry.has_legacy_macos_dir {
@@ -2923,6 +2982,13 @@ impl super::storage::RunnerStorageBackend for MicroVm {
                 for entry in self.list_mac_sandbox_run_dirs()? {
                     if !entry.active {
                         let f = self.remove_mac_sandbox_run_dir(&entry.name)?;
+                        freed_bytes = freed_bytes.saturating_add(f);
+                        removed_items += 1;
+                    }
+                }
+                for entry in self.list_desktop_playground_dirs()? {
+                    if !entry.active {
+                        let f = self.remove_desktop_playground_dir(&entry.name)?;
                         freed_bytes = freed_bytes.saturating_add(f);
                         removed_items += 1;
                     }

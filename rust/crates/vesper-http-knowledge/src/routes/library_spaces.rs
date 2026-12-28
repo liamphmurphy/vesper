@@ -22,8 +22,8 @@ use vesper_runner::personas::prgates_policy::{Policy as PrGatesPolicy, parse_pol
 use vesper_runner::repositories;
 use vesper_runner::runs::TERMINAL;
 use vesper_runner::runs::attachments::{
-    MAX_CHAT_ATTACHMENT_BYTES, MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key,
-    chat_attachment_name, chat_attachment_type, generated_image_type,
+    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key, chat_attachment_name, chat_attachment_type,
+    generated_image_type,
 };
 use vesper_runner::runs::audio::{audio_name_type, read_audio_info};
 use vesper_runner::runs::execution::{SpaceExecutionPatch, check_space_execution};
@@ -2136,16 +2136,37 @@ async fn bulk_delete_library_items(
     ))
 }
 
-async fn library_stored_bytes(state: &AppState, ws: Uuid, user_id: Uuid) -> Result<i64, ApiError> {
-    let total: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM library_items WHERE workspace_id = $1 AND user_id = $2",
+async fn check_library_media_room(
+    state: &AppState,
+    ws: Uuid,
+    user_id: Uuid,
+    chat_id: Option<Uuid>,
+    size: i64,
+    field: &str,
+    noun: &str,
+) -> Result<(), ApiError> {
+    let budget = vesper_runner::store::chat::resolve_media_quota_budget(
+        &state.pool,
+        ws,
+        user_id,
+        None,
+        chat_id,
     )
-    .bind(ws)
-    .bind(user_id)
-    .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::internal("library stored bytes", e))?;
-    Ok(total.unwrap_or(0))
+    if !budget.can_add(size) {
+        let label = budget.limit_label();
+        let target = if budget.is_space_bucket {
+            "this Space's media storage"
+        } else {
+            "your Library"
+        };
+        return Err(invalid(
+            field,
+            format!("{target} is full ({label}): remove {noun} you no longer need"),
+        ));
+    }
+    Ok(())
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -2191,13 +2212,16 @@ async fn upload_library_item(
         let mut cursor = Cursor::new(&up.bytes);
         let info = read_audio_info(&name, &mut cursor, size)
             .map_err(|_| invalid("file", format!("{name} isn't a valid audio file")))?;
-        let stored = library_stored_bytes(&state, user.workspace_id, user.id).await?;
-        if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
-            return Err(invalid(
-                "file",
-                "your Library is full (1 GB): remove items you no longer need",
-            ));
-        }
+        check_library_media_room(
+            &state,
+            user.workspace_id,
+            user.id,
+            None,
+            size,
+            "file",
+            "items",
+        )
+        .await?;
         let mut title = strip_ext(&name).trim().to_owned();
         if title.is_empty() {
             title = "Uploaded audio".to_owned();
@@ -2253,13 +2277,16 @@ async fn upload_library_item(
         let mut cursor = Cursor::new(&up.bytes);
         let prev = build_file_preview(&name, &mut cursor, size as u64)
             .map_err(|e| ApiError::internal("build file preview", e))?;
-        let stored = library_stored_bytes(&state, user.workspace_id, user.id).await?;
-        if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
-            return Err(invalid(
-                "file",
-                "your Library is full (1 GB): remove items you no longer need",
-            ));
-        }
+        check_library_media_room(
+            &state,
+            user.workspace_id,
+            user.id,
+            None,
+            size,
+            "file",
+            "items",
+        )
+        .await?;
         let title = truncate_runes(name.trim(), MAX_LIBRARY_TITLE_RUNES);
         let detail = truncate_runes(&file_detail(&prev), 200);
         let key = chat_attachment_key(user.workspace_id, user.id);
@@ -2308,13 +2335,16 @@ async fn upload_library_item(
             ),
         ));
     }
-    let stored = library_stored_bytes(&state, user.workspace_id, user.id).await?;
-    if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
-        return Err(invalid(
-            "file",
-            "your Library is full (1 GB): remove images you no longer need",
-        ));
-    }
+    check_library_media_room(
+        &state,
+        user.workspace_id,
+        user.id,
+        None,
+        size,
+        "file",
+        "images",
+    )
+    .await?;
     let mut title = strip_ext(&name).trim().to_owned();
     if title.is_empty() {
         title = "Uploaded image".to_owned();
@@ -2454,14 +2484,17 @@ async fn save_library_diagram(
     let id = if let Some(id) = existing {
         id
     } else {
-        let stored = library_stored_bytes(&state, user.workspace_id, user.id).await?;
         let svg_len = svg.len() as i64;
-        if stored + svg_len > MAX_GENERATED_IMAGE_STORAGE_BYTES {
-            return Err(invalid(
-                "svg",
-                "your Library is full (1 GB): remove items you no longer need",
-            ));
-        }
+        check_library_media_room(
+            &state,
+            user.workspace_id,
+            user.id,
+            Some(msg.session_id),
+            svg_len,
+            "svg",
+            "items",
+        )
+        .await?;
         state
             .blobs
             .put(
@@ -3068,6 +3101,7 @@ struct ChatSpaceDto {
     coordinator_max_parallel: i32,
     vm_deps: vmdeps::SpaceConfig,
     pr_gates: PrGatesPolicy,
+    resource_overrides: vesper_core::space_resources::SpaceResourceOverrides,
     default_backend: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_node_id: Option<String>,
@@ -3210,6 +3244,10 @@ async fn to_spaces(
         let vm_deps_bytes = serde_json::to_vec(&sp.vm_deps).unwrap_or_default();
         let vm_deps = vmdeps::parse_space_config(&vm_deps_bytes);
         let pr_gates = parse_policy(&sp.pr_gates);
+        let resource_overrides =
+            vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(
+                &sp.resource_overrides,
+            );
 
         out.push(ChatSpaceDto {
             id: sp.id,
@@ -3237,6 +3275,7 @@ async fn to_spaces(
             coordinator_max_parallel: sp.coordinator_max_parallel,
             vm_deps,
             pr_gates,
+            resource_overrides,
             default_backend: sp.default_backend,
             host_node_id: sp.host_node_id,
             host_locked: sp.host_locked,
@@ -3288,6 +3327,8 @@ struct CreateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(default)]
+    resource_overrides: Option<Value>,
     #[serde(flatten)]
     execution: SpaceExecutionPatch,
 }
@@ -3305,6 +3346,25 @@ fn parse_space_pr_gates_input(raw: Option<Value>) -> Result<Option<Value>, ApiEr
         )
     })?;
     Ok(Some(policy.marshal_json_value()?))
+}
+
+fn parse_space_resource_overrides_input(raw: Option<Value>) -> Result<Option<Value>, ApiError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let overrides: vesper_core::space_resources::SpaceResourceOverrides =
+        serde_json::from_value(val).map_err(|e| {
+            ApiError::with_field(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::Invalid,
+                format!("invalid resource_overrides: {e}"),
+                "resource_overrides",
+            )
+        })?;
+    overrides.validate()?;
+    let encoded = serde_json::to_value(overrides)
+        .map_err(|e| ApiError::internal("encode resource_overrides", e))?;
+    Ok(Some(encoded))
 }
 
 async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
@@ -3350,6 +3410,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let resource_overrides_val = parse_space_resource_overrides_input(req.resource_overrides)?;
     let exec = {
         let mut conn = state
             .pool
@@ -3372,6 +3433,7 @@ async fn create_chat_space(State(state): State<AppState>, ext: Extensions, body:
             space_memory: req.space_memory.unwrap_or(true),
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
+            resource_overrides: resource_overrides_val,
             default_backend: exec.default_backend,
             host_node_id: exec.host_node_id.flatten(),
             host_locked: exec.host_locked,
@@ -3416,6 +3478,8 @@ struct UpdateChatSpaceRequest {
     vm_deps: Option<vmdeps::SpaceConfig>,
     #[serde(default)]
     pr_gates: Option<Value>,
+    #[serde(default)]
+    resource_overrides: Option<Value>,
     #[serde(flatten)]
     execution: SpaceExecutionPatch,
 }
@@ -3496,6 +3560,7 @@ async fn update_chat_space(
         None => None,
     };
     let pr_gates_val = parse_space_pr_gates_input(req.pr_gates)?;
+    let resource_overrides_val = parse_space_resource_overrides_input(req.resource_overrides)?;
     let current = own_space(&state, user.workspace_id, user.id, space_id).await?;
     let exec = {
         let mut conn = state
@@ -3521,6 +3586,7 @@ async fn update_chat_space(
             space_memory: req.space_memory,
             vm_deps: vm_deps_val,
             pr_gates: pr_gates_val,
+            resource_overrides: resource_overrides_val,
             default_backend: exec.default_backend,
             host_node_id: exec.host_node_id,
             host_locked: exec.host_locked,
@@ -3664,11 +3730,19 @@ async fn check_source_room(state: &AppState, space_id: Uuid, size: i64) -> Resul
             format!("a space holds up to {MAX_SPACE_SOURCES} sources; remove one first"),
         ));
     }
+    let eff = vesper_runner::store::chat::resolve_effective_space_resources(
+        &state.pool,
+        Some(space_id),
+        vesper_core::space_resources::server_default_desktop_overlay_gb(),
+    )
+    .await;
+    let limit_bytes = eff.space_storage_bytes.max(MAX_SPACE_STORAGE_BYTES as i64);
     let total: i64 = rows.iter().map(|r| r.size_bytes).sum();
-    if total + size > MAX_SPACE_STORAGE_BYTES as i64 {
+    if total + size > limit_bytes {
+        let limit_mb = limit_bytes >> 20;
         return Err(invalid(
             "file",
-            "a space holds up to 100 MB of sources; remove one first",
+            format!("a space holds up to {limit_mb} MB of sources; remove one first"),
         ));
     }
     Ok(())

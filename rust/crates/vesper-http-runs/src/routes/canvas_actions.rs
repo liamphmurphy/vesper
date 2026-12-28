@@ -23,7 +23,7 @@ use vesper_knowledge::docs;
 use vesper_knowledge::wiki::{MODE_CREATE, MODE_REPLACE, Save as WikiSave, Service as WikiService};
 use vesper_proto::error::ErrorCode;
 use vesper_runner::runs::Service as RunsService;
-use vesper_runner::runs::attachments::{MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_name};
+use vesper_runner::runs::attachments::chat_attachment_name;
 use vesper_runner::runs::chat::{ChatContextRef, ChatMessageInput};
 use vesper_runner::runs::files::{count_words, export_key};
 use vesper_runner::runs::library::{MAX_LIBRARY_TITLE_RUNES, is_svg_document};
@@ -645,15 +645,21 @@ async fn keep_export(
     if let Some(old) = old {
         return Ok(export_item_json(&old, cv));
     }
-    let stored = q_chat::chat_generated_image_bytes(&state.pool, ws, user.id)
-        .await
-        .map_err(|e| db_err("library stored bytes", e))?
-        .unwrap_or(0);
+    let budget =
+        q_chat::resolve_media_quota_budget(&state.pool, ws, user.id, None, Some(cv.chat_id))
+            .await
+            .map_err(|e| db_err("library stored bytes", e))?;
     let size = i64::try_from(f.data.len()).map_err(|_| invalid("file", "file too large"))?;
-    if stored + size > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+    if !budget.can_add(size) {
+        let label = budget.limit_label();
+        let scope = if budget.is_space_bucket {
+            "this Space's media storage"
+        } else {
+            "your Library"
+        };
         return Err(invalid(
             "file",
-            "your Library is full (1 GB): remove items you no longer need",
+            format!("{scope} is full ({label}): remove items you no longer need"),
         ));
     }
     let mut title = f.title.trim().to_owned();

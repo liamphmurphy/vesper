@@ -178,60 +178,63 @@ where
 
 /// Reaps stale temp files (`*.tmp`, `*.restore`) and incomplete orphan
 /// directories (missing `desktop.json` older than `grace`) under
-/// `state_dir/desktops/`, without ever deleting valid user desktops or their
-/// named APFS snapshots.
+/// `state_dir/desktops/` and `state_dir/desktop-playgrounds/`, without ever
+/// deleting valid user desktops or their named APFS snapshots.
 pub fn reap_desktop_temp_artifacts(state_dir: &Path, grace: Duration) -> io::Result<(u64, usize)> {
-    let root = state_dir.join("desktops");
-    let rd = match fs::read_dir(&root) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-        Err(e) => return Err(e),
-    };
     let now = SystemTime::now();
     let mut freed = 0u64;
     let mut removed = 0usize;
 
-    for entry in rd.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
+    for subdir in ["desktops", "desktop-playgrounds"] {
+        let root = state_dir.join(subdir);
+        let rd = match fs::read_dir(&root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
-        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
 
-        if meta.file_type().is_dir() {
-            let meta_json = path.join("desktop.json");
-            if !meta_json.exists() && age >= grace {
-                let bytes = disk::allocated_bytes(&path).unwrap_or(0);
-                if fs::remove_dir_all(&path).is_ok() {
-                    freed = freed.saturating_add(bytes);
-                    removed += 1;
-                }
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
-            }
-            // Inside a valid desktop directory, only remove stale temp files
-            // left by interrupted metadata writes or snapshot restores.
-            if let Ok(inner) = fs::read_dir(&path) {
-                for child in inner.flatten() {
-                    let cpath = child.path();
-                    let Some(name) = cpath.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    if !(name.ends_with(".tmp") || name.ends_with(".restore")) {
-                        continue;
-                    }
-                    let c_age = fs::symlink_metadata(&cpath)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|m| now.duration_since(m).ok())
-                        .unwrap_or(Duration::ZERO);
-                    if c_age < grace {
-                        continue;
-                    }
-                    let bytes = disk::allocated_bytes(&cpath).unwrap_or(0);
-                    if fs::remove_file(&cpath).is_ok() {
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+
+            if meta.file_type().is_dir() {
+                let meta_json = path.join("desktop.json");
+                if !meta_json.exists() && age >= grace {
+                    let bytes = disk::allocated_bytes(&path).unwrap_or(0);
+                    if fs::remove_dir_all(&path).is_ok() {
                         freed = freed.saturating_add(bytes);
                         removed += 1;
+                    }
+                    continue;
+                }
+                // Inside a valid desktop directory, only remove stale temp files
+                // left by interrupted metadata writes or snapshot restores.
+                if let Ok(inner) = fs::read_dir(&path) {
+                    for child in inner.flatten() {
+                        let cpath = child.path();
+                        let Some(name) = cpath.file_name().and_then(|n| n.to_str()) else {
+                            continue;
+                        };
+                        if !(name.ends_with(".tmp") || name.ends_with(".restore")) {
+                            continue;
+                        }
+                        let c_age = fs::symlink_metadata(&cpath)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|m| now.duration_since(m).ok())
+                            .unwrap_or(Duration::ZERO);
+                        if c_age < grace {
+                            continue;
+                        }
+                        let bytes = disk::allocated_bytes(&cpath).unwrap_or(0);
+                        if fs::remove_file(&cpath).is_ok() {
+                            freed = freed.saturating_add(bytes);
+                            removed += 1;
+                        }
                     }
                 }
             }
@@ -276,10 +279,19 @@ mod tests {
         fs::create_dir_all(&orphan).unwrap();
         fs::write(orphan.join("overlay.ext4"), vec![4u8; 8192]).unwrap();
 
+        // 3. Crashed orphan directory under desktop-playgrounds/.
+        let pg_orphan = tmp.path().join("desktop-playgrounds/pg-orphan");
+        fs::create_dir_all(&pg_orphan).unwrap();
+        fs::write(pg_orphan.join("overlay.ext4"), vec![5u8; 8192]).unwrap();
+
         let (freed, count) = reap_desktop_temp_artifacts(tmp.path(), Duration::ZERO).unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         assert!(freed > 0);
         assert!(!orphan.exists(), "orphan dir should be reaped");
+        assert!(
+            !pg_orphan.exists(),
+            "desktop playground orphan should be reaped"
+        );
         assert!(
             !valid.join("overlay.ext4.restore").exists(),
             "stale .restore file should be reaped"

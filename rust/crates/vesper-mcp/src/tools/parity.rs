@@ -994,6 +994,7 @@ WITH items AS (
  CASE
    WHEN r.kind='capability' THEN 'VM capability: '||r.capability
    WHEN r.kind='space_packages' THEN 'Update Space Nix packages'
+   WHEN r.kind='space_resources' THEN 'Update Space resource limits'
    ELSE 'Install '||coalesce(array_length(r.packages,1),0)::text||' Nix package(s)'
  END,
  coalesce(nullif(r.reason,''), CASE WHEN r.kind='capability' THEN 'Wants to enable '||r.capability ELSE array_to_string(r.packages, ', ') END),

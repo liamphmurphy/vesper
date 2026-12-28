@@ -595,6 +595,79 @@ pub struct PreparedTurnSpec {
     /// reach that workspace runs the turn in its own, as older nodes do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_workspace_run_id: Option<String>,
+    /// Effective per-Space resource overrides resolved by `TurnCompiler` and
+    /// clamped to server hard caps. Older nodes ignore this field and use
+    /// baseline defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_limits: Option<TurnResourceLimits>,
+}
+
+/// Server-clamped per-turn resource overrides resolved from a chat Space's
+/// `resource_overrides`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnResourceLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_overlay_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox_max_files: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox_max_file_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_max_output_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_host_bundle_bytes: Option<u64>,
+}
+
+impl TurnResourceLimits {
+    pub fn is_empty(&self) -> bool {
+        self.desktop_overlay_bytes.is_none()
+            && self.outbox_max_files.is_none()
+            && self.outbox_max_file_bytes.is_none()
+            && self.audio_max_output_bytes.is_none()
+            && self.max_host_bundle_bytes.is_none()
+    }
+}
+
+impl PreparedTurnSpec {
+    pub fn effective_outbox_max_files(&self) -> usize {
+        self.resource_limits
+            .as_ref()
+            .and_then(|l| l.outbox_max_files)
+            .map(|v| v.clamp(1, MAX_IMAGE_SLOTS))
+            .unwrap_or(IMAGE_SLOTS)
+    }
+
+    pub fn effective_outbox_max_file_bytes(&self) -> usize {
+        self.resource_limits
+            .as_ref()
+            .and_then(|l| l.outbox_max_file_bytes)
+            .map(|v| v.clamp(1 << 20, MAX_IMAGE_BYTES))
+            .unwrap_or(IMAGE_BYTES)
+    }
+
+    pub fn effective_audio_max_output_bytes(&self) -> u64 {
+        self.resource_limits
+            .as_ref()
+            .and_then(|l| l.audio_max_output_bytes)
+            .map(|v| v.clamp(1 << 20, 150 << 20))
+            .unwrap_or(25 << 20)
+    }
+
+    pub fn effective_max_host_bundle_bytes(&self) -> u64 {
+        self.resource_limits
+            .as_ref()
+            .and_then(|l| l.max_host_bundle_bytes)
+            .map(|v| v.clamp(16 << 20, 1024 << 20))
+            .unwrap_or(256 << 20)
+    }
+
+    pub fn effective_desktop_overlay_bytes(&self) -> u64 {
+        self.resource_limits
+            .as_ref()
+            .and_then(|l| l.desktop_overlay_bytes)
+            .map(|v| v.clamp(1 << 30, 64 << 30))
+            .unwrap_or(4 << 30)
+    }
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -1824,6 +1897,7 @@ mod tests {
             isolation: ISOLATION_HOST.into(),
             approval_wait_secs: 600,
             parent_workspace_run_id: None,
+            resource_limits: None,
             model: Some("model-pro".into()),
             effort: Some("high".into()),
             harness_options: BTreeMap::from([("web_search".into(), "true".into())]),
@@ -2012,13 +2086,54 @@ mod nix_fields_tests {
         assert!(!spec.allow_unfree);
         let json = serde_json::to_string(&spec).unwrap();
         assert!(!json.contains("nix_packages") && !json.contains("allow_unfree"));
+        assert!(!json.contains("resource_limits"));
+        assert_eq!(spec.effective_outbox_max_files(), IMAGE_SLOTS);
+        assert_eq!(spec.effective_outbox_max_file_bytes(), IMAGE_BYTES);
+    }
+
+    #[test]
+    fn resource_limits_roundtrip_and_clamp_to_server_hard_caps() {
+        let mut spec: PreparedTurnSpec =
+            serde_json::from_str(r#"{"turn_id":"t","run_id":"r","backend":"b","prompt":"p"}"#)
+                .unwrap();
+        spec.resource_limits = Some(TurnResourceLimits {
+            desktop_overlay_bytes: Some(24 << 30),
+            outbox_max_files: Some(32),
+            outbox_max_file_bytes: Some(50 << 20),
+            audio_max_output_bytes: Some(120 << 20),
+            max_host_bundle_bytes: Some(512 << 20),
+        });
+        let raw = serde_json::to_string(&spec).unwrap();
+        let decoded: PreparedTurnSpec = serde_json::from_str(&raw).unwrap();
+        assert_eq!(decoded.effective_desktop_overlay_bytes(), 24 << 30);
+        assert_eq!(decoded.effective_outbox_max_files(), 32);
+        assert_eq!(decoded.effective_outbox_max_file_bytes(), 50 << 20);
+        assert_eq!(decoded.effective_audio_max_output_bytes(), 120 << 20);
+        assert_eq!(decoded.effective_max_host_bundle_bytes(), 512 << 20);
+
+        // Over-limit values from untrusted/stale specs clamp defensively.
+        let mut huge = decoded;
+        huge.resource_limits = Some(TurnResourceLimits {
+            desktop_overlay_bytes: Some(500 << 30),
+            outbox_max_files: Some(999),
+            outbox_max_file_bytes: Some(999 << 20),
+            audio_max_output_bytes: Some(999 << 20),
+            max_host_bundle_bytes: Some(9999 << 20),
+        });
+        assert_eq!(huge.effective_desktop_overlay_bytes(), 64 << 30);
+        assert_eq!(huge.effective_outbox_max_files(), MAX_IMAGE_SLOTS);
+        assert_eq!(huge.effective_outbox_max_file_bytes(), MAX_IMAGE_BYTES);
+        assert_eq!(huge.effective_audio_max_output_bytes(), 150 << 20);
+        assert_eq!(huge.effective_max_host_bundle_bytes(), 1024 << 20);
     }
 }
 
-/// How many generated images a node may stage for one turn, and how large
-/// each may be (the legacy outbox's limits).
+/// Default limits on generated images a node may stage for one turn, plus the
+/// server hard caps that Space `resource_overrides` may raise them up to.
 pub const IMAGE_SLOTS: usize = 8;
 pub const IMAGE_BYTES: usize = 20 << 20;
+pub const MAX_IMAGE_SLOTS: usize = 64;
+pub const MAX_IMAGE_BYTES: usize = 100 << 20;
 
 /// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
 /// the turn's code changes. Payload:

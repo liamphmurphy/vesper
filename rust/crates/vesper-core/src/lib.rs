@@ -9,4 +9,5 @@ pub mod pageview; // trusted knowledge viewer
 pub mod pgembed; // embedded Postgres
 pub mod secrets; // secret encryption (Box only)
 pub mod secretscan; // credential detection and outbound scrubbing
+pub mod space_resources; // server-clamped per-Space resource overrides
 pub mod youtube; // video ID extraction

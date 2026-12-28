@@ -1940,6 +1940,9 @@ fn vm_dep_request_row_to_json(r: &sqlx::postgres::PgRow) -> Value {
     let packages: Vec<String> = r.try_get("packages").unwrap_or_default();
     let remove_packages: Vec<String> = r.try_get("remove_packages").unwrap_or_default();
     let replace_packages: bool = r.try_get("replace_packages").unwrap_or(false);
+    let resource_overrides: Value = r
+        .try_get("resource_overrides")
+        .unwrap_or_else(|_| json!({}));
     let capability: String = r.try_get("capability").unwrap_or_default();
     let flake_ref: String = r.try_get("flake_ref").unwrap_or_default();
     let repo_key_str: String = r.try_get("repo_key").unwrap_or_default();
@@ -1985,6 +1988,13 @@ fn vm_dep_request_row_to_json(r: &sqlx::postgres::PgRow) -> Value {
     }
     if replace_packages {
         obj.insert("replace_packages".into(), json!(true));
+    }
+    if kind == vesper_runner::vmdeps::KIND_SPACE_RESOURCES
+        || resource_overrides
+            .as_object()
+            .is_some_and(|m| !m.is_empty())
+    {
+        obj.insert("resource_overrides".into(), resource_overrides);
     }
     if kind == vesper_runner::vmdeps::KIND_CAPABILITY && !capability.is_empty() {
         let (_, notes) = capability_boundary_notes(&capability);
@@ -2093,6 +2103,94 @@ async fn decide_vm_dependency_request(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "request is no longer pending",
+        ));
+    }
+
+    let cur_kind: String = cur.try_get("kind").unwrap_or_default();
+    if cur_kind == vesper_runner::vmdeps::KIND_SPACE_RESOURCES {
+        let space_id: Option<Uuid> = cur.try_get("space_id").ok().flatten();
+        let raw_overrides: Value = cur
+            .try_get("resource_overrides")
+            .unwrap_or_else(|_| json!({}));
+        let mut tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|e| ApiError::internal("begin decide space resources", e))?;
+        let (next_state, scope, progress) = if decision == "deny" {
+            (
+                vesper_runner::vmdeps::STATE_DENIED,
+                "deny",
+                json!({ "message": "Declined Space resource override proposal" }),
+            )
+        } else {
+            let sid = space_id.ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "space resource proposal has no target Space",
+                )
+            })?;
+            let overrides =
+                vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(&raw_overrides);
+            overrides.validate()?;
+            let encoded = serde_json::to_value(&overrides)
+                .map_err(|e| ApiError::internal("encode resource_overrides", e))?;
+            let updated_space =
+                vesper_runner::store::chat_spaces::set_chat_space_resource_overrides(
+                    &mut *tx,
+                    &encoded,
+                    sid,
+                    u.workspace_id,
+                    u.id,
+                )
+                .await
+                .map_err(|e| ApiError::internal("save space resource overrides", e))?;
+            if updated_space.is_none() {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "target Space no longer exists",
+                ));
+            }
+            let summary = overrides.summary_parts();
+            let msg = if summary.is_empty() {
+                "Reset Space resource overrides to defaults".to_owned()
+            } else {
+                format!("Saved Space resource overrides: {}", summary.join(", "))
+            };
+            (
+                vesper_runner::vmdeps::STATE_INSTALLED,
+                vesper_runner::vmdeps::SCOPE_SPACE,
+                json!({ "message": msg }),
+            )
+        };
+        let updated = sqlx::query(
+            "UPDATE vm_dependency_requests \
+             SET state = $2, decision_scope = $3, progress = $4::jsonb, \
+                 decided_at = now(), completed_at = now() \
+             WHERE id = $1 AND state = 'pending' RETURNING *",
+        )
+        .bind(req_id)
+        .bind(next_state)
+        .bind(scope)
+        .bind(&progress)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::internal("decide space resource request", e))?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "request is no longer pending",
+            )
+        })?;
+        tx.commit()
+            .await
+            .map_err(|e| ApiError::internal("commit decide space resources", e))?;
+        return Ok(json_response(
+            StatusCode::OK,
+            &vm_dep_request_row_to_json(&updated),
         ));
     }
 
@@ -2528,6 +2626,18 @@ async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> H
         })
     });
 
+    let categories = summary
+        .get("categories")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let blob_dir = std::env::var("BLOB_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let groups =
+        vesper_runner::engine::storage::summarize_storage_groups(&categories, blob_dir.as_deref());
+
     Ok(json_response(
         StatusCode::OK,
         &json!({
@@ -2535,7 +2645,8 @@ async fn get_runner_storage(State(state): State<AppState>, ext: Extensions) -> H
             "total_apparent_bytes": summary.get("total_apparent_bytes").cloned().unwrap_or(json!(0)),
             "runs_budget_bytes": summary.get("runs_budget_bytes").cloned().unwrap_or(json!(0)),
             "runs_over_budget": summary.get("runs_over_budget").cloned().unwrap_or(json!(false)),
-            "categories": summary.get("categories").cloned().unwrap_or(json!([])),
+            "groups": groups,
+            "categories": categories,
             "runners": runners_out,
         }),
     ))

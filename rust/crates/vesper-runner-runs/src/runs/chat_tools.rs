@@ -61,7 +61,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "propose_skill", "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
     "propose_pr_gate_settings", "propose_execution_backend", "request_packages",
-    "list_installed_packages", "propose_space_packages", "list_home_feed",
+    "list_installed_packages", "propose_space_packages", "propose_space_resources", "list_home_feed",
     "post_home_card", "dismiss_home_card", "get_runner_storage", "prune_runner_storage",
     "k8s_snapshot",
     "propose_goal", "get_goal", "report_progress", "declare_blocked", "submit_goal_verdict",
@@ -91,7 +91,7 @@ pub const SPACE_ONLY_CHAT_TOOLS: &[&str] = &[
     "list_skill_proposals", "list_skill_mining_jobs", "trigger_skill_mining",
     "get_pr_gate_config", "infer_repo_gates", "validate_gates_yaml", "run_pr_gates",
     "propose_pr_gate_settings", "request_packages",
-    "list_installed_packages", "propose_space_packages", "get_runner_storage",
+    "list_installed_packages", "propose_space_packages", "propose_space_resources", "get_runner_storage",
     "prune_runner_storage", "k8s_snapshot",
 ];
 

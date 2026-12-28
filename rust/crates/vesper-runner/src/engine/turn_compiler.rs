@@ -561,6 +561,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
         approval_wait_secs: 0,
         // `compile` sets it for an aside whose parent's run is live.
         parent_workspace_run_id: None,
+        // `compile` sets this when the chat's Space declares resource overrides.
+        resource_limits: None,
     }
 }
 
@@ -1480,6 +1482,27 @@ impl TurnCompiler {
             spec.nix_packages = deps.expected_nix_packages();
             spec.nix_flake_ref = Some(deps.workspace.flake_ref());
             spec.allow_unfree = deps.has_capability(vmdeps::CAP_UNFREE);
+        }
+        // Resolve Space resource overrides into the turn spec so nodes honor
+        // Space-configured outbox, audio, bundle, and desktop overlay caps.
+        if let Some(space_id) = chat_session.as_ref().and_then(|c| c.space_id)
+            && let Ok(Some(sp)) =
+                crate::store::chat_spaces::get_chat_space_by_id(&self.pool, space_id).await
+        {
+            let overrides = vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(
+                &sp.resource_overrides,
+            );
+            if !overrides.is_empty() {
+                let eff = overrides
+                    .resolve(vesper_core::space_resources::server_default_desktop_overlay_gb());
+                spec.resource_limits = Some(vesper_node_proto::TurnResourceLimits {
+                    desktop_overlay_bytes: Some(eff.desktop_overlay_bytes),
+                    outbox_max_files: Some(eff.outbox_max_files),
+                    outbox_max_file_bytes: Some(eff.outbox_max_file_bytes),
+                    audio_max_output_bytes: Some(eff.audio_max_output_bytes as u64),
+                    max_host_bundle_bytes: Some(eff.max_host_bundle_bytes),
+                });
+            }
         }
         // The run's own skills plus a chat's playbooks and learned skills,
         // written where the harness loads them.

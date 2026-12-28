@@ -48,7 +48,7 @@ use super::chat_images::{
 use super::execution::{db, one};
 use super::runner_lifecycle::{AttachmentStore, Blobs};
 use crate::runs;
-use crate::runs::attachments::{MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key};
+use crate::runs::attachments::chat_attachment_key;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::image_engine::ENGINE_GEMINI;
@@ -488,12 +488,17 @@ impl ChatImageWorker {
             return Ok(None);
         };
         let chat = one(qc::get_chat_session(&self.pool, job.chat_id, job.workspace_id).await)?;
-        let stored = qc::chat_generated_image_bytes(&self.pool, chat.workspace_id, chat.created_by)
-            .await
-            .map_err(db)?
-            .unwrap_or(0);
+        let budget = qc::resolve_media_quota_budget(
+            &self.pool,
+            chat.workspace_id,
+            chat.created_by,
+            chat.space_id,
+            None,
+        )
+        .await
+        .map_err(db)?;
         let size = i64::try_from(img.data.len()).unwrap_or(i64::MAX);
-        if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+        if !budget.can_add(size) {
             self.image_warning(
                 job.run_id,
                 "chat_images_skipped",

@@ -9,35 +9,32 @@ use sqlx::PgPool;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 use vesper_core::blob::{BlobError, Store};
-use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS, image_slot_key};
+use vesper_node_proto::{IMAGE_SLOTS, MAX_IMAGE_BYTES, MAX_IMAGE_SLOTS, image_slot_key};
 
 use super::chat::GeneratedImage;
-use crate::runs::attachments::{
-    MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key, chat_attachment_name,
-    generated_image_type,
-};
+use super::outbox::OutboxLimits;
+use crate::runs::attachments::{chat_attachment_key, chat_attachment_name, generated_image_type};
 use crate::store::{chat as qc, runs as qs};
 
 /// Where nodes upload the slots: the one bucket node callers may write
 /// (`vesper_node`'s transcript bucket).
 const SLOT_BUCKET: &str = "run-logs";
 
-/// A slot holds a basename of at most 255 bytes, a NUL, then the image.
-const MAX_SLOT_BYTES: u64 = (IMAGE_BYTES + 256) as u64;
-
 /// Moves the turn's staged images into `bucket` as the chat owner's
-/// generated images, deleting every slot it reads. A slot that isn't a
-/// supported image, is too large or would go over the quota is dropped and
-/// named in a `chat_images_skipped` lifecycle event, as the legacy harvest did.
-pub(super) async fn collect(
+/// generated images using explicit server-clamped Space outbox limits and
+/// optional Space-scoped media quota accounting, deleting every slot it reads.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn collect_with_limits(
     pool: &PgPool,
     blobs: &Store,
     bucket: &str,
     run: Uuid,
     turn: Uuid,
     owner: (Uuid, Uuid),
+    space_id: Option<Uuid>,
+    limits: OutboxLimits,
 ) -> Vec<GeneratedImage> {
-    collect_report(pool, blobs, bucket, run, turn, owner)
+    collect_report_with_limits(pool, blobs, bucket, run, turn, owner, space_id, limits)
         .await
         .images
 }
@@ -59,15 +56,43 @@ pub(super) async fn collect_report(
     turn: Uuid,
     owner: (Uuid, Uuid),
 ) -> Collected {
+    collect_report_with_limits(
+        pool,
+        blobs,
+        bucket,
+        run,
+        turn,
+        owner,
+        None,
+        OutboxLimits::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn collect_report_with_limits(
+    pool: &PgPool,
+    blobs: &Store,
+    bucket: &str,
+    run: Uuid,
+    turn: Uuid,
+    owner: (Uuid, Uuid),
+    space_id: Option<Uuid>,
+    limits: OutboxLimits,
+) -> Collected {
     let (workspace, user) = owner;
+    let limits = limits.clamped();
+    let max_slots = limits.max_files.min(MAX_IMAGE_SLOTS);
+    let max_bytes = limits.max_file_bytes.min(MAX_IMAGE_BYTES);
+    let max_slot_bytes = (max_bytes + 256) as u64;
     let mut images = Vec::new();
     let mut skipped = Vec::new();
     let mut quota_hit = false;
-    let mut used = None;
-    for index in 0..IMAGE_SLOTS {
+    let mut budget: Option<qc::MediaQuotaBudget> = None;
+    for index in 0..max_slots {
         let slot = image_slot_key(&run.to_string(), &turn.to_string(), index);
         // Nodes fill slots in order, so the first missing one ends the list.
-        let Some(data) = read_slot(blobs, &slot).await else {
+        let Some(data) = read_slot(blobs, &slot, max_slot_bytes).await else {
             break;
         };
         if let Err(err) = blobs.delete(SLOT_BUCKET, &slot).await {
@@ -86,26 +111,28 @@ pub(super) async fn collect_report(
         let name = chat_attachment_name(raw);
         let bytes = &data[end + 1..];
         let Some(content_type) = generated_image_type(bytes)
-            .filter(|_| !name.is_empty() && !bytes.is_empty() && bytes.len() <= IMAGE_BYTES)
+            .filter(|_| !name.is_empty() && !bytes.is_empty() && bytes.len() <= max_bytes)
         else {
             skipped.push(format!("{raw}: not a png, jpeg, webp or gif image"));
             continue;
         };
         let size = bytes.len() as i64;
-        let stored = match used {
-            Some(n) => n,
-            None => match qc::chat_generated_image_bytes(pool, workspace, user).await {
-                Ok(n) => n.unwrap_or_default(),
-                Err(err) => {
-                    tracing::warn!(%run, %err, "generated image usage");
-                    break;
+        let current_budget = match budget {
+            Some(b) => b,
+            None => {
+                match qc::resolve_media_quota_budget(pool, workspace, user, space_id, None).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        tracing::warn!(%run, %err, "generated image usage");
+                        break;
+                    }
                 }
-            },
+            }
         };
-        if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+        if !current_budget.can_add(size) {
             skipped.push(format!("{raw}: quota"));
             quota_hit = true;
-            used = Some(stored);
+            budget = Some(current_budget);
             continue;
         }
         let key = chat_attachment_key(workspace, user);
@@ -115,10 +142,12 @@ pub(super) async fn collect_report(
         {
             tracing::warn!(%run, %err, "store generated image");
             skipped.push(format!("{raw}: couldn't be stored"));
-            used = Some(stored);
+            budget = Some(current_budget);
             continue;
         }
-        used = Some(stored + size);
+        let mut next_budget = current_budget;
+        next_budget.record_added(size);
+        budget = Some(next_budget);
         images.push(GeneratedImage {
             outbox: raw.to_owned(),
             name,
@@ -128,7 +157,7 @@ pub(super) async fn collect_report(
         });
     }
     // Anything after an early stop must not linger in the run's quota.
-    clear_slots(blobs, run, turn).await;
+    clear_slots_up_to(blobs, run, turn, max_slots).await;
     if !skipped.is_empty() {
         let event = json!({"state": "chat_images_skipped", "detail": skipped});
         if let Err(err) = qs::add_run_event(pool, run, "lifecycle", &event).await {
@@ -141,10 +170,17 @@ pub(super) async fn collect_report(
 /// Deletes the turn's staged slots without reading them: the turn failed or
 /// isn't allowed to generate images.
 pub(super) async fn clear_slots(blobs: &Store, run: Uuid, turn: Uuid) {
-    for index in 0..IMAGE_SLOTS {
+    clear_slots_up_to(blobs, run, turn, IMAGE_SLOTS).await;
+}
+
+pub(super) async fn clear_slots_up_to(blobs: &Store, run: Uuid, turn: Uuid, max_slots: usize) {
+    let limit = max_slots.clamp(1, MAX_IMAGE_SLOTS);
+    for index in 0..limit {
         let slot = image_slot_key(&run.to_string(), &turn.to_string(), index);
         match blobs.delete(SLOT_BUCKET, &slot).await {
-            Ok(()) | Err(BlobError::NotFound) => {}
+            Ok(()) => {}
+            Err(BlobError::NotFound) if index >= IMAGE_SLOTS => break,
+            Err(BlobError::NotFound) => {}
             Err(err) => tracing::warn!(%run, %turn, %err, "remove staged image"),
         }
     }
@@ -161,7 +197,7 @@ pub(super) async fn discard(blobs: &Store, bucket: &str, images: &[GeneratedImag
 
 /// The slot's bytes, or `None` when it is missing, unreadable or larger than
 /// any slot a node may stage.
-async fn read_slot(blobs: &Store, slot: &str) -> Option<Vec<u8>> {
+async fn read_slot(blobs: &Store, slot: &str, max_slot_bytes: u64) -> Option<Vec<u8>> {
     let mut object = match blobs.get(SLOT_BUCKET, slot).await {
         Ok(object) => object,
         Err(BlobError::NotFound) => return None,
@@ -171,7 +207,7 @@ async fn read_slot(blobs: &Store, slot: &str) -> Option<Vec<u8>> {
         }
     };
     // An empty body still counts as a slot, so the caller deletes it.
-    if object.content_length > MAX_SLOT_BYTES {
+    if object.content_length > max_slot_bytes {
         return Some(Vec::new());
     }
     let mut data = Vec::with_capacity(object.content_length as usize);

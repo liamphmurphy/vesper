@@ -921,6 +921,36 @@ async fn attachments() {
         chat_generated_image_bytes(p, e.ws, e.me).await.unwrap(),
         Some(107)
     );
+
+    // Space-scoped media bucket isolates Space assets from personal 1 GiB quota.
+    let space_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_spaces (workspace_id, user_id, name, resource_overrides) \
+         VALUES ($1, $2, 'Game Assets', '{\"generated_media_quota_gb\": 10}'::jsonb) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE chat_sessions SET space_id = $1 WHERE id = $2")
+        .bind(space_id)
+        .bind(c.id)
+        .execute(p)
+        .await
+        .unwrap();
+    let space_budget = resolve_media_quota_budget(p, e.ws, e.me, Some(space_id), None)
+        .await
+        .unwrap();
+    assert!(space_budget.is_space_bucket);
+    assert_eq!(space_budget.used_bytes, 107);
+    assert_eq!(space_budget.limit_bytes, 10 << 30);
+    let personal_budget = resolve_media_quota_budget(p, e.ws, e.me, None, None)
+        .await
+        .unwrap();
+    assert!(!personal_budget.is_space_bucket);
+    assert_eq!(personal_budget.used_bytes, 0);
+    assert_eq!(personal_budget.global_used_bytes, 107);
+
     let listed = list_chat_attachments_for_messages(p, &[m.id, reply.id])
         .await
         .unwrap();

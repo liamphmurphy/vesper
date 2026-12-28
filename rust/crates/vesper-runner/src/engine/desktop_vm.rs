@@ -241,6 +241,12 @@ pub struct DesktopVmInfo {
     pub mirror_host_auth: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// Configured sparse overlay disk capacity in bytes (0 on legacy metadata
+    /// falls back to the manager default).
+    #[serde(default)]
+    pub overlay_bytes: u64,
     pub created_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -288,6 +294,12 @@ pub struct CreateDesktopSpec {
     pub mirror_host_auth: bool,
     #[serde(default)]
     pub chat_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    /// Requested sparse overlay disk size in bytes; 0 uses the manager default
+    /// (from `RUNNER_DESKTOP_OVERLAY_GB` or 4 GiB). Clamped to 1..=64 GiB.
+    #[serde(default)]
+    pub overlay_bytes: u64,
     #[serde(default)]
     pub session_cmd: String,
     #[serde(default)]
@@ -447,6 +459,9 @@ pub struct DesktopVmManagerConfig {
     pub desktop_rootfs_path: PathBuf,
     /// Shared runner egress, pull-through caches, CA certs, and Nix config.
     pub runtime: Option<VmRuntimeServices>,
+    /// Default sparse overlay disk size in bytes (`0` falls back to
+    /// [`DEFAULT_OVERLAY_BYTES`] / 4 GiB; clamped to 1..=64 GiB).
+    pub default_overlay_bytes: u64,
 }
 
 struct ManagedDesktop {
@@ -526,9 +541,28 @@ impl DesktopVmManager {
         Ok(())
     }
 
-    fn ensure_overlay_disk(&self, id: &str) -> Result<PathBuf, String> {
+    fn resolve_overlay_bytes(&self, requested: u64) -> u64 {
+        let min_bytes =
+            vesper_core::space_resources::MIN_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
+        let max_bytes =
+            vesper_core::space_resources::MAX_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
+        let default_bytes = if self.cfg.default_overlay_bytes == 0 {
+            DEFAULT_OVERLAY_BYTES
+        } else {
+            self.cfg.default_overlay_bytes
+        };
+        let raw = if requested == 0 {
+            default_bytes
+        } else {
+            requested
+        };
+        raw.clamp(min_bytes, max_bytes)
+    }
+
+    fn ensure_overlay_disk(&self, id: &str, overlay_bytes: u64) -> Result<PathBuf, String> {
         let path = self.overlay_path(id);
-        vm_runtime::ensure_sparse_ext4_disk(&path, DEFAULT_OVERLAY_BYTES, "vesper-home")
+        let size = self.resolve_overlay_bytes(overlay_bytes);
+        vm_runtime::ensure_sparse_ext4_disk(&path, size, "vesper-home")
     }
 
     fn guest_shell_env(&self) -> HashMap<String, String> {
@@ -615,7 +649,7 @@ impl DesktopVmManager {
                 desktop_rootfs_path.display()
             ));
         }
-        let overlay = self.ensure_overlay_disk(&info.id)?;
+        let overlay = self.ensure_overlay_disk(&info.id, info.overlay_bytes)?;
         let needs_overlay_format =
             !self.cfg.driver.is_memory() && !vm_runtime::has_ext4_magic(&overlay);
         let mut drives = vec![
@@ -797,12 +831,14 @@ impl DesktopVmBackend for DesktopVmManager {
                 auth_profile_ids: spec.auth_profile_ids,
                 mirror_host_auth: spec.mirror_host_auth,
                 chat_id: spec.chat_id,
+                space_id: spec.space_id,
+                overlay_bytes: self.resolve_overlay_bytes(spec.overlay_bytes),
                 created_at: Utc::now(),
                 error: None,
                 snapshots: Vec::new(),
             };
 
-            self.ensure_overlay_disk(&id)?;
+            self.ensure_overlay_disk(&id, info.overlay_bytes)?;
             self.persist_info(&info)?;
             {
                 let mut guard = self.desktops.lock().await;
@@ -2322,6 +2358,7 @@ mod tests {
             kernel_path: kernel,
             desktop_rootfs_path: rootfs,
             runtime: None,
+            default_overlay_bytes: 0,
         });
         (mgr, desktop_starts)
     }
@@ -2559,10 +2596,45 @@ mod tests {
             kernel_path: kernel,
             desktop_rootfs_path: rootfs.clone(),
             runtime: None,
+            default_overlay_bytes: 0,
         });
         assert!(!mgr.capabilities().has_desktop_image);
 
         fs::write(&rootfs, b"fake-erofs").unwrap();
         assert!(mgr.capabilities().has_desktop_image);
+    }
+
+    #[tokio::test]
+    async fn create_desktop_honors_custom_overlay_bytes_and_clamps_to_hard_max() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, _) = setup_mem_manager(tmp.path());
+
+        let info = mgr
+            .create_desktop(CreateDesktopSpec {
+                name: "game-dev".into(),
+                overlay_bytes: 24 << 30,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.overlay_bytes, 24 << 30);
+        let overlay = tmp
+            .path()
+            .join("state")
+            .join("desktops")
+            .join(&info.id)
+            .join("overlay.ext4");
+        assert_eq!(fs::metadata(&overlay).unwrap().len(), 24 << 30);
+
+        // Over-limit request is clamped to server hard max (64 GiB).
+        let clamped = mgr
+            .create_desktop(CreateDesktopSpec {
+                name: "huge".into(),
+                overlay_bytes: 128 << 30,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(clamped.overlay_bytes, 64 << 30);
     }
 }
