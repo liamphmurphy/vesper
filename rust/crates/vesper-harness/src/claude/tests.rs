@@ -113,3 +113,71 @@ fn a_failed_api_call_is_one_error_and_a_rejected_login_says_how_to_sign_in() {
     assert!(kinds(&events).is_empty());
     assert!(res.is_error && res.error.starts_with("Claude Code is signed out ("));
 }
+
+// A read-only turn loses Bash with the file-editing tools, unless the node
+// holds the turn's writes (`plan_shell`): then Bash stays, and only for a
+// segment whose scopes give it a shell at all.
+#[test]
+fn read_only_turn_keeps_bash_only_when_its_writes_are_held() {
+    use crate::agentdef::{Mode, OPTION_PLAN_SHELL, Resolved, ResolvedScope, Source};
+    let ws = Workspace {
+        dir: "/workspace".into(),
+        mcp_url: "http://api:8000/mcp".into(),
+        token: "tok".into(),
+        token_env: "VESPER_TOKEN".into(),
+        ..Workspace::default()
+    };
+    let turn = |scopes: &[&str], plan_shell: bool| {
+        let mut options = BTreeMap::from([("readonly".to_owned(), "true".to_owned())]);
+        if plan_shell {
+            options.insert(OPTION_PLAN_SHELL.to_owned(), "true".to_owned());
+        }
+        let mut spec = Resolved {
+            harness: HARNESS_CLAUDE_CODE.into(),
+            harness_options: options,
+            ..Resolved::default()
+        };
+        spec.scopes = ["repo:read", "repo:write", "tests:run"]
+            .iter()
+            .map(|s| ResolvedScope {
+                scope: (*s).into(),
+                mode: if scopes.contains(s) {
+                    Mode::Allowed
+                } else {
+                    Mode::Denied
+                },
+                source: Source::Persona,
+            })
+            .collect();
+        Turn {
+            spec,
+            prompt: "hi".into(),
+            ..Turn::default()
+        }
+    };
+    let coding = ["repo:read", "repo:write", "tests:run"];
+    let held = build_config(&ws, &turn(&coding, true), true).unwrap();
+    assert!(held.allow.iter().any(|t| t == "Bash"), "{:?}", held.allow);
+    assert!(!held.deny.iter().any(|t| t == "Bash"), "{:?}", held.deny);
+    for edit in ["Edit", "Write", "NotebookEdit"] {
+        assert!(
+            held.deny.iter().any(|t| t == edit),
+            "{edit}: {:?}",
+            held.deny
+        );
+    }
+    let plain = build_config(&ws, &turn(&coding, false), true).unwrap();
+    assert!(plain.deny.iter().any(|t| t == "Bash"), "{:?}", plain.deny);
+    assert!(
+        !plain.allow.iter().any(|t| t == "Bash"),
+        "{:?}",
+        plain.allow
+    );
+    // No shell scope: holding writes doesn't hand out a shell.
+    let no_shell = build_config(&ws, &turn(&[], true), true).unwrap();
+    assert!(
+        no_shell.deny.iter().any(|t| t == "Bash"),
+        "{:?}",
+        no_shell.deny
+    );
+}

@@ -41,7 +41,7 @@ use serde_json::{Map, Value};
 
 use crate::agentdef::{
     self, HARNESS_ANTIGRAVITY, OPTION_IMAGE_GENERATION, OPTION_NO_MCP, OPTION_NO_TOOLS,
-    OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved,
+    OPTION_PLAN_SHELL, OPTION_SUBAGENTS, OPTION_WEB_SEARCH, Resolved,
 };
 use crate::core::{
     Harness, HarnessCapabilities, HarnessError, ImageInputSupport, Invocation, Parser, PolicyHook,
@@ -321,7 +321,13 @@ pub fn deny_rules(spec: &Resolved) -> Vec<&'static str> {
         && spec.option(OPTION_SUBAGENTS) == "false"
         && readonly
         && scope_allowed(spec, "repo:read");
+    // A Plan turn whose writes the node holds keeps its commands; the hook
+    // still judges each one.
+    let held_shell = readonly
+        && option_on(spec, OPTION_PLAN_SHELL)
+        && (scope_allowed(spec, "tests:run") || scope_allowed(spec, "repo:write"));
     if !explorer_read_only
+        && !held_shell
         && (readonly || (!scope_allowed(spec, "tests:run") && !scope_allowed(spec, "repo:write")))
     {
         deny.push("command(*)");
@@ -468,6 +474,7 @@ impl Harness for Antigravity {
             images: ImageInputSupport::Both,
             reports_context_tokens: true,
             loads_workspace_rules: true,
+            gates_shell_at_launch: true,
             cli: Some("agy"),
         }
     }

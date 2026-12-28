@@ -180,11 +180,11 @@ fn build_config(
         allow.extend(spec.mcp_servers.iter().map(|m| format!("mcp__{}", m.name)));
     }
     // Shell access backs tests and git; it's granted when either scope is.
-    if !no_tools
+    let shell = !no_tools
         && ["tests:run", "repo:write", "repo:read"]
             .iter()
-            .any(|s| spec.mode(s) != Mode::Denied)
-    {
+            .any(|s| spec.mode(s) != Mode::Denied);
+    if shell {
         allow.push("Bash".into());
     }
     // Web tools need web:read; requires_approval goes through the policy hook.
@@ -205,7 +205,13 @@ fn build_config(
             );
         }
         // The web tools are handled below: a denied tool beats an allowed one.
-        deny.extend(strs(&["Edit", "Write", "NotebookEdit", "Bash"]));
+        deny.extend(strs(&["Edit", "Write", "NotebookEdit"]));
+        // A Plan turn whose writes the node holds keeps its shell.
+        if shell && option_on(t, agentdef::OPTION_PLAN_SHELL) {
+            allow.push("Bash".into());
+        } else {
+            deny.push("Bash".into());
+        }
     }
     // The assistant's web_search option grants web tools even to read-only
     // chat; otherwise read-only runs never get the web.
@@ -383,6 +389,7 @@ impl Harness for ClaudeCode {
             images: ImageInputSupport::InlineBytes,
             reports_context_tokens: true,
             loads_workspace_rules: false,
+            gates_shell_at_launch: true,
             cli: Some("claude"),
         }
     }

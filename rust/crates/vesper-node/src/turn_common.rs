@@ -786,6 +786,77 @@ mod tests {
         assert_eq!(options["readonly"], "true");
     }
 
+    // Each registered harness, launched for a Plan turn the node guards
+    // (`plan_shell`) and one it doesn't: the guarded one keeps a shell where
+    // the harness has a shell to keep.
+    #[test]
+    fn guarded_plan_launch_keeps_the_shell_on_every_harness() {
+        use vesper_harness::agentdef::{
+            HARNESSES, Mode, OPTION_PLAN_SHELL, Resolved, ResolvedScope, Source,
+        };
+        use vesper_harness::core::{Turn, Workspace};
+        let ws = Workspace {
+            dir: "/workspace".into(),
+            mcp_url: "http://api:8000/mcp".into(),
+            token: "tok".into(),
+            token_env: "VESPER_TOKEN".into(),
+            container_sandbox: true,
+            ..Workspace::default()
+        };
+        for backend in HARNESSES {
+            let launch = |guarded: bool| {
+                let mut options = BTreeMap::from([
+                    ("readonly".to_owned(), "true".to_owned()),
+                    ("sandbox".to_owned(), "read-only".to_owned()),
+                ]);
+                if guarded {
+                    options.insert(OPTION_PLAN_SHELL.to_owned(), "true".to_owned());
+                }
+                let scopes = ["repo:read", "repo:write", "tests:run"]
+                    .map(|scope| ResolvedScope {
+                        scope: scope.into(),
+                        mode: Mode::Allowed,
+                        source: Source::Persona,
+                    })
+                    .to_vec();
+                let turn = Turn {
+                    spec: Resolved {
+                        harness: backend.to_string(),
+                        harness_options: options,
+                        scopes,
+                        ..Resolved::default()
+                    },
+                    prompt: "hi".into(),
+                    ..Turn::default()
+                };
+                vesper_harness::registry::for_name(backend)
+                    .unwrap()
+                    .invocation(&ws, &turn)
+                    .unwrap()
+            };
+            let (held, plain) = (launch(true), launch(false));
+            let launch_of = |inv: &vesper_harness::core::Invocation| {
+                (inv.argv.clone(), inv.files.clone(), inv.env.clone())
+            };
+            let caps = vesper_harness::registry::for_name(backend)
+                .unwrap()
+                .capabilities();
+            if caps.gates_shell_at_launch {
+                assert_ne!(
+                    launch_of(&held),
+                    launch_of(&plain),
+                    "{backend}: a guarded Plan turn must keep its shell"
+                );
+            } else {
+                assert_eq!(
+                    launch_of(&held),
+                    launch_of(&plain),
+                    "{backend}: its shell isn't a launch option"
+                );
+            }
+        }
+    }
+
     #[test]
     fn git_author_falls_back_for_blank_values() {
         let bundle = PreparedCredentialBundle {

@@ -219,6 +219,34 @@ fn deny_rules_follow_the_spec() {
             vec![],
         ),
         (
+            // The node holds this Plan turn's writes: commands run (the hook
+            // judges each one), file writes stay denied.
+            "coding chat in Plan mode on a guarded node",
+            spec(
+                &[
+                    ("repo:read", Allowed),
+                    ("repo:write", Allowed),
+                    ("tests:run", Allowed),
+                ],
+                &[
+                    ("readonly", "true"),
+                    ("sandbox", "read-only"),
+                    (OPTION_PLAN_SHELL, "true"),
+                ],
+            ),
+            vec!["write_file(*)"],
+            vec!["command(*)"],
+        ),
+        (
+            "a guarded read-only chat without a shell scope",
+            spec(
+                &[("repo:read", Allowed)],
+                &[("readonly", "true"), (OPTION_PLAN_SHELL, "true")],
+            ),
+            vec!["command(*)", "write_file(*)"],
+            vec![],
+        ),
+        (
             "approval-gated writes stay denied",
             spec(
                 &[

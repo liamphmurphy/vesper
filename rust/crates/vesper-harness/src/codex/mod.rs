@@ -312,6 +312,7 @@ impl Harness for Codex {
             images: ImageInputSupport::FilePath,
             reports_context_tokens: true,
             loads_workspace_rules: true,
+            gates_shell_at_launch: false,
             cli: Some("codex"),
         }
     }
