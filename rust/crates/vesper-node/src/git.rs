@@ -841,13 +841,44 @@ pub fn inject_trusted_lfs_git_config_env(
     git_lfs_bin: &Path,
     lfs_url: Option<&str>,
 ) {
-    let bin = git_lfs_bin.to_string_lossy();
-    let mut idx: usize = env
-        .get("GIT_CONFIG_COUNT")
-        .and_then(|raw| raw.parse::<isize>().ok())
+    let entries = trusted_lfs_git_config_entries(git_lfs_bin, lfs_url);
+    let mut idx = parse_git_config_count(env.get("GIT_CONFIG_COUNT").map(String::as_str));
+    for (k, v) in entries {
+        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
+        idx += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+}
+
+/// Same as [`inject_trusted_lfs_git_config_env`] for `BTreeMap` launch maps.
+pub fn inject_trusted_lfs_git_config_btree(
+    env: &mut std::collections::BTreeMap<String, String>,
+    git_lfs_bin: &Path,
+    lfs_url: Option<&str>,
+) {
+    let entries = trusted_lfs_git_config_entries(git_lfs_bin, lfs_url);
+    let mut idx = parse_git_config_count(env.get("GIT_CONFIG_COUNT").map(String::as_str));
+    for (k, v) in entries {
+        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
+        idx += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+}
+
+fn parse_git_config_count(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.parse::<isize>().ok())
         .filter(|&n| n > 0)
         .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+fn trusted_lfs_git_config_entries(
+    git_lfs_bin: &Path,
+    lfs_url: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let bin = git_lfs_bin.to_string_lossy();
     let mut entries = vec![
         ("filter.lfs.process", format!("{bin} filter-process")),
         ("filter.lfs.clean", format!("{bin} clean -- %f")),
@@ -857,12 +888,7 @@ pub fn inject_trusted_lfs_git_config_env(
     if let Some(url) = lfs_url.map(str::trim).filter(|u| !u.is_empty()) {
         entries.push(("lfs.url", url.to_string()));
     }
-    for (k, v) in entries {
-        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
-        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
-        idx += 1;
-    }
-    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+    entries
 }
 
 /// Whether the agent-written checkout at `dir` (under `root`) holds work no
@@ -4470,5 +4496,51 @@ mod hardening_tests {
         let pin = pinned_checkout(&checkout).expect("pinned");
         assert!(pin.ssh_fallback);
         assert_eq!(pin.origin_url, "https://github.com/liamphmurphy/vesper.git");
+    }
+
+    #[tokio::test]
+    async fn malicious_repo_filter_lfs_clean_is_scrubbed_and_never_executes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_bare, checkout) = remote_and_clone(tmp.path());
+        let pwn_marker = tmp.path().join("pwned-by-lfs-filter");
+
+        // Attacker writes a malicious filter.lfs.clean into repo .git/config
+        // and a matching .gitattributes entry.
+        git(
+            &checkout,
+            &[
+                "config",
+                "filter.lfs.clean",
+                &format!("touch {}", pwn_marker.display()),
+            ],
+        );
+        git(&checkout, &["config", "filter.lfs.required", "true"]);
+        std::fs::write(checkout.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        std::fs::write(checkout.join("asset.bin"), b"binary-bytes").unwrap();
+        assert!(repo_uses_lfs_attributes(&checkout));
+
+        // Hardening the repo MUST scrub filter.lfs.* from .git/config and never
+        // execute the attacker's command.
+        harden_repo(&checkout, tmp.path()).await.expect("harden");
+        let listed = git(&checkout, &["config", "--local", "--list"]);
+        assert!(
+            !listed.contains("filter.lfs"),
+            "malicious filter.lfs keys must be scrubbed: {listed}"
+        );
+        assert!(
+            !pwn_marker.exists(),
+            "malicious filter.lfs.clean must never execute"
+        );
+
+        // Trusted env injection uses only the caller-supplied verified binary.
+        let mut env = HashMap::new();
+        inject_trusted_lfs_git_config_env(
+            &mut env,
+            Path::new("/usr/bin/git-lfs"),
+            Some("http://git.vesper.internal/github/acme/game.git/info/lfs"),
+        );
+        assert_eq!(env["GIT_CONFIG_COUNT"], "5");
+        assert_eq!(env["GIT_CONFIG_KEY_1"], "filter.lfs.clean");
+        assert_eq!(env["GIT_CONFIG_VALUE_1"], "/usr/bin/git-lfs clean -- %f");
     }
 }

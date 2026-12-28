@@ -44,6 +44,7 @@ pub mod fallback;
 pub mod goals;
 pub mod handoff;
 pub mod hold;
+pub mod lfs_cache;
 pub mod local_turn;
 pub mod mail_triage;
 pub mod model_listings;

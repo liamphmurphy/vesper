@@ -1250,6 +1250,10 @@ impl MicroVmNodeTurnExecutor {
             }
             launch_env.insert("VESPER_TURN_ID".to_string(), ctx.spec.turn_id.clone());
             launch_env.insert("VESPER_RUN_ID".to_string(), ctx.spec.run_id.clone());
+            launch_env.insert(
+                vesper_runner::engine::microvm_backend::HOST_LFS_MODE_ENV.to_string(),
+                ctx.spec.effective_lfs_mode().to_string(),
+            );
             launch_env.insert("VESPER_MCP_URL".to_string(), self.guest_mcp_url.clone());
             if let Some(tok) = &ctx.spec.mcp_token {
                 launch_env.insert("VESPER_TOKEN".to_string(), tok.clone());
@@ -2466,6 +2470,7 @@ async fn run_app_with_db(
             git_cache_max_age: Some(Duration::from_secs(
                 cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
             )),
+            lfs_cache_max_bytes: Some(cfg.runner.lfs_cache_max_gb.saturating_mul(1 << 30)),
             ..RunnerConfig::default()
         };
 

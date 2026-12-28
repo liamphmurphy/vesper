@@ -87,23 +87,41 @@ impl HostGitBackend for MicroVm {
     }
 }
 
-/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy_with_mirror`]
+/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy_with_stores`]
 /// and [`rewrite_git_instead_of_env`].
 #[derive(Clone, Default)]
 pub struct GitUploadProxy {
     mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 }
 
 impl GitUploadProxy {
     /// Creates a proxy backed by a shared host bare [`GitMirrorStore`].
     pub fn with_mirror(mirror: Option<Arc<GitMirrorStore>>) -> Self {
-        Self { mirror }
+        Self {
+            mirror,
+            lfs_cache: None,
+        }
+    }
+
+    /// Creates a proxy backed by both a shared host bare [`GitMirrorStore`] and
+    /// a pull-through [`super::lfs_cache::LfsCacheStore`].
+    pub fn with_stores(
+        mirror: Option<Arc<GitMirrorStore>>,
+        lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
+    ) -> Self {
+        Self { mirror, lfs_cache }
     }
 }
 
 impl GitProxy for GitUploadProxy {
     fn upload_proxy(&self, upstream_base: &str, pat: &str) -> Router {
-        new_git_upload_proxy_with_mirror(upstream_base, pat, self.mirror.clone())
+        new_git_upload_proxy_with_stores(
+            upstream_base,
+            pat,
+            self.mirror.clone(),
+            self.lfs_cache.clone(),
+        )
     }
 
     fn rewrite_instead_of_env(&self, env: &mut HashMap<String, String>, from: &str) {
@@ -930,6 +948,7 @@ struct UploadProxyState {
     target_host: HeaderValue,
     auth_header: Option<HeaderValue>,
     mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 }
 
 fn proxy_error(status: StatusCode, msg: &'static str) -> Response {
@@ -954,7 +973,7 @@ fn bad_gateway_router() -> Router {
 /// read-only smart-HTTP `git-upload-pack` fetches with host-injected PAT while
 /// rejecting `git-receive-pack` pushes, path traversal, and unrelated paths.
 pub fn new_git_upload_proxy(github_base_url: &str, token: &str) -> Router {
-    new_git_upload_proxy_with_mirror(github_base_url, token, None)
+    new_git_upload_proxy_with_stores(github_base_url, token, None, None)
 }
 
 /// Like [`new_git_upload_proxy`], optionally backed by a shared host bare
@@ -964,6 +983,18 @@ pub fn new_git_upload_proxy_with_mirror(
     github_base_url: &str,
     token: &str,
     mirror: Option<Arc<GitMirrorStore>>,
+) -> Router {
+    new_git_upload_proxy_with_stores(github_base_url, token, mirror, None)
+}
+
+/// Like [`new_git_upload_proxy_with_mirror`], also enabling the strictly
+/// read-only Git LFS batch proxy and pull-through object cache backed by
+/// `lfs_cache`.
+pub fn new_git_upload_proxy_with_stores(
+    github_base_url: &str,
+    token: &str,
+    mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 ) -> Router {
     let base = if github_base_url.is_empty() {
         "https://github.com"
@@ -1000,11 +1031,30 @@ pub fn new_git_upload_proxy_with_mirror(
         target_host,
         auth_header,
         mirror,
+        lfs_cache,
     });
     Router::new().fallback(move |req: Request| {
         let state = Arc::clone(&state);
         async move { handle_git_upload_proxy(state, req).await }
     })
+}
+
+fn parse_lfs_cache_path(decoded_path: &str) -> Option<(&str, &str, &str)> {
+    let rest = decoded_path.strip_prefix("/lfs-cache/")?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let oid = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    validate_git_segment(owner)?;
+    let bare_repo = repo.strip_suffix(".git").unwrap_or(repo);
+    validate_git_segment(bare_repo)?;
+    if !vesper_core::lfs::is_valid_lfs_oid(oid) {
+        return None;
+    }
+    Some((owner, bare_repo, oid))
 }
 
 async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> Response {
@@ -1018,15 +1068,96 @@ async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> 
         return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
     };
     let p = decoded.as_ref();
-    if !raw_path.starts_with("/github/")
-        || !p.starts_with("/github/")
-        || raw_path.contains("..")
+    if raw_path.contains("..")
         || p.contains("..")
         || p.contains('\0')
         || path_clean(raw_path) != raw_path
         || path_clean(p) != p
     {
         return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+    }
+
+    // Read-only LFS pull-through cache download route:
+    // `GET /lfs-cache/{owner}/{repo}/{oid}`
+    if raw_path.starts_with("/lfs-cache/") {
+        if *req.method() != Method::GET || req.uri().query().is_some_and(|q| !q.is_empty()) {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: only GET allowed on /lfs-cache/",
+            );
+        }
+        let Some((owner, bare_repo, oid)) = parse_lfs_cache_path(p) else {
+            return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+        };
+        let Some(lfs_cache) = &state.lfs_cache else {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: LFS cache unavailable",
+            );
+        };
+        let host_hash = upstream_host_hash(&state.target);
+        let mirror_key = format!("{host_hash}/{owner}/{bare_repo}.git");
+        let auth_fp = auth_fingerprint(state.auth_header.as_ref());
+        return lfs_cache
+            .serve_cached_or_fetch(
+                &state.client,
+                &mirror_key,
+                &auth_fp,
+                oid,
+                state.auth_header.is_some(),
+            )
+            .await;
+    }
+
+    if !raw_path.starts_with("/github/") || !p.starts_with("/github/") {
+        return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+    }
+
+    // Read-only Git LFS Batch API proxy:
+    // `POST /github/{owner}/{repo}[.git]/info/lfs/objects/batch`
+    if p.ends_with("/info/lfs/objects/batch") {
+        if *req.method() != Method::POST || req.uri().query().is_some_and(|q| !q.is_empty()) {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: only POST allowed on LFS batch endpoint",
+            );
+        }
+        let Some((owner, repo_seg)) = parse_github_repo_path(p, "/info/lfs/objects/batch") else {
+            return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+        };
+        let Some(lfs_cache) = &state.lfs_cache else {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: LFS proxy unavailable",
+            );
+        };
+        let owner = owner.to_owned();
+        let bare_repo = repo_seg.strip_suffix(".git").unwrap_or(repo_seg).to_owned();
+        let Ok(body_bytes) =
+            axum::body::to_bytes(req.into_body(), super::lfs_cache::MAX_LFS_BATCH_REQUEST_BYTES)
+                .await
+        else {
+            return proxy_error(
+                StatusCode::BAD_REQUEST,
+                "vesper git proxy: invalid LFS batch request body",
+            );
+        };
+        let host_hash = upstream_host_hash(&state.target);
+        let mirror_key = format!("{host_hash}/{owner}/{bare_repo}.git");
+        let auth_fp = auth_fingerprint(state.auth_header.as_ref());
+        return super::lfs_cache::handle_lfs_batch_proxy(
+            &state.client,
+            &state.target,
+            &state.target_host,
+            state.auth_header.as_ref(),
+            lfs_cache,
+            &mirror_key,
+            &auth_fp,
+            &owner,
+            &bare_repo,
+            body_bytes,
+        )
+        .await;
     }
 
     let raw_query = req.uri().query().unwrap_or("");
@@ -1268,6 +1399,61 @@ pub fn rewrite_git_instead_of_env(env: &mut HashMap<String, String>, rewrite_fro
     ] {
         env.insert(format!("GIT_CONFIG_KEY_{idx}"), key.clone());
         env.insert(format!("GIT_CONFIG_VALUE_{idx}"), from.to_string());
+        idx += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+}
+
+/// Hardcoded path of the SHA-256-verified `git-lfs` binary in `agent-base`.
+pub const MICROVM_GIT_LFS_BIN: &str = "/usr/bin/git-lfs";
+
+/// Appends trusted system-only `filter.lfs.*` entries (and optional `lfs.url`
+/// pointing at `http://git.vesper.internal/github/{owner}/{repo}.git/info/lfs`)
+/// into `GIT_CONFIG_*` inside `env`.
+///
+/// Untrusted repository `.git/config` files are still scrubbed of `filter.*`;
+/// Git only invokes `filter.lfs.*` when `.gitattributes` declares `filter=lfs`.
+/// When `lfs_mode == "disabled"`, nothing is injected.
+pub fn inject_microvm_lfs_git_config_env(
+    env: &mut HashMap<String, String>,
+    lfs_mode: &str,
+    primary_repo_url: Option<&str>,
+) {
+    if lfs_mode.trim().eq_ignore_ascii_case("disabled") {
+        return;
+    }
+    let mut idx: usize = env
+        .get("GIT_CONFIG_COUNT")
+        .and_then(|raw| raw.parse::<isize>().ok())
+        .filter(|&n| n > 0)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let mut entries = vec![
+        (
+            "filter.lfs.process",
+            format!("{MICROVM_GIT_LFS_BIN} filter-process"),
+        ),
+        (
+            "filter.lfs.clean",
+            format!("{MICROVM_GIT_LFS_BIN} clean -- %f"),
+        ),
+        (
+            "filter.lfs.smudge",
+            format!("{MICROVM_GIT_LFS_BIN} smudge -- %f"),
+        ),
+        ("filter.lfs.required", "true".to_string()),
+    ];
+    if let Some(repo_url) = primary_repo_url
+        && let Some((owner, repo)) = parse_repo(repo_url)
+    {
+        entries.push((
+            "lfs.url",
+            format!("http://{INTERNAL_GIT_HOST}/github/{owner}/{repo}.git/info/lfs"),
+        ));
+    }
+    for (k, v) in entries {
+        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
         idx += 1;
     }
     env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
