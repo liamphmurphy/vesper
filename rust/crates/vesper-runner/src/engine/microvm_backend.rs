@@ -330,8 +330,9 @@ impl MicroVm {
                 kernel_path: self.cfg.kernel_path.clone(),
                 desktop_rootfs_path,
                 runtime: Some(runtime),
-                default_overlay_bytes: vesper_core::space_resources::server_default_desktop_overlay_gb()
-                    .saturating_mul(1 << 30),
+                default_overlay_bytes:
+                    vesper_core::space_resources::server_default_desktop_overlay_gb()
+                        .saturating_mul(1 << 30),
             },
         ));
         *slot = Some(Arc::clone(&mgr));

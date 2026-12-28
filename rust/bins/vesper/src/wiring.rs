@@ -22,9 +22,7 @@ use vesper_runner::engine::codegraph_worker::{
     SymbolsQuery as RunnerSymbolsQuery,
 };
 use vesper_runner::engine::execution::Ctx;
-use vesper_runner::engine::microvm_git::{
-    copy_guest_file_to_host, run_host_push_bundle,
-};
+use vesper_runner::engine::microvm_git::{copy_guest_file_to_host, run_host_push_bundle};
 use vesper_runner::engine::pr_gates::{
     DraftBackupRequest, DraftPr, DraftPrBackup, PrGateCodeGraph, PrGateCodeGraphIndex,
 };

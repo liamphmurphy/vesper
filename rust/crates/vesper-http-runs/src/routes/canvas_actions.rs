@@ -645,9 +645,10 @@ async fn keep_export(
     if let Some(old) = old {
         return Ok(export_item_json(&old, cv));
     }
-    let budget = q_chat::resolve_media_quota_budget(&state.pool, ws, user.id, None, Some(cv.chat_id))
-        .await
-        .map_err(|e| db_err("library stored bytes", e))?;
+    let budget =
+        q_chat::resolve_media_quota_budget(&state.pool, ws, user.id, None, Some(cv.chat_id))
+            .await
+            .map_err(|e| db_err("library stored bytes", e))?;
     let size = i64::try_from(f.data.len()).map_err(|_| invalid("file", "file too large"))?;
     if !budget.can_add(size) {
         let label = budget.limit_label();

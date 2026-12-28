@@ -119,15 +119,15 @@ pub(super) async fn collect_report_with_limits(
         let size = bytes.len() as i64;
         let current_budget = match budget {
             Some(b) => b,
-            None => match qc::resolve_media_quota_budget(pool, workspace, user, space_id, None)
-                .await
-            {
-                Ok(b) => b,
-                Err(err) => {
-                    tracing::warn!(%run, %err, "generated image usage");
-                    break;
+            None => {
+                match qc::resolve_media_quota_budget(pool, workspace, user, space_id, None).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        tracing::warn!(%run, %err, "generated image usage");
+                        break;
+                    }
                 }
-            },
+            }
         };
         if !current_budget.can_add(size) {
             skipped.push(format!("{raw}: quota"));

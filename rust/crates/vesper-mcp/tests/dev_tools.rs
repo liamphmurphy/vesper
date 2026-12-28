@@ -810,13 +810,12 @@ async fn propose_space_resources_validates_caps_and_stages_proposal() {
     assert_eq!(res["proposed_overrides"]["generated_media_quota_gb"], 10);
 
     let req_id: Uuid = res["request_id"].as_str().unwrap().parse().unwrap();
-    let row: (String, Value) = sqlx::query_as(
-        "SELECT kind, resource_overrides FROM vm_dependency_requests WHERE id = $1",
-    )
-    .bind(req_id)
-    .fetch_one(&env.deps.pool)
-    .await
-    .unwrap();
+    let row: (String, Value) =
+        sqlx::query_as("SELECT kind, resource_overrides FROM vm_dependency_requests WHERE id = $1")
+            .bind(req_id)
+            .fetch_one(&env.deps.pool)
+            .await
+            .unwrap();
     assert_eq!(row.0, "space_resources");
     assert_eq!(row.1["desktop_overlay_gb"], 24);
     assert_eq!(row.1["outbox_max_files"], 32);

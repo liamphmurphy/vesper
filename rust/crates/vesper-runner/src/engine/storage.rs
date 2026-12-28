@@ -708,11 +708,7 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(tmp.path().join("cache/lfs/ab/cd")).unwrap();
-        std::fs::write(
-            tmp.path().join("cache/lfs/ab/cd/obj"),
-            vec![3u8; 64 << 10],
-        )
-        .unwrap();
+        std::fs::write(tmp.path().join("cache/lfs/ab/cd/obj"), vec![3u8; 64 << 10]).unwrap();
         std::fs::write(blobs.path().join("asset.bin"), vec![4u8; 24 << 10]).unwrap();
 
         let report = inspect_state_dir_storage_with_blobs(
@@ -742,7 +738,12 @@ mod tests {
             .collect();
         let groups = summarize_storage_groups(&cats_json, None);
         assert!(groups["runs"]["physical_bytes"].as_u64().unwrap() > 0);
-        assert!(groups["desktop_overlays"]["physical_bytes"].as_u64().unwrap() > 0);
+        assert!(
+            groups["desktop_overlays"]["physical_bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         assert!(groups["cache"]["physical_bytes"].as_u64().unwrap() > 0);
         assert!(groups["blobs"]["physical_bytes"].as_u64().unwrap() > 0);
     }

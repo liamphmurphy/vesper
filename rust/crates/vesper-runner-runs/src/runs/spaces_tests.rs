@@ -187,10 +187,7 @@ fn space_section_renders_each_part() {
         "outbox 32 files",
         "propose_space_resources",
     ] {
-        assert!(
-            got.contains(want),
-            "space section lacks {want:?}:\n{got}"
-        );
+        assert!(got.contains(want), "space section lacks {want:?}:\n{got}");
     }
 }
 

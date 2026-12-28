@@ -22,8 +22,8 @@ use vesper_runner::personas::prgates_policy::{Policy as PrGatesPolicy, parse_pol
 use vesper_runner::repositories;
 use vesper_runner::runs::TERMINAL;
 use vesper_runner::runs::attachments::{
-    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key,
-    chat_attachment_name, chat_attachment_type, generated_image_type,
+    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key, chat_attachment_name, chat_attachment_type,
+    generated_image_type,
 };
 use vesper_runner::runs::audio::{audio_name_type, read_audio_info};
 use vesper_runner::runs::execution::{SpaceExecutionPatch, check_space_execution};
@@ -2212,8 +2212,16 @@ async fn upload_library_item(
         let mut cursor = Cursor::new(&up.bytes);
         let info = read_audio_info(&name, &mut cursor, size)
             .map_err(|_| invalid("file", format!("{name} isn't a valid audio file")))?;
-        check_library_media_room(&state, user.workspace_id, user.id, None, size, "file", "items")
-            .await?;
+        check_library_media_room(
+            &state,
+            user.workspace_id,
+            user.id,
+            None,
+            size,
+            "file",
+            "items",
+        )
+        .await?;
         let mut title = strip_ext(&name).trim().to_owned();
         if title.is_empty() {
             title = "Uploaded audio".to_owned();
@@ -2269,8 +2277,16 @@ async fn upload_library_item(
         let mut cursor = Cursor::new(&up.bytes);
         let prev = build_file_preview(&name, &mut cursor, size as u64)
             .map_err(|e| ApiError::internal("build file preview", e))?;
-        check_library_media_room(&state, user.workspace_id, user.id, None, size, "file", "items")
-            .await?;
+        check_library_media_room(
+            &state,
+            user.workspace_id,
+            user.id,
+            None,
+            size,
+            "file",
+            "items",
+        )
+        .await?;
         let title = truncate_runes(name.trim(), MAX_LIBRARY_TITLE_RUNES);
         let detail = truncate_runes(&file_detail(&prev), 200);
         let key = chat_attachment_key(user.workspace_id, user.id);
@@ -2319,8 +2335,16 @@ async fn upload_library_item(
             ),
         ));
     }
-    check_library_media_room(&state, user.workspace_id, user.id, None, size, "file", "images")
-        .await?;
+    check_library_media_room(
+        &state,
+        user.workspace_id,
+        user.id,
+        None,
+        size,
+        "file",
+        "images",
+    )
+    .await?;
     let mut title = strip_ext(&name).trim().to_owned();
     if title.is_empty() {
         title = "Uploaded image".to_owned();

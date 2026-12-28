@@ -288,7 +288,10 @@ mod tests {
         assert_eq!(count, 3);
         assert!(freed > 0);
         assert!(!orphan.exists(), "orphan dir should be reaped");
-        assert!(!pg_orphan.exists(), "desktop playground orphan should be reaped");
+        assert!(
+            !pg_orphan.exists(),
+            "desktop playground orphan should be reaped"
+        );
         assert!(
             !valid.join("overlay.ext4.restore").exists(),
             "stale .restore file should be reaped"

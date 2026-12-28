@@ -176,16 +176,11 @@ async fn spaces_crud_and_stats() {
         .unwrap();
     assert_eq!(pg.pr_gates, json!({"preset": "strict"}));
 
-    let ro = set_chat_space_resource_overrides(
-        p,
-        &json!({"desktop_overlay_gb": 16}),
-        a.id,
-        e.ws,
-        e.me,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let ro =
+        set_chat_space_resource_overrides(p, &json!({"desktop_overlay_gb": 16}), a.id, e.ws, e.me)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(ro.resource_overrides, json!({"desktop_overlay_gb": 16}));
 
     // A chat in the space, with an assistant reply.

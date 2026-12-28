@@ -1012,7 +1012,8 @@ async fn space_resource_overrides_api_validates_caps_and_approves_proposals() {
     );
     let resp = app.clone().oneshot(create_req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    let created: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let created: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
     let space_id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(created["resource_overrides"]["desktop_overlay_gb"], 24);
     assert_eq!(created["resource_overrides"]["outbox_max_files"], 32);
@@ -1028,9 +1029,15 @@ async fn space_resource_overrides_api_validates_caps_and_approves_proposals() {
     assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     // 3. Approving a pending space_resources proposal saves overrides to chat_spaces atomically.
-    let (ws_id, user_id, agent_id): (uuid::Uuid, uuid::Uuid, uuid::Uuid) = sqlx::query_as(
-        "SELECT u.workspace_id, u.id, a.id FROM users u JOIN agents a ON a.workspace_id = u.workspace_id LIMIT 1",
+    let (ws_id, user_id): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT workspace_id, id FROM users LIMIT 1")
+            .fetch_one(f.pool())
+            .await
+            .unwrap();
+    let agent_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (workspace_id, name, handle) VALUES ($1, 'Bot', 'bot') RETURNING id",
     )
+    .bind(ws_id)
     .fetch_one(f.pool())
     .await
     .unwrap();
@@ -1063,23 +1070,33 @@ async fn space_resource_overrides_api_validates_caps_and_approves_proposals() {
 
     let decide_req = request(
         Method::POST,
-        &format!("/api/v1/vm-dependencies/{req_id}/decide"),
+        &format!("/api/v1/vm-dependency-requests/{req_id}/decide"),
         Some(r#"{"decision":"approve","scope":"space"}"#),
         &[("cookie", &cookie)],
     );
     let resp = app.clone().oneshot(decide_req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let decided: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let decided: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
     assert_eq!(decided["state"], "installed");
     assert_eq!(decided["decision_scope"], "space");
     assert_eq!(decided["resource_overrides"]["desktop_overlay_gb"], 32);
 
-    let get_resp = get(&app, &format!("/api/v1/chat-spaces/{space_id}"), Some(&cookie)).await;
+    let get_resp = get(
+        &app,
+        &format!("/api/v1/chat-spaces/{space_id}"),
+        Some(&cookie),
+    )
+    .await;
     assert_eq!(get_resp.status(), StatusCode::OK);
-    let fetched: Value = serde_json::from_slice(&to_bytes(get_resp.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let fetched: Value =
+        serde_json::from_slice(&to_bytes(get_resp.into_body(), 1 << 20).await.unwrap()).unwrap();
     assert_eq!(fetched["resource_overrides"]["desktop_overlay_gb"], 32);
     assert_eq!(fetched["resource_overrides"]["audio_max_output_mb"], 120);
-    assert_eq!(fetched["resource_overrides"]["generated_media_quota_gb"], 10);
+    assert_eq!(
+        fetched["resource_overrides"]["generated_media_quota_gb"],
+        10
+    );
 
     f.db.close().await;
 }

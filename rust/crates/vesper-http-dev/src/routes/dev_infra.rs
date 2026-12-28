@@ -2136,15 +2136,16 @@ async fn decide_vm_dependency_request(
             overrides.validate()?;
             let encoded = serde_json::to_value(&overrides)
                 .map_err(|e| ApiError::internal("encode resource_overrides", e))?;
-            let updated_space = vesper_runner::store::chat_spaces::set_chat_space_resource_overrides(
-                &mut *tx,
-                &encoded,
-                sid,
-                u.workspace_id,
-                u.id,
-            )
-            .await
-            .map_err(|e| ApiError::internal("save space resource overrides", e))?;
+            let updated_space =
+                vesper_runner::store::chat_spaces::set_chat_space_resource_overrides(
+                    &mut *tx,
+                    &encoded,
+                    sid,
+                    u.workspace_id,
+                    u.id,
+                )
+                .await
+                .map_err(|e| ApiError::internal("save space resource overrides", e))?;
             if updated_space.is_none() {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,

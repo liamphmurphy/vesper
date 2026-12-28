@@ -1054,7 +1054,8 @@ pub async fn space_generated_media_bytes<'e>(
         r#"SELECT COALESCE(sum(size_bytes), 0)::bigint AS total FROM (
   SELECT a.blob_key, a.size_bytes
   FROM chat_attachments a
-  JOIN chat_sessions c ON c.id = a.chat_id
+  JOIN chat_messages m ON m.id = a.message_id
+  JOIN chat_sessions c ON c.id = m.session_id
   WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.source = 'generated' AND c.space_id = $3
   UNION
   SELECT l.blob_key, l.size_bytes
@@ -1081,7 +1082,8 @@ pub async fn personal_generated_media_bytes<'e>(
         r#"SELECT COALESCE(sum(size_bytes), 0)::bigint AS total FROM (
   SELECT a.blob_key, a.size_bytes
   FROM chat_attachments a
-  LEFT JOIN chat_sessions c ON c.id = a.chat_id
+  LEFT JOIN chat_messages m ON m.id = a.message_id
+  LEFT JOIN chat_sessions c ON c.id = m.session_id
   LEFT JOIN chat_spaces s ON s.id = c.space_id
   WHERE a.workspace_id = $1 AND a.user_id = $2 AND a.source = 'generated'
     AND (s.id IS NULL OR NOT (s.resource_overrides ? 'generated_media_quota_gb'))

@@ -123,13 +123,53 @@ fn packages(text: &str) -> std::result::Result<Value, &'static str> {
 }
 
 const RESOURCES: [(&str, &str, &str, i64, i64, i64, i64); 7] = [
-    ("desktop_overlay_gb", "Desktop VM overlay", "GiB", 4, 1, 64, 4),
-    ("generated_media_quota_gb", "Space media quota", "GiB", 1, 1, 25, 1),
-    ("space_storage_mb", "Space sources", "MiB", 100, 10, 2048, 100),
+    (
+        "desktop_overlay_gb",
+        "Desktop VM overlay",
+        "GiB",
+        4,
+        1,
+        64,
+        4,
+    ),
+    (
+        "generated_media_quota_gb",
+        "Space media quota",
+        "GiB",
+        1,
+        1,
+        25,
+        1,
+    ),
+    (
+        "space_storage_mb",
+        "Space sources",
+        "MiB",
+        100,
+        10,
+        2048,
+        100,
+    ),
     ("outbox_max_files", "Outbox files / turn", "", 8, 1, 64, 4),
-    ("outbox_max_file_mb", "Outbox file size", "MiB", 20, 1, 100, 10),
+    (
+        "outbox_max_file_mb",
+        "Outbox file size",
+        "MiB",
+        20,
+        1,
+        100,
+        10,
+    ),
     ("audio_max_output_mb", "Audio output", "MiB", 25, 1, 150, 25),
-    ("max_host_bundle_mb", "Host push bundle", "MiB", 256, 16, 1024, 128),
+    (
+        "max_host_bundle_mb",
+        "Host push bundle",
+        "MiB",
+        256,
+        16,
+        1024,
+        128,
+    ),
 ];
 
 pub(in crate::shell) fn resources_for(space: &Value) -> Value {
@@ -158,9 +198,7 @@ impl Advanced {
     pub(super) fn new(space: &Value, w: &mut Window, cx: &mut Cx) -> Self {
         let policy = policy_for(space);
         let resources = resources_for(space);
-        let customize_resources = resources
-            .as_object()
-            .is_some_and(|m| !m.is_empty());
+        let customize_resources = resources.as_object().is_some_and(|m| !m.is_empty());
         Self {
             sections: input(
                 "Required sections",

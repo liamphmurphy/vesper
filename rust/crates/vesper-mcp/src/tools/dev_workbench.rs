@@ -59,8 +59,7 @@ use vesper_harness::agentdef::Service as ProjectService;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store::get_persona;
 use vesper_runner::runs::attachments::{
-    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key,
-    chat_attachment_name,
+    MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_key, chat_attachment_name,
 };
 use vesper_runner::runs::chat_personas::chat_speaker_id;
 use vesper_runner::runs::files::{build_file_preview, file_detail, file_type};

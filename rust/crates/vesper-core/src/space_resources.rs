@@ -94,7 +94,13 @@ impl Default for EffectiveSpaceResources {
     }
 }
 
-fn check_range(field: &str, value: Option<u64>, min: u64, max: u64, unit: &str) -> Result<(), AppError> {
+fn check_range(
+    field: &str,
+    value: Option<u64>,
+    min: u64,
+    max: u64,
+    unit: &str,
+) -> Result<(), AppError> {
     if let Some(v) = value
         && !(min..=max).contains(&v)
     {
@@ -403,7 +409,10 @@ mod tests {
             },
         ];
         for cfg in too_high {
-            assert!(cfg.validate().is_err(), "expected validation error for {cfg:?}");
+            assert!(
+                cfg.validate().is_err(),
+                "expected validation error for {cfg:?}"
+            );
         }
 
         let zero_overlay = SpaceResourceOverrides {

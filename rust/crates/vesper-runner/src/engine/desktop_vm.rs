@@ -542,8 +542,10 @@ impl DesktopVmManager {
     }
 
     fn resolve_overlay_bytes(&self, requested: u64) -> u64 {
-        let min_bytes = vesper_core::space_resources::MIN_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
-        let max_bytes = vesper_core::space_resources::MAX_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
+        let min_bytes =
+            vesper_core::space_resources::MIN_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
+        let max_bytes =
+            vesper_core::space_resources::MAX_DESKTOP_OVERLAY_GB.saturating_mul(1 << 30);
         let default_bytes = if self.cfg.default_overlay_bytes == 0 {
             DEFAULT_OVERLAY_BYTES
         } else {

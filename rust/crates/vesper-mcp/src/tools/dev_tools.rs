@@ -53,12 +53,12 @@ use vesper_runner::testenv::{Recipe, repo_key};
 use vesper_runner::vmdeps::{
     CAP_DOCKER, CAP_MAC, CAP_MODE_ALLOW, CAP_MODE_OFF, CAP_UNFREE, KIND_CAPABILITY,
     KIND_NIX_PACKAGES, KIND_SPACE_PACKAGES, KIND_SPACE_RESOURCES, MAX_PREINSTALLED_PACKAGES,
-    MAX_REQUEST_PACKAGES,
-    MAX_SPACE_PACKAGES, NIX_POLICY_AUTO, NIX_POLICY_DISABLED, PersonaConfig, RequestProgress,
-    SCOPE_AUTO, SCOPE_REPO, SCOPE_SPACE, SCOPE_TOOLBOX, STATE_APPROVED, STATE_DENIED,
-    STATE_EXPIRED, STATE_FAILED, STATE_INSTALLED, STATE_INSTALLING, STATE_PENDING, SpaceConfig,
-    WorkspaceConfig, default_persona_config, default_space_config, normalize_nix_package_list,
-    parse_persona_config, parse_space_config, parse_workspace_config, valid_capability,
+    MAX_REQUEST_PACKAGES, MAX_SPACE_PACKAGES, NIX_POLICY_AUTO, NIX_POLICY_DISABLED, PersonaConfig,
+    RequestProgress, SCOPE_AUTO, SCOPE_REPO, SCOPE_SPACE, SCOPE_TOOLBOX, STATE_APPROVED,
+    STATE_DENIED, STATE_EXPIRED, STATE_FAILED, STATE_INSTALLED, STATE_INSTALLING, STATE_PENDING,
+    SpaceConfig, WorkspaceConfig, default_persona_config, default_space_config,
+    normalize_nix_package_list, parse_persona_config, parse_space_config, parse_workspace_config,
+    valid_capability,
 };
 
 use crate::error::McpError;

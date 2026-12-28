@@ -720,12 +720,11 @@ async fn add_report_to_space(
         rs.reason = format!("the space already holds {MAX_SPACE_SOURCES} sources");
         return Ok(());
     }
-    let space_storage_limit = vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(
-        &sp.resource_overrides,
-    )
-    .resolve(vesper_core::space_resources::DEFAULT_DESKTOP_OVERLAY_GB)
-    .space_storage_bytes
-    .max(MAX_SPACE_STORAGE_BYTES as i64);
+    let space_storage_limit =
+        vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(&sp.resource_overrides)
+            .resolve(vesper_core::space_resources::DEFAULT_DESKTOP_OVERLAY_GB)
+            .space_storage_bytes
+            .max(MAX_SPACE_STORAGE_BYTES as i64);
     if size + body.len() as i64 > space_storage_limit {
         rs.reason = "the space is out of room for sources".to_owned();
         return Ok(());

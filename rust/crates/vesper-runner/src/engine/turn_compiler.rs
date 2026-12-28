@@ -1486,14 +1486,15 @@ impl TurnCompiler {
         // Resolve Space resource overrides into the turn spec so nodes honor
         // Space-configured outbox, audio, bundle, and desktop overlay caps.
         if let Some(space_id) = chat_session.as_ref().and_then(|c| c.space_id)
-            && let Ok(Some(sp)) = crate::store::chat_spaces::get_chat_space_by_id(&self.pool, space_id).await
+            && let Ok(Some(sp)) =
+                crate::store::chat_spaces::get_chat_space_by_id(&self.pool, space_id).await
         {
-            let overrides =
-                vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(&sp.resource_overrides);
+            let overrides = vesper_core::space_resources::SpaceResourceOverrides::parse_clamped(
+                &sp.resource_overrides,
+            );
             if !overrides.is_empty() {
-                let eff = overrides.resolve(
-                    vesper_core::space_resources::server_default_desktop_overlay_gb(),
-                );
+                let eff = overrides
+                    .resolve(vesper_core::space_resources::server_default_desktop_overlay_gb());
                 spec.resource_limits = Some(vesper_node_proto::TurnResourceLimits {
                     desktop_overlay_bytes: Some(eff.desktop_overlay_bytes),
                     outbox_max_files: Some(eff.outbox_max_files),
