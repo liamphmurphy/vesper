@@ -261,12 +261,3 @@ public enum ChatNav {
         shNavChatRouteCommand(cmd: command.shNavInput)
     }
 }
-
-extension ShNavChatSearchHit {
-    public init(_ hit: API.ChatSearchHit) {
-        self.init(
-            messageId: hit.messageId, chatId: hit.chatId, chatTitle: hit.chatTitle,
-            role: hit.role.rawValue, archived: hit.archived, personaName: hit.personaName, snippet: hit.snippet
-        )
-    }
-}

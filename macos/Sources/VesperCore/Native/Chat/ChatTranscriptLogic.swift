@@ -5,16 +5,6 @@ import VesperClient
 
 public typealias ChatStrippedContext = CsStrippedContext
 
-extension CsStrippedContext {
-    public init(typedBody: String) {
-        self.init(typedBody: typedBody, knowledgeContextLines: [], customAppContextLines: [], mapsContextLines: [])
-    }
-}
-
-// MARK: - Sources & Citations
-
-// MARK: - Transcript Segments
-
 public enum ChatMessageSegment: Sendable, Equatable {
     case markdown(String)
     case embedded(EmbeddedBlockKind, source: String, info: String?, index: Int)
@@ -337,6 +327,3 @@ public final class ChatParsedMessageCache: @unchecked Sendable {
         lock.withLock { entries.count }
     }
 }
-
-// MARK: - Smart Scroll-Lock & Jump-to-Bottom Policy
-

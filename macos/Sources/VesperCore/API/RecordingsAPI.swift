@@ -19,32 +19,3 @@ extension RecordingSourceKind {
         }
     }
 }
-
-extension RecordingStatus {
-    public var label: String {
-        switch self {
-        case .recording: return "Recording"
-        case .transcribing: return "Transcribing"
-        case .ready: return "Ready"
-        case .failed: return "Failed"
-        }
-    }
-}
-
-// MARK: - Model Helpers
-
-extension SpeakerMatchEntry: Identifiable {
-    public var id: String { clusterLabel }
-}
-
-extension MeetingRecording {
-    public var parsedSourceKind: RecordingSourceKind {
-        RecordingSourceKind(rawValue: sourceKind) ?? .meeting
-    }
-}
-
-extension RecordingSearchHit: Identifiable {
-    public var id: String {
-        "\(recordingId)-\(segment?.id ?? "rec")"
-    }
-}

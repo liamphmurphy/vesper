@@ -7,11 +7,6 @@ import VesperClient
 
 /// Decay/freshness telemetry for one live memory from the Living Memory Engine.
 
-/// Per-source Auto-RAG recall privacy setting combined with live index counts.
-extension SemanticSourceSetting: Identifiable {
-    public var id: String { sourceKind }
-}
-
 public enum SemanticSearchAPI {
     private static func routePath(_ route: String, id: String? = nil, fallback: String) -> String {
         peSrchRoutePath(route: route, id: id) ?? fallback
@@ -43,4 +38,3 @@ public enum SemanticSearchAPI {
         .post(routePath("reindex", fallback: "/search/reindex"))
     }
 }
-

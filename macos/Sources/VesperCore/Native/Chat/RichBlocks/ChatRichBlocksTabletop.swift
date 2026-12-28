@@ -74,30 +74,3 @@ extension RbStatblock {
         return KnowledgePageInput(title: name, path: path, bodyMd: body, properties: properties)
     }
 }
-
-// MARK: - initiative
-
-extension RbInitiativeSide: Codable {
-    public init(from decoder: any Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        guard let side = rbInitiativeSideFromWire(raw: raw) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeSide: \(raw)"))
-        }
-        self = side
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(wireName())
-    }
-}
-
-extension RbHandout {
-    public typealias Style = RbHandoutStyle
-}
-
-// MARK: - scene
-
-extension RbScene {
-    public typealias Beat = RbSceneBeat
-}

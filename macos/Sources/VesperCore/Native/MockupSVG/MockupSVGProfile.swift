@@ -4,14 +4,6 @@ import VesperClient
 /// One way a source falls outside mockup SVG profile v1.
 public typealias MockupSVGViolation = MsViolation
 
-public extension MsViolation {
-    typealias Kind = MsViolationKind
-
-    init(path: String, message: String) {
-        self.init(path: path, message: message, kind: .document)
-    }
-}
-
 public extension MsViolationKind {
     static func attribute(_ name: String) -> MsViolationKind {
         .attribute(name: name)

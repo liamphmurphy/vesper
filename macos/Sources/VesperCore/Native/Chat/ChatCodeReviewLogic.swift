@@ -27,28 +27,3 @@ public enum ChatCodeReviewLogic {
         enPrCrFormatBytes(bytes: Int64(bytes))
     }
 }
-
-extension EnPrCommentSide: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .new: "new"
-        case .old: "old"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "new": self = .new
-        case "old": self = .old
-        default: return nil
-        }
-    }
-}
-
-extension EnPrLineComment: Identifiable {
-    public var id: String { "\(side.rawValue):\(path):\(line)" }
-
-    public init(path: String, line: Int, side: EnPrCommentSide, code: String, body: String) {
-        self.init(path: path, line: Int64(line), side: side, code: code, body: body)
-    }
-}

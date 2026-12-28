@@ -89,8 +89,6 @@ const VESPER_CORE_CODABLE_ALLOWLIST: &[&str] = &[
     "Native/ActivitySceneModel.swift",
     "Native/Chat/ChatTurnActivity.swift",
     "Native/Chat/RichBlocks/ChatRichBlocksTabletop+Rules.swift",
-    "Native/Chat/RichBlocks/ChatRichBlocksTabletop.swift",
-    "Native/CommandPaletteLogic.swift",
     "Native/KnowledgeAPI.swift",
     "Native/SpeechFallback.swift",
     "Settings/NativeSettings.swift",

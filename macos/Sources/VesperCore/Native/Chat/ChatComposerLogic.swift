@@ -16,12 +16,6 @@ extension CcChatSlashCommand: Identifiable {
     }
 }
 
-extension CcChatCompareOption: Identifiable {
-    public var id: String { "\(harness):\(model)" }
-}
-
-// MARK: - @persona Mention Completion
-
 public typealias ChatMentionCandidate = CcChatMentionCandidate
 
 extension CcChatMentionCandidate: Identifiable {
@@ -275,11 +269,4 @@ public enum ChatModelEffortPickerLogic {
             shouldDismiss: model.efforts.isEmpty
         )
     }
-}
-
-// MARK: - Responsive Composer Controls Layout
-
-extension CcChatControlFrame {
-    public var maxX: Double { x + width }
-    public var maxY: Double { y + height }
 }

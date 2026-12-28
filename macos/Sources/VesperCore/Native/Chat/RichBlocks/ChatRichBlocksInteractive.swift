@@ -53,20 +53,6 @@ enum ActDay {
 
 // MARK: - ask
 
-extension RbAskField: Identifiable {}
-
-extension RbAsk {
-    public typealias Answer = RbAskAnswer
-    public typealias Field = RbAskField
-
-    // MARK: Dates
-
-    /// A yyyy-MM-dd answer as a date for the picker.
-    public static func date(from string: String, calendar: Calendar = .current) -> Date? {
-        ActDay.date(string, calendar: calendar)
-    }
-}
-
 extension RbAskAnswer {
     public static func text(_ value: String) -> Self { .text(value: value) }
     public static func choices(_ values: [String]) -> Self { .choices(values: values) }
@@ -104,23 +90,4 @@ extension RbAskAnswer {
         default: nil
         }
     }
-}
-
-// MARK: - quiz
-
-extension RbQuiz {
-    public typealias Card = RbQuizCard
-
-    /// How many of each rating, in the rating order, for the end-of-deck summary.
-    public static func tally(_ ratings: some Sequence<RetentionRating>) -> [(rating: RetentionRating, count: Int)] {
-        var counts: [RetentionRating: Int] = [:]
-        for r in ratings { counts[r, default: 0] += 1 }
-        return RetentionRating.allCases.map { ($0, counts[$0] ?? 0) }
-    }
-}
-
-// MARK: - workout
-
-extension RbWorkout {
-    public typealias Exercise = RbWorkoutExercise
 }

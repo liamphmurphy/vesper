@@ -34,38 +34,12 @@ extension RbChartWaterfallItem: Identifiable {
     }
 }
 
-extension RbChartSankeyNode: Identifiable {
-    public init(id: String, label: String) {
-        self.init(id: id, label: label, group: nil)
-    }
-}
-
 extension RbChartSankeyLink: Identifiable {
     public var id: String { "\(from)->\(to)" }
 }
 
 public typealias ChatSankeyData = RbChartSankeyData
 public typealias ChatChartPoint = RbChartPoint
-
-extension RbChartSeries {
-    public init(name: String, values: [Double?]) {
-        self.init(name: name, values: values, points: [])
-    }
-
-    public init(name: String, points: [ChatChartPoint]) {
-        self.init(name: name, values: [], points: points)
-    }
-}
-
-extension RbChartAxis {
-    public init() {
-        self.init(label: nil, unit: nil)
-    }
-
-    public init(label: String?) {
-        self.init(label: label, unit: nil)
-    }
-}
 
 public typealias ChatHeatmapData = RbChartHeatmapData
 public typealias ChatCalendarDay = RbChartCalendarDay

@@ -7,14 +7,6 @@ public typealias GraphPoint = NgPoint
 public typealias GraphSize = NgSize
 public typealias GraphRect = NgRect
 
-extension NgPoint {
-    public static let zero = NgPoint(x: 0, y: 0)
-}
-
-extension NgSize {
-    public static let zero = NgSize(width: 0, height: 0)
-}
-
 extension NgRect {
     public init(x: Double, y: Double, width: Double, height: Double) {
         self.init(origin: GraphPoint(x: x, y: y), size: GraphSize(width: width, height: height))
@@ -43,36 +35,10 @@ extension NgRect {
 
 // MARK: - Viewport (Pan / Zoom / Momentum / Fit)
 
-extension NgViewport {
-    public static let minScale: Double = 0.25
-    public static let maxScale: Double = 2.5
-
-    public init(offset: GraphPoint = .zero, scale: Double = 1.0) {
-        self.init(offset: offset, scale: ngViewportClampScale(value: scale), velocity: .zero)
-    }
-
-    public mutating func pan(by delta: GraphPoint) {
-        offset.x += delta.x
-        offset.y += delta.y
-    }
-
-    /// Zooms by `factor` while keeping `screenAnchor` stationary on screen.
-    public mutating func zoom(factor: Double, around screenAnchor: GraphPoint) {
-        self = ngViewportZoom(vp: self, factor: factor, around: screenAnchor)
-    }
-}
-
-// MARK: - Graph Nodes, Ports, Edges & Document
-
 public typealias NodeGraphTone = NgTone
 public typealias NodeGraphNodeModel = NgNode
 public typealias NodeGraphEdgeModel = NgEdge
 public typealias NodeGraphHitTarget = NgHitTarget
-
-extension NgNode: Identifiable {
-}
-
-extension NgEdge: Identifiable {}
 
 /// Platform-neutral editable/viewable graph document with hit-testing, selection, drag-move,
 /// cycle-safe connection, and add/delete operations.

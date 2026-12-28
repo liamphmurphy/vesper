@@ -272,30 +272,6 @@ public struct KnowledgePage: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - Attachments & Headings
 
-extension KnowledgeAttachment {
-    public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let e = knApiAttachmentAsEmbed(refVal: ref, filename: filename, title: title, url: url, contentType: contentType)
-        return KnowledgeEmbed(
-            ref: e.refVal, kind: e.kind, title: e.title, markdown: e.markdown,
-            url: e.url, contentType: e.contentType, available: e.available
-        )
-    }
-}
-
-extension KnowledgeHeadingRow: Identifiable {
-    public var id: String { "\(pageId):\(position):\(anchor)" }
-}
-
-extension KnowledgeUploadedAsset {
-    public func asKnowledgeEmbed() -> KnowledgeEmbed {
-        let e = knApiUploadedAssetAsEmbed(refVal: ref, filename: filename, url: url, contentType: contentType)
-        return KnowledgeEmbed(
-            ref: e.refVal, kind: e.kind, title: e.title, markdown: e.markdown,
-            url: e.url, contentType: e.contentType, available: e.available
-        )
-    }
-}
-
 private struct KnowledgeDailyBody: Encodable, Sendable { var date: String?; var folder: String?; var template: String? }
 private struct KnowledgeFolderMoveBody: Encodable, Sendable { var from: String; var to: String; var agent: Bool }
 private struct KnowledgeFolderDeleteBody: Encodable, Sendable { var folder: String; var agent: Bool }

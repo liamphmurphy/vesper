@@ -4,8 +4,6 @@ import VesperClient
 // What Quick Capture and the send picker list from the API (desktop/src/native.ts capture-options,
 // send-files-get). Parsed leniently: a missing or odd field just drops that entry.
 
-extension ShBrChatSummary: Identifiable {}
-
 public typealias PersonaSummary = ShSetPersonaSummary
 
 public struct PersonaList: Sendable, Equatable {
