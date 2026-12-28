@@ -1248,3 +1248,44 @@ fn chat_spec_outside_a_space_drops_code_and_space_work() {
         assert!(tools.len() < space_tools.len(), "{h}");
     }
 }
+
+#[test]
+fn plan_mode_refreshes_a_coding_segment_in_place() {
+    let base = Resolved {
+        harness: HARNESS_CLAUDE_CODE.to_owned(),
+        ..Resolved::default()
+    };
+    let caps = |plan: bool| ChatCaps {
+        code: true,
+        repo_url: "https://github.com/o/r".into(),
+        plan,
+        ..ChatCaps::default()
+    };
+    let build = chat_spec(&base, &caps(false));
+    let plan = chat_spec(&base, &caps(true));
+    assert_eq!(plan.option(OPTION_PLAN_MODE), "true");
+    assert!(build.option(OPTION_PLAN_MODE).is_empty());
+    // readonly and sandbox shape the workspace: changing them would end the
+    // segment, and with it the chat's session and uncommitted work.
+    assert_eq!(plan.option("sandbox"), "workspace-write");
+    assert!(plan.option("readonly").is_empty());
+    assert_eq!(plan.mode("repo:write"), Mode::Allowed);
+    assert!(
+        same_workspace(&build, &plan),
+        "Plan mode must not end the segment"
+    );
+    assert!(
+        !same_capabilities(&build, &plan),
+        "switching Plan mode must refresh the segment's spec"
+    );
+    let on = refresh_chat_spec(&build, &plan);
+    assert_eq!(on.option(OPTION_PLAN_MODE), "true");
+    assert!(capability_notice(&build, &on).contains("Plan mode is on"));
+    assert!(
+        refresh_note(&capability_changes(&build, &on), &[], &[]).is_empty(),
+        "the person switched it themselves; no note in the conversation"
+    );
+    let off = refresh_chat_spec(&on, &build);
+    assert!(off.option(OPTION_PLAN_MODE).is_empty());
+    assert!(capability_notice(&on, &off).contains("Plan mode is off"));
+}

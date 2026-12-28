@@ -10002,6 +10002,7 @@ components:
         commit_email: { type: string, description: "The address picked for this chat's commits. Absent until one is picked, or once it is no longer one of the creator's emails; commits then use their primary email." }
         archived: { type: boolean }
         temporary: { type: boolean, description: "A temporary chat: it doesn't use the person's memory or past chats, stays out of search, and is deleted after a day without messages" }
+        plan_mode: { type: boolean, description: "Present (true) while the chat is in Plan mode: its turns only read and plan. Set with NewChatMessage.plan." }
         parent_chat_id: { type: string, format: uuid, description: "Set on an aside: the chat whose running reply it answers a question about" }
         anchor_message_id: { type: string, format: uuid, description: "Set on a thread (an aside anchored to a message): the parent chat's message it is about" }
         second_opinion: { type: boolean, description: "Set on a second-opinion aside: a read-only critique on a chosen harness/model with the conversation and branch diff snapshot" }
@@ -10112,6 +10113,7 @@ components:
         delivery_id: { type: string, format: uuid, description: Use a new ID per send. Reusing the ID in this chat returns the stored message while it exists. }
         research: { type: boolean, description: "Ask for a research plan to approve instead of an answer" }
         voice: { type: boolean, description: "Said out loud in Live Voice: the reply is short and conversational, at the quickest automatic effort (a chat's chosen effort still applies)" }
+        plan: { type: boolean, description: "Switches the chat's Plan mode from this message on: while it's on, every turn on the chat reads and plans, and changes nothing in the repository, Knowledge or outside services. Omit to keep the chat's." }
         body: { type: string, minLength: 1, maxLength: 100000 }
         harness: { $ref: "#/components/schemas/Harness" }
         model: { type: string, description: "From this message on; auto routes it per turn (see ChatSession.auto_model), and any other model turns that off. Omit to keep the chat's." }

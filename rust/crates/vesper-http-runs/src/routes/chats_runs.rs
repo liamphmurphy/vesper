@@ -500,6 +500,9 @@ pub struct ChatSessionDto {
     commit_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temporary: Option<bool>,
+    /// Present (true) while the chat is in Plan mode: its turns only read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_chat_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1747,6 +1750,7 @@ pub async fn to_chats(
             work_branches,
             commit_email,
             temporary: c.temporary.then_some(true),
+            plan_mode: c.plan_mode.then_some(true),
             parent_chat_id: c.parent_chat_id,
             parent_coordinator_chat_id: c.parent_coordinator_chat_id,
             anchor_message_id: c.anchor_message_id,
@@ -2682,6 +2686,8 @@ struct NewChatMessageReq {
     attachment_ids: Option<Vec<Uuid>>,
     research: Option<bool>,
     voice: Option<bool>,
+    /// Switches the chat's Plan mode from this message on; absent keeps it.
+    plan: Option<bool>,
 }
 
 impl From<NewChatMessageReq> for ChatMessageInput {
@@ -2696,6 +2702,7 @@ impl From<NewChatMessageReq> for ChatMessageInput {
         input.attachment_ids = b.attachment_ids.unwrap_or_default();
         input.research = b.research.unwrap_or(false);
         input.voice = b.voice.unwrap_or(false);
+        input.plan = b.plan;
         input
     }
 }
