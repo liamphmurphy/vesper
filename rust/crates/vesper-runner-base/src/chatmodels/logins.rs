@@ -43,16 +43,17 @@ pub fn login_refusal(harness: &str, current: &str, next: &str) -> Option<Refresh
 /// valid refresh of the stored one, and leaves it alone otherwise. A refused
 /// newer login is logged with its reason: the refresh token it carries may
 /// already have spent the stored one, so the harness is about to be signed
-/// out, and without the log nothing says why.
+/// out, and without the log nothing says why. Returns why it wasn't saved,
+/// or `None` when it was.
 pub async fn save_refreshed_login(
     secrets: &vesper_db::secrets::Service,
     ws: Uuid,
     harness: &str,
     next: &str,
-) -> Result<(), AppError> {
+) -> Result<Option<RefreshRefusal>, AppError> {
     let name = key_secret(harness);
     if name.is_empty() {
-        return Ok(());
+        return Ok(Some(RefreshRefusal::Mismatch("harness has no plan login")));
     }
     let mut refused = None;
     secrets
@@ -73,7 +74,7 @@ pub async fn save_refreshed_login(
         }
         None => {}
     }
-    Ok(())
+    Ok(refused)
 }
 
 #[cfg(test)]

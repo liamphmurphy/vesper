@@ -32,12 +32,13 @@ use url::Url;
 use vesper_node_proto::{
     ClassifyToolRequest, ClassifyToolResult, ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS,
     ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED, NODE_FEATURE_REFRESHED_LOGINS,
-    NODE_FEATURE_TOOL_CLASSIFIER, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
-    NodeJobEvent, NodeJobRequest, NodeJobResult, NodePowerState, NodeResourceStats,
-    NodeSandboxKind, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
-    RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TurnEventItem,
-    TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadSpec,
-    WorkloadState, isolation_class, normalize_isolation,
+    NODE_FEATURE_REFRESHED_LOGINS_ACK, NODE_FEATURE_TOOL_CLASSIFIER,
+    NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
+    NodeJobResult, NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
+    RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH, RefreshedLogin, RefreshedLoginOutcome,
+    RefreshedLoginStatus, RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen,
+    TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction,
+    WorkloadSpec, WorkloadState, isolation_class, normalize_isolation,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -799,6 +800,14 @@ struct SessionState {
     /// [`NODE_FEATURE_REFRESHED_LOGINS`]: rotated logins go to it every
     /// heartbeat instead of waiting for a settled turn.
     login_workspace: Option<String>,
+    /// Whether the current server advertised
+    /// [`NODE_FEATURE_REFRESHED_LOGINS_ACK`].
+    server_acks_logins: bool,
+    next_login_seq: u64,
+    /// Rotated logins sent in a numbered `RefreshedLogins` whose outcome
+    /// hasn't arrived. Handed back to the executor when the session ends, so
+    /// the next connection sends them again.
+    unacked_logins: BTreeMap<u64, Vec<RefreshedLogin>>,
     unacked_completions: BTreeMap<String, UnackedCompletion>,
     admin_state: NodeAdminState,
     /// True until the first `Welcome` of this process completes.
@@ -819,6 +828,9 @@ impl SessionState {
             pending_settlements: VecDeque::new(),
             server_acks_completions: false,
             login_workspace: None,
+            server_acks_logins: false,
+            next_login_seq: 0,
+            unacked_logins: BTreeMap::new(),
             unacked_completions: BTreeMap::new(),
             admin_state: NodeAdminState::Active,
             fresh_boot: true,
@@ -1378,6 +1390,9 @@ impl NodeLinkClient {
                     .iter()
                     .any(|f| f == NODE_FEATURE_REFRESHED_LOGINS)
                     .then_some(workspace_id);
+                state.server_acks_logins = features
+                    .iter()
+                    .any(|f| f == NODE_FEATURE_REFRESHED_LOGINS_ACK);
                 state.set_admin_state(admin_state);
                 // Only the initial handshake of a newly started process is a
                 // fresh boot; subsequent in-process WebSocket reconnects keep
@@ -1556,6 +1571,9 @@ impl NodeLinkClient {
         for (_, tun) in tunnels {
             tun.cancel.cancel();
         }
+        for (_, logins) in std::mem::take(&mut state.unacked_logins) {
+            self.executor.return_refreshed_logins(logins);
+        }
 
         loop_res
     }
@@ -1565,7 +1583,7 @@ impl NodeLinkClient {
     /// next connection (or settled turn) still carries them.
     async fn send_refreshed_logins<S>(
         &self,
-        state: &SessionState,
+        state: &mut SessionState,
         ws_write: &mut S,
     ) -> Result<(), NodeError>
     where
@@ -1578,14 +1596,25 @@ impl NodeLinkClient {
         if logins.is_empty() {
             return Ok(());
         }
-        let frame = ClientFrame::RefreshedLogins { logins };
-        if let Err(err) = send_client_frame(ws_write, &frame).await {
-            if let ClientFrame::RefreshedLogins { logins } = frame {
+        let seq = state.server_acks_logins.then(|| {
+            state.next_login_seq += 1;
+            state.next_login_seq
+        });
+        let frame = ClientFrame::RefreshedLogins {
+            logins: logins.clone(),
+            seq,
+        };
+        match (send_client_frame(ws_write, &frame).await, seq) {
+            (Err(err), _) => {
                 self.executor.return_refreshed_logins(logins);
+                Err(err)
             }
-            return Err(err);
+            (Ok(()), Some(seq)) => {
+                state.unacked_logins.insert(seq, logins);
+                Ok(())
+            }
+            (Ok(()), None) => Ok(()),
         }
-        Ok(())
     }
 
     /// Ends the session for a shutdown: reads back the logins of the VMs still
@@ -1594,7 +1623,7 @@ impl NodeLinkClient {
     /// last moment a rotation can still reach the server; a refresh token is
     /// single-use, and one left behind signs the harness out on restart.
     /// Bounded, so a wedged VM can't hold the shutdown past its grace period.
-    async fn close_for_shutdown<S>(&self, state: &SessionState, ws_write: &mut S)
+    async fn close_for_shutdown<S>(&self, state: &mut SessionState, ws_write: &mut S)
     where
         S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     {
@@ -1618,6 +1647,42 @@ impl NodeLinkClient {
             );
         }
         let _ = ws_write.send(Message::Close(None)).await;
+    }
+
+    /// Settles the logins of numbered `RefreshedLogins` `seq`. A failed save
+    /// (or one the server didn't report) goes back to the executor for the
+    /// next send. A refused one is logged: this node's VMs keep using it, but
+    /// the server still holds a login it has spent, so the harness is signed
+    /// out once this process's memory of the rotation is gone.
+    fn handle_refreshed_logins_ack(
+        &self,
+        state: &mut SessionState,
+        seq: u64,
+        outcomes: &[RefreshedLoginOutcome],
+    ) {
+        let Some(logins) = state.unacked_logins.remove(&seq) else {
+            return;
+        };
+        let mut resend = Vec::new();
+        for login in logins {
+            let outcome = outcomes
+                .iter()
+                .find(|o| o.harness == login.harness && o.scope == login.scope);
+            match outcome.map(|o| (o.status, o.reason.as_deref())) {
+                Some((RefreshedLoginStatus::Saved | RefreshedLoginStatus::Stale, _)) => {}
+                Some((RefreshedLoginStatus::Refused, reason)) => tracing::warn!(
+                    node_id = %self.config.node_id,
+                    harness = %login.harness,
+                    reason = reason.unwrap_or("unspecified"),
+                    "the control plane refused a rotated plan login; this harness needs a \
+                     fresh sign-in once this runner restarts"
+                ),
+                Some((RefreshedLoginStatus::Failed, _)) | None => resend.push(login),
+            }
+        }
+        if !resend.is_empty() {
+            self.executor.return_refreshed_logins(resend);
+        }
     }
 
     fn build_heartbeat(&self, state: &SessionState) -> ClientFrame {
@@ -1729,6 +1794,10 @@ impl NodeLinkClient {
                 accepted,
             } => {
                 state.handle_turn_events_ack(&turn_id, batch_seq, accepted);
+                Ok(())
+            }
+            ServerFrame::RefreshedLoginsAck { seq, outcomes } => {
+                self.handle_refreshed_logins_ack(state, seq, &outcomes);
                 Ok(())
             }
             ServerFrame::TurnCompleteAck { turn_id, lease_id } => {
@@ -2852,7 +2921,9 @@ mod lease_state_tests {
             Ok::<_, tokio_tungstenite::tungstenite::Error>(tx)
         }));
 
-        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
         assert!(out_rx.try_recv().is_err(), "an older server gets no frame");
         assert_eq!(
             outbox.pending.lock().unwrap().len(),
@@ -2861,17 +2932,22 @@ mod lease_state_tests {
         );
 
         state.login_workspace = Some("ws-1".into());
-        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
         let Ok(Message::Text(raw)) = out_rx.try_recv() else {
             panic!("no RefreshedLogins frame");
         };
         assert_eq!(
             serde_json::from_str::<ClientFrame>(&raw).unwrap(),
             ClientFrame::RefreshedLogins {
-                logins: vec![login.clone()]
+                logins: vec![login.clone()],
+                seq: None
             }
         );
-        node.send_refreshed_logins(&state, &mut ws).await.unwrap();
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
         assert!(out_rx.try_recv().is_err(), "each login is sent once");
 
         outbox.pending.lock().unwrap().push(login.clone());
@@ -2879,14 +2955,82 @@ mod lease_state_tests {
             Err::<(), _>(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
         }));
         assert!(
-            node.send_refreshed_logins(&state, &mut broken)
+            node.send_refreshed_logins(&mut state, &mut broken)
                 .await
                 .is_err()
         );
         assert_eq!(
             *outbox.pending.lock().unwrap(),
-            vec![login],
+            vec![login.clone()],
             "a failed send hands the login back"
+        );
+
+        // A server that acknowledges logins gets numbered frames, and a login
+        // stays the node's until its outcome arrives: a failed save is sent
+        // again, a refused or saved one is settled.
+        state.server_acks_logins = true;
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
+        let Ok(Message::Text(raw)) = out_rx.try_recv() else {
+            panic!("no numbered RefreshedLogins frame");
+        };
+        let ClientFrame::RefreshedLogins { seq: Some(seq), .. } =
+            serde_json::from_str::<ClientFrame>(&raw).unwrap()
+        else {
+            panic!("frame is not numbered: {raw}");
+        };
+        assert!(outbox.pending.lock().unwrap().is_empty());
+        assert_eq!(state.unacked_logins.get(&seq), Some(&vec![login.clone()]));
+        let outcome = |status| RefreshedLoginOutcome {
+            harness: login.harness.clone(),
+            scope: login.scope.clone(),
+            status,
+            reason: None,
+        };
+        node.handle_refreshed_logins_ack(&mut state, seq, &[outcome(RefreshedLoginStatus::Failed)]);
+        assert!(state.unacked_logins.is_empty());
+        assert_eq!(
+            *outbox.pending.lock().unwrap(),
+            vec![login.clone()],
+            "a failed save goes back for the next send"
+        );
+
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
+        let seq2 = *state.unacked_logins.keys().next().expect("numbered again");
+        assert_ne!(seq2, seq, "each frame has its own number");
+        node.handle_refreshed_logins_ack(&mut state, seq, &[outcome(RefreshedLoginStatus::Failed)]);
+        assert!(
+            outbox.pending.lock().unwrap().is_empty(),
+            "an old frame's ack settles nothing"
+        );
+        node.handle_refreshed_logins_ack(
+            &mut state,
+            seq2,
+            &[outcome(RefreshedLoginStatus::Refused)],
+        );
+        assert!(state.unacked_logins.is_empty());
+        assert!(
+            outbox.pending.lock().unwrap().is_empty(),
+            "a refused login is not sent again"
+        );
+
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
+        assert!(state.unacked_logins.is_empty(), "nothing left to send");
+        outbox.pending.lock().unwrap().push(login.clone());
+        node.send_refreshed_logins(&mut state, &mut ws)
+            .await
+            .unwrap();
+        let seq3 = *state.unacked_logins.keys().next().expect("sent");
+        node.handle_refreshed_logins_ack(&mut state, seq3, &[]);
+        assert_eq!(
+            *outbox.pending.lock().unwrap(),
+            vec![login],
+            "a login the server didn't report on is sent again"
         );
     }
 
@@ -2936,7 +3080,7 @@ mod lease_state_tests {
             Ok::<_, tokio_tungstenite::tungstenite::Error>(tx)
         }));
 
-        node.close_for_shutdown(&state, &mut ws).await;
+        node.close_for_shutdown(&mut state, &mut ws).await;
 
         let Ok(Message::Text(raw)) = out_rx.try_recv() else {
             panic!("no RefreshedLogins frame before Close");
@@ -2944,7 +3088,8 @@ mod lease_state_tests {
         assert_eq!(
             serde_json::from_str::<ClientFrame>(&raw).unwrap(),
             ClientFrame::RefreshedLogins {
-                logins: vec![login]
+                logins: vec![login],
+                seq: None
             }
         );
         assert!(

@@ -175,6 +175,12 @@ pub const NODE_FEATURE_PREPARE_CHAT: &str = "prepare_chat";
 /// plane saves [`ClientFrame::RefreshedLogins`]. Without it a node sends
 /// rotated logins only with a settled turn's `TurnComplete`, as before.
 pub const NODE_FEATURE_REFRESHED_LOGINS: &str = "refreshed_logins";
+/// Feature advertised in [`ServerFrame::Welcome::features`] when the control
+/// plane answers each numbered [`ClientFrame::RefreshedLogins`] with
+/// [`ServerFrame::RefreshedLoginsAck`]. A node then keeps a sent login until
+/// its outcome arrives, and sends it again when the save failed or the link
+/// dropped first; without it a sent login is assumed saved, as before.
+pub const NODE_FEATURE_REFRESHED_LOGINS_ACK: &str = "refreshed_logins_ack";
 /// Feature advertised in [`ServerFrame::Welcome::features`] and node
 /// capabilities when both sides support [`ServerFrame::ClassifyTool`] /
 /// [`ClientFrame::ClassifyToolResult`] on a sidecar lane independent of
@@ -470,6 +476,32 @@ impl fmt::Debug for RefreshedLogin {
             .field("login", &REDACTED)
             .finish()
     }
+}
+
+/// What the control plane did with one [`RefreshedLogin`] of a
+/// [`ClientFrame::RefreshedLogins`], in [`ServerFrame::RefreshedLoginsAck`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshedLoginOutcome {
+    pub harness: String,
+    pub scope: String,
+    pub status: RefreshedLoginStatus,
+    /// Why a login was refused, naming a field and never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshedLoginStatus {
+    /// Stored: the next turn gets it.
+    Saved,
+    /// Not newer than the stored login (already saved, or an older one).
+    Stale,
+    /// Never going to be saved (another account or plan, another
+    /// workspace, no stored login to refresh). Sending it again won't help.
+    Refused,
+    /// The save itself failed (a database error); worth sending again.
+    Failed,
 }
 
 /// Self-contained turn execution specification sent in [`ServerFrame::AssignTurn`]
@@ -1206,6 +1238,11 @@ pub enum ClientFrame {
     /// restarts first, and the stored login no longer refreshes.
     RefreshedLogins {
         logins: Vec<RefreshedLogin>,
+        /// Numbers the frame for its [`ServerFrame::RefreshedLoginsAck`].
+        /// Only set for a server that advertised
+        /// [`NODE_FEATURE_REFRESHED_LOGINS_ACK`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     PolicyDecision {
         turn_id: String,
@@ -1298,6 +1335,12 @@ pub enum ServerFrame {
     },
     /// Sidecar tool safety classification for `host_approval_mode = "auto"`.
     ClassifyTool(ClassifyToolRequest),
+    /// What became of each login in the numbered
+    /// [`ClientFrame::RefreshedLogins`] `seq`.
+    RefreshedLoginsAck {
+        seq: u64,
+        outcomes: Vec<RefreshedLoginOutcome>,
+    },
 }
 
 impl ServerFrame {
@@ -1325,6 +1368,7 @@ impl ServerFrame {
             Self::PolicyDecision { .. } => "policy_decision",
             Self::TurnCompleteAck { .. } => "turn_complete_ack",
             Self::ClassifyTool(_) => "classify_tool",
+            Self::RefreshedLoginsAck { .. } => "refreshed_logins_ack",
         }
     }
 }
@@ -2097,11 +2141,51 @@ mod lease_protocol_tests {
                 scope: "ws".into(),
                 login: "sk-ant-ort01-secret".into(),
             }],
+            seq: None,
         };
         let wire = serde_json::to_string(&frame).unwrap();
         assert!(wire.contains(r#""type":"refreshed_logins""#), "{wire}");
+        assert!(
+            !wire.contains("seq"),
+            "an older server's frame is unchanged"
+        );
         assert_eq!(serde_json::from_str::<ClientFrame>(&wire).unwrap(), frame);
         assert!(!format!("{frame:?}").contains("sk-ant-ort01-secret"));
+
+        let numbered = r#"{"type":"refreshed_logins","logins":[],"seq":7}"#;
+        assert_eq!(
+            serde_json::from_str::<ClientFrame>(numbered).unwrap(),
+            ClientFrame::RefreshedLogins {
+                logins: vec![],
+                seq: Some(7)
+            }
+        );
+    }
+
+    #[test]
+    fn refreshed_logins_ack_round_trips() {
+        let ack = ServerFrame::RefreshedLoginsAck {
+            seq: 7,
+            outcomes: vec![
+                RefreshedLoginOutcome {
+                    harness: "claude-code".into(),
+                    scope: "ws".into(),
+                    status: RefreshedLoginStatus::Refused,
+                    reason: Some("accountUuid changed".into()),
+                },
+                RefreshedLoginOutcome {
+                    harness: "codex".into(),
+                    scope: "ws".into(),
+                    status: RefreshedLoginStatus::Saved,
+                    reason: None,
+                },
+            ],
+        };
+        let wire = serde_json::to_string(&ack).unwrap();
+        assert!(wire.contains(r#""type":"refreshed_logins_ack""#), "{wire}");
+        assert!(wire.contains(r#""status":"refused""#), "{wire}");
+        assert_eq!(serde_json::from_str::<ServerFrame>(&wire).unwrap(), ack);
+        assert_eq!(ack.kind_name(), "refreshed_logins_ack");
     }
 
     #[test]

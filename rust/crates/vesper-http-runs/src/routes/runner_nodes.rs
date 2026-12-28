@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+use vesper_core::error::AppError;
 use vesper_db::identity::User;
 use vesper_db::models::RunnerNode;
 use vesper_db::runner_nodes::{
@@ -30,8 +31,9 @@ use vesper_db::runner_nodes::{
 };
 use vesper_node_proto::{
     ClientFrame, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodePowerState,
-    RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, RefreshedLogin, RunnerTurnEvent, RunningLease,
-    ServerFrame, TurnJobEvent, TurnJobKind, TurnJobResult,
+    RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, RefreshedLogin, RefreshedLoginOutcome,
+    RefreshedLoginStatus, RunnerTurnEvent, RunningLease, ServerFrame, TurnJobEvent, TurnJobKind,
+    TurnJobResult,
 };
 use vesper_proto::error::ErrorCode;
 use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
@@ -41,6 +43,7 @@ use vesper_realtime::node_lease::{
     NodeRegistration, OrphanedNodeTurn, TurnEventsDecision, cap_reported_leases,
     reported_running_leases,
 };
+use vesper_runner::chatmodels::RefreshRefusal;
 use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message};
 use vesper_runner::engine::pr_gates::settle_remote_infer_result;
 use vesper_runner::engine::runner_session::session_gone;
@@ -1934,10 +1937,14 @@ async fn handle_node_text_frame(
             }
             true
         }
-        ClientFrame::RefreshedLogins { logins } => {
+        ClientFrame::RefreshedLogins { logins, seq } => {
             // Rotations from between turns (warm sessions, subagents, usage
             // checks), sent as soon as the node sees them.
-            save_refreshed_logins(state, session, None, &logins).await;
+            let outcomes = save_refreshed_logins(state, session, None, &logins).await;
+            if let Some(seq) = seq {
+                let ack = ServerFrame::RefreshedLoginsAck { seq, outcomes };
+                return send_server_frame(ws_tx, &ack).await.is_ok();
+            }
             true
         }
         ClientFrame::WorkloadStatus {
@@ -2913,13 +2920,22 @@ async fn settle_node_turn_complete(
 /// only ever writes its own workspace's logins, and only a valid refresh of
 /// the stored one (`save_refreshed_login`): the login was read from a VM an
 /// agent could write to. Failures are logged; the turn still settles.
+/// Returns what became of each login, in order, for a
+/// [`ServerFrame::RefreshedLoginsAck`].
 async fn save_refreshed_logins(
     state: &AppState,
     session: &NodeSession,
     turn_id: Option<&str>,
     logins: &[RefreshedLogin],
-) {
+) -> Vec<RefreshedLoginOutcome> {
+    let mut outcomes = Vec::with_capacity(logins.len());
     for login in logins {
+        let outcome = |status, reason: Option<&str>| RefreshedLoginOutcome {
+            harness: login.harness.clone(),
+            scope: login.scope.clone(),
+            status,
+            reason: reason.map(str::to_owned),
+        };
         let scope_ws = vesper_runner::engine::prepare::parse_codex_auth_scope(&login.scope)
             .ok()
             .map(|(ws, _)| ws);
@@ -2930,25 +2946,42 @@ async fn save_refreshed_logins(
                 harness = %login.harness,
                 "dropping a refreshed login for another workspace"
             );
+            outcomes.push(outcome(
+                RefreshedLoginStatus::Refused,
+                Some("not this node's workspace"),
+            ));
             continue;
         }
-        if let Err(err) = vesper_runner::chatmodels::save_refreshed_login(
+        let saved = vesper_runner::chatmodels::save_refreshed_login(
             &state.services.secrets,
             session.workspace_id,
             &login.harness,
             &login.login,
         )
-        .await
-        {
-            tracing::warn!(
-                node_id = %session.node_id,
-                ?turn_id,
-                harness = %login.harness,
-                %err,
-                "save refreshed login"
-            );
-        }
+        .await;
+        outcomes.push(match saved {
+            Ok(None) => outcome(RefreshedLoginStatus::Saved, None),
+            Ok(Some(RefreshRefusal::Stale)) => outcome(RefreshedLoginStatus::Stale, None),
+            Ok(Some(RefreshRefusal::Mismatch(reason))) => {
+                outcome(RefreshedLoginStatus::Refused, Some(reason))
+            }
+            // Signed out (or secrets off) since: nothing left to refresh.
+            Err(AppError::NotFound | AppError::NoSecretsKey(_)) => {
+                outcome(RefreshedLoginStatus::Refused, Some("no stored login"))
+            }
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %session.node_id,
+                    ?turn_id,
+                    harness = %login.harness,
+                    %err,
+                    "save refreshed login"
+                );
+                outcome(RefreshedLoginStatus::Failed, None)
+            }
+        });
     }
+    outcomes
 }
 
 /// Persists a settled node turn. The run and turn come from the server's
@@ -3589,7 +3622,10 @@ mod tests {
     use tower::ServiceExt as _;
     use vesper_core::blob;
     use vesper_db::testdb::{self, TestDb};
-    use vesper_node_proto::{NODE_FEATURE_REFRESHED_LOGINS, RunnerTurnEvent, RunnerTurnUsage};
+    use vesper_node_proto::{
+        NODE_FEATURE_REFRESHED_LOGINS, NODE_FEATURE_REFRESHED_LOGINS_ACK, RunnerTurnEvent,
+        RunnerTurnUsage,
+    };
     use vesper_node_proto::{
         NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
         TurnEventItem,
@@ -6150,7 +6186,8 @@ mod tests {
         // The server handles a connection's frames in order, so a heartbeat's
         // ack means the logins before it were handled.
         async fn send_and_sync(ws: &mut NodeWs, node: &str, logins: Vec<RefreshedLogin>) {
-            send_frame(ws, &ClientFrame::RefreshedLogins { logins }).await;
+            let frame = ClientFrame::RefreshedLogins { logins, seq: None };
+            send_frame(ws, &frame).await;
             send_frame(ws, &heartbeat(node, vec![])).await;
             assert!(matches!(
                 read_ws_frame(ws).await,
@@ -6173,6 +6210,58 @@ mod tests {
 
         send_and_sync(&mut ws, node, vec![login(ws_id.to_string(), &stored)]).await;
         assert_eq!(current().await, rotated, "an older login leaves it be");
+
+        // A numbered frame is answered with what became of each login, so
+        // the node knows to send a failed one again and to warn about a
+        // refused one.
+        assert!(
+            matches!(&welcome, ServerFrame::Welcome { features, .. }
+                if features.iter().any(|f| f == NODE_FEATURE_REFRESHED_LOGINS_ACK)),
+            "{welcome:?}"
+        );
+        async fn send_numbered(
+            ws: &mut NodeWs,
+            seq: u64,
+            logins: Vec<RefreshedLogin>,
+        ) -> Vec<(String, RefreshedLoginStatus)> {
+            let frame = ClientFrame::RefreshedLogins {
+                logins,
+                seq: Some(seq),
+            };
+            send_frame(ws, &frame).await;
+            match read_ws_frame(ws).await {
+                ServerFrame::RefreshedLoginsAck {
+                    seq: acked,
+                    outcomes,
+                } => {
+                    assert_eq!(acked, seq);
+                    outcomes.into_iter().map(|o| (o.scope, o.status)).collect()
+                }
+                other => panic!("expected refreshed_logins_ack, got {other:?}"),
+            }
+        }
+        let other_ws = Uuid::new_v4().to_string();
+        let newer = claude_login("d", 10_800_000);
+        assert_eq!(
+            send_numbered(
+                &mut ws,
+                3,
+                vec![
+                    login(other_ws.clone(), &elsewhere),
+                    login(ws_id.to_string(), &newer)
+                ]
+            )
+            .await,
+            vec![
+                (other_ws, RefreshedLoginStatus::Refused),
+                (ws_id.to_string(), RefreshedLoginStatus::Saved),
+            ]
+        );
+        assert_eq!(current().await, newer);
+        assert_eq!(
+            send_numbered(&mut ws, 4, vec![login(ws_id.to_string(), &rotated)]).await,
+            vec![(ws_id.to_string(), RefreshedLoginStatus::Stale)]
+        );
 
         server_task.abort();
         env.db.close().await;
