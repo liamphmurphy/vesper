@@ -745,7 +745,7 @@ diff --git a/mode.sh b/mode.sh\nold mode 100644\nnew mode 100755\n"
     fn parse_code_changes_formats_lfs_pointer_add_modify_and_delete() {
         let oid1 = "9f3a1b2c00000000000000000000000000000000000000000000000000001111";
         let oid2 = "abcdef1200000000000000000000000000000000000000000000000000002222";
-        let numstat = "3\t0\tassets/hero.png\02\t2\tassets/theme.ogg\00\t3\tassets/old.glb\0";
+        let numstat = "3\t0\tassets/hero.png\x002\t2\tassets/theme.ogg\x000\t3\tassets/old.glb\x00";
         let patch = format!(
             "diff --git a/assets/hero.png b/assets/hero.png\n\
              new file mode 100644\n\

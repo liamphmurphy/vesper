@@ -39,6 +39,7 @@ use vesper_runner::store::models::PushRequest as RunnerPushRequest;
 /// shipping and checkpoint checks, draft PR backups, PR gate code-graph
 /// resolution, and skill usage telemetry. `github_api_url` is `GITHUB_API_URL`
 /// ("" means api.github.com).
+#[cfg(test)]
 pub fn wire_runner_collaborators(runner: &mut Runner, github_api_url: &str) {
     wire_runner_collaborators_with_blobs(runner, github_api_url, None);
 }
@@ -195,6 +196,7 @@ pub struct PushGitHubAdapter {
 }
 
 impl PushGitHubAdapter {
+    #[cfg(test)]
     pub fn new(pool: PgPool, base_url: impl Into<String>) -> Self {
         Self::with_blobs(pool, base_url, None)
     }

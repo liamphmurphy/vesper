@@ -3129,7 +3129,7 @@ async fn golden_spine_git_lfs_stages_to_blob_store_then_uploads_on_approval_and_
     .await
     .expect("insert push_request");
 
-    let backend = Arc::new(HostWorkspaces::new(host_root.path().to_path_buf()));
+    let backend = Arc::new(HostWorkspaces::new(host_root.path()));
     let mut runner = Runner::new(RunnerConfig::default(), spine.pool.clone(), backend);
     runner.blobs = Some(Arc::new(SpineBlobs(Arc::clone(&spine.blobs))));
     let run_row: vesper_runner::store::models::Run =

@@ -977,10 +977,7 @@ fn patch_is_lfs_pointer(patch: &str) -> bool {
         return true;
     }
     let added = extract_added_lines(patch);
-    if !added.is_empty() && vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")).is_some() {
-        return true;
-    }
-    false
+    !added.is_empty() && vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")).is_some()
 }
 
 fn extract_added_lines(patch: &str) -> Vec<&str> {

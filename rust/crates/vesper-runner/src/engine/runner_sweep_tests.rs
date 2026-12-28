@@ -575,11 +575,12 @@ async fn disk_budget_counts_and_evicts_idle_desktop_playground_overlays() {
 
     env.runner.enforce_runs_disk_budget(&env.ctx).await;
 
-    let st = storage.state.lock().unwrap();
-    assert_eq!(st.eviction_log, vec!["desktop_playground:pg-idle-old"]);
-    assert_eq!(st.desktop_playground_dirs.len(), 1);
-    assert_eq!(st.desktop_playground_dirs[0].name, "pg-active");
-    drop(st);
+    {
+        let st = storage.state.lock().unwrap();
+        assert_eq!(st.eviction_log, vec!["desktop_playground:pg-idle-old"]);
+        assert_eq!(st.desktop_playground_dirs.len(), 1);
+        assert_eq!(st.desktop_playground_dirs[0].name, "pg-active");
+    }
 
     env.finish().await;
 }
