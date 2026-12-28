@@ -10,8 +10,6 @@ extension ChatRunEvent {
 }
 
 public typealias ChatStepState = TaStepState
-public typealias ChatIntentTag = TaIntentTag
-
 extension TaSubagentLane: Identifiable {}
 
 /// Activity scene kind raw value and human-readable status phrase.
@@ -139,8 +137,6 @@ extension TaPrGateSubcommand: Identifiable {
     }
 }
 
-public typealias ChatPRGateCheck = TaPrGateCheck
-
 extension TaPrGateCheck: Identifiable {
     public init(from api: API.PRGateCheckResult) {
         let parsedSubs = (api.subcommands ?? []).enumerated().map { idx, sub in
@@ -176,8 +172,6 @@ extension TaPrGateCheck: Identifiable {
         )
     }
 }
-
-public typealias ChatPRGateLiveState = TaPrGateLiveState
 
 public typealias ChatTurnActivity = TaTurnActivity
 

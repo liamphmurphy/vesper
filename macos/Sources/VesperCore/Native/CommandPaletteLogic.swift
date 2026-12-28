@@ -60,40 +60,6 @@ extension CommandPaletteType: Identifiable {
 
 // MARK: - Filter, Query & Link Models
 
-public typealias CommandPaletteLink = ShWsCpLink
-
-public struct CommandPaletteRankedGroup<Item> {
-    public var type: CommandPaletteType
-    public var items: [Item]
-    public var total: Int
-    public var more: Int
-
-    public init(type: CommandPaletteType, items: [Item], total: Int, more: Int) {
-        self.type = type
-        self.items = items
-        self.total = total
-        self.more = more
-    }
-}
-
-extension CommandPaletteRankedGroup: Sendable where Item: Sendable {}
-
-// MARK: - Core Logic
-
-/// Backed by Rust core (`shell/workspace/command_palette.rs`).
-public enum CommandPaletteLogic {
-    public static let maxRecent = 8
-
-    // MARK: - Recents
-
-    public static func parseRecent(data: Data?) -> [CommandPaletteLink] {
-        guard let data, let decoded = try? JSONDecoder().decode([CommandPaletteLink].self, from: data) else {
-            return []
-        }
-        return Array(decoded.filter { $0.href.hasPrefix("/") && !$0.title.isEmpty }.prefix(maxRecent))
-    }
-}
-
 extension ShWsCpTextPart {
     public var match: Bool { isMatch }
 

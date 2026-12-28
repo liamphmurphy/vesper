@@ -112,31 +112,6 @@ extension KnSearchFilter {
 
 // MARK: - Home, Connect, Editor Seam & Import Models
 
-public struct KnowledgeHomeSummary: Sendable, Equatable {
-    public var pagesToReview: [KnowledgePageRow]
-    public var inboxCaptures: [KnowledgePageRow]
-    public var agentProposals: [KnowledgePageRow]
-    public var latestPage: KnowledgePageRow?
-    public var otherRecentPages: [KnowledgePageRow]
-    public var kindCounts: [KnowledgePageKind: Int]
-    public var topTags: [(tag: String, count: Int)]
-    public var unresolvedCount: Int
-    public var orphanCount: Int
-
-    public static func == (lhs: KnowledgeHomeSummary, rhs: KnowledgeHomeSummary) -> Bool {
-        lhs.pagesToReview == rhs.pagesToReview
-            && lhs.inboxCaptures == rhs.inboxCaptures
-            && lhs.agentProposals == rhs.agentProposals
-            && lhs.latestPage == rhs.latestPage
-            && lhs.otherRecentPages == rhs.otherRecentPages
-            && lhs.kindCounts == rhs.kindCounts
-            && lhs.topTags.map(\.tag) == rhs.topTags.map(\.tag)
-            && lhs.topTags.map(\.count) == rhs.topTags.map(\.count)
-            && lhs.unresolvedCount == rhs.unresolvedCount
-            && lhs.orphanCount == rhs.orphanCount
-    }
-}
-
 extension KnUnresolvedSource: Identifiable {}
 
 extension KnUnresolvedTarget: Identifiable {

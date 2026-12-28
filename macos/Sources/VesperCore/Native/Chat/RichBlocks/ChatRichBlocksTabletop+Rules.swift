@@ -6,52 +6,6 @@ import VesperClient
 // The pure D&D 2024 arithmetic, dice and turn logic behind the tabletop cards, kept out of the
 // views so it can be tested without drawing anything.
 
-public enum TabRules {
-    /// An ability score's modifier: floor((score − 10) / 2).
-    public static func modifier(score: Int) -> Int {
-        Int(ccChatTabModifier(score: Int64(score)))
-    }
-
-    /// A modifier as a stat block prints it: "+2", "-1", "+0".
-    public static func signed(_ n: Int) -> String {
-        ccChatTabSigned(n: Int64(n))
-    }
-
-    // MARK: Limits
-
-    /// `n` pulled into `range`.
-    public static func clamp(_ n: Int, to range: ClosedRange<Int>) -> Int {
-        min(max(n, range.lowerBound), range.upperBound)
-    }
-
-    /// The Proficiency Bonus a Challenge Rating implies, nil for one outside 0–30.
-    public static func proficiencyBonus(cr: String) -> Int? {
-        ccChatTabProficiencyBonus(cr: cr).map(Int.init)
-    }
-
-    /// The XP a Challenge Rating is worth, nil for one not on the table.
-    public static func experience(cr: String) -> Int? {
-        ccChatTabExperience(cr: cr).map(Int.init)
-    }
-
-    // MARK: Weapons
-
-    /// The mastery's canonical name and paraphrase, nil for an unknown one.
-    public static func mastery(_ name: String) -> (name: String, help: String)? {
-        ccChatTabMastery(name: name).map { ($0.name, $0.help) }
-    }
-
-    // MARK: Conditions
-
-    /// The 2024 conditions, in the rules' order.
-    public static let conditions = [
-        "Blinded", "Charmed", "Deafened", "Exhaustion", "Frightened", "Grappled", "Incapacitated", "Invisible",
-        "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious",
-    ]
-}
-
-// MARK: - Dice
-
 /// Where dice get their faces, so tests can script rolls.
 public protocol TabDieSource {
     /// A face from 1 through `sides`.
@@ -156,21 +110,3 @@ public struct TabRollResult: Sendable, Equatable, Hashable, Codable {
 
     public var isNatural20: Bool { natural == 20 }
 }
-
-// MARK: - Interactive state coding
-
-/// Converts card state to and from the `JSONValue` the rich block state store keeps.
-public enum TabStateCoding {
-    public static func encode<T: Encodable>(_ value: T) -> JSONValue? {
-        guard let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONDecoder().decode(JSONValue.self, from: data)
-    }
-
-    public static func decode<T: Decodable>(_ value: JSONValue?, as type: T.Type) -> T? {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
-    }
-}
-
-// MARK: - Scene speakers
-

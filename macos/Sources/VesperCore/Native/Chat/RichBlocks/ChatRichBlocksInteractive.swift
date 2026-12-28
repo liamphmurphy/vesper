@@ -53,9 +53,6 @@ enum ActDay {
 
 // MARK: - ask
 
-/// Several questions answered together and sent back as one reply.
-public typealias ChatAskSpec = RbAsk
-
 extension RbAskField: Identifiable {}
 
 extension RbAsk {
