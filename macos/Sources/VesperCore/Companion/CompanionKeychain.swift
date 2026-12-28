@@ -202,39 +202,3 @@ public final class KeychainCompanionStore: CompanionCredentialStore, @unchecked 
         return try? JSONDecoder().decode(CompanionPairedHost.self, from: data)
     }
 }
-
-/// In-memory store for unit tests and SwiftUI previews.
-public final class InMemoryCompanionStore: CompanionCredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var token: String?
-    private var host: CompanionPairedHost?
-
-    public init(token: String? = nil, host: CompanionPairedHost? = nil) {
-        self.token = token
-        self.host = host
-    }
-
-    public func loadToken() -> String? {
-        lock.withLock { token }
-    }
-
-    public func saveToken(_ token: String) throws {
-        lock.withLock { self.token = token }
-    }
-
-    public func deleteToken() throws {
-        lock.withLock { self.token = nil }
-    }
-
-    public func loadHost() -> CompanionPairedHost? {
-        lock.withLock { host }
-    }
-
-    public func saveHost(_ host: CompanionPairedHost) throws {
-        lock.withLock { self.host = host }
-    }
-
-    public func deleteHost() throws {
-        lock.withLock { self.host = nil }
-    }
-}
