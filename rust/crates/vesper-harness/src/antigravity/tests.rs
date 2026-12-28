@@ -205,6 +205,20 @@ fn deny_rules_follow_the_spec() {
             vec!["command(*)", "write_file(*)", "read_url(*)"],
         ),
         (
+            // Plan mode reaches agy as `readonly` on a coding chat's segment.
+            "coding chat in Plan mode",
+            spec(
+                &[
+                    ("repo:read", Allowed),
+                    ("repo:write", Allowed),
+                    ("tests:run", Allowed),
+                ],
+                &[("readonly", "true"), ("sandbox", "read-only")],
+            ),
+            vec!["command(*)", "write_file(*)"],
+            vec![],
+        ),
+        (
             "approval-gated writes stay denied",
             spec(
                 &[

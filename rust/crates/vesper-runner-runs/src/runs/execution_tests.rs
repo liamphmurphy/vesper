@@ -2623,3 +2623,85 @@ async fn host_auto_approval_pipeline_and_mid_turn_downgrade() {
     assert_eq!(verdict, "escalate");
     assert!(reason.contains("switched to prompt"), "{reason}");
 }
+
+#[tokio::test]
+async fn plan_mode_sticks_to_the_chat_and_blocks_writes_on_the_same_segment() {
+    let Some(e) = env().await else { return };
+    sqlx::query("UPDATE personas SET can_code = true WHERE workspace_id = $1")
+        .bind(e.ws)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    let sp = e.space("microvm", false, None).await;
+    let chat = e.chat(Some(sp.id), "look around").await;
+    assert!(!e.get(chat.id).await.plan_mode);
+    let (run1, build) = e.current_spec(chat.id).await;
+    assert!(build["harness_options"]["plan_mode"].is_null());
+
+    let post = |plan: Option<bool>, body: &'static str| {
+        let input = ChatMessageInput {
+            body: body.into(),
+            plan,
+            ..ChatMessageInput::default()
+        }
+        .from_person();
+        e.svc.post_chat_message(e.ws, e.user, chat.id, input)
+    };
+    e.release(chat.id).await;
+    post(Some(true), "plan the migration").await.unwrap();
+    assert!(e.get(chat.id).await.plan_mode);
+    let (run, spec) = e.current_spec(chat.id).await;
+    assert_eq!(run, run1, "Plan mode keeps the chat's session and checkout");
+    assert_eq!(spec["harness_options"]["plan_mode"], "true");
+    assert_eq!(spec["harness_options"]["sandbox"], "workspace-write");
+
+    let run_row = q::get_run(e.pool(), run, e.ws).await.unwrap().unwrap();
+    let caller = PolicyCaller {
+        workspace_id: e.ws,
+        agent_id: run_row.agent_id,
+        run_id: Some(run),
+    };
+    let policy = ToolPolicyService::new(e.pool().clone());
+    let check = |tool: &str, input: Value| ToolCheck {
+        tool: tool.into(),
+        input: input.as_object().cloned().unwrap_or_default(),
+        project_dir: None,
+        wait: Duration::ZERO,
+    };
+    e.running(chat.id).await;
+    let read = policy
+        .check_tool(&caller, &check("Read", json!({"file_path": "src/lib.rs"})))
+        .await
+        .unwrap();
+    assert_eq!(read.decision, "allow", "{}", read.reason);
+    for (tool, input) in [
+        ("Edit", json!({"file_path": "src/lib.rs"})),
+        ("Bash", json!({"command": "git push origin HEAD"})),
+    ] {
+        let d = policy
+            .check_tool(&caller, &check(tool, input))
+            .await
+            .unwrap();
+        assert_eq!(d.decision, "deny", "{tool}");
+        assert_eq!(d.reason, crate::policy::tool::PLAN_MODE_DENIAL, "{tool}");
+    }
+
+    // A message that doesn't say keeps the chat's mode.
+    e.release(chat.id).await;
+    post(None, "and the rollback?").await.unwrap();
+    assert!(e.get(chat.id).await.plan_mode);
+
+    // Executing the plan: same segment, writes allowed again.
+    e.release(chat.id).await;
+    post(Some(false), "Execute the plan.").await.unwrap();
+    assert!(!e.get(chat.id).await.plan_mode);
+    let (run, spec) = e.current_spec(chat.id).await;
+    assert_eq!(run, run1);
+    assert!(spec["harness_options"]["plan_mode"].is_null());
+    e.running(chat.id).await;
+    let d = policy
+        .check_tool(&caller, &check("Edit", json!({"file_path": "src/lib.rs"})))
+        .await
+        .unwrap();
+    assert_eq!(d.decision, "allow", "{}", d.reason);
+}

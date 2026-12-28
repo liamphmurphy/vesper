@@ -112,6 +112,12 @@ pub fn subagent_spec_for_job(
                     opts.insert(k.into(), v.into());
                 }
             }
+            // A helper shares the checkout of a parent in Plan mode, so it
+            // reads only too, whatever the parent's segment could do.
+            if agentdef::plan_mode_on(parent) {
+                opts.insert("readonly".into(), "true".into());
+                opts.insert("sandbox".into(), "read-only".into());
+            }
             let scopes = ["repo:read", "repo:write", "tests:run", "web:read"]
                 .into_iter()
                 .filter_map(|sc| {
@@ -230,6 +236,20 @@ mod tests {
         assert_eq!(h.option("effort"), "xhigh");
         let scopes: Vec<_> = h.scopes.iter().map(|s| s.scope.as_str()).collect();
         assert_eq!(scopes, ["repo:read", "repo:write"]);
+    }
+
+    #[test]
+    fn helper_of_a_chat_in_plan_mode_only_reads() {
+        for harness in agentdef::HARNESSES {
+            let mut p = parent(harness);
+            p.harness_options
+                .insert(agentdef::OPTION_PLAN_MODE.into(), "true".into());
+            let h = subagent_spec(&p, HELPER_AGENT).unwrap();
+            assert_eq!(h.option("readonly"), "true", "{harness}");
+            assert_eq!(h.option("sandbox"), "read-only", "{harness}");
+            let build = subagent_spec(&parent(harness), HELPER_AGENT).unwrap();
+            assert_ne!(build.option("readonly"), "true", "{harness}");
+        }
     }
 
     #[test]

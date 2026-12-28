@@ -328,7 +328,8 @@ pub fn deny_rules(spec: &Resolved) -> Vec<&'static str> {
     }
     // An image step's generator saves outside the workspace; the hook holds
     // it to the image tool, so a blanket write rule would only break it.
-    if !scope_allowed(spec, "repo:write") && !option_on(spec, OPTION_IMAGE_GENERATION) {
+    if (readonly || !scope_allowed(spec, "repo:write")) && !option_on(spec, OPTION_IMAGE_GENERATION)
+    {
         deny.push("write_file(*)");
     }
     if !option_on(spec, OPTION_WEB_SEARCH) && !scope_allowed(spec, "web:read") {

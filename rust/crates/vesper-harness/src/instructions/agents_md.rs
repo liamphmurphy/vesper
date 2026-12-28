@@ -374,6 +374,9 @@ pub fn chat_agents_md_in_space(
     if !plan.is_empty() {
         b += &format!("{plan}\n");
     }
+    if agentdef::plan_mode_on(spec) {
+        b += PLAN_MODE_CORE;
+    }
     if !scope_denied(spec, "wiki:write") {
         b += "write_note saves a wiki note, but only as a suggestion the person accepts or rejects; say so when you use it. Write one when the person asks, or when you've solved something worth keeping for agents (a runbook, a decision), linked with [[…]]. If they are drafting in a Doc and seem to want it kept, suggest the Doc's \"Promote to wiki\" action instead. Your private notes about the person stay in memory, not the wiki.\n";
     }
@@ -558,7 +561,7 @@ fn render_agents_md(
 /// `gh` authenticates with the injected token; what the agent needs is to be
 /// told to use them. Planning (read-only) runs get none.
 fn git_section(spec: &Resolved) -> String {
-    if spec.option("readonly") == "true" || scope_denied(spec, "repo:write") {
+    if agentdef::reads_only(spec) || scope_denied(spec, "repo:write") {
         return String::new();
     }
     let mut b = String::from("## Git and GitHub\n\n");
@@ -748,6 +751,12 @@ fn subagent_core(spec: &Resolved) -> String {
     }
     b
 }
+
+/// The person turned on Plan mode from the composer: Vesper blocks writes
+/// this turn (`turn_common::harness_options`, the tool policy and the MCP
+/// server), so this only says what to hand back instead.
+const PLAN_MODE_CORE: &str = "## Plan mode\n\n\
+Plan mode is on: this turn only reads. Investigate, then reply with a plan the person can approve: the steps, what each one changes, and the risks and open questions. Don't edit files, push, write to Knowledge or act on outside services; Vesper blocks those tools while Plan mode is on, and this overrides standing instructions to make changes or open a PR. The person carries out the plan by turning Plan mode off.\n\n";
 
 const GOAL_MODE_CORE: &str = "## Goal mode\n\n\
 For multi-turn engineering work with a checkable end state that will take 3+ turns (ports, migrations), you can suggest Goal mode once per task. Read the `vesper-goals` skill before calling `propose_goal` and during a Goal run.\n\n";

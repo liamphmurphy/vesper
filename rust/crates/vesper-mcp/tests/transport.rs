@@ -473,6 +473,76 @@ async fn mcp_initialize_list_call_batch_and_steers() {
 }
 
 #[tokio::test]
+async fn plan_mode_rejects_write_tools_but_keeps_reads_and_the_checklist() {
+    let Some(env) = TestEnv::new().await else {
+        return;
+    };
+    let app = router(env.deps());
+    let (_chat, run_id, tok) = env.start_running_chat().await;
+    env.set_run_spec(
+        run_id,
+        &spec_with_opts(&[(vesper_harness::agentdef::OPTION_PLAN_MODE, "true")], &[]),
+    )
+    .await;
+    let call = |id: u64, name: &'static str, arguments: Value| {
+        let app = app.clone();
+        let tok = tok.clone();
+        async move {
+            let (status, body, _) = send_req(
+                &app,
+                Method::POST,
+                "/mcp",
+                Some(&tok),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                })),
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            body
+        }
+    };
+    let blocked = call(1, "save_memory", json!({"title": "t", "body": "b"})).await;
+    assert_eq!(blocked["result"]["isError"], true);
+    assert!(
+        blocked["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("this chat is in Plan mode"),
+        "{blocked}"
+    );
+    for (id, name, args) in [
+        (2, "whoami", json!({})),
+        (
+            3,
+            "set_plan",
+            json!({"steps": [{"title": "Read the code", "status": "in_progress"}]}),
+        ),
+    ] {
+        let body = call(id, name, args).await;
+        let text = body["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!text.contains("Plan mode"), "{name}: {body}");
+    }
+
+    // REST takes the same gate.
+    let (status, body, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/agent/tools/save_memory",
+        Some(&tok),
+        Some(json!({"title": "t", "body": "b"})),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("Plan mode"));
+}
+
+#[tokio::test]
 async fn aside_gating_rejects_write_tools_on_mcp_and_rest() {
     let Some(env) = TestEnv::new().await else {
         return;

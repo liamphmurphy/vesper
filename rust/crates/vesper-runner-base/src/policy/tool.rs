@@ -124,6 +124,9 @@ pub fn tool_scopes(tool: &str, input: &Map<String, Value>) -> Option<Vec<String>
     Some(vec!["tests:run".into()])
 }
 
+/// Why a chat in Plan mode can't use a tool that changes something.
+pub const PLAN_MODE_DENIAL: &str = "Plan mode is on, so this turn only reads: put this step in your plan instead. It runs once the person turns Plan mode off.";
+
 /// Reports a harness's shell tool.
 pub fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "shell_command")
@@ -749,9 +752,12 @@ impl ToolPolicyService {
         }
 
         let scopes = tool_scopes(&check.tool, &check.input).unwrap_or_default();
-        if (spec.option("readonly") == "true" || step_running) && !scopes.is_empty() {
+        if (agentdef::reads_only(spec) || step_running) && !scopes.is_empty() {
             if scopes.len() == 1 && scopes[0] == "repo:read" {
                 return Ok(ToolDecision::allow());
+            }
+            if agentdef::plan_mode_on(spec) {
+                return Ok(ToolDecision::deny(PLAN_MODE_DENIAL));
             }
             if run.purpose == PURPOSE_SPACE_COORDINATOR {
                 return Ok(ToolDecision::deny(

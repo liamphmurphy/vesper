@@ -689,3 +689,32 @@ fn agy_subagent_reference_names_its_declared_tools() {
     let claude = chat_agents_md(&spec("claude-code", &[], &[]), &[], "", "", None);
     assert!(!claude.contains("invoke_subagent"));
 }
+
+#[test]
+fn plan_mode_adds_its_section_only_while_on() {
+    let scopes = [
+        ("repo:read", "allowed"),
+        ("repo:write", "allowed"),
+        ("tests:run", "allowed"),
+    ];
+    for harness in crate::agentdef::HARNESSES {
+        let build = spec(harness, &[("sandbox", "workspace-write")], &scopes);
+        let plan = spec(
+            harness,
+            &[
+                ("sandbox", "workspace-write"),
+                (crate::agentdef::OPTION_PLAN_MODE, "true"),
+            ],
+            &scopes,
+        );
+        let off = chat_agents_md(&build, &[], "", "", None);
+        let on = chat_agents_md(&plan, &[], "", "", None);
+        assert!(!off.contains("## Plan mode"), "{harness}");
+        assert!(on.contains("## Plan mode"), "{harness}");
+        assert!(on.contains("overrides standing instructions"), "{harness}");
+        assert!(
+            !on.contains("Helpers share your checkout"),
+            "{harness}: a plan turn's helpers only read"
+        );
+    }
+}

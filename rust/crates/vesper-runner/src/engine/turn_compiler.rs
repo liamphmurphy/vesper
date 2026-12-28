@@ -14,7 +14,7 @@ use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_harness::agentdef::{
-    HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_SUBAGENT_TIER_ROUTING,
+    HarnessKind, Mode, OPTION_IMAGE_GENERATION, OPTION_PLAN_MODE, OPTION_SUBAGENT_TIER_ROUTING,
     OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, Resolved, Skill,
 };
 pub mod composition;
@@ -583,10 +583,14 @@ pub fn prepared_mcp_servers(resolved: &Resolved) -> Vec<McpServerSpec> {
 /// node launches Claude Code with WebSearch and WebFetch disallowed and
 /// Codex with search and image generation off, while the instructions
 /// (built here from the full spec) still promise those tools.
+///
+/// Plan mode crosses too: the segment keeps its writable sandbox, so only the
+/// node can narrow the launch (`vesper_node::turn_common::harness_options`).
 pub const FORWARDED_HARNESS_OPTIONS: &[&str] = &[
     OPTION_WEB_SEARCH,
     OPTION_VESPER_WEB_SEARCH,
     OPTION_IMAGE_GENERATION,
+    OPTION_PLAN_MODE,
 ];
 
 /// The [`FORWARDED_HARNESS_OPTIONS`] a run's resolved spec sets.
@@ -2772,13 +2776,19 @@ mod execution_tests {
     fn turns_carry_their_chats_web_and_image_options_only() {
         let resolved = serde_json::from_value(json!({"harness_options": {
             "web_search": "true", "vesper_web_search": "true", "image_generation": "true",
+            "plan_mode": "true",
             "readonly": "true", "sandbox": "read-only", "isolation": "host", "effort": "high"
         }}))
         .unwrap();
         let sent = prepared_harness_options(&resolved);
         assert_eq!(
             sent.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["image_generation", "vesper_web_search", "web_search"]
+            [
+                "image_generation",
+                "plan_mode",
+                "vesper_web_search",
+                "web_search"
+            ]
         );
         assert!(prepared_harness_options(&Default::default()).is_empty());
     }
