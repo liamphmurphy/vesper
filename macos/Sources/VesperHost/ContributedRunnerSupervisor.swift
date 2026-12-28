@@ -168,6 +168,7 @@ final class ContributedRunnerSupervisor {
     @ObservationIgnored private let healthyRunDuration: Duration
     @ObservationIgnored private let enabledRoles: [ContributedRunnerRole]
     @ObservationIgnored private let connectionPollInterval: Duration?
+    @ObservationIgnored private let stopGracePeriod: Duration
 
     @ObservationIgnored private var desiredProfile: ServerProfile?
     @ObservationIgnored private var desiredClient: APIClient?
@@ -192,8 +193,10 @@ final class ContributedRunnerSupervisor {
         healthyRunDuration: Duration = .seconds(60),
         roles: [ContributedRunnerRole] = ContributedRunnerRole.allCases,
         connectionPollInterval: Duration? = .seconds(5),
-        leftoverRunnerStopper: LeftoverRunnerStopper? = nil
+        leftoverRunnerStopper: LeftoverRunnerStopper? = nil,
+        stopGracePeriod: Duration = ContributedRunnerSupervisor.defaultStopGracePeriod
     ) {
+        self.stopGracePeriod = stopGracePeriod
         self.onBattery = initialOnBattery ?? PowerController.isOnBattery()
         self.baseEnvironmentProvider = baseEnvironmentProvider
         self.hostNameProvider = hostNameProvider
@@ -770,33 +773,53 @@ final class ContributedRunnerSupervisor {
         return SystemContributedRunnerProcess(process: proc)
     }
 
+    /// How long a runner gets after `SIGTERM` before `SIGKILL`. On `SIGTERM`
+    /// a runner reads back its VMs' plan logins and sends them to the server
+    /// before it stops the VMs (up to 5s, `vesper-node`'s
+    /// `SHUTDOWN_LOGIN_COLLECT_BUDGET`). A refresh token is single-use, so a
+    /// runner killed before then leaves the server a spent one and the
+    /// harness is signed out after the restart. The same grace
+    /// `LeftoverRunnerReaper` gives a leftover runner.
+    static let defaultStopGracePeriod: Duration = .seconds(10)
+
     private func stopAllProcesses() async {
         connectionTask?.cancel()
         connectionTask = nil
-        for role in enabledRoles {
-            await stopProcess(role)
-        }
+        // Signal every runner first, so they share one grace period.
+        let stopping = enabledRoles.compactMap { beginStopping($0) }
+        await finishStopping(stopping)
     }
 
     private func stopProcess(_ role: ContributedRunnerRole) async {
-        guard var state = roles[role] else { return }
+        await finishStopping(beginStopping(role).map { [$0] } ?? [])
+    }
+
+    /// Forgets `role`'s runner and sends it `SIGTERM`; the handle to wait on.
+    private func beginStopping(_ role: ContributedRunnerRole) -> ContributedRunnerProcessHandle? {
+        guard var state = roles[role] else { return nil }
         guard let handle = state.process else {
             state.config = nil
             roles[role] = state
-            return
+            return nil
         }
         state.stoppingIntentionally = true
         state.process = nil
         state.config = nil
         roles[role] = state
-        if handle.isRunning {
-            handle.terminate()
-            for _ in 0..<60 where handle.isRunning {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            if handle.isRunning {
-                handle.forceKill()
-            }
+        guard handle.isRunning else { return nil }
+        handle.terminate()
+        return handle
+    }
+
+    /// Waits up to the grace period for `handles` to exit, then kills the rest.
+    private func finishStopping(_ handles: [ContributedRunnerProcessHandle]) async {
+        guard !handles.isEmpty else { return }
+        let deadline = ContinuousClock.now + stopGracePeriod
+        while handles.contains(where: \.isRunning), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        for handle in handles where handle.isRunning {
+            handle.forceKill()
         }
     }
 
