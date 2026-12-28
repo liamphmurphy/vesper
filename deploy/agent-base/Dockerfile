@@ -91,6 +91,26 @@ RUN PLAYWRIGHT_BROWSERS_PATH=/opt/vesper/browsers \
     npx --yes playwright@${PLAYWRIGHT_VERSION} install chromium-headless-shell \
  && chmod -R a+rX /opt/vesper/browsers
 
+# Pinned git-lfs binary (verified with SHA-256) so Git LFS repositories work
+# inside microVMs via Vesper's trusted host-injected filter config and read-only
+# host LFS proxy.
+ARG GIT_LFS_VERSION=v3.7.1
+ARG GIT_LFS_SHA256_AMD64=1c0b6ee5200ca708c5cebebb18fdeb0e1c98f1af5c1a9cba205a4c0ab5a5ec08
+ARG GIT_LFS_SHA256_ARM64=73a9c90eeb4312133a63c3eaee0c38c019ea7bfa0953d174809d25b18588dd8d
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) want="$GIT_LFS_SHA256_AMD64" ;; \
+      arm64) want="$GIT_LFS_SHA256_ARM64" ;; \
+      *) echo "no git-lfs checksum pinned for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="git-lfs-linux-${arch}-${GIT_LFS_VERSION}.tar.gz"; \
+    curl -fsSL -o /tmp/git-lfs.tgz "https://github.com/git-lfs/git-lfs/releases/download/${GIT_LFS_VERSION}/${tarball}"; \
+    echo "${want}  /tmp/git-lfs.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/git-lfs.tgz -C /tmp "git-lfs-${GIT_LFS_VERSION#v}/git-lfs"; \
+    install -m 0755 "/tmp/git-lfs-${GIT_LFS_VERSION#v}/git-lfs" /usr/bin/git-lfs; \
+    rm -rf /tmp/git-lfs.tgz "/tmp/git-lfs-${GIT_LFS_VERSION#v}"
+
 # Pinned sccache binary (musl static, verified with SHA-256) so Rust builds
 # share per-repo compiled artifacts through http://cache.vesper.internal/build/rust/.
 ARG SCCACHE_VERSION=v0.21.0

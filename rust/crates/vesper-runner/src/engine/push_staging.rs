@@ -145,12 +145,31 @@ pub fn bundle_path(id: &str) -> String {
     format!("{PUSH_ROOT}/{id}.bundle")
 }
 
+/// Guest/workspace path holding the JSON manifest of newly introduced Git LFS
+/// pointer objects extracted during bundling (credential-free).
+pub fn lfs_manifest_path(id: &str) -> String {
+    format!("{PUSH_ROOT}/{id}.lfs.json")
+}
+
 /// Bundles `rev` (a ref or commit in the checkout at `dir`) as
 /// [`BUNDLE_REF_NAME`], leaving out what origin already has (except Vesper's
 /// own checkpoints, which aren't the branch's history). It prints
 /// [`BUNDLE_MARKER`] once the bundle is written, nothing when `rev` adds
 /// nothing.
 pub fn bundle_script(dir: &str, rev: &str, bundle: &str) -> String {
+    bundle_script_with_lfs(dir, rev, bundle, None)
+}
+
+/// Like [`bundle_script`], also inspecting newly introduced commits for Git LFS
+/// v1 pointer blobs, verifying their local `.git/lfs/objects/<aa>/<bb>/<oid>`
+/// payload size and SHA-256 digest, and writing the manifest JSON to
+/// `lfs_manifest` (when `Some`).
+pub fn bundle_script_with_lfs(
+    dir: &str,
+    rev: &str,
+    bundle: &str,
+    lfs_manifest: Option<&str>,
+) -> String {
     let mut b = String::from("set -eu\nroot=\"$PWD\"\n");
     b.push_str(&format!("cd {}\n", shell_quote(dir)));
     b.push_str(&format!(
@@ -164,6 +183,9 @@ pub fn bundle_script(dir: &str, rev: &str, bundle: &str) -> String {
         shell_quote(bundle),
         shell_quote(&format!("{bundle}.lock"))
     ));
+    if let Some(manifest) = lfs_manifest {
+        b.push_str(&format!("rm -f \"$root/\"{}\n", shell_quote(manifest)));
+    }
     b.push_str(&format!(
         "if [ -n \"$(git rev-list -1 {BUNDLE_REF_NAME} --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes=origin)\" ]; then\n"
     ));
@@ -171,6 +193,67 @@ pub fn bundle_script(dir: &str, rev: &str, bundle: &str) -> String {
         "  git bundle create -q \"$root/\"{} {BUNDLE_REF_NAME} --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes=origin\n",
         shell_quote(bundle)
     ));
+    if let Some(manifest) = lfs_manifest {
+        b.push_str(&format!(
+            "  git_common=\"$(git rev-parse --git-common-dir)\"\n\
+             \x20 manifest=\"$root/\"{}\n\
+             \x20 printf '[' > \"$manifest\"\n\
+             \x20 first=1\n\
+             \x20 seen_oids=' '\n\
+             \x20 git rev-list --objects {BUNDLE_REF_NAME} --not --exclude='origin/{LEGACY_CHECKPOINT_PREFIX}*' --remotes=origin \\\n\
+             \x20   | git cat-file --batch-check='%(objecttype) %(objectsize) %(objectname) %(rest)' \\\n\
+             \x20   | while IFS= read -r line; do\n\
+             \x20       case \"$line\" in\n\
+             \x20         'blob '*) ;;\n\
+             \x20         *) continue ;;\n\
+             \x20       esac\n\
+             \x20       rest=\"${{line#blob }}\"\n\
+             \x20       bsize=\"${{rest%% *}}\"\n\
+             \x20       rest=\"${{rest#* }}\"\n\
+             \x20       bobj=\"${{rest%% *}}\"\n\
+             \x20       bpath=\"${{rest#* }}\"\n\
+             \x20       [ \"$bobj\" = \"$bpath\" ] && bpath=''\n\
+             \x20       [ \"$bsize\" -le 1024 ] 2>/dev/null || continue\n\
+             \x20       hdr=\"$(git cat-file blob \"$bobj\" 2>/dev/null | tr -d '\\0' | head -n 1 | tr -d '\\r')\"\n\
+             \x20       [ \"$hdr\" = 'version https://git-lfs.github.com/spec/v1' ] || continue\n\
+             \x20       content=\"$(git cat-file blob \"$bobj\" 2>/dev/null | tr -d '\\0')\"\n\
+             \x20       lfs_oid=\"$(printf '%s\\n' \"$content\" | sed -n 's/^oid sha256:\\([0-9a-f]\\{{64\\}}\\)$/\\1/p' | tr -d '\\r' | head -n 1)\"\n\
+             \x20       lfs_size=\"$(printf '%s\\n' \"$content\" | sed -n 's/^size \\([0-9][0-9]*\\)$/\\1/p' | tr -d '\\r' | head -n 1)\"\n\
+             \x20       [ -n \"$lfs_oid\" ] && [ -n \"$lfs_size\" ] || continue\n\
+             \x20       case \"$seen_oids\" in\n\
+             \x20         *\" $lfs_oid \"*) continue ;;\n\
+             \x20       esac\n\
+             \x20       seen_oids=\"$seen_oids$lfs_oid \"\n\
+             \x20       d1=\"$(printf '%s' \"$lfs_oid\" | cut -c1-2)\"\n\
+             \x20       d2=\"$(printf '%s' \"$lfs_oid\" | cut -c3-4)\"\n\
+             \x20       obj_file=\"$git_common/lfs/objects/$d1/$d2/$lfs_oid\"\n\
+             \x20       if [ ! -f \"$obj_file\" ]; then\n\
+             \x20         echo \"vesper: missing local Git LFS object $lfs_oid for $bpath; fetch or re-add the asset\" >&2\n\
+             \x20         exit 8\n\
+             \x20       fi\n\
+             \x20       actual_size=\"$(wc -c < \"$obj_file\" | tr -d '[:space:]')\"\n\
+             \x20       if [ \"$actual_size\" != \"$lfs_size\" ]; then\n\
+             \x20         echo \"vesper: Git LFS object $lfs_oid size mismatch (got $actual_size, expected $lfs_size)\" >&2\n\
+             \x20         exit 8\n\
+             \x20       fi\n\
+             \x20       if command -v sha256sum >/dev/null 2>&1; then\n\
+             \x20         actual_oid=\"$(sha256sum \"$obj_file\" | awk '{{print $1}}')\"\n\
+             \x20       else\n\
+             \x20         actual_oid=\"$(shasum -a 256 \"$obj_file\" | awk '{{print $1}}')\"\n\
+             \x20       fi\n\
+             \x20       if [ \"$actual_oid\" != \"$lfs_oid\" ]; then\n\
+             \x20         echo \"vesper: Git LFS object $lfs_oid failed SHA-256 verification\" >&2\n\
+             \x20         exit 8\n\
+             \x20       fi\n\
+             \x20       esc_path=\"$(printf '%s' \"$bpath\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\"\n\
+             \x20       if [ \"$first\" -eq 0 ]; then printf ',' >> \"$manifest\"; fi\n\
+             \x20       first=0\n\
+             \x20       printf '{{\"oid\":\"%s\",\"size\":%s,\"path\":\"%s\"}}' \"$lfs_oid\" \"$lfs_size\" \"$esc_path\" >> \"$manifest\"\n\
+             \x20     done\n\
+             \x20 printf ']\\n' >> \"$manifest\"\n",
+            shell_quote(manifest)
+        ));
+    }
     b.push_str(&format!("  echo {BUNDLE_MARKER}\nfi\n"));
     b.push_str(&format!("git update-ref -d {BUNDLE_REF_NAME}\n"));
     b
@@ -874,9 +957,10 @@ impl Runner {
         let id = req.id.to_string();
         let r = self.stage_in_workspace(ctx, c, req, dir, url, token).await;
         let cleanup = format!(
-            "rm -rf {} {}",
+            "rm -rf {} {} {}",
             shell_quote(&stage_dir(&id)),
-            shell_quote(&bundle_path(&id))
+            shell_quote(&bundle_path(&id)),
+            shell_quote(&lfs_manifest_path(&id))
         );
         let _ = self
             .run_script(
@@ -902,15 +986,17 @@ impl Runner {
         let id = req.id.to_string();
         let run_id = c.run.id.to_string();
         let staging = staging_branch(req.id);
+        let lfs_manifest = lfs_manifest_path(&id);
         let (out, err) = self
             .run_script_output(
                 ctx,
                 c.run.id,
                 "vesper-push-bundle",
-                &bundle_script(
+                &bundle_script_with_lfs(
                     dir,
                     &format!("refs/heads/{}", req.branch),
                     &bundle_path(&id),
+                    Some(&lfs_manifest),
                 ),
                 &HashMap::new(),
             )
@@ -934,6 +1020,9 @@ impl Runner {
                 req.branch
             ));
         }
+        let staged_lfs = self
+            .stage_lfs_objects_from_workspace(ctx, c, req, dir, &lfs_manifest)
+            .await?;
         let token_env = HashMap::from([("GH_TOKEN".to_string(), token.to_string())]);
         let (redacted_out, err) = self
             .run_workspace_bundle_push(
@@ -1048,6 +1137,7 @@ impl Runner {
             &commits,
             &display,
             gate_report,
+            Some(serde_json::to_value(&staged_lfs).unwrap_or_else(|_| json!([]))),
         )
         .await
     }
@@ -1064,6 +1154,7 @@ impl Runner {
         commits: &[Commit],
         files: &[CodeChange],
         gate_report: Option<Value>,
+        lfs_objects: Option<Value>,
     ) -> Result<PushRequest, String> {
         let p = SetPushRequestStagedParams {
             id: req.id,
@@ -1074,6 +1165,7 @@ impl Runner {
             commits: serde_json::to_value(commits).unwrap_or(Value::Null),
             files: serde_json::to_value(files).unwrap_or(Value::Null),
             gate_report,
+            lfs_objects,
         };
         match cancellable(ctx, async {
             set_push_request_staged(&self.pool, &p).await.map_err(db)
@@ -1203,6 +1295,7 @@ impl Runner {
             &commits,
             &display,
             gate_report,
+            None,
         )
         .await
         .map(Some)

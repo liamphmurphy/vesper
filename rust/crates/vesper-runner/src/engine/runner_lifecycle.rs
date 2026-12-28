@@ -151,6 +151,10 @@ pub struct Config {
     pub git_cache_max_bytes: Option<u64>,
     /// Max age for unreferenced bare git mirrors (`RUNNER_GIT_CACHE_MAX_AGE_DAYS`).
     pub git_cache_max_age: Option<Duration>,
+    /// Cap on the host pull-through Git LFS object cache in bytes (`RUNNER_LFS_CACHE_MAX_GB`).
+    pub lfs_cache_max_bytes: Option<u64>,
+    /// Max age for unreferenced cached Git LFS objects.
+    pub lfs_cache_max_age: Option<Duration>,
 }
 
 impl Config {

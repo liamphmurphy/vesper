@@ -1576,3 +1576,324 @@ async fn git_mirror_lru_eviction_and_prune_all() {
     assert!(freed_all > 0);
     assert_eq!(mirror.stats().objects, 0);
 }
+
+#[tokio::test]
+async fn git_lfs_proxy_blocks_uploads_enforces_auth_isolation_and_caches_verified_blobs() {
+    use crate::engine::lfs_cache::LfsCacheStore;
+    use crate::microvm::CACHE_KIND_LFS;
+    use axum::routing::{get, post};
+    use sha2::{Digest as _, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let blob_payload = b"fake-godot-sprite-atlas-binary-payload-0123456789".to_vec();
+    let blob_oid = hex::encode(Sha256::digest(&blob_payload));
+    let blob_size = blob_payload.len() as u64;
+
+    let corrupt_payload = b"tampered-bytes-do-not-match-oid".to_vec();
+    let corrupt_oid = hex::encode(Sha256::digest(b"expected-honest-bytes"));
+    let corrupt_size = corrupt_payload.len() as u64;
+
+    let download_hits = Arc::new(AtomicUsize::new(0));
+    let batch_hits = Arc::new(AtomicUsize::new(0));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    let upstream_url = format!("http://{upstream_addr}");
+
+    let auth_alpha = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("x-access-token:token-alpha")
+    );
+    let dl_hits_c = Arc::clone(&download_hits);
+    let batch_hits_c = Arc::clone(&batch_hits);
+    let payload_c = blob_payload.clone();
+    let corrupt_c = corrupt_payload.clone();
+    let oid_c = blob_oid.clone();
+    let oid_cdn_c = blob_oid.clone();
+    let corrupt_oid_c = corrupt_oid.clone();
+    let upstream_url_c = upstream_url.clone();
+
+    let upstream_router = Router::new()
+        .route(
+            "/acme/privgame.git/info/lfs/objects/batch",
+            post(move |headers: http::HeaderMap, body: axum::body::Bytes| {
+                let auth_alpha = auth_alpha.clone();
+                let batch_hits = Arc::clone(&batch_hits_c);
+                let oid = oid_c.clone();
+                let corrupt_oid = corrupt_oid_c.clone();
+                let upstream_url = upstream_url_c.clone();
+                async move {
+                    batch_hits.fetch_add(1, Ordering::SeqCst);
+                    let got_auth = headers
+                        .get(http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if got_auth != auth_alpha {
+                        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                    }
+                    let req_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let req_oid = req_json["objects"][0]["oid"].as_str().unwrap_or("");
+                    let (href, size) = if req_oid == oid {
+                        (format!("{upstream_url}/cdn/{oid}"), blob_size)
+                    } else if req_oid == corrupt_oid {
+                        (format!("{upstream_url}/cdn/{corrupt_oid}"), corrupt_size)
+                    } else {
+                        return (StatusCode::NOT_FOUND, "missing").into_response();
+                    };
+                    let resp = serde_json::json!({
+                        "transfer": "basic",
+                        "objects": [{
+                            "oid": req_oid,
+                            "size": size,
+                            "authenticated": true,
+                            "actions": {
+                                "download": {
+                                    "href": href,
+                                    "header": { "Authorization": "Bearer secret-cdn-token-must-strip" },
+                                    "expires_in": 600
+                                },
+                                "upload": { "href": "https://evil.example/upload" }
+                            }
+                        }]
+                    });
+                    (
+                        StatusCode::OK,
+                        [(http::header::CONTENT_TYPE, "application/vnd.git-lfs+json")],
+                        serde_json::to_vec(&resp).unwrap(),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/cdn/{oid}",
+            get(move |axum::extract::Path(req_oid): axum::extract::Path<String>, headers: http::HeaderMap| {
+                let dl_hits = Arc::clone(&dl_hits_c);
+                let payload = payload_c.clone();
+                let corrupt = corrupt_c.clone();
+                let oid = oid_cdn_c.clone();
+                async move {
+                    dl_hits.fetch_add(1, Ordering::SeqCst);
+                    // Verify host forwarded the upstream CDN header (which the guest never saw).
+                    let cdn_auth = headers
+                        .get(http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if cdn_auth != "Bearer secret-cdn-token-must-strip" {
+                        return (StatusCode::FORBIDDEN, "missing cdn token").into_response();
+                    }
+                    if req_oid == oid {
+                        (StatusCode::OK, payload).into_response()
+                    } else {
+                        (StatusCode::OK, corrupt).into_response()
+                    }
+                }
+            }),
+        );
+    let server_handle = tokio::spawn(async move {
+        axum::serve(listener, upstream_router).await.unwrap();
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let lfs_cache = LfsCacheStore::new(tmp.path().join("cache/lfs"));
+    let router_alpha = new_git_upload_proxy_with_stores(
+        &upstream_url,
+        "token-alpha",
+        None,
+        Some(lfs_cache.clone()),
+    );
+    let router_beta = new_git_upload_proxy_with_stores(
+        &upstream_url,
+        "token-beta",
+        None,
+        Some(lfs_cache.clone()),
+    );
+    let router_anon =
+        new_git_upload_proxy_with_stores(&upstream_url, "", None, Some(lfs_cache.clone()));
+
+    // 1. Security test (b): guest LFS upload operation MUST be rejected with 403.
+    let upload_body = serde_json::json!({
+        "operation": "upload",
+        "transfers": ["basic"],
+        "objects": [{"oid": blob_oid, "size": blob_size}]
+    })
+    .to_string();
+    let (st_up, _) = send_proxy_req(
+        &router_alpha,
+        Method::POST,
+        &format!("http://{INTERNAL_GIT_HOST}/github/acme/privgame.git/info/lfs/objects/batch"),
+        &[],
+        &upload_body,
+    )
+    .await;
+    assert_eq!(
+        st_up,
+        StatusCode::FORBIDDEN,
+        "LFS upload from guest must be rejected with 403"
+    );
+    assert_eq!(batch_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Authorized download batch rewrites href to /lfs-cache/... and strips upstream CDN tokens.
+    let dl_body = serde_json::json!({
+        "operation": "download",
+        "transfers": ["basic"],
+        "objects": [{"oid": blob_oid, "size": blob_size}]
+    })
+    .to_string();
+    let (st_batch, batch_resp) = send_proxy_req(
+        &router_alpha,
+        Method::POST,
+        &format!("http://{INTERNAL_GIT_HOST}/github/acme/privgame.git/info/lfs/objects/batch"),
+        &[("authorization", "Bearer guest-spoofed-token")],
+        &dl_body,
+    )
+    .await;
+    assert_eq!(st_batch, StatusCode::OK);
+    let batch_json: serde_json::Value = serde_json::from_str(&batch_resp).unwrap();
+    let rewritten_href = batch_json["objects"][0]["actions"]["download"]["href"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        rewritten_href,
+        format!("http://{INTERNAL_GIT_HOST}/lfs-cache/acme/privgame/{blob_oid}")
+    );
+    assert!(
+        batch_json["objects"][0]["actions"]["download"]
+            .get("header")
+            .is_none(),
+        "upstream CDN auth headers must be stripped from guest batch response"
+    );
+    assert!(
+        batch_json["objects"][0]["actions"].get("upload").is_none(),
+        "upload actions must be stripped defensively"
+    );
+
+    // 3. First download is a cache miss (fetches & verifies SHA-256); second is a cache HIT.
+    let (st_get1, bytes1) =
+        send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
+    assert_eq!(st_get1, StatusCode::OK);
+    assert_eq!(bytes1.as_bytes(), blob_payload.as_slice());
+    assert_eq!(download_hits.load(Ordering::SeqCst), 1);
+
+    let (st_get2, bytes2) =
+        send_proxy_req(&router_alpha, Method::GET, rewritten_href, &[], "").await;
+    assert_eq!(st_get2, StatusCode::OK);
+    assert_eq!(bytes2.as_bytes(), blob_payload.as_slice());
+    assert_eq!(
+        download_hits.load(Ordering::SeqCst),
+        1,
+        "second fetch with same token must be served from disk cache"
+    );
+
+    // 4. Security test (c): private repo LFS blob cached for Token A MUST NOT be served to Token B or anon!
+    let (st_beta_batch, _) = send_proxy_req(
+        &router_beta,
+        Method::POST,
+        &format!("http://{INTERNAL_GIT_HOST}/github/acme/privgame.git/info/lfs/objects/batch"),
+        &[],
+        &dl_body,
+    )
+    .await;
+    assert_eq!(st_beta_batch, StatusCode::UNAUTHORIZED);
+
+    let (st_beta_cache, _) =
+        send_proxy_req(&router_beta, Method::GET, rewritten_href, &[], "").await;
+    assert_eq!(
+        st_beta_cache,
+        StatusCode::FORBIDDEN,
+        "Token B must not read Token A's cached private LFS blob"
+    );
+
+    let (st_anon_cache, _) =
+        send_proxy_req(&router_anon, Method::GET, rewritten_href, &[], "").await;
+    assert_eq!(
+        st_anon_cache,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated caller must not read cached private LFS blob"
+    );
+
+    // 5. Corrupt upstream bytes (SHA-256 mismatch) are rejected with 502 and never cached.
+    let corrupt_body = serde_json::json!({
+        "operation": "download",
+        "transfers": ["basic"],
+        "objects": [{"oid": corrupt_oid, "size": corrupt_size}]
+    })
+    .to_string();
+    let (st_c_batch, c_resp) = send_proxy_req(
+        &router_alpha,
+        Method::POST,
+        &format!("http://{INTERNAL_GIT_HOST}/github/acme/privgame.git/info/lfs/objects/batch"),
+        &[],
+        &corrupt_body,
+    )
+    .await;
+    assert_eq!(st_c_batch, StatusCode::OK);
+    let c_json: serde_json::Value = serde_json::from_str(&c_resp).unwrap();
+    let c_href = c_json["objects"][0]["actions"]["download"]["href"]
+        .as_str()
+        .unwrap();
+    let (st_c_get, _) = send_proxy_req(&router_alpha, Method::GET, c_href, &[], "").await;
+    assert_eq!(st_c_get, StatusCode::BAD_GATEWAY);
+    assert!(
+        !lfs_cache.object_path(&corrupt_oid).unwrap().exists(),
+        "corrupt LFS object must never be committed to cache"
+    );
+
+    // 6. Stats & LRU eviction.
+    let stats = lfs_cache.stats();
+    assert_eq!(stats.kind, CACHE_KIND_LFS);
+    assert_eq!(stats.objects, 1);
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.misses, 2);
+
+    let (freed, removed) = lfs_cache.prune_lru(Duration::ZERO, 1).unwrap();
+    assert_eq!(removed, 1);
+    assert!(freed > 0);
+    assert_eq!(lfs_cache.stats().objects, 0);
+
+    server_handle.abort();
+}
+
+#[test]
+fn inject_microvm_lfs_git_config_env_binds_trusted_binary_and_respects_disabled() {
+    use crate::engine::microvm_backend::{HOST_LFS_MODE_ENV, host_only_env};
+
+    assert!(host_only_env(HOST_LFS_MODE_ENV));
+
+    let mut env = HashMap::new();
+    rewrite_git_instead_of_env(&mut env, "");
+    let base_count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+
+    // Disabled injects nothing.
+    let mut disabled = env.clone();
+    inject_microvm_lfs_git_config_env(
+        &mut disabled,
+        "disabled",
+        Some("https://github.com/acme/game.git"),
+    );
+    assert_eq!(disabled["GIT_CONFIG_COUNT"], base_count.to_string());
+
+    // Auto/enabled appends trusted /usr/bin/git-lfs entries and lfs.url.
+    inject_microvm_lfs_git_config_env(&mut env, "auto", Some("https://github.com/acme/game.git"));
+    let new_count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+    assert_eq!(new_count, base_count + 5);
+    let pairs: HashMap<&str, &str> = (0..new_count)
+        .map(|i| {
+            (
+                env[&format!("GIT_CONFIG_KEY_{i}")].as_str(),
+                env[&format!("GIT_CONFIG_VALUE_{i}")].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs["filter.lfs.process"],
+        "/usr/bin/git-lfs filter-process"
+    );
+    assert_eq!(pairs["filter.lfs.clean"], "/usr/bin/git-lfs clean -- %f");
+    assert_eq!(pairs["filter.lfs.smudge"], "/usr/bin/git-lfs smudge -- %f");
+    assert_eq!(pairs["filter.lfs.required"], "true");
+    assert_eq!(
+        pairs["lfs.url"],
+        format!("http://{INTERNAL_GIT_HOST}/github/acme/game.git/info/lfs")
+    );
+}

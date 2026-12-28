@@ -1250,6 +1250,10 @@ impl MicroVmNodeTurnExecutor {
             }
             launch_env.insert("VESPER_TURN_ID".to_string(), ctx.spec.turn_id.clone());
             launch_env.insert("VESPER_RUN_ID".to_string(), ctx.spec.run_id.clone());
+            launch_env.insert(
+                vesper_runner::engine::microvm_backend::HOST_LFS_MODE_ENV.to_string(),
+                ctx.spec.effective_lfs_mode().to_string(),
+            );
             launch_env.insert("VESPER_MCP_URL".to_string(), self.guest_mcp_url.clone());
             if let Some(tok) = &ctx.spec.mcp_token {
                 launch_env.insert("VESPER_TOKEN".to_string(), tok.clone());
@@ -2132,14 +2136,15 @@ fn host_control_executor(
         Arc::new(move || extra_env.iter().map(|(k, v)| format!("{k}={v}")).collect());
     let backend = HostWorkspaces::new(host_dir).with_env(env);
     let mut runner = Runner::new(rcfg, pool, Arc::new(backend));
-    let blob_adapter = Arc::new(BlobAdapter(blobs));
+    let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs)));
     runner.blobs = Some(Arc::clone(&blob_adapter) as _);
     runner.attachments = Some(blob_adapter as _);
     runner.events = Some(events);
     runner.secret_box = secret_box;
-    crate::wiring::wire_runner_collaborators(
+    crate::wiring::wire_runner_collaborators_with_blobs(
         &mut runner,
         &crate::wiring::github_api_url_from_env(),
+        Some(blobs),
     );
     configure_runner(&mut runner, harness_secrets);
     runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
@@ -2466,6 +2471,7 @@ async fn run_app_with_db(
             git_cache_max_age: Some(Duration::from_secs(
                 cfg.runner.git_cache_max_age_days.saturating_mul(24 * 3600),
             )),
+            lfs_cache_max_bytes: Some(cfg.runner.lfs_cache_max_gb.saturating_mul(1 << 30)),
             ..RunnerConfig::default()
         };
 
@@ -2654,14 +2660,15 @@ async fn run_app_with_db(
                 runner.caps = caps;
                 runner.chat_refs = vesper_http::chat_ports::canvas_chat_refs();
                 runner.host_git = Some(Arc::clone(&mv) as _);
-                let blob_adapter = Arc::new(BlobAdapter(blobs_clone));
+                let blob_adapter = Arc::new(BlobAdapter(Arc::clone(&blobs_clone)));
                 runner.blobs = Some(Arc::clone(&blob_adapter) as _);
                 runner.attachments = Some(blob_adapter as _);
                 runner.events = Some(Arc::new(hub_clone));
                 runner.secret_box = secret_box;
-                crate::wiring::wire_runner_collaborators(
+                crate::wiring::wire_runner_collaborators_with_blobs(
                     &mut runner,
                     &crate::wiring::github_api_url_from_env(),
+                    Some(blobs_clone),
                 );
                 configure_runner(&mut runner, &harness_secrets);
                 runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));

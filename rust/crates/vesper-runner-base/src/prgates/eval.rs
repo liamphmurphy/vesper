@@ -321,6 +321,14 @@ pub struct DiffFile {
     pub additions: i64,
     pub deletions: i64,
     pub patch: String,
+    /// True when git reported a raw binary diff (`Binary files ...` or numstat `-/-`).
+    pub binary: bool,
+    /// True when the file's diff represents a Git LFS v1 pointer blob.
+    pub lfs_pointer: bool,
+    /// Size advertised by the Git LFS pointer (in bytes), when `lfs_pointer` is true.
+    pub lfs_size_bytes: Option<u64>,
+    /// Actual raw blob size in bytes when known (used to enforce `max_non_lfs_binary_bytes`).
+    pub size_bytes: Option<u64>,
 }
 
 impl Report {
@@ -672,6 +680,9 @@ pub fn check_test_paired(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
         if f.status == "deleted" || match_any_glob(&ignore, &f.path) {
             continue;
         }
+        if f.binary || f.lfs_pointer || is_binary_asset_file(&f.path) {
+            continue;
+        }
         if match_any_glob(&test_globs, &f.path) {
             tests.push(f.path.as_str());
             continue;
@@ -682,7 +693,7 @@ pub fn check_test_paired(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
     }
     if prod.is_empty() {
         res.status = STATUS_SKIPPED.into();
-        res.summary = "No production source files changed (docs/config only)".into();
+        res.summary = "No production source files changed (docs/config/assets only)".into();
         return res;
     }
     if tests.is_empty() {
@@ -716,6 +727,43 @@ fn path_ext(p: &str) -> &str {
     }
 }
 
+/// Returns `true` for binary/media/engine asset extensions that are never
+/// production source code requiring paired unit tests.
+pub fn is_binary_asset_file(rel: &str) -> bool {
+    matches!(
+        path_ext(rel).to_lowercase().as_str(),
+        ".png"
+            | ".webp"
+            | ".jpg"
+            | ".jpeg"
+            | ".gif"
+            | ".bmp"
+            | ".tga"
+            | ".psd"
+            | ".aseprite"
+            | ".wav"
+            | ".ogg"
+            | ".mp3"
+            | ".flac"
+            | ".glb"
+            | ".gltf"
+            | ".fbx"
+            | ".obj"
+            | ".blend"
+            | ".import"
+            | ".ttf"
+            | ".otf"
+            | ".woff2"
+            | ".mp4"
+            | ".webm"
+            | ".mov"
+            | ".ktx2"
+            | ".dds"
+            | ".exr"
+            | ".hdr"
+    )
+}
+
 fn is_production_source_file(rel: &str) -> bool {
     matches!(
         path_ext(rel).to_lowercase().as_str(),
@@ -745,11 +793,22 @@ fn is_production_source_file(rel: &str) -> bool {
             | ".exs"
             | ".zig"
             | ".sql"
+            | ".gd"
+            | ".lua"
+            | ".glsl"
+            | ".wgsl"
+            | ".hlsl"
+            | ".vert"
+            | ".frag"
+            | ".comp"
+            | ".metal"
     )
 }
 
 /// Scans added diff lines with ingestguard (secrets, bidi overrides) and the
-/// repository's forbidden patterns.
+/// repository's forbidden patterns, enforces optional binary/LFS guardrails
+/// (`max_non_lfs_binary_bytes`, `lfs_required_globs`), and reports how many
+/// binary/LFS files were not text-scanned.
 pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateResult {
     let mut res = base_result(GATE_NO_SECRETS_AND_PATTERNS);
     // A rule that can't compile must not go quietly unenforced (RE2
@@ -768,8 +827,49 @@ pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateR
     }
 
     let mut violations = Vec::new();
-    let (mut secret_hits, mut pattern_hits) = (0, 0);
+    let (mut secret_hits, mut pattern_hits, mut binary_policy_hits) = (0, 0, 0);
+    let mut binary_unscanned_files: Vec<&str> = Vec::new();
+
     for f in files {
+        let is_deleted = f.status == "deleted";
+        let is_lfs = f.lfs_pointer || patch_is_lfs_pointer(&f.patch);
+
+        // Enforce optional repo-configured Git LFS path requirements.
+        if !is_deleted
+            && !cfg.lfs_required_globs.is_empty()
+            && match_any_glob(&cfg.lfs_required_globs, &f.path)
+            && !is_lfs
+        {
+            binary_policy_hits += 1;
+            violations.push(format!(
+                "{}: matches lfs_required_globs but is not tracked via Git LFS (.gitattributes)",
+                f.path
+            ));
+        }
+
+        // Enforce optional raw non-LFS binary size ceiling.
+        if !is_deleted
+            && f.binary
+            && !is_lfs
+            && let (Some(limit), Some(actual)) = (cfg.max_non_lfs_binary_bytes, f.size_bytes)
+            && actual > limit
+        {
+            binary_policy_hits += 1;
+            violations.push(format!(
+                "{}: raw non-LFS binary ({}) exceeds max_non_lfs_binary_bytes ({}); track it with Git LFS (.gitattributes)",
+                f.path,
+                vesper_core::lfs::format_lfs_size(actual),
+                vesper_core::lfs::format_lfs_size(limit)
+            ));
+        }
+
+        // Binary payloads and LFS pointer files are not text-scanned for
+        // secrets; report them explicitly rather than silently skipping.
+        if f.binary || is_lfs {
+            binary_unscanned_files.push(f.path.as_str());
+            continue;
+        }
+
         let added = extract_added_lines(&f.patch);
         if added.is_empty() {
             continue;
@@ -816,10 +916,24 @@ pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateR
             }
         }
     }
+
+    let unscanned_note = if binary_unscanned_files.is_empty() {
+        String::new()
+    } else {
+        format!(" · binary_unscanned_files={}", binary_unscanned_files.len())
+    };
+
     if !violations.is_empty() {
         res.status = STATUS_FAILED.into();
-        res.summary =
-            format!("{secret_hits} secret hit(s), {pattern_hits} forbidden pattern hit(s)");
+        let mut parts = vec![format!(
+            "{secret_hits} secret hit(s), {pattern_hits} forbidden pattern hit(s)"
+        )];
+        if binary_policy_hits > 0 {
+            parts.push(format!(
+                "{binary_policy_hits} binary/LFS policy violation(s)"
+            ));
+        }
+        res.summary = format!("{}{unscanned_note}", parts.join(" · "));
         if violations.len() > 12 {
             let more = violations.len() - 12;
             violations.truncate(12);
@@ -829,15 +943,41 @@ pub fn check_secrets_and_patterns(cfg: &RepoConfig, files: &[DiffFile]) -> GateR
         return res;
     }
     res.status = STATUS_PASSED.into();
-    res.summary = if custom.is_empty() {
-        "0 secrets or forbidden patterns in added lines".into()
+    let base_summary = if custom.is_empty() {
+        "0 secrets or forbidden patterns in added lines".to_string()
     } else {
         format!(
             "0 secrets · 0 matches across {} repo pattern rule(s)",
             custom.len()
         )
     };
+    res.summary = format!("{base_summary}{unscanned_note}");
+    if !binary_unscanned_files.is_empty() {
+        let shown = binary_unscanned_files
+            .get(..binary_unscanned_files.len().min(12))
+            .unwrap_or_default();
+        let mut detail = format!(
+            "binary_unscanned_files ({}):\n- {}",
+            binary_unscanned_files.len(),
+            shown.join("\n- ")
+        );
+        if binary_unscanned_files.len() > 12 {
+            detail.push_str(&format!(
+                "\n... and {} more",
+                binary_unscanned_files.len() - 12
+            ));
+        }
+        res.detail = detail;
+    }
     res
+}
+
+fn patch_is_lfs_pointer(patch: &str) -> bool {
+    if patch.contains("[Git LFS · ") {
+        return true;
+    }
+    let added = extract_added_lines(patch);
+    !added.is_empty() && vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")).is_some()
 }
 
 fn extract_added_lines(patch: &str) -> Vec<&str> {
@@ -885,6 +1025,13 @@ pub fn parse_unified_diff(raw: &str) -> Vec<DiffFile> {
     let mut flush = |cur: &mut Option<DiffFile>, buf: &mut String| {
         if let Some(mut f) = cur.take() {
             f.patch = std::mem::take(buf);
+            if !f.binary {
+                let added = extract_added_lines(&f.patch);
+                if let Some(ptr) = vesper_core::lfs::parse_lfs_pointer_str(&added.join("\n")) {
+                    f.lfs_pointer = true;
+                    f.lfs_size_bytes = Some(ptr.size);
+                }
+            }
             files.push(f);
         }
         buf.clear();
@@ -914,6 +1061,8 @@ pub fn parse_unified_diff(raw: &str) -> Vec<DiffFile> {
             f.path = to.trim().to_string();
         } else if let Some(p) = line.strip_prefix("+++ b/") {
             f.path = p.trim().to_string();
+        } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
+            f.binary = true;
         } else if line.starts_with('+') && !line.starts_with("+++") {
             f.additions += 1;
         } else if line.starts_with('-') && !line.starts_with("---") {

@@ -20,7 +20,7 @@ use super::microvm_trust::apply_trust_env;
 use super::microvm_utility::limit_str;
 use super::sandbox_shared::{HOME_PATH, WORKSPACE_PATH};
 use crate::microvm::CacheStats;
-use crate::microvm::cache::{CACHE_KIND_GIT, CACHE_KIND_NIX};
+use crate::microvm::cache::{CACHE_KIND_GIT, CACHE_KIND_LFS, CACHE_KIND_NIX};
 use crate::vmdeps::{
     MAX_REQUEST_PACKAGES, MAX_TOOLBOX_PACKAGES, PackageProgress, RequestProgress,
     normalize_nix_package_list, valid_nix_attr,
@@ -621,6 +621,11 @@ impl MicroVm {
             stats.total_bytes = stats.total_bytes.saturating_add(bucket.bytes);
             stats.buckets.push(bucket);
         }
+        if let Some(lfs) = &self.st.lfs_cache {
+            let bucket = lfs.stats();
+            stats.total_bytes = stats.total_bytes.saturating_add(bucket.bytes);
+            stats.buckets.push(bucket);
+        }
         stats
     }
 
@@ -630,6 +635,12 @@ impl MicroVm {
         if trimmed == CACHE_KIND_GIT {
             return match &self.st.git_mirror {
                 Some(gm) => gm.prune_all(),
+                None => Ok((0, 0)),
+            };
+        }
+        if trimmed == CACHE_KIND_LFS {
+            return match &self.st.lfs_cache {
+                Some(lfs) => lfs.prune_all(),
                 None => Ok((0, 0)),
             };
         }
@@ -643,6 +654,13 @@ impl MicroVm {
             let (gf, gr) = gm.prune_all()?;
             freed = freed.saturating_add(gf);
             removed = removed.saturating_add(gr);
+        }
+        if (trimmed.is_empty() || trimmed == "all")
+            && let Some(lfs) = &self.st.lfs_cache
+        {
+            let (lf, lr) = lfs.prune_all()?;
+            freed = freed.saturating_add(lf);
+            removed = removed.saturating_add(lr);
         }
         Ok((freed, removed))
     }
@@ -658,6 +676,12 @@ impl MicroVm {
         if kind.trim() == CACHE_KIND_GIT {
             return match &self.st.git_mirror {
                 Some(gm) => gm.prune_lru(max_age, max_bytes),
+                None => Ok((0, 0)),
+            };
+        }
+        if kind.trim() == CACHE_KIND_LFS {
+            return match &self.st.lfs_cache {
+                Some(lfs) => lfs.prune_lru(max_age, max_bytes),
                 None => Ok((0, 0)),
             };
         }

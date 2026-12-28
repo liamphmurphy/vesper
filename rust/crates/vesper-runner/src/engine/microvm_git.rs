@@ -58,9 +58,10 @@ use super::microvm_backend::{GitProxy, MicroVm, path_clean, path_join, proxy_cli
 use super::pr_gates::{PR_GATE_MAX_FILE_BYTES, PushGateBase, split_non_empty_lines};
 use super::push_staging::{
     BASE_MARKER, BUNDLE_MARKER, HostGitPusher, PUSH_ROOT, STAGED_MARKER, WORKFLOWS_MARKER,
-    bundle_path, bundle_script, https_url, last_line, marker_value, parse_repo,
-    parse_target_tip_markers, push_bundle_script, push_checkpoint_bundle_script, push_error_detail,
-    redact_and_budget_code_changes, stage_dir, staging_branch,
+    bundle_path, bundle_script, bundle_script_with_lfs, https_url, last_line, lfs_manifest_path,
+    marker_value, parse_repo, parse_target_tip_markers, push_bundle_script,
+    push_checkpoint_bundle_script, push_error_detail, redact_and_budget_code_changes, stage_dir,
+    staging_branch,
 };
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::subagent_worktree::last_lines;
@@ -87,23 +88,41 @@ impl HostGitBackend for MicroVm {
     }
 }
 
-/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy_with_mirror`]
+/// Concrete [`GitProxy`] implementation backed by [`new_git_upload_proxy_with_stores`]
 /// and [`rewrite_git_instead_of_env`].
 #[derive(Clone, Default)]
 pub struct GitUploadProxy {
     mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 }
 
 impl GitUploadProxy {
     /// Creates a proxy backed by a shared host bare [`GitMirrorStore`].
     pub fn with_mirror(mirror: Option<Arc<GitMirrorStore>>) -> Self {
-        Self { mirror }
+        Self {
+            mirror,
+            lfs_cache: None,
+        }
+    }
+
+    /// Creates a proxy backed by both a shared host bare [`GitMirrorStore`] and
+    /// a pull-through [`super::lfs_cache::LfsCacheStore`].
+    pub fn with_stores(
+        mirror: Option<Arc<GitMirrorStore>>,
+        lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
+    ) -> Self {
+        Self { mirror, lfs_cache }
     }
 }
 
 impl GitProxy for GitUploadProxy {
     fn upload_proxy(&self, upstream_base: &str, pat: &str) -> Router {
-        new_git_upload_proxy_with_mirror(upstream_base, pat, self.mirror.clone())
+        new_git_upload_proxy_with_stores(
+            upstream_base,
+            pat,
+            self.mirror.clone(),
+            self.lfs_cache.clone(),
+        )
     }
 
     fn rewrite_instead_of_env(&self, env: &mut HashMap<String, String>, from: &str) {
@@ -930,6 +949,7 @@ struct UploadProxyState {
     target_host: HeaderValue,
     auth_header: Option<HeaderValue>,
     mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 }
 
 fn proxy_error(status: StatusCode, msg: &'static str) -> Response {
@@ -954,7 +974,7 @@ fn bad_gateway_router() -> Router {
 /// read-only smart-HTTP `git-upload-pack` fetches with host-injected PAT while
 /// rejecting `git-receive-pack` pushes, path traversal, and unrelated paths.
 pub fn new_git_upload_proxy(github_base_url: &str, token: &str) -> Router {
-    new_git_upload_proxy_with_mirror(github_base_url, token, None)
+    new_git_upload_proxy_with_stores(github_base_url, token, None, None)
 }
 
 /// Like [`new_git_upload_proxy`], optionally backed by a shared host bare
@@ -964,6 +984,18 @@ pub fn new_git_upload_proxy_with_mirror(
     github_base_url: &str,
     token: &str,
     mirror: Option<Arc<GitMirrorStore>>,
+) -> Router {
+    new_git_upload_proxy_with_stores(github_base_url, token, mirror, None)
+}
+
+/// Like [`new_git_upload_proxy_with_mirror`], also enabling the strictly
+/// read-only Git LFS batch proxy and pull-through object cache backed by
+/// `lfs_cache`.
+pub fn new_git_upload_proxy_with_stores(
+    github_base_url: &str,
+    token: &str,
+    mirror: Option<Arc<GitMirrorStore>>,
+    lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 ) -> Router {
     let base = if github_base_url.is_empty() {
         "https://github.com"
@@ -1000,11 +1032,30 @@ pub fn new_git_upload_proxy_with_mirror(
         target_host,
         auth_header,
         mirror,
+        lfs_cache,
     });
     Router::new().fallback(move |req: Request| {
         let state = Arc::clone(&state);
         async move { handle_git_upload_proxy(state, req).await }
     })
+}
+
+fn parse_lfs_cache_path(decoded_path: &str) -> Option<(&str, &str, &str)> {
+    let rest = decoded_path.strip_prefix("/lfs-cache/")?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let oid = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    validate_git_segment(owner)?;
+    let bare_repo = repo.strip_suffix(".git").unwrap_or(repo);
+    validate_git_segment(bare_repo)?;
+    if !vesper_core::lfs::is_valid_lfs_oid(oid) {
+        return None;
+    }
+    Some((owner, bare_repo, oid))
 }
 
 async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> Response {
@@ -1018,15 +1069,98 @@ async fn handle_git_upload_proxy(state: Arc<UploadProxyState>, req: Request) -> 
         return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
     };
     let p = decoded.as_ref();
-    if !raw_path.starts_with("/github/")
-        || !p.starts_with("/github/")
-        || raw_path.contains("..")
+    if raw_path.contains("..")
         || p.contains("..")
         || p.contains('\0')
         || path_clean(raw_path) != raw_path
         || path_clean(p) != p
     {
         return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+    }
+
+    // Read-only LFS pull-through cache download route:
+    // `GET /lfs-cache/{owner}/{repo}/{oid}`
+    if raw_path.starts_with("/lfs-cache/") {
+        if *req.method() != Method::GET || req.uri().query().is_some_and(|q| !q.is_empty()) {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: only GET allowed on /lfs-cache/",
+            );
+        }
+        let Some((owner, bare_repo, oid)) = parse_lfs_cache_path(p) else {
+            return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+        };
+        let Some(lfs_cache) = &state.lfs_cache else {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: LFS cache unavailable",
+            );
+        };
+        let host_hash = upstream_host_hash(&state.target);
+        let mirror_key = format!("{host_hash}/{owner}/{bare_repo}.git");
+        let auth_fp = auth_fingerprint(state.auth_header.as_ref());
+        return lfs_cache
+            .serve_cached_or_fetch(
+                &state.client,
+                &mirror_key,
+                &auth_fp,
+                oid,
+                state.auth_header.is_some(),
+            )
+            .await;
+    }
+
+    if !raw_path.starts_with("/github/") || !p.starts_with("/github/") {
+        return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+    }
+
+    // Read-only Git LFS Batch API proxy:
+    // `POST /github/{owner}/{repo}[.git]/info/lfs/objects/batch`
+    if p.ends_with("/info/lfs/objects/batch") {
+        if *req.method() != Method::POST || req.uri().query().is_some_and(|q| !q.is_empty()) {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: only POST allowed on LFS batch endpoint",
+            );
+        }
+        let Some((owner, repo_seg)) = parse_github_repo_path(p, "/info/lfs/objects/batch") else {
+            return proxy_error(StatusCode::FORBIDDEN, "vesper git proxy: forbidden path");
+        };
+        let Some(lfs_cache) = &state.lfs_cache else {
+            return proxy_error(
+                StatusCode::FORBIDDEN,
+                "vesper git proxy: LFS proxy unavailable",
+            );
+        };
+        let owner = owner.to_owned();
+        let bare_repo = repo_seg.strip_suffix(".git").unwrap_or(repo_seg).to_owned();
+        let Ok(body_bytes) = axum::body::to_bytes(
+            req.into_body(),
+            super::lfs_cache::MAX_LFS_BATCH_REQUEST_BYTES,
+        )
+        .await
+        else {
+            return proxy_error(
+                StatusCode::BAD_REQUEST,
+                "vesper git proxy: invalid LFS batch request body",
+            );
+        };
+        let host_hash = upstream_host_hash(&state.target);
+        let mirror_key = format!("{host_hash}/{owner}/{bare_repo}.git");
+        let auth_fp = auth_fingerprint(state.auth_header.as_ref());
+        return super::lfs_cache::handle_lfs_batch_proxy(
+            &state.client,
+            &state.target,
+            &state.target_host,
+            state.auth_header.as_ref(),
+            lfs_cache,
+            &mirror_key,
+            &auth_fp,
+            &owner,
+            &bare_repo,
+            body_bytes,
+        )
+        .await;
     }
 
     let raw_query = req.uri().query().unwrap_or("");
@@ -1268,6 +1402,61 @@ pub fn rewrite_git_instead_of_env(env: &mut HashMap<String, String>, rewrite_fro
     ] {
         env.insert(format!("GIT_CONFIG_KEY_{idx}"), key.clone());
         env.insert(format!("GIT_CONFIG_VALUE_{idx}"), from.to_string());
+        idx += 1;
+    }
+    env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
+}
+
+/// Hardcoded path of the SHA-256-verified `git-lfs` binary in `agent-base`.
+pub const MICROVM_GIT_LFS_BIN: &str = "/usr/bin/git-lfs";
+
+/// Appends trusted system-only `filter.lfs.*` entries (and optional `lfs.url`
+/// pointing at `http://git.vesper.internal/github/{owner}/{repo}.git/info/lfs`)
+/// into `GIT_CONFIG_*` inside `env`.
+///
+/// Untrusted repository `.git/config` files are still scrubbed of `filter.*`;
+/// Git only invokes `filter.lfs.*` when `.gitattributes` declares `filter=lfs`.
+/// When `lfs_mode == "disabled"`, nothing is injected.
+pub fn inject_microvm_lfs_git_config_env(
+    env: &mut HashMap<String, String>,
+    lfs_mode: &str,
+    primary_repo_url: Option<&str>,
+) {
+    if lfs_mode.trim().eq_ignore_ascii_case("disabled") {
+        return;
+    }
+    let mut idx: usize = env
+        .get("GIT_CONFIG_COUNT")
+        .and_then(|raw| raw.parse::<isize>().ok())
+        .filter(|&n| n > 0)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let mut entries = vec![
+        (
+            "filter.lfs.process",
+            format!("{MICROVM_GIT_LFS_BIN} filter-process"),
+        ),
+        (
+            "filter.lfs.clean",
+            format!("{MICROVM_GIT_LFS_BIN} clean -- %f"),
+        ),
+        (
+            "filter.lfs.smudge",
+            format!("{MICROVM_GIT_LFS_BIN} smudge -- %f"),
+        ),
+        ("filter.lfs.required", "true".to_string()),
+    ];
+    if let Some(repo_url) = primary_repo_url
+        && let Some((owner, repo)) = parse_repo(repo_url)
+    {
+        entries.push((
+            "lfs.url",
+            format!("http://{INTERNAL_GIT_HOST}/github/{owner}/{repo}.git/info/lfs"),
+        ));
+    }
+    for (k, v) in entries {
+        env.insert(format!("GIT_CONFIG_KEY_{idx}"), k.to_string());
+        env.insert(format!("GIT_CONFIG_VALUE_{idx}"), v);
         idx += 1;
     }
     env.insert("GIT_CONFIG_COUNT".to_string(), idx.to_string());
@@ -1704,6 +1893,14 @@ impl PushGateBase for WorkspaceBaseTreeHost<'_> {
     }
 }
 
+async fn cleanup_partial_lfs(blobs: &dyn super::runner_lifecycle::Blobs, keys: &[String]) {
+    for key in keys {
+        let _ = blobs
+            .delete(vesper_core::config::BLOB_LFS_STAGING_BUCKET, key)
+            .await;
+    }
+}
+
 impl Runner {
     /// Stages a push request from the host: bundles the branch in the guest with no credentials,
     /// copies the bundle to a private host directory, pushes to the staging ref from the host with
@@ -1721,13 +1918,25 @@ impl Runner {
     ) -> Result<PushRequest, String> {
         let id = req.id.to_string();
         let guest_bundle = bundle_path(&id);
+        let guest_lfs_manifest = lfs_manifest_path(&id);
         let res = self
-            .stage_on_host_inner(ctx, c, req, dir, repo_url, token, &id, &guest_bundle)
+            .stage_on_host_inner(
+                ctx,
+                c,
+                req,
+                dir,
+                repo_url,
+                token,
+                &id,
+                &guest_bundle,
+                &guest_lfs_manifest,
+            )
             .await;
         let cleanup = format!(
-            "rm -rf {} {}",
+            "rm -rf {} {} {}",
             shell_quote(&stage_dir(&id)),
-            shell_quote(&guest_bundle)
+            shell_quote(&guest_bundle),
+            shell_quote(&guest_lfs_manifest)
         );
         let _ = self
             .run_script(
@@ -1741,6 +1950,167 @@ impl Runner {
         res
     }
 
+    /// Reads the credential-free LFS manifest produced inside the workspace,
+    /// streams each referenced `.git/lfs/objects/<aa>/<bb>/<oid>` file to the
+    /// host, re-verifies its SHA-256 digest and size against server caps, and
+    /// stores the verified bytes in Vesper's `lfs-staging` blob bucket (never
+    /// uploading to GitHub until push approval / auto-ship).
+    pub(super) async fn stage_lfs_objects_from_workspace(
+        &self,
+        ctx: &Ctx,
+        c: &RunCtx,
+        req: &PushRequest,
+        dir: &str,
+        guest_lfs_manifest: &str,
+    ) -> Result<Vec<vesper_core::lfs::StagedLfsObject>, String> {
+        use std::collections::HashSet;
+        use vesper_core::config::BLOB_LFS_STAGING_BUCKET;
+        use vesper_core::lfs::{
+            GuestLfsObject, MAX_LFS_OBJECT_BYTES, MAX_LFS_PUSH_TOTAL_BYTES, StagedLfsObject,
+            is_valid_lfs_oid,
+        };
+
+        const MAX_LFS_MANIFEST_BYTES: u64 = 4 << 20;
+        let host_tmp = HostTempDir::new("vesper-lfs-stage-").map_err(|e| e.to_string())?;
+        let host_manifest = host_tmp.path().join("lfs.json");
+        if let Err(err) = copy_guest_file_to_host(
+            &ctx.cancel,
+            self.backend.as_ref(),
+            &c.run.id.to_string(),
+            guest_lfs_manifest,
+            &host_manifest,
+            MAX_LFS_MANIFEST_BYTES,
+        )
+        .await
+        {
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(Vec::new());
+            }
+            return Err(format!("read staged LFS manifest: {err}"));
+        }
+        let raw_manifest = tokio::fs::read(&host_manifest)
+            .await
+            .map_err(|e| format!("read staged LFS manifest: {e}"))?;
+        if raw_manifest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries: Vec<GuestLfsObject> = serde_json::from_slice(&raw_manifest)
+            .map_err(|e| format!("parse staged LFS manifest: {e}"))?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(blobs) = &self.blobs else {
+            return Err(
+                "This push includes Git LFS objects, but blob storage is not configured on this server."
+                    .to_string(),
+            );
+        };
+
+        let mut staged: Vec<StagedLfsObject> = Vec::with_capacity(entries.len());
+        let mut uploaded_keys: Vec<String> = Vec::new();
+        let mut seen_oids: HashSet<String> = HashSet::new();
+        let mut total_bytes: u64 = 0;
+
+        for entry in entries {
+            if !is_valid_lfs_oid(&entry.oid) {
+                cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                return Err(format!(
+                    "Invalid Git LFS object id {:?} in staged manifest.",
+                    entry.oid
+                ));
+            }
+            if entry.size > MAX_LFS_OBJECT_BYTES {
+                cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                return Err(format!(
+                    "Git LFS object {} ({}) exceeds the {} MiB per-object staging limit.",
+                    entry.path,
+                    vesper_core::lfs::format_lfs_size(entry.size),
+                    MAX_LFS_OBJECT_BYTES >> 20
+                ));
+            }
+            let blob_key = format!("{}/{}", req.id, entry.oid);
+            if seen_oids.insert(entry.oid.clone()) {
+                total_bytes = total_bytes.saturating_add(entry.size);
+                if total_bytes > MAX_LFS_PUSH_TOTAL_BYTES {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Staged Git LFS objects exceed the {} GiB per-push limit.",
+                        MAX_LFS_PUSH_TOTAL_BYTES >> 30
+                    ));
+                }
+                let rel_obj = format!(
+                    ".git/lfs/objects/{}/{}/{}",
+                    &entry.oid[0..2],
+                    &entry.oid[2..4],
+                    entry.oid
+                );
+                let guest_obj_rel = if dir == "." || dir.is_empty() {
+                    rel_obj
+                } else {
+                    path_join(dir, &rel_obj)
+                };
+                let host_obj_path = host_tmp.path().join(format!("{}.bin", entry.oid));
+                if let Err(err) = copy_guest_file_to_host(
+                    &ctx.cancel,
+                    self.backend.as_ref(),
+                    &c.run.id.to_string(),
+                    &guest_obj_rel,
+                    &host_obj_path,
+                    entry.size.min(MAX_LFS_OBJECT_BYTES),
+                )
+                .await
+                {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Failed to read Git LFS object {} ({}): {err}",
+                        entry.oid, entry.path
+                    ));
+                }
+                let bytes = match tokio::fs::read(&host_obj_path).await {
+                    Ok(b) => b,
+                    Err(err) => {
+                        cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                        return Err(format!(
+                            "Failed to read host temp LFS object {}: {err}",
+                            entry.oid
+                        ));
+                    }
+                };
+                let actual_oid = hex::encode(Sha256::digest(&bytes));
+                if actual_oid != entry.oid || bytes.len() as u64 != entry.size {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Git LFS object {} ({}) failed host SHA-256 verification.",
+                        entry.oid, entry.path
+                    ));
+                }
+                if let Err(err) = blobs
+                    .put(
+                        BLOB_LFS_STAGING_BUCKET,
+                        &blob_key,
+                        bytes,
+                        "application/octet-stream",
+                    )
+                    .await
+                {
+                    cleanup_partial_lfs(blobs.as_ref(), &uploaded_keys).await;
+                    return Err(format!(
+                        "Failed to stage Git LFS object {} in Vesper blob store: {err}",
+                        entry.oid
+                    ));
+                }
+                uploaded_keys.push(blob_key.clone());
+            }
+            staged.push(StagedLfsObject {
+                oid: entry.oid,
+                size: entry.size,
+                path: entry.path,
+                blob_key,
+            });
+        }
+        Ok(staged)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn stage_on_host_inner(
         &self,
@@ -1752,6 +2122,7 @@ impl Runner {
         token: &str,
         id: &str,
         guest_bundle: &str,
+        guest_lfs_manifest: &str,
     ) -> Result<PushRequest, String> {
         let staging = staging_branch(req.id);
         let (out, err) = self
@@ -1759,7 +2130,12 @@ impl Runner {
                 ctx,
                 c.run.id,
                 "vesper-push-bundle",
-                &bundle_script(dir, &format!("refs/heads/{}", req.branch), guest_bundle),
+                &bundle_script_with_lfs(
+                    dir,
+                    &format!("refs/heads/{}", req.branch),
+                    guest_bundle,
+                    Some(guest_lfs_manifest),
+                ),
                 &HashMap::new(),
             )
             .await;
@@ -1802,6 +2178,10 @@ impl Runner {
         )
         .await
         .map_err(|e| format!("read staged bundle: {e}"))?;
+
+        let staged_lfs = self
+            .stage_lfs_objects_from_workspace(ctx, c, req, dir, guest_lfs_manifest)
+            .await?;
 
         let host_bare = host_tmp.path().join("stage.git");
         let (out, err) = run_host_push_bundle(
@@ -1907,6 +2287,7 @@ impl Runner {
             &commits,
             &display_files,
             gate_report,
+            Some(serde_json::to_value(&staged_lfs).unwrap_or_else(|_| serde_json::json!([]))),
         )
         .await
     }
@@ -1923,6 +2304,7 @@ impl Runner {
         commits: &[Commit],
         files: &[CodeChange],
         gate_report: Option<Value>,
+        lfs_objects: Option<Value>,
     ) -> Result<PushRequest, String> {
         let p = SetPushRequestStagedParams {
             id: req.id,
@@ -1933,6 +2315,7 @@ impl Runner {
             commits: serde_json::to_value(commits).unwrap_or(Value::Null),
             files: serde_json::to_value(files).unwrap_or(Value::Null),
             gate_report,
+            lfs_objects,
         };
         match cancellable(ctx, async {
             set_push_request_staged(&self.pool, &p).await.map_err(db)
@@ -2057,6 +2440,7 @@ impl Runner {
             &commits,
             &display,
             gate_report,
+            None,
         )
         .await
         .map(Some)

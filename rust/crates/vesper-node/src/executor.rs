@@ -837,6 +837,24 @@ impl ProcessTurnExecutor {
         // the credentials, spec and adapter env, which override them.
         let mut launch_env = self.cfg.extra_env.clone();
         launch_env.extend(launch_env_base.clone());
+        let lfs_mode = spec.effective_lfs_mode();
+        if lfs_mode != "disabled"
+            && let Some(git_lfs_bin) = crate::git::detect_verified_git_lfs_binary()
+        {
+            let activate = lfs_mode == "enabled"
+                || spec.repo_checkouts.iter().any(|repo| {
+                    resolve_repo_target_dir(workspace_dir, &repo.target_dir)
+                        .ok()
+                        .is_some_and(|dir| crate::git::repo_uses_lfs_attributes(&dir))
+                });
+            if activate {
+                crate::git::inject_trusted_lfs_git_config_btree(
+                    &mut launch_env,
+                    &git_lfs_bin,
+                    None,
+                );
+            }
+        }
         launch_env.insert("VESPER_TURN_ID".to_string(), spec.turn_id.clone());
         launch_env.insert("VESPER_RUN_ID".to_string(), spec.run_id.clone());
         // The prompt always goes in a 0600 file in this turn's private

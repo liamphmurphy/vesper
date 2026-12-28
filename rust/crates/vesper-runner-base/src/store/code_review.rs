@@ -91,7 +91,7 @@ pub async fn get_push_request<'e>(
     user_id: Uuid,
 ) -> sqlx::Result<Option<super::models::PushRequest>> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM push_requests WHERE id = $1 AND workspace_id = $2 AND user_id = $3"#,
+        r#"SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report, lfs_objects FROM push_requests WHERE id = $1 AND workspace_id = $2 AND user_id = $3"#,
     )
         .bind(id)
         .bind(workspace_id)
@@ -140,7 +140,7 @@ pub async fn chat_push_requests<'e>(
     chat_id: Uuid,
 ) -> sqlx::Result<Vec<PushRequest>> {
     sqlx::query_as(
-        "SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report FROM (
+        "SELECT id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report, lfs_objects FROM (
   SELECT * FROM push_requests WHERE chat_id = $1
   ORDER BY (state IN ('staging', 'pending', 'pushing')) DESC, created_at DESC LIMIT 20
 ) r ORDER BY created_at, id",
@@ -169,7 +169,7 @@ WHERE run_id = $2 AND (turn_id = $3 OR turn_id IS NULL) AND message_id IS NULL"#
     .map(|_| ())
 }
 
-const PUSH_REQUEST_COLUMNS: &str = "id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report";
+const PUSH_REQUEST_COLUMNS: &str = "id, workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, base_branch, base_sha, head_sha, staging_ref, commits, files, title, body, draft, state, auto, pr_url, pr_number, error, created_at, decided_at, turn_id, message_id, pr_state, pr_synced_at, gate_report, lfs_objects";
 
 /// `SetChatCodeReviewsSettled` (`code_review.sql`).
 pub async fn set_chat_code_reviews_settled<'e>(
@@ -238,6 +238,8 @@ pub struct SetPushRequestStagedParams<'a> {
     pub files: serde_json::Value,
     /// `None` keeps the stored report.
     pub gate_report: Option<serde_json::Value>,
+    /// `None` keeps the stored `lfs_objects` manifest (`[]` on new rows).
+    pub lfs_objects: Option<serde_json::Value>,
 }
 
 /// `SetPushRequestStaged` (`code_review.sql`): `None` when the request is no
@@ -247,7 +249,7 @@ pub async fn set_push_request_staged<'e>(
     p: &SetPushRequestStagedParams<'_>,
 ) -> sqlx::Result<Option<PushRequest>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE($8::jsonb, gate_report)
+        "UPDATE push_requests SET state = 'pending', base_branch = $2, base_sha = $3, head_sha = $4, staging_ref = $5, commits = $6, files = $7, gate_report = COALESCE($8::jsonb, gate_report), lfs_objects = COALESCE($9::jsonb, lfs_objects)
 WHERE id = $1 AND state = 'staging' RETURNING {PUSH_REQUEST_COLUMNS}"
     )))
     .bind(p.id)
@@ -258,6 +260,7 @@ WHERE id = $1 AND state = 'staging' RETURNING {PUSH_REQUEST_COLUMNS}"
     .bind(&p.commits)
     .bind(&p.files)
     .bind(&p.gate_report)
+    .bind(&p.lfs_objects)
     .fetch_optional(db)
     .await
 }
@@ -290,6 +293,39 @@ WHERE id = $1 AND state = 'pending' RETURNING {PUSH_REQUEST_COLUMNS}"
     .bind(id)
     .fetch_optional(db)
     .await
+}
+
+/// Returns push requests that are no longer active (`declined`, `failed`,
+/// `pushed`, or older than 7 days and not currently `pushing`) while still
+/// referencing staged Git LFS objects in `lfs_objects`.
+pub async fn stale_lfs_staged_push_requests<'e>(
+    db: impl PgExecutor<'e>,
+    limit: i64,
+) -> sqlx::Result<Vec<(Uuid, serde_json::Value)>> {
+    sqlx::query_as(
+        "SELECT id, lfs_objects FROM push_requests \
+         WHERE jsonb_typeof(lfs_objects) = 'array' \
+           AND jsonb_array_length(lfs_objects) > 0 \
+           AND (state IN ('declined', 'failed', 'pushed') \
+                OR (state != 'pushing' AND created_at < now() - interval '7 days')) \
+         ORDER BY created_at ASC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Clears `push_requests.lfs_objects` after staged blobs have been deleted from
+/// the `lfs-staging` bucket.
+pub async fn clear_push_request_lfs_objects<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE push_requests SET lfs_objects = '[]'::jsonb WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// `PushedChatPRsForRepo` (`code_review.sql`).

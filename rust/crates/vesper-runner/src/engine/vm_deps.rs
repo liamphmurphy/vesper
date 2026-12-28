@@ -19,10 +19,11 @@ use super::execution::{Ctx, cancellable, control, db};
 use super::process::CONTROL_TIMEOUT;
 use super::runner_lifecycle::{Runner, short_id};
 use crate::microvm::cache::{
-    CACHE_KIND_CRATES, CACHE_KIND_GIT, CACHE_KIND_NIX, DEFAULT_BUILD_CACHE_MAX_AGE,
+    CACHE_KIND_CRATES, CACHE_KIND_GIT, CACHE_KIND_LFS, CACHE_KIND_NIX, DEFAULT_BUILD_CACHE_MAX_AGE,
     DEFAULT_BUILD_CACHE_MAX_BYTES, DEFAULT_BUILD_CACHE_PER_REPO_MAX_BYTES,
     DEFAULT_CRATES_CACHE_MAX_BYTES, DEFAULT_GIT_CACHE_MAX_AGE, DEFAULT_GIT_CACHE_MAX_BYTES,
-    DEFAULT_NIX_CACHE_MAX_AGE, DEFAULT_NIX_CACHE_MAX_BYTES,
+    DEFAULT_LFS_CACHE_MAX_AGE, DEFAULT_LFS_CACHE_MAX_BYTES, DEFAULT_NIX_CACHE_MAX_AGE,
+    DEFAULT_NIX_CACHE_MAX_BYTES,
 };
 use crate::personas::store::get_persona;
 use crate::runs::PURPOSE_CHAT;
@@ -1057,6 +1058,14 @@ impl Runner {
             .cfg
             .git_cache_max_age
             .unwrap_or(DEFAULT_GIT_CACHE_MAX_AGE);
+        let lfs_max_bytes = self
+            .cfg
+            .lfs_cache_max_bytes
+            .unwrap_or(DEFAULT_LFS_CACHE_MAX_BYTES);
+        let lfs_max_age = self
+            .cfg
+            .lfs_cache_max_age
+            .unwrap_or(DEFAULT_LFS_CACHE_MAX_AGE);
 
         let mut any_removed = false;
 
@@ -1145,6 +1154,27 @@ impl Runner {
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(%err, "prune git mirror cache LRU"),
+            }
+        }
+
+        if !lfs_max_age.is_zero() || lfs_max_bytes > 0 {
+            let lru_lfs = Arc::clone(&lru);
+            let pruned = tokio::task::spawn_blocking(move || {
+                lru_lfs.prune_cache_lru(CACHE_KIND_LFS, lfs_max_age, lfs_max_bytes)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match pruned {
+                Ok((freed, removed)) if removed > 0 => {
+                    tracing::info!(
+                        removed,
+                        freed_bytes = freed,
+                        "pruned stale host Git LFS cache entries"
+                    );
+                    any_removed = true;
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(%err, "prune Git LFS cache LRU"),
             }
         }
 

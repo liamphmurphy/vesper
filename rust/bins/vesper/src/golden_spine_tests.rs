@@ -2833,3 +2833,426 @@ async fn golden_spine_publisher_page_serves_cached_image_bytes() {
         "expected a product photo, got {w}x{h}"
     );
 }
+
+#[tokio::test]
+async fn golden_spine_git_lfs_stages_to_blob_store_then_uploads_on_approval_and_cleans_up() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::routing::{delete, get, post, put};
+    use sha2::{Digest as _, Sha256};
+    use vesper_core::config::BLOB_LFS_STAGING_BUCKET;
+    use vesper_runner::engine::execution::Ctx;
+    use vesper_runner::engine::host_backend::HostWorkspaces;
+    use vesper_runner::engine::microvm_git::HostGit;
+    use vesper_runner::engine::push_staging::{HostGitPusher, staging_branch};
+    use vesper_runner::engine::runner_lifecycle::{Blobs, Config as RunnerConfig, RunCtx, Runner};
+    use vesper_runner::personas::prgates_policy::PRESET_STANDARD;
+
+    struct SpineBlobs(Arc<blob::Store>);
+    impl Blobs for SpineBlobs {
+        fn put<'a>(
+            &'a self,
+            bucket: &'a str,
+            key: &'a str,
+            body: Vec<u8>,
+            content_type: &'a str,
+        ) -> BoxFuture<'a, Result<(), vesper_core::error::AppError>> {
+            Box::pin(async move {
+                let len = body.len() as u64;
+                self.0
+                    .put(bucket, key, std::io::Cursor::new(body), len, content_type)
+                    .await
+                    .map_err(|e| vesper_core::error::AppError::internal(e.to_string()))
+            })
+        }
+        fn delete<'a>(
+            &'a self,
+            bucket: &'a str,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<(), vesper_core::error::AppError>> {
+            Box::pin(async move {
+                self.0
+                    .delete(bucket, key)
+                    .await
+                    .map_err(|e| vesper_core::error::AppError::internal(e.to_string()))
+            })
+        }
+    }
+
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    spine
+        .blobs
+        .ensure_bucket(BLOB_LFS_STAGING_BUCKET)
+        .await
+        .expect("ensure lfs-staging bucket");
+
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // Prepare a real chat + run + workspace with an LFS-tracked asset commit.
+    let chat_id = spine.new_chat("LFS Game Assets").await;
+    let run_id = Uuid::new_v4();
+    let agent_id: Uuid = sqlx::query_scalar("SELECT agent_id FROM chat_sessions WHERE id = $1")
+        .bind(chat_id)
+        .fetch_one(&spine.pool)
+        .await
+        .expect("chat agent_id");
+    let persona_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name, pr_gates) \
+         VALUES ($1, $2, 'LfsTester', $3) RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(spine.user_id)
+    .bind(serde_json::json!({
+        "preset": PRESET_STANDARD,
+        "build": false,
+        "lint": false,
+        "tests": false,
+        "base_is_current": false,
+        "clean_worktree": false,
+        "pr_contract": false
+    }))
+    .fetch_one(&spine.pool)
+    .await
+    .expect("persona");
+
+    sqlx::query(
+        "INSERT INTO runs (id, workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose) \
+         VALUES ($1, $2, $3, 'managed', 'running', '{}'::jsonb, 'claude_code', 'claude-sonnet-4-6', 'chat')",
+    )
+    .bind(run_id)
+    .bind(spine.workspace_id)
+    .bind(agent_id)
+    .execute(&spine.pool)
+    .await
+    .expect("insert run");
+    sqlx::query("UPDATE chat_sessions SET current_run_id = $2 WHERE id = $1")
+        .bind(chat_id)
+        .bind(run_id)
+        .execute(&spine.pool)
+        .await
+        .expect("bind run");
+
+    let host_root = tempfile::tempdir().expect("host_root");
+    let ws = host_root.path().join("workspaces").join(run_id.to_string());
+    let bare = host_root.path().join("origin.git");
+    let checkout = ws.join("game");
+    std::fs::create_dir_all(&ws).unwrap();
+    run_git(
+        host_root.path(),
+        &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+    );
+    run_git(
+        &ws,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            checkout.to_str().unwrap(),
+        ],
+    );
+    run_git(&checkout, &["config", "user.name", "Judy"]);
+    run_git(&checkout, &["config", "user.email", "judy@vesper.local"]);
+    std::fs::write(
+        checkout.join(".gitattributes"),
+        "*.png filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    run_git(&checkout, &["add", ".gitattributes"]);
+    run_git(&checkout, &["commit", "-qm", "Enable LFS"]);
+    run_git(&checkout, &["push", "-q", "origin", "HEAD:main"]);
+
+    run_git(&checkout, &["checkout", "-q", "-b", "feat/hero-sprite"]);
+    let asset_bytes = b"\x89PNG\r\n\x1a\nfake-hero-sprite-sheet-binary-data-0123456789".to_vec();
+    let asset_oid = hex::encode(Sha256::digest(&asset_bytes));
+    let asset_size = asset_bytes.len() as u64;
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{asset_oid}\nsize {asset_size}\n"
+    );
+    std::fs::create_dir_all(checkout.join("assets")).unwrap();
+    std::fs::write(checkout.join("assets/hero.png"), &pointer).unwrap();
+    let lfs_obj = checkout
+        .join(".git/lfs/objects")
+        .join(&asset_oid[0..2])
+        .join(&asset_oid[2..4])
+        .join(&asset_oid);
+    std::fs::create_dir_all(lfs_obj.parent().unwrap()).unwrap();
+    std::fs::write(&lfs_obj, &asset_bytes).unwrap();
+    run_git(&checkout, &["add", "assets/hero.png"]);
+    run_git(&checkout, &["commit", "-qm", "Add hero sprite sheet"]);
+
+    // Mock GitHub REST + LFS Batch server to verify upload ordering & staging isolation.
+    let gh_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let uploaded_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let gh_base = format!("http://{}", listener.local_addr().unwrap());
+
+    let ev_batch = Arc::clone(&gh_events);
+    let ev_put = Arc::clone(&gh_events);
+    let ev_ver = Arc::clone(&gh_events);
+    let ev_ref = Arc::clone(&gh_events);
+    let up_c = Arc::clone(&uploaded_bytes);
+    let oid_c = asset_oid.clone();
+    let gh_base_c = gh_base.clone();
+
+    let mock_gh = Router::new()
+        .route(
+            "/acme/game.git/info/lfs/objects/batch",
+            post(move |body: Bytes| {
+                let ev = Arc::clone(&ev_batch);
+                let oid = oid_c.clone();
+                let base = gh_base_c.clone();
+                async move {
+                    ev.lock().unwrap().push("lfs_batch".to_string());
+                    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(parsed["operation"], "upload");
+                    let resp = serde_json::json!({
+                        "transfer": "basic",
+                        "objects": [{
+                            "oid": oid,
+                            "size": asset_size,
+                            "actions": {
+                                "upload": { "href": format!("{base}/lfs-upload/{oid}") },
+                                "verify": { "href": format!("{base}/lfs-verify") }
+                            }
+                        }]
+                    });
+                    axum::Json(resp)
+                }
+            }),
+        )
+        .route(
+            "/lfs-upload/{oid}",
+            put(move |body: Bytes| {
+                let ev = Arc::clone(&ev_put);
+                let up = Arc::clone(&up_c);
+                async move {
+                    ev.lock().unwrap().push("lfs_put".to_string());
+                    *up.lock().unwrap() = body.to_vec();
+                    axum::http::StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/lfs-verify",
+            post(move || {
+                let ev = Arc::clone(&ev_ver);
+                async move {
+                    ev.lock().unwrap().push("lfs_verify".to_string());
+                    axum::http::StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/repos/acme/game/compare/{spec}",
+            get(|| async { axum::Json(serde_json::json!({"behind_by": 0, "ahead_by": 1})) }),
+        )
+        .route(
+            "/repos/acme/game/git/ref/{*rest}",
+            get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/repos/acme/game/git/refs",
+            post(move || {
+                let ev = Arc::clone(&ev_ref);
+                async move {
+                    ev.lock().unwrap().push("git_ref_create".to_string());
+                    (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(serde_json::json!({"ref": "refs/heads/feat/hero-sprite"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/repos/acme/game/pulls",
+            get(|| async { axum::Json(serde_json::json!([])) }).post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    axum::Json(serde_json::json!({
+                        "number": 42,
+                        "node_id": "PR_42",
+                        "html_url": "https://github.com/acme/game/pull/42",
+                        "title": "Add hero sprite sheet",
+                        "body": "",
+                        "draft": false,
+                        "state": "open"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/game/statuses/{sha}",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    axum::Json(serde_json::json!({})),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/game/git/refs/{*rest}",
+            delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let gh_task = tokio::spawn(async move {
+        axum::serve(listener, mock_gh).await.unwrap();
+    });
+
+    // Stage the push via HostGit::stage_on_host against the local bare repo.
+    let push_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests \
+             (workspace_id, user_id, chat_id, run_id, persona_id, agent_id, repo_url, branch, title, state) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'https://github.com/acme/game.git', 'feat/hero-sprite', 'Add hero sprite sheet', 'staging') \
+         RETURNING id",
+    )
+    .bind(spine.workspace_id)
+    .bind(spine.user_id)
+    .bind(chat_id)
+    .bind(run_id)
+    .bind(persona_id)
+    .bind(agent_id)
+    .fetch_one(&spine.pool)
+    .await
+    .expect("insert push_request");
+
+    let backend = Arc::new(HostWorkspaces::new(host_root.path()));
+    let mut runner = Runner::new(RunnerConfig::default(), spine.pool.clone(), backend);
+    runner.blobs = Some(Arc::new(SpineBlobs(Arc::clone(&spine.blobs))));
+    let run_row: vesper_runner::store::models::Run =
+        sqlx::query_as("SELECT * FROM runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&spine.pool)
+            .await
+            .expect("get run");
+    let agent_row: vesper_runner::agents::Agent =
+        sqlx::query_as("SELECT * FROM agents WHERE id = $1")
+            .bind(agent_id)
+            .fetch_one(&spine.pool)
+            .await
+            .expect("get agent");
+    let run_ctx = RunCtx {
+        run: run_row,
+        label: "lfs-test".to_string(),
+        title: "LFS Game Assets".to_string(),
+        repo_url: Some("https://github.com/acme/game.git".to_string()),
+        default_branch: "main".to_string(),
+        agent: agent_row,
+        spec: vesper_harness::agentdef::Resolved::default(),
+        chat_repo_at_start: None,
+        chat_id,
+        streamer: None,
+        skill_reads: None,
+        turn_env: None,
+        pr_gate_cache: None,
+        remediation_attempt: 0,
+    };
+    let req_row = vesper_runner::store::code_review::get_push_request(
+        &spine.pool,
+        push_id,
+        spine.workspace_id,
+        spine.user_id,
+    )
+    .await
+    .expect("get push_request")
+    .expect("row");
+
+    let staged = HostGit
+        .stage_on_host(
+            &runner,
+            &Ctx::default(),
+            &run_ctx,
+            &req_row,
+            "game",
+            bare.to_str().unwrap(),
+            "test-token",
+        )
+        .await
+        .expect("stage_on_host");
+
+    // 1. Staged push is pending, carries structured LFS diff + lfs_objects manifest,
+    //    gates passed (binary_unscanned_files=1, test_paired skipped), blob is in
+    //    lfs-staging, and ZERO uploads hit GitHub yet!
+    assert_eq!(staged.state, "pending");
+    assert_eq!(
+        staged.staging_ref.as_deref(),
+        Some(staging_branch(push_id).as_str())
+    );
+    let staged_lfs = vesper_core::lfs::parse_staged_lfs_objects(&staged.lfs_objects);
+    assert_eq!(staged_lfs.len(), 1);
+    assert_eq!(staged_lfs[0].oid, asset_oid);
+    assert_eq!(staged_lfs[0].size, asset_size);
+    assert_eq!(staged_lfs[0].path, "assets/hero.png");
+    assert!(
+        staged.files.to_string().contains("[Git LFS · "),
+        "expected structured LFS summary in staged files: {}",
+        staged.files
+    );
+    let gate_json = staged
+        .gate_report
+        .as_ref()
+        .expect("gate_report")
+        .to_string();
+    assert!(
+        gate_json.contains("binary_unscanned_files=1"),
+        "expected binary_unscanned_files=1 in gate_report: {gate_json}"
+    );
+    assert!(
+        spine
+            .blobs
+            .get(BLOB_LFS_STAGING_BUCKET, &staged_lfs[0].blob_key)
+            .await
+            .is_ok(),
+        "LFS blob must be staged in lfs-staging bucket"
+    );
+    assert!(
+        gh_events.lock().unwrap().is_empty(),
+        "staging must NOT upload LFS blobs to GitHub before approval"
+    );
+
+    // 2. Approve & ship -> uploads LFS batch + PUT + verify BEFORE creating branch ref,
+    //    opens PR #42, and cleans up staged blob from lfs-staging!
+    let mut db_req: vesper_db::models::PushRequest =
+        sqlx::query_as("SELECT * FROM push_requests WHERE id = $1")
+            .bind(push_id)
+            .fetch_one(&spine.pool)
+            .await
+            .expect("db push_request");
+    db_req.auto = false;
+    db_req.decided_at = Some(chrono::Utc::now());
+
+    let gh = vesper_dev::pushreq::GitHub::with_base_url(gh_base, "test-token");
+    let ship_res = vesper_dev::pushreq::ship_with_blobs(&gh, Some(&spine.blobs), &db_req)
+        .await
+        .expect("ship_with_blobs");
+    assert_eq!(ship_res.pr_number, 42);
+    assert_eq!(*uploaded_bytes.lock().unwrap(), asset_bytes);
+    assert_eq!(
+        *gh_events.lock().unwrap(),
+        vec!["lfs_batch", "lfs_put", "lfs_verify", "git_ref_create"]
+    );
+    assert!(
+        spine
+            .blobs
+            .get(BLOB_LFS_STAGING_BUCKET, &staged_lfs[0].blob_key)
+            .await
+            .is_err(),
+        "staged LFS blob must be cleaned up after ship"
+    );
+
+    gh_task.abort();
+    spine.stop().await;
+}

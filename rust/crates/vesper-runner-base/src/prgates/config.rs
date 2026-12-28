@@ -703,6 +703,18 @@ pub struct RepoConfig {
         deserialize_with = "scalar_strings"
     )]
     pub ignore_globs: Vec<String>,
+    /// Maximum allowed size in bytes for raw non-LFS binary files added or
+    /// modified in a PR. Catches agents committing oversized assets outside
+    /// `.gitattributes` / Git LFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_non_lfs_binary_bytes: Option<u64>,
+    /// Path globs whose matching files must be tracked via Git LFS (`.gitattributes`).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "scalar_strings"
+    )]
+    pub lfs_required_globs: Vec<String>,
 }
 
 /// The effective repository configuration after the 3-tier merge.
@@ -809,6 +821,8 @@ impl RepoConfig {
             && self.forbidden_patterns.is_empty()
             && self.test_globs.is_empty()
             && self.ignore_globs.is_empty()
+            && self.max_non_lfs_binary_bytes.is_none()
+            && self.lfs_required_globs.is_empty()
     }
 
     /// Trims fields, checks limits, verifies regex syntax and keeps dirs
@@ -1019,6 +1033,21 @@ impl RepoConfig {
         if self.ignore_globs.len() > MAX_GLOBS_PER_LIST {
             return Err(AppError::invalid(
                 "gate_config.ignore_globs",
+                format!("at most {MAX_GLOBS_PER_LIST} globs"),
+            ));
+        }
+        if let Some(limit) = self.max_non_lfs_binary_bytes
+            && limit == 0
+        {
+            return Err(AppError::invalid(
+                "gate_config.max_non_lfs_binary_bytes",
+                "must be a positive byte count when set",
+            ));
+        }
+        self.lfs_required_globs = clean_string_list(&self.lfs_required_globs);
+        if self.lfs_required_globs.len() > MAX_GLOBS_PER_LIST {
+            return Err(AppError::invalid(
+                "gate_config.lfs_required_globs",
                 format!("at most {MAX_GLOBS_PER_LIST} globs"),
             ));
         }
@@ -1372,6 +1401,8 @@ const CONFIG_KEYS_V1: &[&str] = &[
     "forbidden_patterns",
     "test_globs",
     "ignore_globs",
+    "max_non_lfs_binary_bytes",
+    "lfs_required_globs",
 ];
 const CONFIG_KEYS_V2: &[&str] = &[
     "version",
@@ -1382,6 +1413,8 @@ const CONFIG_KEYS_V2: &[&str] = &[
     "forbidden_patterns",
     "test_globs",
     "ignore_globs",
+    "max_non_lfs_binary_bytes",
+    "lfs_required_globs",
 ];
 const COMMAND_SET_KEYS: &[&str] = &["build", "lint", "tests", "codegen"];
 const COMMAND_KEYS_V1: &[&str] = &[
@@ -1653,6 +1686,15 @@ pub fn resolve(
         &over.ignore_globs,
         &checked_in.ignore_globs,
         &inferred.ignore_globs,
+    ]);
+    res.config.max_non_lfs_binary_bytes = over
+        .max_non_lfs_binary_bytes
+        .or(checked_in.max_non_lfs_binary_bytes)
+        .or(inferred.max_non_lfs_binary_bytes);
+    res.config.lfs_required_globs = merge_unique_strings(&[
+        &over.lfs_required_globs,
+        &checked_in.lfs_required_globs,
+        &inferred.lfs_required_globs,
     ]);
 
     res.primary_source = if !over.is_empty() {

@@ -2475,6 +2475,44 @@ impl Runner {
         let mut secrets_checked = false;
         let mut secrets_failed = false;
         if input.policy.no_secrets_and_patterns {
+            let mut secrets_cfg = resolved.config.clone();
+            if secrets_cfg.max_non_lfs_binary_bytes.is_none()
+                && let Some(attrs) = input.sources.read_base_file(ctx, ".gitattributes").await
+                && String::from_utf8_lossy(&attrs).lines().any(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.starts_with('#')
+                        && trimmed
+                            .split_whitespace()
+                            .skip(1)
+                            .any(|attr| attr == "filter=lfs")
+                })
+            {
+                secrets_cfg.max_non_lfs_binary_bytes =
+                    Some(vesper_core::lfs::DEFAULT_MAX_NON_LFS_BINARY_BYTES);
+            }
+            let mut files_for_scan = input.files.clone();
+            if secrets_cfg.max_non_lfs_binary_bytes.is_some() && is_commit(&input.head_sha) {
+                for f in &mut files_for_scan {
+                    if f.status != "deleted" && f.binary && !f.lfs_pointer && f.size_bytes.is_none()
+                    {
+                        let spec = format!("{}:{}", input.head_sha, f.path);
+                        if let Ok((out, _, 0)) = self
+                            .git_cmd(
+                                ctx,
+                                &input.run_id.to_string(),
+                                in_repository(&input.dir),
+                                None,
+                                256,
+                                &["cat-file", "-s", &spec],
+                            )
+                            .await
+                            && let Ok(sz) = String::from_utf8_lossy(&out).trim().parse::<u64>()
+                        {
+                            f.size_bytes = Some(sz);
+                        }
+                    }
+                }
+            }
             let res = run
                 .run_check(
                     GATE_NO_SECRETS_AND_PATTERNS,
@@ -2483,7 +2521,7 @@ impl Runner {
                     "security",
                     primary,
                     "",
-                    async { check_secrets_and_patterns(&resolved.config, &input.files) },
+                    async { check_secrets_and_patterns(&secrets_cfg, &files_for_scan) },
                 )
                 .await;
             secrets_checked = true;
@@ -3996,6 +4034,10 @@ pub fn code_changes_to_diff_files(changes: &[CodeChange]) -> Vec<DiffFile> {
             additions: ch.additions,
             deletions: ch.deletions,
             patch: ch.patch.clone().unwrap_or_default(),
+            binary: ch.binary,
+            lfs_pointer: ch.lfs.is_some(),
+            lfs_size_bytes: ch.lfs.as_ref().map(|l| l.size),
+            size_bytes: ch.size_bytes,
         })
         .collect()
 }

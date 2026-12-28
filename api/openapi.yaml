@@ -8401,6 +8401,7 @@ components:
         outbox_max_file_mb: { type: integer, minimum: 1, maximum: 100, description: "Maximum single outbox file size in MiB (default 20)" }
         audio_max_output_mb: { type: integer, minimum: 1, maximum: 150, description: "Maximum generated audio output file size in MiB (default 25)" }
         max_host_bundle_mb: { type: integer, minimum: 16, maximum: 1024, description: "Maximum host git push/checkpoint bundle size in MiB (default 256)" }
+        lfs_mode: { type: string, enum: [auto, enabled, disabled], description: "Git LFS filter binding policy for turns in this Space (default auto: activates when .gitattributes declares filter=lfs)" }
     SpaceCoordinatorState:
       type: string
       enum: [working, waiting_on_you, ready_for_review, paused_budget, resolved]
@@ -11200,6 +11201,15 @@ components:
         checklist_state:
           type: object
           additionalProperties: { type: boolean }
+    LfsChangeInfo:
+      type: object
+      required: [size, summary]
+      properties:
+        oid: { type: string, description: "New Git LFS object SHA-256 OID (empty when deleted)" }
+        size: { type: integer, description: "New Git LFS object size in bytes (0 when deleted)" }
+        old_oid: { type: string, description: "Previous Git LFS object SHA-256 OID for modified/deleted pointers" }
+        old_size: { type: integer, description: "Previous Git LFS object size in bytes for modified/deleted pointers" }
+        summary: { type: string, description: "Structured single-line Git LFS asset diff summary" }
     ChatCodeChange:
       type: object
       required: [path, status, additions, deletions, binary, truncated]
@@ -11213,6 +11223,8 @@ components:
         binary: { type: boolean, description: "Binary files have no patch" }
         patch: { type: string, description: "The file's unified diff hunks (from the first @@ line; no diff --git header), at most 40 KB; absent for binary files or when the turn's total budget (200 KB) ran out" }
         truncated: { type: boolean, description: The patch was cut short or left out to stay within the limits }
+        lfs: { $ref: "#/components/schemas/LfsChangeInfo", description: "Structured Git LFS pointer metadata when the changed file is tracked by Git LFS" }
+        size_bytes: { type: integer, description: "Raw blob size in bytes when measured for binary policy checks" }
     CodeCommit:
       type: object
       required: [sha, subject]

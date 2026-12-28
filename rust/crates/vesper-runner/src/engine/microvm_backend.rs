@@ -42,6 +42,9 @@ use super::microvm_hostfolders::{
 /// Host-only env carrying the attached repository URL/key for per-repo caches
 /// (macOS sandbox cache and Rust build cache). Never forwarded into guest VMs.
 pub const HOST_REPO_KEY_ENV: &str = "VESPER_HOST_REPO_KEY";
+/// Host-only per-turn Git LFS activation policy (`"auto"`, `"enabled"`, or
+/// `"disabled"`), stripped by [`host_only_env`] before entering the guest VM.
+pub const HOST_LFS_MODE_ENV: &str = "VESPER_HOST_LFS_MODE";
 
 /// Host-only env controlling whether host `sandbox-exec` macOS builds are
 /// permitted for the current run's repository (`"0"` = untrusted, refuse `mac`;
@@ -161,6 +164,7 @@ pub struct MicroVmConfig {
     pub api_upstream: String,
     pub cache_store: Option<Arc<CacheStore>>,
     pub git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
+    pub lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
     pub cache_handler: Option<Router>,
     pub git_handler: Option<Router>,
     /// Defaults to `https://github.com`.
@@ -301,6 +305,9 @@ pub(crate) struct State {
     pub(crate) auth_sync: AuthCoordinator,
     /// Shared host bare git mirror backing `http://git.vesper.internal`.
     pub(crate) git_mirror: Option<Arc<super::microvm_git::GitMirrorStore>>,
+    /// Shared host pull-through Git LFS object cache backing
+    /// `http://git.vesper.internal/lfs-cache/`.
+    pub(crate) lfs_cache: Option<Arc<super::lfs_cache::LfsCacheStore>>,
 }
 
 /// Runs each Vesper run in an isolated NIC-less Linux microVM.
@@ -561,6 +568,7 @@ pub fn host_only_env(k: &str) -> bool {
             | "GIT_PAT"
             | SSH_KEY_ENV
             | HOST_REPO_KEY_ENV
+            | HOST_LFS_MODE_ENV
             | HOST_ALLOW_MAC_SANDBOX_ENV
     )
 }
@@ -652,6 +660,11 @@ impl MicroVm {
                 .as_ref()
                 .map(|c| super::microvm_git::GitMirrorStore::new(c.dir().join("git")))
         });
+        let lfs_cache = cfg.lfs_cache.clone().or_else(|| {
+            cfg.cache_store
+                .as_ref()
+                .map(|c| super::lfs_cache::LfsCacheStore::new(c.dir().join("lfs")))
+        });
         MicroVm {
             cfg: Arc::new(cfg),
             st: Arc::new(State {
@@ -671,6 +684,7 @@ impl MicroVm {
                 ),
                 auth_sync: AuthCoordinator::new(),
                 git_mirror,
+                lfs_cache,
             }),
         }
     }
@@ -1601,26 +1615,35 @@ impl MicroVm {
             }
             env.insert(k.clone(), v.clone());
         }
+        let explicit_repo_key = spec.env.get(HOST_REPO_KEY_ENV);
+        let repo_key = explicit_repo_key
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let lfs_mode = spec
+            .env
+            .get(HOST_LFS_MODE_ENV)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto");
         // An SSH-URL checkout fetches through the same host proxy as an HTTPS
         // one (rewrite_instead_of_env), so the deploy key never enters the VM.
         if !git_pat.is_empty()
             || !env_of(SSH_KEY_ENV).is_empty()
             || !self.cfg.git_upstream_base.is_empty()
         {
-            let default_proxy =
-                super::microvm_git::GitUploadProxy::with_mirror(self.st.git_mirror.clone());
+            let default_proxy = super::microvm_git::GitUploadProxy::with_stores(
+                self.st.git_mirror.clone(),
+                self.st.lfs_cache.clone(),
+            );
             let gp: &dyn GitProxy = self.cfg.git_proxy.as_deref().unwrap_or(&default_proxy);
             if let Some(eg) = &eg {
                 eg.set_git_handler(Some(gp.upload_proxy(&self.cfg.git_upstream_base, &git_pat)));
                 git_proxy_set = true;
             }
             gp.rewrite_instead_of_env(&mut env, &self.cfg.git_rewrite_from);
+            super::microvm_git::inject_microvm_lfs_git_config_env(&mut env, lfs_mode, repo_key);
         }
         let pg_proxy_set = self.attach_playground_proxy(&spec, &mut env, eg.as_ref());
-        let explicit_repo_key = spec.env.get(HOST_REPO_KEY_ENV);
-        let repo_key = explicit_repo_key
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty());
         // Scope per-repo Rust build cache (sccache WebDAV) strictly on the host
         // via http::Extensions so guest VMs can never cross repo boundaries.
         // Only clear an existing VM scope when HOST_REPO_KEY_ENV is explicitly

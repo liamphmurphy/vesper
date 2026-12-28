@@ -25,12 +25,15 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// Harness state under `$HOME` a guarded turn may still write: sessions,
 /// settings refreshes and logins (the same names [`crate::contained`] keeps
 /// out of grants).
+#[cfg(any(target_os = "macos", test))]
 const HARNESS_STATE: &[&str] = &[".claude", ".codex", ".gemini"];
 /// Claude Code rewrites `~/.claude.json` atomically, through sibling files
 /// named after it, so the guard allows that name as a prefix.
+#[cfg(any(target_os = "macos", test))]
 const HARNESS_STATE_FILE_PREFIXES: &[&str] = &[".claude.json"];
 /// Caches and the Keychain under `$HOME`: never the person's work, and a
 /// harness that can't save a refreshed login there signs the person out.
+#[cfg(any(target_os = "macos", test))]
 const HOME_CACHES: &[&str] = &[
     "Library/Caches",
     "Library/Keychains",
@@ -163,6 +166,7 @@ pub(crate) fn seatbelt_argv(
 /// own state and caches under `home`. `held` (the checkout) stays read-only
 /// even inside one of those, since a checkout may live under temp. Sending
 /// Apple Events is refused too: another app would write on the turn's behalf.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn seatbelt_profile(
     writable: &[PathBuf],
     held: &[PathBuf],
@@ -201,10 +205,12 @@ pub(crate) fn seatbelt_profile(
 }
 
 /// Seatbelt matches resolved paths (`/var` is `/private/var` on macOS).
+#[cfg(any(target_os = "macos", test))]
 fn resolved(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn not_utf8(path: &Path) -> NodeError {
     NodeError::InvalidInput(format!(
         "the Plan mode write guard can't name {}: not UTF-8",
@@ -213,6 +219,7 @@ fn not_utf8(path: &Path) -> NodeError {
 }
 
 /// `path` as an SBPL string literal.
+#[cfg(any(target_os = "macos", test))]
 fn sbpl_string(path: &Path) -> Result<String, NodeError> {
     let text = path.to_str().ok_or_else(|| not_utf8(path))?;
     if text.contains(['\n', '\r', '\0']) {
@@ -227,6 +234,7 @@ fn sbpl_string(path: &Path) -> Result<String, NodeError> {
 }
 
 /// `text` as a literal inside an SBPL `#"…"` regex, which can't hold a quote.
+#[cfg(any(target_os = "macos", test))]
 fn regex_escape(text: &str) -> Result<String, NodeError> {
     if text.contains(['"', '\n', '\r', '\0']) {
         return Err(NodeError::InvalidInput(format!(

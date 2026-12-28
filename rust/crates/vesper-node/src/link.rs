@@ -1192,6 +1192,14 @@ impl NodeLinkClient {
         if self.config.isolation == ISOLATION_MICROVM && self.config.pinned_chat_id.is_none() {
             caps.push(vesper_node_proto::NODE_FEATURE_PREPARE_CHAT.into());
         }
+        if (self.config.isolation == ISOLATION_MICROVM
+            || crate::git::detect_verified_git_lfs_binary().is_some())
+            && !caps
+                .iter()
+                .any(|c| c == vesper_node_proto::NODE_CAP_GIT_LFS)
+        {
+            caps.push(vesper_node_proto::NODE_CAP_GIT_LFS.to_string());
+        }
         if !caps.iter().any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK) {
             caps.push(NODE_FEATURE_TURN_COMPLETE_ACK.to_string());
         }

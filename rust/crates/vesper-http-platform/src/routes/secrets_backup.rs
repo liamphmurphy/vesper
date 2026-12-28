@@ -220,7 +220,8 @@ async fn read_json_body<T: serde::de::DeserializeOwned>(
 }
 
 fn blob_buckets_from_env() -> Vec<String> {
-    let raw = std::env::var("BLOB_BUCKETS").unwrap_or_else(|_| "artifacts,run-logs".to_owned());
+    let raw = std::env::var("BLOB_BUCKETS")
+        .unwrap_or_else(|_| vesper_core::config::DEFAULT_BLOB_BUCKETS.to_owned());
     raw.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())

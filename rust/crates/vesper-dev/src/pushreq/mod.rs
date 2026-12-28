@@ -3,6 +3,7 @@
 
 pub mod checkpoints;
 pub mod github;
+pub mod lfs;
 pub mod refs;
 pub mod ship;
 
@@ -14,10 +15,11 @@ pub use github::{
     CompareCommit, CompareFile, CompareResult, DEFAULT_BASE_URL, GATE_STATUS_CONTEXT, GitHub,
     PullRequest, PushReqError, https_url, parse_pr_url, parse_repo,
 };
+pub use lfs::{cleanup_staged_lfs_objects, upload_staged_lfs_objects};
 pub use refs::{CHECKPOINT_REF_PREFIX, LEGACY_CHECKPOINT_PREFIX, checkpoint_refs};
 pub use ship::{
-    Commit, INTERRUPTED_ERROR, STAGING_PREFIX, ShipResult, discard, ensure_draft_pr,
-    fail_interrupted, finish, ship, staging_branch,
+    Commit, INTERRUPTED_ERROR, STAGING_PREFIX, ShipResult, discard, discard_with_blobs,
+    ensure_draft_pr, fail_interrupted, finish, ship, ship_with_blobs, staging_branch,
 };
 
 #[cfg(test)]
@@ -666,5 +668,191 @@ mod tests {
         let desc = payload["description"].as_str().expect("description");
         assert_eq!(desc.chars().count(), 140);
         assert!(payload.get("target_url").is_none());
+    }
+
+    #[tokio::test]
+    async fn ship_with_blobs_uploads_staged_lfs_before_branch_push_and_cleans_up() {
+        use sha2::{Digest as _, Sha256};
+        use vesper_core::blob::Store as BlobStore;
+        use vesper_core::config::BLOB_LFS_STAGING_BUCKET;
+
+        let asset_bytes = b"godot-tilemap-atlas-binary-content-1234567890".to_vec();
+        let asset_oid = hex::encode(Sha256::digest(&asset_bytes));
+        let asset_size = asset_bytes.len() as u64;
+        let req_id = Uuid::new_v4();
+        let blob_key = format!("{req_id}/{asset_oid}");
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let blobs = BlobStore::with_dir(
+            tmp.path().join("blobs"),
+            vec![BLOB_LFS_STAGING_BUCKET.to_string()],
+        );
+        blobs.ensure_buckets().await.expect("ensure buckets");
+        blobs
+            .put(
+                BLOB_LFS_STAGING_BUCKET,
+                &blob_key,
+                std::io::Cursor::new(asset_bytes.clone()),
+                asset_size,
+                "application/octet-stream",
+            )
+            .await
+            .expect("stage lfs blob");
+
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let events_c = Arc::clone(&events);
+        let oid_c = asset_oid.clone();
+        let uploaded_body = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let uploaded_body_c = Arc::clone(&uploaded_body);
+        let base_url_slot = Arc::new(Mutex::new(String::new()));
+        let base_url_slot_c = Arc::clone(&base_url_slot);
+
+        let base_url = spawn_fake_gh(move |method, path, body| {
+            events_c.lock().unwrap().push(format!("{method} {path}"));
+            let base = base_url_slot_c.lock().unwrap().clone();
+            if method == "POST" && path == "/acme/game.git/info/lfs/objects/batch" {
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(parsed["operation"], "upload");
+                let resp = json!({
+                    "transfer": "basic",
+                    "objects": [{
+                        "oid": oid_c,
+                        "size": asset_size,
+                        "actions": {
+                            "upload": {
+                                "href": format!("{base}/lfs-upload/{oid_c}"),
+                                "header": { "X-Upload-Token": "upload-ok" }
+                            },
+                            "verify": {
+                                "href": format!("{base}/lfs-verify"),
+                                "header": { "X-Verify-Token": "verify-ok" }
+                            }
+                        }
+                    }]
+                });
+                return (200, resp.to_string());
+            }
+            if method == "PUT" && path == format!("/lfs-upload/{oid_c}") {
+                *uploaded_body_c.lock().unwrap() = body.as_bytes().to_vec();
+                return (200, String::new());
+            }
+            if method == "POST" && path == "/lfs-verify" {
+                return (200, String::new());
+            }
+            if method == "GET" && path == "/repos/acme/game/git/ref/heads/feat/assets" {
+                return (404, r#"{"message":"Not Found"}"#.into());
+            }
+            if method == "POST" && path == "/repos/acme/game/git/refs" {
+                return (201, r#"{"ref":"refs/heads/feat/assets"}"#.into());
+            }
+            if method == "GET" && path.starts_with("/repos/acme/game/pulls?") {
+                return (200, "[]".into());
+            }
+            if method == "POST" && path == "/repos/acme/game/pulls" {
+                return (
+                    201,
+                    r#"{"number":7,"node_id":"PR_7","html_url":"https://github.com/acme/game/pull/7","title":"Add hero sprite","body":"","draft":false,"state":"open"}"#.into(),
+                );
+            }
+            if method == "DELETE" && path.starts_with("/repos/acme/game/git/refs/") {
+                return (204, String::new());
+            }
+            (404, format!(r#"{{"message":"unexpected {method} {path}"}}"#))
+        })
+        .await;
+        *base_url_slot.lock().unwrap() = base_url.clone();
+
+        let gh = GitHub::with_base_url(base_url, "tok");
+        let req = vesper_db::models::PushRequest {
+            id: req_id,
+            workspace_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            chat_id: Uuid::new_v4(),
+            run_id: None,
+            persona_id: None,
+            agent_id: Uuid::new_v4(),
+            repo_url: "https://github.com/acme/game.git".into(),
+            branch: "feat/assets".into(),
+            base_branch: Some("main".into()),
+            base_sha: Some("1".repeat(40)),
+            head_sha: Some("2".repeat(40)),
+            staging_ref: Some(staging_branch(req_id)),
+            commits: json!([]),
+            files: json!([]),
+            title: "Add hero sprite".into(),
+            body: String::new(),
+            draft: false,
+            state: "pushing".into(),
+            auto: false,
+            pr_url: None,
+            pr_number: None,
+            error: None,
+            created_at: Utc::now(),
+            decided_at: Some(Utc::now()),
+            turn_id: None,
+            message_id: None,
+            pr_state: None,
+            pr_synced_at: None,
+            gate_report: Some(json!({"status": "skipped", "gates_skipped": true})),
+            lfs_objects: json!([{
+                "oid": asset_oid,
+                "size": asset_size,
+                "path": "assets/hero.png",
+                "blob_key": blob_key
+            }]),
+        };
+
+        // Before approval, zero LFS uploads have occurred and staged blob exists.
+        assert!(events.lock().unwrap().is_empty());
+        assert!(blobs.get(BLOB_LFS_STAGING_BUCKET, &blob_key).await.is_ok());
+
+        // Ship uploads LFS batch + PUT + verify BEFORE creating the branch ref, then cleans up lfs-staging.
+        let res = ship_with_blobs(&gh, Some(&blobs), &req)
+            .await
+            .expect("ship with lfs");
+        assert_eq!(res.pr_number, 7);
+        assert_eq!(*uploaded_body.lock().unwrap(), asset_bytes);
+
+        let log = events.lock().unwrap().clone();
+        let pos_batch = log
+            .iter()
+            .position(|e| e == "POST /acme/game.git/info/lfs/objects/batch")
+            .expect("batch called");
+        let pos_put = log
+            .iter()
+            .position(|e| e == &format!("PUT /lfs-upload/{asset_oid}"))
+            .expect("put called");
+        let pos_verify = log
+            .iter()
+            .position(|e| e == "POST /lfs-verify")
+            .expect("verify called");
+        let pos_ref = log
+            .iter()
+            .position(|e| e == "POST /repos/acme/game/git/refs")
+            .expect("branch ref created");
+        assert!(pos_batch < pos_put && pos_put < pos_verify && pos_verify < pos_ref);
+
+        // Staged LFS blob must be cleaned up after ship.
+        assert!(blobs.get(BLOB_LFS_STAGING_BUCKET, &blob_key).await.is_err());
+
+        // Decline path deletes staged LFS blob without calling upload.
+        blobs
+            .put(
+                BLOB_LFS_STAGING_BUCKET,
+                &blob_key,
+                std::io::Cursor::new(asset_bytes),
+                asset_size,
+                "application/octet-stream",
+            )
+            .await
+            .expect("re-stage blob");
+        let count_before = events.lock().unwrap().len();
+        discard_with_blobs(&gh, Some(&blobs), &req).await;
+        assert!(blobs.get(BLOB_LFS_STAGING_BUCKET, &blob_key).await.is_err());
+        let after_events = &events.lock().unwrap()[count_before..];
+        assert!(
+            !after_events.iter().any(|e| e.contains("info/lfs")),
+            "decline must never upload LFS blobs"
+        );
     }
 }
