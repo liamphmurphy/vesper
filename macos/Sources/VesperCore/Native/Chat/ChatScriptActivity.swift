@@ -5,9 +5,9 @@ import VesperClient
 
 extension TaScriptCall: Identifiable {}
 
-/// A `run_script` call as the server reported it (`rust/crates/vesper-mcp/src/tools/codemode.rs`).
-/// Harnesses never see the calls inside a script, so these events are the only record of
-/// them on every harness.
+/// A `run_script` call as the server reported it. Code Mode is gone, but past transcripts
+/// keep these events, and harnesses never saw the calls inside a script, so they are the
+/// only record of them.
 public typealias ChatScriptRun = TaScriptRun
 
 extension TaScriptRun: Identifiable {}

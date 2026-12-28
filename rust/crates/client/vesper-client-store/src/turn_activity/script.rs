@@ -1,4 +1,8 @@
 //! Code Mode `run_script` activity folding and formatting, ported from `ChatScriptActivity.swift`.
+//!
+//! Code Mode was removed ("Decisions/2026-12-27 — Remove Code Mode: the A B found no
+//! win"), and nothing emits script events any more. Past transcripts still carry them,
+//! so this keeps showing what those scripts called.
 
 use std::collections::{HashMap, VecDeque};
 
