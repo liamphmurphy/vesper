@@ -3,30 +3,6 @@ import VesperClient
 
 // MARK: - Model Identifiable Conformances
 
-extension PRCommit: Identifiable {
-    public var id: String { sha }
-}
-
-extension PRFile: Identifiable {
-    public var id: String { filename }
-}
-
-extension PRCommitStatus: Identifiable {
-    public var id: String { context }
-}
-
-extension PRReviewThreadItem: Identifiable {
-    public var id: String {
-        enApiPrThreadItemId(threadNodeId: threadNodeId, rootId: rootId, path: path, line: Int64(line), side: side)
-    }
-}
-
-extension PRGuideFile: Identifiable {
-    public var id: String { path }
-}
-
-// MARK: - Request Bodies
-
 private struct PRSubmitReviewBody: Codable, Sendable, Equatable {
     var event: String
     var body: String

@@ -25,17 +25,6 @@ public typealias ChatDiffLineKind = RbDiffLineKind
 
 extension RbDiffLine: Identifiable {}
 
-extension RbDiffSidePair: Identifiable {}
-
-extension RbDiffChunk: Identifiable {
-    public var id: String {
-        switch self {
-        case .line(let l): "L\(l.id)"
-        case .collapsed(let cid, _): "C\(cid)"
-        }
-    }
-}
-
 public typealias ChatDiffSpec = RbDiffSpec
 
 extension RbDiffSpec {

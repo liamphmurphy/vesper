@@ -8,22 +8,6 @@ public typealias TrayAction = ShSetTrayAction
 
 public typealias TrayMenuItem = ShSetTrayMenuItem
 
-extension ShSetTrayMenuItem {
-    /// The visible text, nil for a separator.
-    public var label: String? {
-        switch self {
-        case .header(let l): return l
-        case .item(let l, _, _, _): return l
-        case .separator: return nil
-        }
-    }
-
-    public var action: TrayAction? {
-        if case .item(_, let a, _, _) = self { return a }
-        return nil
-    }
-}
-
 public typealias ShortcutSetting = ShSetShortcutInput
 
 public struct TrayMenuInput: Sendable {
@@ -153,4 +137,3 @@ public enum TrayModel {
         }
     }
 }
-

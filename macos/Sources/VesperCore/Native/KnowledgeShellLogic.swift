@@ -34,14 +34,6 @@ public struct KnowledgeTreeFolder: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-extension KnExplorerDecor {
-    public init(titlePrefixes: [String: String] = [:], sharedFolders: Set<String> = []) {
-        self.init(titlePrefixes: titlePrefixes, sharedFolders: Array(sharedFolders))
-    }
-}
-
-// MARK: - Drag-to-Move & Multi-Select Models
-
 public typealias KnowledgeDragItem = KnDragItem
 
 extension KnDragItem {
@@ -71,83 +63,6 @@ extension KnDragItem {
 }
 
 // MARK: - Search Filter & Query Builder
-
-extension KnSearchFilter {
-    public func buildQuery() -> KnowledgePageQuery {
-        let q = knShellSearchBuildQuery(filter: self)
-        return KnowledgePageQuery(
-            text: q.text,
-            folder: q.folder,
-            tag: q.tag,
-            audience: q.audience.flatMap(KnowledgeAudience.init(rawValue:)),
-            properties: q.propertiesJson.flatMap(KnShellAdapters.decodeProps),
-            orphans: q.orphans,
-            unresolved: q.unresolved,
-            includeAgent: q.includeAgent,
-            kind: q.kind.flatMap(KnowledgePageKind.init(rawValue:)),
-            limit: q.limit.map(Int.init),
-            offset: q.offset.map(Int.init)
-        )
-    }
-
-    public func buildRequest() -> APIRequest<KnowledgePageTable> {
-        let query = buildQuery()
-        if requiresPostQuery() {
-            return KnowledgeAPI.queryPages(query)
-        }
-        return KnowledgeAPI.listPages(
-            q: query.text,
-            tag: query.tag,
-            folder: query.folder,
-            audience: query.audience,
-            includeAgent: query.includeAgent ?? false,
-            orphans: query.orphans ?? false,
-            unresolved: query.unresolved ?? false,
-            kind: query.kind,
-            limit: query.limit,
-            offset: query.offset
-        )
-    }
-}
-
-// MARK: - Home, Connect, Editor Seam & Import Models
-
-public struct KnowledgeHomeSummary: Sendable, Equatable {
-    public var pagesToReview: [KnowledgePageRow]
-    public var inboxCaptures: [KnowledgePageRow]
-    public var agentProposals: [KnowledgePageRow]
-    public var latestPage: KnowledgePageRow?
-    public var otherRecentPages: [KnowledgePageRow]
-    public var kindCounts: [KnowledgePageKind: Int]
-    public var topTags: [(tag: String, count: Int)]
-    public var unresolvedCount: Int
-    public var orphanCount: Int
-
-    public static func == (lhs: KnowledgeHomeSummary, rhs: KnowledgeHomeSummary) -> Bool {
-        lhs.pagesToReview == rhs.pagesToReview
-            && lhs.inboxCaptures == rhs.inboxCaptures
-            && lhs.agentProposals == rhs.agentProposals
-            && lhs.latestPage == rhs.latestPage
-            && lhs.otherRecentPages == rhs.otherRecentPages
-            && lhs.kindCounts == rhs.kindCounts
-            && lhs.topTags.map(\.tag) == rhs.topTags.map(\.tag)
-            && lhs.topTags.map(\.count) == rhs.topTags.map(\.count)
-            && lhs.unresolvedCount == rhs.unresolvedCount
-            && lhs.orphanCount == rhs.orphanCount
-    }
-}
-
-extension KnUnresolvedSource: Identifiable {}
-
-extension KnUnresolvedTarget: Identifiable {
-    public var id: String { name.lowercased() }
-}
-
-extension KnImportFilter {
-    public var label: String { knShellImportFilterLabel(filter: self) }
-}
-
-// MARK: - Typed FFI Adapters (KnowledgeAPI <-> Kn*)
 
 private enum KnShellAdapters {
     static func encodeProps(_ props: [String: JSONValue]) -> String {

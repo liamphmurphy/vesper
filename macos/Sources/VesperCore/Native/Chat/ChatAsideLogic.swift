@@ -23,10 +23,6 @@ extension API.ChatMessage: ChatAsideMessageLike {
 /// The text an aside card shows: the question, and its answer, failure or progress.
 public typealias ChatAsideContent = CsAsideContent
 
-extension CsAsideContent {
-    public typealias Status = CsAsideStatus
-}
-
 /// Asides under the chat's replies (`asidesInWindow` and `asides.tsx` in web).
 /// Backed by the Rust core (`store/chat_stream/aside.rs`).
 public enum ChatAsideLogic {

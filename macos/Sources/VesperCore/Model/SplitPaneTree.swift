@@ -23,15 +23,6 @@ extension ShNavSplitAxis: RawRepresentable, Codable {
     }
 }
 
-extension ShNavSplitPaneRect {
-    public var minX: Double { x }
-    public var maxX: Double { x + width }
-    public var minY: Double { y }
-    public var maxY: Double { y + height }
-    public var midX: Double { x + width * 0.5 }
-    public var midY: Double { y + height * 0.5 }
-}
-
 /// Immutable binary split tree of tiled workspace panes.
 /// Tree geometry and layout mutations are backed by the Rust core (`shell/nav/split_pane.rs`).
 public indirect enum SplitPaneNode<Leaf: Hashable & Sendable>: Equatable, Sendable {

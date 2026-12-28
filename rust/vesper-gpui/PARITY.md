@@ -6,7 +6,7 @@ See [Chat card audit](CHAT_CARDS.md) for the source-by-source comparison, regres
 
 ## Scope check
 
-Run `python3 scripts/check-parity.py` in this directory after navigation changes. It compares the paths below with VesperCore’s NativeRoutes.swift and checks Settings against the reference labels and order captured from SettingsView.swift. It cannot verify interactions or layout. Compare NativeScreenHost.swift at the reference revision with src/shell/hub.rs and src/shell/hub/tools.rs.
+Run `python3 scripts/check-parity.py` in this directory after navigation changes. It compares the paths below with the Swift route registry captured before NativeRoutes.swift was deleted, and checks Settings against the reference labels and order captured from SettingsView.swift. It cannot verify interactions or layout. Compare NativeScreenHost.swift at the reference revision with src/shell/hub.rs and src/shell/hub/tools.rs.
 
 | Swift paths | GPUI behavior to exercise | Differences and further checks |
 | --- | --- | --- |

@@ -223,37 +223,3 @@ public struct ChatWeekSpec: Sendable, Equatable, Hashable {
         return sections.joined(separator: "\n\n")
     }
 }
-
-// MARK: - recipe
-
-extension RbRecipe {
-    public typealias Step = RbRecipeStep
-}
-
-// MARK: - itinerary
-
-extension RbItineraryKind {
-    public var symbol: String {
-        switch self {
-        case .flight: "airplane"
-        case .train: "tram.fill"
-        case .car: "car.fill"
-        case .stay: "bed.double.fill"
-        case .food: "fork.knife"
-        case .sight: "binoculars.fill"
-        case .meeting: "person.2.fill"
-        case .other: "mappin"
-        }
-    }
-}
-
-extension RbItinerary {
-    public typealias Kind = RbItineraryKind
-    public typealias Item = RbItineraryItem
-    public typealias Day = RbItineraryDay
-}
-
-extension RbBriefing {
-    public typealias Layout = RbBriefingLayout
-    public typealias Item = RbBriefingItem
-}

@@ -8,8 +8,6 @@ public typealias ServerTransportKind = CrTransportKind
 public typealias ServerEndpointCandidate = CrEndpointCandidate
 public typealias RuntimeSnapshot = CrRuntimeSnapshot
 
-extension CrServerProfile: Identifiable {}
-
 /// Unified `@MainActor @Observable` handle over Rust `CrClientRuntime`.
 ///
 /// Owns Server Profiles (`profiles.sqlite`), connection/failover state, the shared

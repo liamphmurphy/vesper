@@ -3,18 +3,6 @@ import VesperClient
 
 // MARK: - Enums
 
-extension ReaderHighlightColor {
-    public var label: String {
-        switch self {
-        case .yellow: return "Yellow"
-        case .green: return "Green"
-        case .blue: return "Blue"
-        case .pink: return "Pink"
-        case .purple: return "Purple"
-        }
-    }
-}
-
 public enum RetentionRating: Int, CaseIterable, Codable, Sendable, Hashable {
     case again = 1
     case hard = 2
@@ -44,20 +32,6 @@ public enum RetentionRating: Int, CaseIterable, Codable, Sendable, Hashable {
     }
 }
 
-extension CreateReaderAnnotationBody {
-    public init(
-        sourceKind: String, sourceId: String, sourceTitle: String = "", sourceUrl: String = "",
-        quote: String = "", note: String = "", color: ReaderHighlightColor = .yellow, locator: [String: JSONValue] = [:]
-    ) {
-        self.init(
-            sourceKind: sourceKind, sourceId: sourceId, sourceTitle: sourceTitle, sourceUrl: sourceUrl,
-            quote: quote, note: note, color: color.rawValue, locator: locator
-        )
-    }
-}
-
-// MARK: - FSRS-5 Active Retention Models
-
 extension RetentionIntervalPreviews {
     public func interval(for rating: RetentionRating) -> String {
         switch rating {
@@ -67,10 +41,6 @@ extension RetentionIntervalPreviews {
         case .easy: return easy
         }
     }
-}
-
-extension RetentionQueueItem: Identifiable {
-    public var id: String { card.id }
 }
 
 extension RetentionDeckSummary: Identifiable {
@@ -101,22 +71,5 @@ public enum ReaderRetentionAPI {
     public static func reviewCard(id: String, rating: RetentionRating, durationMs: Int) -> APIRequest<RetentionReviewResult> {
         .post("/retention/cards/\(APIPath.escape(id))/review", template: "/retention/cards/{id}/review",
               body: .json(ReviewRetentionCardBody(rating: rating, durationMs: durationMs)))
-    }
-}
-
-// MARK: - Pure Logic Helpers
-
-public enum ReaderRetentionLogic: Sendable {
-    private static func encodeLocatorJSON(_ locator: [String: JSONValue]) -> String {
-        guard let data = try? JSONEncoder().encode(locator),
-              let str = String(data: data, encoding: .utf8)
-        else { return "{}" }
-        return str
-    }
-
-    /// Formats a duration in seconds as `MM:SS` or `H:MM:SS`.
-    public static func formatTimestamp(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        return klReaderFormatTimestamp(seconds: seconds)
     }
 }

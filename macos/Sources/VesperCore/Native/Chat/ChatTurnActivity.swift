@@ -10,10 +10,6 @@ extension ChatRunEvent {
 }
 
 public typealias ChatStepState = TaStepState
-public typealias ChatIntentTag = TaIntentTag
-
-extension TaSubagentLane: Identifiable {}
-
 /// Activity scene kind raw value and human-readable status phrase.
 public typealias ChatStatusInfo = TaStatusInfo
 
@@ -44,14 +40,6 @@ extension TaThinkingBlock: Identifiable {
 
 /// Summary of a turn's plan checklist (any harness's, see `planSnapshot`) for the pinned composer bar.
 public typealias ChatPlanProgress = TaPlanProgress
-
-extension TaMemoryDiff: Identifiable {
-    public typealias Action = TaMemoryDiffAction
-
-    public var type: String? { memoryType }
-}
-
-extension TaRecalledContextItem: Identifiable {}
 
 /// A finished turn's folded steps, duration, pure thinking time, thinking blocks, memory changes, recalled context, and subagents.
 public typealias ChatFinishedTurn = TaFinishedTurn
@@ -113,71 +101,7 @@ public final class ChatFinishedTurnMemo {
 /// A turn that ended without a reply (failed system notice or stopped/interrupted user message).
 public typealias ChatEndedTurn = TaEndedTurn
 
-extension TaRunnerNotice: Identifiable {
-    public typealias Kind = TaRunnerNoticeKind
-    public typealias Tone = TaRunnerNoticeTone
-}
-
 public typealias ChatPRGateSubcommand = TaPrGateSubcommand
-
-extension TaPrGateSubcommand: Identifiable {
-    public init(from api: API.PRGateSubcommand, index: Int) {
-        self.init(
-            id: "\(index):\(api.name)",
-            name: api.name,
-            command: api.command,
-            status: taPrGateCheckStatusFromRaw(raw: api.status.rawValue),
-            durationMs: api.durationMs.map(Int64.init),
-            progressLabel: api.progressLabel,
-            progressDone: api.progressDone.map(Int64.init),
-            progressTotal: api.progressTotal.map(Int64.init),
-            activeDetail: api.activeDetail,
-            outcome: api.outcome,
-            causeCode: api.causeCode,
-            retried: api.retried ?? false
-        )
-    }
-}
-
-public typealias ChatPRGateCheck = TaPrGateCheck
-
-extension TaPrGateCheck: Identifiable {
-    public init(from api: API.PRGateCheckResult) {
-        let parsedSubs = (api.subcommands ?? []).enumerated().map { idx, sub in
-            ChatPRGateSubcommand(from: sub, index: idx)
-        }
-        let startedEpoch = api.startedAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
-        let lastOutputEpoch = api.lastOutputAt.map(APIDate.epoch).flatMap { $0 > 0 ? $0 : nil }
-        self.init(
-            id: api.id,
-            name: api.name,
-            tier: Int64(api.tier),
-            category: api.category,
-            status: taPrGateCheckStatusFromRaw(raw: api.status.rawValue),
-            summary: api.summary,
-            detail: api.detail,
-            command: api.command,
-            source: api.source,
-            durationMs: api.durationMs.map(Int64.init),
-            blocking: api.blocking,
-            startedAt: startedEpoch,
-            lastOutputAt: lastOutputEpoch,
-            progressLabel: api.progressLabel,
-            progressDone: api.progressDone.map(Int64.init),
-            progressTotal: api.progressTotal.map(Int64.init),
-            activeDetail: api.activeDetail,
-            tailLines: api.tailLines ?? [],
-            tailTotalLines: Int64(api.tailTotalLines ?? (api.tailLines?.count ?? 0)),
-            reused: api.reused ?? (api.summary?.contains("(reused") == true),
-            subcommands: parsedSubs,
-            outcome: api.outcome,
-            causeCode: api.causeCode,
-            retried: api.retried ?? false
-        )
-    }
-}
-
-public typealias ChatPRGateLiveState = TaPrGateLiveState
 
 public typealias ChatTurnActivity = TaTurnActivity
 
@@ -320,19 +244,6 @@ private extension ChatRunEvent {
             eventType: type,
             at: at,
             payloadJson: ChatTurnActivity.encodeJSON(payload)
-        )
-    }
-}
-
-private extension ChatToolCall {
-    var ta: TaToolCall {
-        TaToolCall(
-            key: Int64(key),
-            tool: tool,
-            inputJson: ChatTurnActivity.encodeJSON(input),
-            done: done,
-            output: output,
-            failed: failed
         )
     }
 }

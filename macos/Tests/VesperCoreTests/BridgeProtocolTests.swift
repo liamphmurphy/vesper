@@ -14,81 +14,6 @@ final class BridgeProtocolTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [Any])
     }
 
-    func testEveryPageMessageFixtureDecodes() throws {
-        let all = try entries("page-messages.json")
-        XCTAssertGreaterThanOrEqual(all.count, 12)
-        for entry in all {
-            XCTAssertNoThrow(try PageMessage.decode(fromJSONObject: entry), "\(entry)")
-        }
-    }
-
-    func testSidebarHiddenDecodes() throws {
-        let all = try entries("page-messages.json").map { try PageMessage.decode(fromJSONObject: $0) }
-        let hidden = all.compactMap { message -> Bool? in
-            if case .sidebarHidden(let h) = message { return h }
-            return nil
-        }
-        XCTAssertEqual(hidden, [true, false])
-        XCTAssertThrowsError(try PageMessage.decode(fromJSONObject: ["v": 1, "type": "sidebarHidden"]))
-    }
-
-    func testPageMessageDetails() throws {
-        let all = try entries("page-messages.json").map { try PageMessage.decode(fromJSONObject: $0) }
-        XCTAssertEqual(all[0], .ready(path: "/spaces"))
-        XCTAssertEqual(all[1], .route(path: "/spaces/sp-1", area: .spaces))
-        XCTAssertEqual(all[2], .route(path: "/settings", area: nil))
-        guard case .shell(let shell) = all[4] else { return XCTFail("shell") }
-        XCTAssertEqual(shell.areas.count, 4)
-        XCTAssertEqual(shell.currentArea, .spaces)
-        XCTAssertEqual(shell.areas[2].badge?.text, "3")
-        guard case .navigator(let nav?) = all[5] else { return XCTFail("navigator") }
-        XCTAssertEqual(nav.sections.count, 2)
-        XCTAssertEqual(nav.sections[0].items[0].children?.first?.contextMenu?.count, 2)
-        XCTAssertEqual(nav.selectedId, "p2")
-        XCTAssertEqual(all[6], .navigator(nil))
-        XCTAssertEqual(nav.actions?[1].disabled, true)
-        XCTAssertEqual(nav.filters?.count, 2)
-        XCTAssertEqual(nav.filters?[0].options[1].checked, true)
-        XCTAssertEqual(nav.filters?[1].multiple, true)
-        XCTAssertEqual(nav.sections[0].badge, NavBadge(text: "3", tone: .neutral))
-        XCTAssertEqual(nav.sections[1].actions?[0].showsLabel, true)
-        XCTAssertNil(nav.actions?[0].showsLabel)
-        XCTAssertTrue(all.contains(.appearance(mode: .dark)))
-        XCTAssertTrue(all.contains(.appearance(mode: .light, background: "#f5f5f7")))
-        XCTAssertEqual(nav.sections[0].items[1].avatar?.color, "#9B8CFF")
-        XCTAssertTrue(all.contains(.confirm(requestId: "r4", title: "Delete \u{201C}Weekly plan\u{201D}?", body: "This can\u{2019}t be undone.",
-                                            confirmLabel: "Delete", cancelLabel: "Keep", destructive: true)))
-        XCTAssertTrue(all.contains(.confirm(requestId: "r5", title: "Approve all 3 requests?", body: nil,
-                                            confirmLabel: "Approve all", cancelLabel: nil, destructive: false)))
-    }
-
-    func testInspectorAndOpenInMainMessages() throws {
-        let all = try entries("page-messages.json").map { try PageMessage.decode(fromJSONObject: $0) }
-        XCTAssertTrue(all.contains(.inspector(nil)))
-        XCTAssertTrue(all.contains(.openInMain(path: "/tickets/VES-412", newTab: true)))
-
-        let inspectorModels = all.compactMap { msg -> InspectorModel? in
-            if case .inspector(let model?) = msg { return model }
-            return nil
-        }
-        let model = try XCTUnwrap(inspectorModels.first)
-        XCTAssertEqual(model.id, "ticket:VES-412")
-        XCTAssertTrue(model.open)
-        XCTAssertEqual(model.activeTabId, "properties")
-        XCTAssertNotNil(model.companion)
-        XCTAssertEqual(model.tabs.map(\.kind), [.native, .companion, .web])
-        XCTAssertEqual(model.tabs[0].sections?.first?.items.count, 12)
-        XCTAssertEqual(model.tabs[0].sections?.first?.items[5].steps?.last?.state, .needsHuman)
-
-        let panelModel = try XCTUnwrap(inspectorModels.dropFirst().first)
-        XCTAssertEqual(panelModel.id, "chat:c1")
-        XCTAssertEqual(panelModel.tabs.first?.kind, .panel)
-        XCTAssertEqual(panelModel.tabs.first?.width, .wide)
-        XCTAssertEqual(panelModel.tabs.first?.panel?.kind, "chat.playground")
-        XCTAssertEqual(panelModel.tabs.first?.panel?.key, "chat.playground:c1")
-        XCTAssertTrue(all.contains(.panelEvent(tabId: "playground", event: "fullscreen", payloadJson: nil)))
-    }
-
     func testEveryCommandFixtureRoundTrips() throws {
         let all = try entries("native-commands.json")
         XCTAssertGreaterThanOrEqual(all.count, 10)
@@ -98,11 +23,6 @@ final class BridgeProtocolTests: XCTestCase {
             let out = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cmd))
             XCTAssertEqual(out as? NSDictionary, entry as? NSDictionary, "\(entry)")
         }
-    }
-
-    func testRejectsUnknownTypeAndVersion() {
-        XCTAssertThrowsError(try PageMessage.decode(fromJSONObject: ["v": 1, "type": "nope"]))
-        XCTAssertThrowsError(try PageMessage.decode(fromJSONObject: ["v": 2, "type": "ready", "path": "/"]))
     }
 
     func testFilterAndAppearanceCommandsEncode() throws {
@@ -165,30 +85,7 @@ final class BridgeProtocolTests: XCTestCase {
         XCTAssertTrue(panelEvt.contains("\"tabId\":\"code\""))
     }
 
-    func testNativeChromeOverlaysDecodeAndEncode() throws {
-        let all = try entries("page-messages.json").map { try PageMessage.decode(fromJSONObject: $0) }
-        XCTAssertTrue(all.contains(.prompt(
-            requestId: "r6", title: "Rename frame", body: nil, label: "Frame name", value: "Overview",
-            placeholder: "Untitled frame", confirmLabel: "Save", cancelLabel: "Cancel", maxLength: 120
-        )))
-        XCTAssertTrue(all.contains(.toastShow(
-            id: "toast-1", title: "Removed item", description: "Archived from Library",
-            tone: .neutral, actionLabel: "Undo", durationMs: 6000
-        )))
-        XCTAssertTrue(all.contains(.toastDismiss(id: "toast-1")))
-        XCTAssertTrue(all.contains(.showShortcuts))
-        XCTAssertTrue(all.contains(.commandPaletteOpen(request: CommandPaletteRequest(
-            path: "/knowledge", search: "?view=yours", scope: .knowledge, includeAgent: false, query: "shell"
-        ))))
-        XCTAssertTrue(all.contains(.commandPaletteClose))
-        XCTAssertTrue(all.contains(.quickLook(items: [
-            QuickLookItem(url: "/api/v1/library/0b5c9a6e-0000-4000-8000-000000000001/content",
-                          title: "Architecture diagram", filename: "architecture.png", contentType: "image/png")
-        ], index: 0)))
-        XCTAssertTrue(all.contains(.openCustomAppWindow(slug: "budget")))
-        XCTAssertThrowsError(try PageMessage.decode(fromJSONObject: ["v": 1, "type": "openCustomAppWindow", "slug": "docs"]))
-        XCTAssertThrowsError(try PageMessage.decode(fromJSONObject: ["v": 1, "type": "openCustomAppWindow", "slug": "bad slug"]))
-
+    func testNativeChromeOverlayCommandsEncode() throws {
         let replyValue = try NativeCommand.reply(requestId: "r6", ok: true, value: .some("Overview v2")).jsonString()
         XCTAssertTrue(replyValue.contains("\"value\":\"Overview v2\""))
         XCTAssertFalse(replyValue.contains("selectedId"))

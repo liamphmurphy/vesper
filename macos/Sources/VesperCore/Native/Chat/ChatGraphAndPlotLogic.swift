@@ -14,12 +14,6 @@ extension RbGraphNode: Identifiable {
 
 public typealias ChatGraphEdge = RbGraphEdge
 
-extension RbGraphEdge: Identifiable {
-    public init(id: Int, from: String, to: String, label: String? = nil, directed: Bool = false) {
-        self.init(id: UInt32(clamping: id), from: from, to: to, label: label, directed: directed)
-    }
-}
-
 public typealias ChatGraphSpec = RbGraphSpec
 
 extension RbGraphSpec {

@@ -9,5 +9,3 @@ extension TaScriptCall: Identifiable {}
 /// keep these events, and harnesses never saw the calls inside a script, so they are the
 /// only record of them.
 public typealias ChatScriptRun = TaScriptRun
-
-extension TaScriptRun: Identifiable {}

@@ -60,18 +60,6 @@ public struct APICall: Sendable, Equatable {
 /// An alert the shell may show as a notification.
 public typealias DesktopAlert = SeDesktopAlert
 
-extension SeDesktopAlert {
-    public init(
-        title: String, body: String, href: String, signature: String, kind: String, itemId: String,
-        runId: String? = nil
-    ) {
-        self.init(
-            title: title, body: body, href: href, signature: signature,
-            kind: kind, itemId: itemId, runId: runId, agentHandle: nil
-        )
-    }
-}
-
 /// The run image's state, GET /api/v1/system/vm-image.
 public struct RootfsStatus: Sendable, Codable, Equatable {
     public enum State: String, Sendable, Codable { case checking, downloading, verifying, ready, error }

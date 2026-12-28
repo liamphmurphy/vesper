@@ -2,18 +2,6 @@ import XCTest
 @testable import VesperCore
 
 final class DesktopViewerTests: XCTestCase {
-    func testDesktopRoutesResolveWithHomeArea() {
-        let registry = NativeRouteRegistry.standard(debug: false)
-
-        let fleet = registry.resolve("/desktops")
-        XCTAssertEqual(fleet?.screen, .desktops)
-        XCTAssertEqual(fleet?.screen.area, .home)
-
-        let detail = registry.resolve("/desktops/vm-42")
-        XCTAssertEqual(detail?.screen, .desktopDetail)
-        XCTAssertEqual(detail?.params["id"], "vm-42")
-        XCTAssertEqual(detail?.screen.area, .home)
-    }
 
     func testUniFFIDecoderAndKeymapAcrossFFIBoundary() throws {
         let decoder = DtDesktopDecoder()

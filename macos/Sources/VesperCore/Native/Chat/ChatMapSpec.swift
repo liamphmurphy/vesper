@@ -76,10 +76,3 @@ extension RbMapSpec {
         ChatChartError.parseRust({ try parseRbMap(source: code) }, map: { $0 })
     }
 }
-
-// MARK: - Live MapKit Canvas Overlay (supports coordinates + MapKit query/address geocoding)
-
-extension RbMapCanvasOverlayPin: Identifiable {}
-
-extension RbMapCanvasOverlayRoute: Identifiable {}
-

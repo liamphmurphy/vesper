@@ -9,9 +9,6 @@ import VesperClient
 
 // MARK: - statblock
 
-/// A D&D 2024 creature, spell or magic item.
-public typealias ChatStatblockSpec = RbStatblock
-
 extension RbStatblock {
     public typealias Kind = RbStatblockKind
     public typealias Entry = RbStatblockEntry
@@ -76,88 +73,4 @@ extension RbStatblock {
         }
         return KnowledgePageInput(title: name, path: path, bodyMd: body, properties: properties)
     }
-}
-
-// MARK: - initiative
-
-extension RbInitiativeSide: Codable {
-    public init(from decoder: any Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        guard let side = rbInitiativeSideFromWire(raw: raw) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeSide: \(raw)"))
-        }
-        self = side
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(wireName())
-    }
-}
-
-/// A combat tracker's starting state.
-public struct ChatInitiativeSpec: Sendable, Equatable, Hashable {
-    public typealias Side = RbInitiativeSide
-
-    public struct Combatant: Sendable, Equatable, Hashable, Codable {
-        /// The combatant's position in the block, which keeps two "Bandit"s apart.
-        public var index: Int
-        public var name: String
-        /// The rolled total, when the block gave one.
-        public var initiative: Int?
-        public var initiativeBonus: Int?
-        /// Advantage or Disadvantage on the initiative roll (Feral Instinct, the Invisible condition…).
-        public var initiativeMode: TabRollMode
-        public var hp: Int?
-        public var maxHp: Int?
-        public var ac: Int?
-        public var side: Side
-        public var conditions: [String]
-
-        public var id: String { "c\(index)" }
-    }
-
-    public var title: String?
-    public var round: Int
-    public var combatants: [Combatant]
-
-    /// The tracker's starting state from the block the Rust core parsed
-    /// (`rich_blocks/tabletop/initiative.rs`). Combatants are `Codable` because the tracker saves
-    /// them, so they keep their own shape.
-    public init(_ r: RbInitiative) {
-        title = r.title
-        round = Int(r.round)
-        combatants = r.combatants.map { c in
-            Combatant(
-                index: Int(c.index),
-                name: c.name,
-                initiative: c.initiative.map(Int.init),
-                initiativeBonus: c.initiativeBonus.map(Int.init),
-                initiativeMode: c.initiativeMode,
-                hp: c.hp.map(Int.init),
-                maxHp: c.maxHp.map(Int.init),
-                ac: c.ac.map(Int.init),
-                side: c.side,
-                conditions: c.conditions
-            )
-        }
-    }
-}
-
-// MARK: - handout
-
-/// An in-world document the characters could hold.
-public typealias ChatHandoutSpec = RbHandout
-
-extension RbHandout {
-    public typealias Style = RbHandoutStyle
-}
-
-// MARK: - scene
-
-/// Role-play beats: narration, dialogue, action and table talk kept apart.
-public typealias ChatSceneSpec = RbScene
-
-extension RbScene {
-    public typealias Beat = RbSceneBeat
 }

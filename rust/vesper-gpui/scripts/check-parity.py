@@ -4,9 +4,19 @@ from collections import Counter
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-swift = root.parents[1] / "macos/Sources"
-registry = (swift / "VesperCore/Model/NativeRoutes.swift").read_text()
-routes = re.findall(r'NativeRoute\(\s*"([^"]+)"\s*,\s*\.\w+\s*\)', registry)
+# The Swift NativeRouteRegistry.standard routes at 572d312c2, before NativeRoutes.swift was deleted.
+routes = [
+    "/native-debug", "/native-debug/markdown", "/native-debug/scenes", "/native-debug/embeds",
+    "/native-debug/:id", "/home", "/inbox", "/mission", "/library", "/pdf", "/desktops/:id",
+    "/desktops", "/http", "/recorder", "/evals", "/prs/:owner/:repo/:number", "/prs",
+    "/war-room/:id", "/war-room", "/learn", "/learn/:id", "/scheduled", "/reports", "/costs",
+    "/artifacts/:id/review", "/artifacts/:id", "/knowledge", "/knowledge/graph",
+    "/knowledge/connect", "/knowledge/bases", "/knowledge/bases/:id",
+    "/knowledge/attachments/:id", "/knowledge/:id", "/knowledge/:id/*", "/wiki", "/wiki/*",
+    "/workflows", "/workflows/runs/:id", "/workflows/:id", "/chat", "/chat/:id", "/spaces",
+    "/spaces/new", "/spaces/:id", "/", "/setup", "/apps", "/apps/designs", "/apps/designs/:id",
+    "/present/designs/:id", "/apps/:slug", "/print/knowledge/:id", "/print/artifacts/:id",
+]
 inventory = (root / "PARITY.md").read_text()
 covered = re.findall(r' +\x60(/[^\x60 ]*)\x60', inventory)
 if not routes or Counter(routes) != Counter(covered):
