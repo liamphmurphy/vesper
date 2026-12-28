@@ -32,6 +32,22 @@ pub(super) fn checked(path: &Path, roots: &[Folder]) -> Result<PathBuf, String> 
     Ok(real)
 }
 
+pub(super) fn checkout(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("Choose an absolute directory path.".into());
+    }
+    let real = path.canonicalize().map_err(|_| {
+        format!(
+            "{} isn’t available on this Mac. It may live on a remote runner or have been cleaned up.",
+            path.display()
+        )
+    })?;
+    if !real.is_dir() || real.parent().is_none() {
+        return Err("Choose a readable directory below the filesystem root.".into());
+    }
+    Ok(real)
+}
+
 pub(super) fn worktrees(root: &Path) -> Vec<(String, PathBuf)> {
     if !root.join(".git").exists() {
         return vec![];
@@ -224,6 +240,10 @@ mod tests {
         );
         assert_eq!(checked(&repo, &roots).unwrap(), repo);
         assert!(checked(&repo.join("missing"), &roots).is_err());
+        assert_eq!(checkout(&repo).unwrap(), repo);
+        assert!(checkout(&repo.join("missing")).is_err());
+        assert!(checkout(Path::new("relative/path")).is_err());
+        assert!(checkout(Path::new("/")).is_err());
         std::os::unix::fs::symlink(&root, repo.join("escape")).unwrap();
         assert!(checked(&repo.join("escape"), &roots).is_err());
         assert_eq!(
