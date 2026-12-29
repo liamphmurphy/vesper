@@ -1232,9 +1232,7 @@ impl crate::chatmodels::SecretReader for TestSignIn {
 #[tokio::test]
 async fn wisp_editor_fences_owner_revision_and_metered_wakes() {
     use std::sync::Arc;
-    use vesper_harness::agentdef::{
-        HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
-    };
+    use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
     let Some(mut e) = env().await else { return };
     let mut draft = ci_wisp();
     draft.goal.standing.wake_sources.truncate(1);
@@ -1260,17 +1258,11 @@ async fn wisp_editor_fences_owner_revision_and_metered_wakes() {
             .is_err()
     );
     e.svc.secrets = Some(Arc::new(TestSignIn(None)));
-    for h in [
-        HARNESS_CLAUDE_CODE,
-        HARNESS_CODEX,
-        HARNESS_ANTIGRAVITY,
-        HARNESS_LOCAL,
-    ] {
-        assert_eq!(
+    for h in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
+        assert!(
             e.svc
                 .wisp_plan(e.ws, h, HARNESS_CODEX, &mut Default::default())
-                .await,
-            h != HARNESS_LOCAL
+                .await
         );
     }
     assert!(

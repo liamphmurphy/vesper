@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, HARNESSES, Mode,
-    OPTION_NO_TOOLS, Resolved, ResolvedScope, Source,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESSES, Mode, OPTION_NO_TOOLS,
+    Resolved, ResolvedScope, Source,
 };
 use vesper_harness::core::{
     Event, EventBody, HarnessError, ImageAttachment, ImageInputSupport, InlineImage, SteerMode,
@@ -43,7 +43,6 @@ fn sample_spec(harness: &str, opts: &[(&str, &str)]) -> Resolved {
             HARNESS_CLAUDE_CODE => "sonnet-4.6".into(),
             HARNESS_CODEX => "gpt-5.4".into(),
             HARNESS_ANTIGRAVITY => "gemini-4-neon".into(),
-            HARNESS_LOCAL => "qwen2.5".into(),
             _ => "test-model".into(),
         },
         scopes: vec![ResolvedScope {
@@ -285,14 +284,6 @@ fn parsers_emit_canonical_event_bodies_and_detect_rate_limits() {
                 r#"{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED: quota exceeded (429)"}}"#,
             ],
         ),
-        (
-            HARNESS_LOCAL,
-            &[
-                r#"{"type":"init","model":"qwen2.5","session_id":"l-1"}"#,
-                r#"{"type":"text_delta","text":"Working on it"}"#,
-                r#"{"type":"error","error":"429 rate limit exceeded"}"#,
-            ],
-        ),
     ];
 
     assert_eq!(
@@ -456,17 +447,7 @@ fn all_harnesses_report_context_tokens_in_parser() {
     p.line(br#"{"type":"turn.completed","usage":{"input_tokens":140000,"cached_input_tokens":90000,"output_tokens":400}}"#);
     assert_eq!(p.context_tokens(), 73500);
 
-    // 4. Local: per-request "usage" updates context_tokens to the latest prompt_tokens
-    // (not the cumulative sum across requests).
-    let local = for_name(HARNESS_LOCAL).unwrap();
-    let mut p = local.new_parser("qwen2.5");
-    p.line(br#"{"type":"usage","usage":{"prompt_tokens":12000,"completion_tokens":100}}"#);
-    assert_eq!(p.context_tokens(), 12000);
-    p.line(br#"{"type":"usage","usage":{"prompt_tokens":18500,"completion_tokens":200}}"#);
-    assert_eq!(p.context_tokens(), 18500);
-    assert_eq!(p.result().usage.input_tokens, 30500);
-
-    // 5. Antigravity: step_update updates context_tokens live before result arrives.
+    // 4. Antigravity: step_update updates context_tokens live before result arrives.
     let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
     let mut p = agy.new_parser("gemini-4-neon");
     p.line(br#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"hi","usage":{"input_tokens":5000,"output_tokens":100,"cache_read_tokens":40000}}}"#);
@@ -519,11 +500,5 @@ fn all_harnesses_cap_tool_output_and_track_shell_output_bytes() {
     let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
     let mut p = agy.new_parser("gemini-4-neon");
     p.line(br#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo hi"},"output":"hello world"}}}"#);
-    assert_eq!(p.result().usage.shell_output_bytes, 11);
-
-    let local = for_name(HARNESS_LOCAL).unwrap();
-    let mut p = local.new_parser("qwen2.5");
-    p.line(br#"{"type":"tool_call","tool_call_id":"tc1","tool_name":"Bash","tool_args":"{}"}"#);
-    p.line(br#"{"type":"tool_result","tool_call_id":"tc1","tool_name":"Bash","tool_output":"hello world"}"#);
     assert_eq!(p.result().usage.shell_output_bytes, 11);
 }

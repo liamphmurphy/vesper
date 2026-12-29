@@ -2424,14 +2424,8 @@ fn db_agent(a: &vesper_runner::agents::Agent) -> vesper_db::models::Agent {
     }
 }
 
-async fn is_local_caller_run(deps: &Deps, caller: &Caller) -> bool {
-    let Some(run_id) = caller.run_id else {
-        return false;
-    };
-    match get_run(&deps.pool, run_id, caller.agent.workspace_id).await {
-        Ok(Some(run)) => run.harness == agentdef::HARNESS_LOCAL,
-        _ => false,
-    }
+async fn is_local_caller_run(_deps: &Deps, _caller: &Caller) -> bool {
+    false
 }
 
 // ---------------------------------------------------------------------------

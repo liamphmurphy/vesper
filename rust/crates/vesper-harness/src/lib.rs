@@ -1,5 +1,5 @@
-//! One contract over the vendor coding CLIs (Claude Code, Codex,
-//! Antigravity) and the local-model agent loop. The runner and the guest agent speak only this crate's types; CLI flags, config files,
+//! One contract over the vendor coding CLIs (Claude Code, Codex, and
+//! Antigravity). The runner and the guest agent speak only this crate's types; CLI flags, config files,
 //! JSONL/JSON-RPC quirks and tool-policy hooks stay behind it.
 
 pub mod agentdef; // agent definitions, overrides and enforcement
@@ -9,7 +9,6 @@ pub mod codex; // Codex adapter
 pub mod core; // harness contract, pricing, activity, plans, reply blocks, tool hooks
 pub mod gocompat; // exact-format helpers (quoting, durations, number encoding)
 pub mod instructions; // the generated AGENTS.md sections
-pub mod local; // local-model adapter and its agent loop
 pub mod login_files; // credential files (any depth) never committed, pushed or diffed
 pub mod policy; // native tool-policy and no-tools hooks
 pub mod registry; // harness name → adapter lookup

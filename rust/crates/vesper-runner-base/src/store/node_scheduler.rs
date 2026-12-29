@@ -31,12 +31,11 @@ const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at,
 pub struct NodeScheduleRequirements {
     #[serde(default)]
     pub placement: super::placement::Placement,
-    /// Required execution backend (e.g. `"microvm"`, `"docker"`, `"local"`), matched against
+    /// Required execution backend (e.g. `"microvm"`, `"docker"`, `"host"`), matched against
     /// `runner_nodes.backends`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_backend: Option<String>,
-    /// Required capability selectors (e.g. `"vm:mac"`, `"vm:docker"`, `"inference:mlx"`,
-    /// `"inference:ollama:*"`, `"inference:ollama:qwen2.5-coder:32b"`).
+    /// Required capability selectors (e.g. `"vm:mac"`, `"vm:docker"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
     /// Optional hard host OS filter (e.g. `"macos"`, `"linux"`).
@@ -560,9 +559,7 @@ pub fn is_node_battery_paused(node: &RunnerNode) -> bool {
 /// Rules:
 /// - `"vm:mac"` matches `node.os == "macos"` or `"vm:mac"` in `node.capabilities`.
 /// - `"vm:docker"` matches `"docker"` or `"vm:docker"` in `node.capabilities`.
-/// - `"inference:mlx"` matches `"inference:mlx"` or `"inference:mlx:*"` in `node.capabilities`.
-/// - Wildcard selectors ending in `":*"` (e.g. `"inference:ollama:*"`) match any capability
-///   sharing that prefix (e.g. `"inference:ollama:qwen2.5-coder:32b"` or `"inference:ollama"`).
+/// - Wildcard selectors ending in `":*"` match any capability sharing that prefix.
 /// - Exact tokens match case-insensitively against `node.capabilities` (or an advertised `":*"`
 ///   wildcard capability covering that namespace).
 #[must_use]
@@ -592,13 +589,6 @@ pub fn node_matches_capability(node: &RunnerNode, required: &str) -> bool {
         return node.capabilities.iter().any(|c| {
             let cap = c.trim().to_ascii_lowercase();
             cap == base || cap == req || cap.starts_with(&prefix)
-        });
-    }
-
-    if req == "inference:mlx" {
-        return node.capabilities.iter().any(|c| {
-            let cap = c.trim().to_ascii_lowercase();
-            cap == "inference:mlx" || cap.starts_with("inference:mlx:")
         });
     }
 
@@ -2210,11 +2200,7 @@ mod tests {
         let mut mac_node = sample_node("mac-1", now);
         mac_node.os = "macos".into();
         mac_node.arch = "aarch64".into();
-        mac_node.capabilities = vec![
-            "apple_hv".into(),
-            "inference:mlx".into(),
-            "inference:ollama:qwen2.5-coder:32b".into(),
-        ];
+        mac_node.capabilities = vec!["apple_hv".into(), "tools:xcode:16".into()];
 
         let linux_node = sample_node("linux-1", now);
 
@@ -2230,18 +2216,11 @@ mod tests {
         assert!(node_matches_capability(&linux_node, "vm:docker"));
         assert!(!node_matches_capability(&mac_node, "vm:docker"));
 
-        // inference:mlx & inference:ollama:* wildcards and exact model selectors.
-        assert!(node_matches_capability(&mac_node, "inference:mlx"));
-        assert!(node_matches_capability(&mac_node, "inference:ollama:*"));
-        assert!(node_matches_capability(
-            &mac_node,
-            "inference:ollama:qwen2.5-coder:32b"
-        ));
-        assert!(!node_matches_capability(
-            &mac_node,
-            "inference:ollama:llama3.3:70b"
-        ));
-        assert!(!node_matches_capability(&linux_node, "inference:ollama:*"));
+        // Namespace wildcards and exact capability selectors.
+        assert!(node_matches_capability(&mac_node, "tools:xcode:*"));
+        assert!(node_matches_capability(&mac_node, "tools:xcode:16"));
+        assert!(!node_matches_capability(&mac_node, "tools:xcode:17"));
+        assert!(!node_matches_capability(&linux_node, "tools:xcode:*"));
     }
 
     #[test]
