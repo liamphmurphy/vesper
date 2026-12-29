@@ -848,9 +848,9 @@ impl ToolPolicyService {
         // The chat's approval mode and per-tool allows are read live, not
         // from the frozen spec: "Allow all in this chat" (or the header
         // picker) applies to the very next call of the running turn.
-        let chat_host: Option<(Uuid, Option<String>, Value, bool)> = if on_host {
+        let chat_host: Option<(Uuid, Option<String>, Value)> = if on_host {
             sqlx::query_as(
-                "SELECT id, host_approval_mode, host_tool_allows, local_only FROM chat_sessions \
+                "SELECT id, host_approval_mode, host_tool_allows FROM chat_sessions \
                  WHERE current_run_id = $1",
             )
             .bind(run.id)
@@ -861,7 +861,7 @@ impl ToolPolicyService {
         };
         let approval_mode = chat_host
             .as_ref()
-            .and_then(|(_, mode, _, _)| mode.as_deref())
+            .and_then(|(_, mode, _)| mode.as_deref())
             .unwrap_or_else(|| spec.option(OPTION_HOST_APPROVALS));
         let normalized_mode = normalize_approval_mode(approval_mode);
         let yolo = normalized_mode == APPROVAL_YOLO;
@@ -874,7 +874,7 @@ impl ToolPolicyService {
                 || (!yolo && host_needs_approval(&scopes)))
         {
             let empty_allows = Value::Array(Vec::new());
-            let allows = chat_host.as_ref().map_or(&empty_allows, |(_, _, a, _)| a);
+            let allows = chat_host.as_ref().map_or(&empty_allows, |(_, _, a)| a);
             let mut host_auto_approved = false;
             let mut classifier_meta: Option<ClassifierCardMeta> = None;
 
@@ -958,11 +958,10 @@ impl ToolPolicyService {
                             let req = ClassifierRequest {
                                 workspace_id: run.workspace_id,
                                 run_id: run.id,
-                                chat_id: chat_host.as_ref().map(|(id, _, _, _)| *id),
+                                chat_id: chat_host.as_ref().map(|(id, _, _)| *id),
                                 turn_id,
                                 harness: run.harness.clone(),
                                 run_model: run.model.clone(),
-                                local_only: chat_host.as_ref().is_some_and(|(_, _, _, lo)| *lo),
                                 backend: run_isolation(&run.resolved_spec).to_owned(),
                                 user_intent,
                                 tool: check.tool.clone(),

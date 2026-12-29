@@ -75,7 +75,6 @@ fn dummy_job(space_id: Option<Uuid>, persona_id: Option<Uuid>) -> MiningJob {
         space_id,
         harness: String::new(),
         model: String::new(),
-        local_only: false,
         source_kind: "course_correction".into(),
         source_event_id: "ev-1".into(),
         status: "queued".into(),

@@ -70,7 +70,6 @@ impl SemanticSearcher for Recall {
                     query: q.query,
                     kinds: Vec::new(),
                     include_agent: q.include_agent,
-                    is_local_model: false,
                     respect_settings: q.respect_settings,
                     limit: q.limit,
                 })

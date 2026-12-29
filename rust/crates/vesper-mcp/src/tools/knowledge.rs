@@ -2424,10 +2424,6 @@ fn db_agent(a: &vesper_runner::agents::Agent) -> vesper_db::models::Agent {
     }
 }
 
-async fn is_local_caller_run(_deps: &Deps, _caller: &Caller) -> bool {
-    false
-}
-
 // ---------------------------------------------------------------------------
 // Direct SQL helpers for tables whose vesper-knowledge queries are pub(crate)
 // ---------------------------------------------------------------------------
@@ -6402,14 +6398,12 @@ async fn search_workspace(ctx: ToolContext, args: Value) -> Result<Value, McpErr
     } else {
         input.limit
     };
-    let is_local = is_local_caller_run(&ctx.deps, &ctx.caller).await;
     let matches = sem
         .search_workspace(semantic::WorkspaceSearchQuery {
             workspace_id: ctx.caller.agent.workspace_id,
             user_id: scope.user_id,
             query: query.to_owned(),
             kinds: input.kinds,
-            is_local_model: is_local,
             respect_settings: true,
             limit: limit as usize,
             include_agent: false,
@@ -6511,7 +6505,6 @@ async fn recall_context(ctx: ToolContext, args: Value) -> Result<Value, McpError
         )
         .into());
     }
-    let is_local = is_local_caller_run(&ctx.deps, &ctx.caller).await;
     let res = sem
         .recall_for_turn(semantic::RecallQuery {
             workspace_id: ctx.caller.agent.workspace_id,
@@ -6519,7 +6512,6 @@ async fn recall_context(ctx: ToolContext, args: Value) -> Result<Value, McpError
             chat_id: scope.chat_id,
             prompt: prompt.to_owned(),
             kinds: input.kinds,
-            is_local_model: is_local,
             max_items: limit as usize,
             ..Default::default()
         })

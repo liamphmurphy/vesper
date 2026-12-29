@@ -283,7 +283,6 @@ pub struct ListSpaceCoordinatorThreadsRow {
     pub auto_rollover_tokens: Option<i64>,
     pub forked_from_chat_id: Option<Uuid>,
     pub forked_from_message_id: Option<Uuid>,
-    pub local_only: bool,
     pub parent_coordinator_chat_id: Option<Uuid>,
     pub coordinator_state: Option<String>,
     pub coordinator_brief: Option<String>,
@@ -318,7 +317,7 @@ pub async fn list_space_coordinator_threads<'e>(
     p: &ListSpaceCoordinatorThreadsParams,
 ) -> sqlx::Result<Vec<ListSpaceCoordinatorThreadsRow>> {
     sqlx::query_as(r#"SELECT
-  c.id, c.workspace_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.local_only, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason, c.backend_override, c.host_node_id, c.host_approval_mode, c.host_tool_allows, c.preparation_expires_at, c.plan_mode,
+  c.id, c.workspace_id, c.title, c.created_by, c.agent_id, c.harness, c.model, c.current_run_id, c.state, c.archived, c.revision, c.created_at, c.updated_at, c.last_message_at, c.persona_id, c.repo_url, c.effort, c.speaker_persona_id, c.queued_persona_ids, c.relay_turns, c.relay_limit, c.interrupt_message_id, c.last_read_seq, c.hidden, c.connector_ids, c.space_id, c.work_branches, c.commit_email, c.secret_ids, c.temporary, c.pending_repo_url, c.parent_chat_id, c.auto_model, c.anchor_message_id, c.second_opinion, c.last_assistant_seq, c.compact_pending, c.compact_focus, c.auto_rollover_tokens, c.forked_from_chat_id, c.forked_from_message_id, c.parent_coordinator_chat_id, c.coordinator_state, c.coordinator_brief, c.coordinator_tier, c.coordinator_resolution_note, c.coordinator_digest, c.token_budget_cap, c.budget_paused_reason, c.backend_override, c.host_node_id, c.host_approval_mode, c.host_tool_allows, c.preparation_expires_at, c.plan_mode,
   coalesce(p.name, '')::text AS persona_name,
   coalesce(p.color, '')::text AS persona_color,
   (
@@ -412,7 +411,7 @@ pub async fn lock_chat_space<'e>(
     workspace_id: Uuid,
     user_id: Uuid,
 ) -> sqlx::Result<Option<ChatSpace>> {
-    sqlx::query_as(r#"SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces
+    sqlx::query_as(r#"SELECT id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode FROM chat_spaces
 WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 FOR UPDATE"#)
         .bind(id)
@@ -467,7 +466,7 @@ pub async fn set_chat_session_coordinator_child<'e>(
   budget_paused_reason = NULL,
   updated_at = now()
 WHERE id = $6
-RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
         .bind(p.parent_coordinator_chat_id)
         .bind(&p.coordinator_state)
         .bind(&p.coordinator_brief)
@@ -505,7 +504,7 @@ pub async fn set_chat_space_coordinator<'e>(
   coordinator_max_parallel = coalesce($6::int, coordinator_max_parallel),
   updated_at = now()
 WHERE id = $7 AND workspace_id = $8 AND user_id = $9
-RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, local_only, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode"#)
+RETURNING id, workspace_id, user_id, name, description, color, instructions, persona_id, connector_ids, space_memory, created_at, updated_at, app, capability_profile, coordinator_chat_id, coordinator_default_tier, coordinator_thread_budget_tokens, coordinator_max_parallel, vm_deps, pr_gates, resource_overrides, default_backend, host_node_id, host_locked, host_approval_mode"#)
         .bind(p.clear_coordinator)
         .bind(p.coordinator_chat_id)
         .bind(&p.coordinator_default_tier)
@@ -534,7 +533,7 @@ pub async fn update_chat_session_budget_cap<'e>(
   budget_paused_reason = NULL::text,
   updated_at = now()
 WHERE id = $4
-RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
         .bind(clear_cap)
         .bind(token_budget_cap)
         .bind(coordinator_state)
@@ -558,7 +557,7 @@ pub async fn update_chat_session_coordinator_digest<'e>(
   budget_paused_reason = $3,
   updated_at = now()
 WHERE id = $4
-RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
         .bind(coordinator_state)
         .bind(coordinator_digest)
         .bind(budget_paused_reason)
@@ -596,7 +595,7 @@ pub async fn update_chat_session_coordinator_state<'e>(
   END,
   updated_at = now()
 WHERE id = $6
-RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, local_only, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
+RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode"#)
         .bind(&p.coordinator_state)
         .bind(p.set_resolution_note)
         .bind(&p.coordinator_resolution_note)

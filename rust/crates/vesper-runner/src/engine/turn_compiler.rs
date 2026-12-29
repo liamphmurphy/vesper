@@ -882,7 +882,6 @@ impl TurnCompiler {
     }
 
     /// Compiles a claimed turn into a self-contained [`PreparedTurnSpec`]:
-    /// - Enforces fail-closed `local_only` locality locks before minting tokens or revealing secrets
     /// - Mints or revalidates a scoped `vsp_…` run token (`TOKEN_KIND_RUN`)
     /// - Resolves attached repositories into `Vec<RepoCheckoutSpec>`
     /// - Resolves turn attachments into `Vec<AttachmentDigest>` (with SHA-256 CAS digests)

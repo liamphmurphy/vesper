@@ -325,7 +325,7 @@ pub async fn chat_suggestion_request(
     .await
     .map_err(db)?;
     for c in chats {
-        if c.temporary || c.local_only {
+        if c.temporary {
             // Nothing said in a temporary chat outlives it.
             continue;
         }

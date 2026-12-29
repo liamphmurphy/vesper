@@ -680,14 +680,10 @@ pub async fn enqueue_friction_skill_mining_for(
     let persona_id = chat_speaker_id(&chat);
     let mut persona_name = String::new();
     let mut space_name = String::new();
-    let mut local_only = chat.local_only;
     if let Some(pid) = persona_id
         && let Ok(Some(p)) = get_persona(pool, pid, chat.workspace_id, chat.created_by).await
     {
         persona_name = p.name;
-        if p.local_only {
-            local_only = true;
-        }
     }
     if let Some(sid) = chat.space_id
         && let Ok(Some(sp)) =
@@ -708,7 +704,6 @@ pub async fn enqueue_friction_skill_mining_for(
                 space_id: chat.space_id,
                 harness: spec.harness.clone(),
                 model: spec.model.clone(),
-                local_only,
                 source_kind: "pr_gate_remediation".into(),
                 source_event_id: format!("remediation:{}", turn.id),
                 payload: MiningPayload {
@@ -775,7 +770,6 @@ pub async fn enqueue_friction_skill_mining_for(
             space_id: chat.space_id,
             harness: spec.harness.clone(),
             model: spec.model.clone(),
-            local_only,
             source_kind: "course_correction".into(),
             source_event_id: format!("correction:{}", turn.id),
             payload: MiningPayload {

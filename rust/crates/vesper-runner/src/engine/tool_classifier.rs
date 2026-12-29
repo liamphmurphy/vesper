@@ -22,8 +22,8 @@ use vesper_runner_base::chatmodels::{
     SecretReader, decode_subagent_tier_rules, resolve_subagent_from_models,
 };
 use vesper_runner_base::policy::tool_classifier::{
-    CLASSIFIER_SYSTEM_PROMPT, CLASSIFIER_TIMEOUT, ClassifierPreference, ClassifierRequest,
-    ClassifierVerdict, ToolClassifierBackend, build_classifier_prompt, parse_classifier_response,
+    CLASSIFIER_SYSTEM_PROMPT, CLASSIFIER_TIMEOUT, ClassifierRequest, ClassifierVerdict,
+    ToolClassifierBackend, build_classifier_prompt, parse_classifier_response,
 };
 use vesper_runner_base::store::runner as qr;
 
@@ -47,13 +47,12 @@ impl SecretReader for PoolSecretReader {
     }
 }
 
-/// Dual-path control-plane classifier wired onto [`crate::runs::Service`].
+/// Control-plane tool classifier wired onto [`crate::runs::Service`].
 #[derive(Clone)]
 pub struct ControlPlaneToolClassifier {
     pool: PgPool,
     node_leases: Arc<NodeLeaseCoordinator>,
     secret_box: Arc<RwLock<Option<Arc<SecretBox>>>>,
-    preference: ClassifierPreference,
     timeout: Duration,
 }
 
@@ -68,15 +67,8 @@ impl ControlPlaneToolClassifier {
             pool,
             node_leases,
             secret_box,
-            preference: ClassifierPreference::default(),
             timeout: CLASSIFIER_TIMEOUT,
         }
-    }
-
-    #[must_use]
-    pub fn with_preference(mut self, preference: ClassifierPreference) -> Self {
-        self.preference = preference;
-        self
     }
 
     #[must_use]
@@ -250,7 +242,7 @@ mod tests {
     };
     use vesper_realtime::node_lease::NodeRegistration;
 
-    fn sample_req(ws: Uuid, run_id: Uuid, harness: &str, local_only: bool) -> ClassifierRequest {
+    fn sample_req(ws: Uuid, run_id: Uuid, harness: &str) -> ClassifierRequest {
         ClassifierRequest {
             workspace_id: ws,
             run_id,
@@ -258,7 +250,6 @@ mod tests {
             turn_id: None,
             harness: harness.to_owned(),
             run_model: "sonnet-4.6".to_owned(),
-            local_only,
             backend: "host".to_owned(),
             user_intent: "Run cargo test".to_owned(),
             tool: "Bash".to_owned(),
@@ -337,7 +328,7 @@ mod tests {
             handle
         });
         let verdict = classifier
-            .classify(&sample_req(ws, run_id, "claude-code", false))
+            .classify(&sample_req(ws, run_id, "claude-code"))
             .await;
         assert_eq!(
             verdict,
@@ -366,7 +357,7 @@ mod tests {
             );
         });
         let verdict = classifier
-            .classify(&sample_req(ws, run_id, "claude-code", false))
+            .classify(&sample_req(ws, run_id, "claude-code"))
             .await;
         responder.await.unwrap();
         assert!(matches!(

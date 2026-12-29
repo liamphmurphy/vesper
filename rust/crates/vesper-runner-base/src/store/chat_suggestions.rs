@@ -41,10 +41,10 @@ FROM chat_sessions c
 LEFT JOIN chat_suggestions s ON s.workspace_id = c.workspace_id AND s.user_id = c.created_by
   AND s.space_id IS NOT DISTINCT FROM c.space_id
 WHERE NOT c.hidden AND NOT c.archived AND NOT c.temporary
-  AND NOT c.local_only AND ($3::uuid IS NULL OR c.workspace_id = $3)
+  AND ($3::uuid IS NULL OR c.workspace_id = $3)
   AND (c.space_id IS NULL OR EXISTS (
       SELECT 1 FROM chat_spaces sp WHERE sp.id = c.space_id AND sp.user_id = c.created_by
-      AND sp.workspace_id = c.workspace_id AND sp.app IS NULL AND NOT sp.local_only))
+      AND sp.workspace_id = c.workspace_id AND sp.app IS NULL))
   AND c.last_message_at < $1
   AND c.last_message_at > now() - interval '14 days'
   AND (s.generated_at IS NULL OR c.last_message_at > s.generated_at)

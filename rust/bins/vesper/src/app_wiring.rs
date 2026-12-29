@@ -271,7 +271,6 @@ impl TurnRecall for RecallAdapter {
                     space_id: q.space_id,
                     prompt: q.prompt,
                     already_indexed_memory_ids: q.already_indexed_memory_ids,
-                    is_local_model: q.is_local_model,
                     ..vesper_knowledge::semantic::RecallQuery::default()
                 })
                 .await?;

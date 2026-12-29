@@ -2450,27 +2450,6 @@ exit 0
         .unwrap();
     assert_eq!(cards["previews"].as_array().unwrap().len(), 1);
     assert_eq!(cards["previews"][0]["url"], "https://example.org/live");
-    // A local-only lock also applies to the already-streamed image and
-    // its duplicate link. Unlocking restores the same preview plan.
-    for locked in [true, false] {
-        sqlx::query("UPDATE chat_sessions SET local_only=$2 WHERE id=$1")
-            .bind(chat)
-            .bind(locked)
-            .execute(&spine.pool)
-            .await
-            .unwrap();
-        let plan: Value = client
-            .get(format!("{preview}?plan=true"))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(plan["count"], usize::from(!locked));
-    }
     let wrong_chat = format!("{url}/{}/turns/{turn_id}/link-previews", Uuid::now_v7());
     assert_eq!(client.get(wrong_chat).send().await.unwrap().status(), 404);
     std::fs::write(&spine.hold, "").unwrap();

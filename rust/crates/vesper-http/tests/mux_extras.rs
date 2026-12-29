@@ -522,7 +522,6 @@ async fn doctor_reports_and_repairs() {
         [
             "postgres",
             "vm_runtime",
-            "local_models",
             "tailscale",
             "messaging_bridge",
             "heartbeat"
@@ -538,7 +537,7 @@ async fn doctor_reports_and_repairs() {
     assert!(rep["overall"].is_string());
     assert!(rep["checked_at"].is_string());
     assert!(rep["host_os"].as_str().unwrap().contains('/'));
-    assert_eq!(checks[3]["repair_action"], "refresh_network");
+    assert_eq!(checks[2]["repair_action"], "refresh_network");
 
     let (st, fixed) = call(
         &app,

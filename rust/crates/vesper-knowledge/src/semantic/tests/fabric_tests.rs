@@ -167,15 +167,14 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         "expected Related(calendar) to find matching recordings/pages/mail"
     );
 
-    // Per-source recall privacy settings: mail local_only,
+    // Per-source recall privacy settings: mail disabled,
     // the page folder "Private" excluded.
     sem.upsert_source_setting(
         ws,
         me,
         SourceSettingInput {
             source_kind: KIND_MAIL.into(),
-            enabled: true,
-            local_only: true,
+            enabled: false,
             excluded_folders: Vec::new(),
         },
     )
@@ -188,7 +187,6 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
             SourceSettingInput {
                 source_kind: KIND_PAGE.into(),
                 enabled: true,
-                local_only: false,
                 excluded_folders: vec![" /Private/ ".into(), "private".into(), String::new()],
             },
         )
@@ -216,63 +214,68 @@ async fn universal_context_fabric_indexing_recall_privacy_and_related() {
         .iter()
         .find(|v| v.source_kind == KIND_MAIL)
         .expect("mail view");
-    assert!(
-        mail_view.local_only && mail_view.enabled && mail_view.docs >= 1,
-        "{mail_view:?}"
-    );
-    // A cloud-model turn MUST NOT recall mail (local_only) or the page
-    // inside the excluded folder Private/.
-    let cloud = sem
+    assert!(!mail_view.enabled && mail_view.docs >= 1, "{mail_view:?}");
+    // A turn MUST NOT recall disabled mail or the page inside the excluded
+    // folder Private/.
+    let disabled_recall = sem
         .recall_for_turn(RecallQuery {
             workspace_id: ws,
             user_id: me,
             prompt:
                 "Summarize Kubernetes telemetry Prometheus cardinality warning and collector budget"
                     .into(),
-            is_local_model: false,
             max_items: 12,
             ..RecallQuery::default()
         })
         .await
-        .expect("RecallForTurn(cloud)");
-    for it in &cloud.items {
+        .expect("RecallForTurn(disabled_mail)");
+    for it in &disabled_recall.items {
         assert_ne!(
             it.kind, KIND_MAIL,
-            "cloud turn must NOT recall local_only mail item: {it:?}"
+            "turn must NOT recall disabled mail item: {it:?}"
         );
         assert!(
             !(it.kind == KIND_PAGE && it.id == page.to_string()),
-            "cloud turn must NOT recall page inside excluded folder Private/: {it:?}"
+            "turn must NOT recall page inside excluded folder Private/: {it:?}"
         );
     }
 
-    // A local-model turn MAY recall local_only mail, and the prompt MUST tag
-    // it untrusted.
-    let local = sem
+    // Re-enabling mail recalls it and tags it untrusted in the Auto-RAG prompt.
+    sem.upsert_source_setting(
+        ws,
+        me,
+        SourceSettingInput {
+            source_kind: KIND_MAIL.into(),
+            enabled: true,
+            excluded_folders: Vec::new(),
+        },
+    )
+    .await
+    .expect("UpsertSourceSetting(mail enable)");
+    let enabled_recall = sem
         .recall_for_turn(RecallQuery {
             workspace_id: ws,
             user_id: me,
             prompt: "Kubernetes telemetry cardinality warning Prometheus metric spike".into(),
             kinds: vec![KIND_MAIL.into()],
-            is_local_model: true,
             max_items: 6,
             ..RecallQuery::default()
         })
         .await
-        .expect("RecallForTurn(local)");
+        .expect("RecallForTurn(enabled_mail)");
     assert!(
-        local
+        enabled_recall
             .items
             .first()
             .is_some_and(|i| i.id == mail_log.to_string()),
-        "expected local turn to recall mail {mail_log}, got {:?}",
-        local.items
+        "expected turn to recall enabled mail {mail_log}, got {:?}",
+        enabled_recall.items
     );
     assert!(
-        local.items[0].untrusted,
+        enabled_recall.items[0].untrusted,
         "expected recalled mail item to be flagged untrusted"
     );
-    let prompt_xml = format_auto_rag_prompt(&local);
+    let prompt_xml = format_auto_rag_prompt(&enabled_recall);
     assert!(
         prompt_xml.contains("[mail, untrusted]"),
         "expected FormatAutoRAGPrompt to mark mail untrusted, got:\n{prompt_xml}"

@@ -124,7 +124,6 @@ pub struct MiningJob {
     pub space_id: Option<Uuid>,
     pub harness: String,
     pub model: String,
-    pub local_only: bool,
     pub source_kind: String,
     pub source_event_id: String,
     pub status: String,
@@ -150,7 +149,6 @@ struct MiningJobRow {
     space_id: Option<Uuid>,
     harness: String,
     model: String,
-    local_only: bool,
     source_kind: String,
     source_event_id: String,
     status: String,
@@ -178,7 +176,6 @@ impl From<MiningJobRow> for MiningJob {
             space_id: r.space_id,
             harness: r.harness,
             model: r.model,
-            local_only: r.local_only,
             source_kind: r.source_kind,
             source_event_id: r.source_event_id,
             status: r.status,
@@ -206,7 +203,6 @@ pub struct EnqueueMiningJobRequest {
     pub space_id: Option<Uuid>,
     pub harness: String,
     pub model: String,
-    pub local_only: bool,
     pub source_kind: String,
     pub source_event_id: String,
     pub payload: MiningPayload,
@@ -308,7 +304,7 @@ pub struct ProposeRequest {
 
 const MINING_JOB_SELECT_COLS: &str = "
     id, workspace_id, chat_id, run_id, turn_id, persona_id, space_id,
-    harness, model, local_only, source_kind, source_event_id, status,
+    harness, model, source_kind, source_event_id, status,
     skip_reason, proposal_id, payload, run_after, attempts, last_error,
     created_at, started_at, finished_at
 ";
@@ -769,8 +765,8 @@ impl SkillMiningStore {
         let insert_sql = format!(
             "INSERT INTO skill_mining_jobs (
                  id, workspace_id, chat_id, run_id, turn_id, persona_id, space_id,
-                 harness, model, local_only, source_kind, source_event_id, payload, run_after
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                 harness, model, source_kind, source_event_id, payload, run_after
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
              ON CONFLICT (workspace_id, source_kind, source_event_id) DO NOTHING
              RETURNING {MINING_JOB_SELECT_COLS}"
         );
@@ -785,7 +781,6 @@ impl SkillMiningStore {
                 .bind(req.space_id)
                 .bind(req.harness.trim())
                 .bind(req.model.trim())
-                .bind(req.local_only)
                 .bind(&req.source_kind)
                 .bind(&event_id)
                 .bind(&raw_payload)

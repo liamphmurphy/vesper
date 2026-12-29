@@ -60,7 +60,6 @@ pub struct MiningJob {
     pub harness: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    pub local_only: bool,
     pub source_kind: String,
     pub source_event_id: String,
     pub status: String,
@@ -91,7 +90,6 @@ pub struct EnqueueMiningJobRequest {
     pub space_id: Option<Uuid>,
     pub harness: String,
     pub model: String,
-    pub local_only: bool,
     pub source_kind: String,
     pub source_event_id: String,
     pub payload: MiningPayload,
@@ -122,7 +120,7 @@ pub struct ExtractionResult {
 
 const MINING_JOB_SELECT_COLS: &str = r#"
     id, workspace_id, chat_id, run_id, turn_id, persona_id, space_id,
-    harness, model, local_only, source_kind, source_event_id, status,
+    harness, model, source_kind, source_event_id, status,
     skip_reason, proposal_id, payload, run_after, attempts, last_error,
     created_at, started_at, finished_at
 "#;
@@ -140,7 +138,6 @@ fn row_to_mining_job(row: &sqlx::postgres::PgRow) -> Result<MiningJob, sqlx::Err
         space_id: row.try_get("space_id")?,
         harness: row.try_get("harness")?,
         model: row.try_get("model")?,
-        local_only: row.try_get("local_only")?,
         source_kind: row.try_get("source_kind")?,
         source_event_id: row.try_get("source_event_id")?,
         status: row.try_get("status")?,
@@ -244,8 +241,8 @@ impl Service {
             r#"
             INSERT INTO skill_mining_jobs (
                 id, workspace_id, chat_id, run_id, turn_id, persona_id, space_id,
-                harness, model, local_only, source_kind, source_event_id, payload, run_after
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                harness, model, source_kind, source_event_id, payload, run_after
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
             ON CONFLICT (workspace_id, source_kind, source_event_id) DO NOTHING
             RETURNING {MINING_JOB_SELECT_COLS}
             "#
@@ -260,7 +257,6 @@ impl Service {
             .bind(req.space_id)
             .bind(req.harness.trim())
             .bind(req.model.trim())
-            .bind(req.local_only)
             .bind(&req.source_kind)
             .bind(&event_id)
             .bind(&raw_payload)

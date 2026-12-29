@@ -88,12 +88,6 @@ const FIELDS: &[(&str, &str, Storage, &str)] = &[
         Packed("password_enc", &[1]),
         "UPDATE calendar_sources SET password_enc=NULL",
     ),
-    (
-        "local_model_providers",
-        "'local_model_provider:' || id",
-        Packed("api_key_enc", &[]),
-        "UPDATE local_model_providers SET api_key_enc=NULL",
-    ),
 ];
 
 pub(super) async fn transform(

@@ -638,7 +638,7 @@ pub(crate) async fn list_semantic_source_settings(
     user: Uuid,
 ) -> Result<Vec<SemanticSourceSetting>, AppError> {
     sqlx::query_as::<_, SemanticSourceSetting>(
-        "SELECT workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at
+        "SELECT workspace_id, user_id, source_kind, enabled, excluded_folders, updated_at
          FROM semantic_source_settings
          WHERE workspace_id = $1
            AND user_id = $2
@@ -657,25 +657,22 @@ pub(crate) async fn upsert_semantic_source_setting(
     user: Uuid,
     source_kind: &str,
     enabled: bool,
-    local_only: bool,
     excluded_folders: &[String],
 ) -> Result<SemanticSourceSetting, AppError> {
     sqlx::query_as::<_, SemanticSourceSetting>(
-        "INSERT INTO semantic_source_settings (workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now())
+        "INSERT INTO semantic_source_settings (workspace_id, user_id, source_kind, enabled, excluded_folders, updated_at)
+         VALUES ($1, $2, $3, $4, $5, now())
          ON CONFLICT (workspace_id, user_id, source_kind)
          DO UPDATE SET
            enabled = EXCLUDED.enabled,
-           local_only = EXCLUDED.local_only,
            excluded_folders = EXCLUDED.excluded_folders,
            updated_at = now()
-         RETURNING workspace_id, user_id, source_kind, enabled, local_only, excluded_folders, updated_at",
+         RETURNING workspace_id, user_id, source_kind, enabled, excluded_folders, updated_at",
     )
     .bind(ws)
     .bind(user)
     .bind(source_kind)
     .bind(enabled)
-    .bind(local_only)
     .bind(excluded_folders)
     .fetch_one(pool)
     .await

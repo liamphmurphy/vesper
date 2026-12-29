@@ -703,7 +703,6 @@ fn persona(name: &str) -> Persona {
         voice_mode: String::new(),
         voice_name: String::new(),
         voice_style: String::new(),
-        local_only: false,
         suggest_followups: false,
         pr_gates: Value::Null,
         vm_deps: Value::Null,

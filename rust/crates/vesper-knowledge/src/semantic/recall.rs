@@ -63,8 +63,6 @@ pub struct RecallQuery {
     pub already_indexed_memory_ids: Option<HashSet<Uuid>>,
     /// Optional kind filter; empty recalls all enabled source kinds.
     pub kinds: Vec<String>,
-    /// True on a local/offline harness (unlocks `local_only` sources).
-    pub is_local_model: bool,
     pub max_items: usize,
     pub max_chars: usize,
 }
@@ -238,7 +236,6 @@ impl Service {
                         q.user_id,
                         &mem_owner,
                         &source_settings,
-                        q.is_local_model,
                     )
                 {
                     by_key_first.insert(k, e);
@@ -293,7 +290,6 @@ impl Service {
                     let cached_idf = self.cached_idf(q.workspace_id);
                     let chat_id = q.chat_id;
                     let user_id = q.user_id;
-                    let is_local_model = q.is_local_model;
                     let already_indexed_memory_ids = q.already_indexed_memory_ids;
 
                     let (next_selected, built_idf) = tokio::task::spawn_blocking(move || {
@@ -335,7 +331,6 @@ impl Service {
                                     user_id,
                                     &mem_owner,
                                     &source_settings,
-                                    is_local_model,
                                 )
                             {
                                 continue;
@@ -513,7 +508,6 @@ fn recall_entry_visible(
     user_id: Uuid,
     mem_owner: &Owner,
     source_settings: &HashMap<String, vesper_db::models::SemanticSourceSetting>,
-    is_local_model: bool,
 ) -> bool {
     if !kind_filter.is_empty() && !kind_filter.contains(e.source_kind.as_str()) {
         return false;
@@ -524,7 +518,7 @@ fn recall_entry_visible(
     if !entry_visible_to_user(e, user_id, Some(user_id), false, mem_owner) {
         return false;
     }
-    source_setting_allows(source_settings, e, is_local_model)
+    source_setting_allows(source_settings, e)
 }
 
 /// Formats recalled local context items as a compact per-turn XML block

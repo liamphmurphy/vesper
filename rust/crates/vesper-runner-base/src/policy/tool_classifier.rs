@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -43,20 +43,6 @@ const MAX_REASON_CHARS: usize = 240;
 /// Maximum number of turns retained in [`AutoTurnCache`].
 const MAX_CACHED_TURNS: usize = 512;
 
-/// Classifier routing order when a turn is neither `local_only` nor using the
-/// `local` harness.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClassifierPreference {
-    /// Prefer the chat harness's fast tier over Node Link Path B, falling back
-    /// to a workspace local model over Path A when Path B is unavailable.
-    #[default]
-    HarnessFastFirst,
-    /// Prefer a workspace local model over Path A first, falling back to Node
-    /// Link Path B.
-    LocalFirst,
-}
-
 /// Outcome of Stage 1 (0 ms deterministic gate) for a host/contained tool call
 /// in `auto` mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +68,6 @@ pub struct ClassifierRequest {
     pub turn_id: Option<Uuid>,
     pub harness: String,
     pub run_model: String,
-    pub local_only: bool,
     pub backend: String,
     pub user_intent: String,
     pub tool: String,
@@ -758,7 +743,6 @@ mod tests {
             turn_id: None,
             harness: "claude-code".into(),
             run_model: "sonnet".into(),
-            local_only: false,
             backend: "host".into(),
             user_intent: "Run the API test suite".into(),
             tool: "Bash".into(),

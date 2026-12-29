@@ -2555,16 +2555,12 @@ async fn trigger_skill_mining_tool(ctx: ToolContext, args: Value) -> Result<Valu
     let persona_id = chat_speaker_persona_id(&chat);
     let mut persona_name = String::new();
     let mut space_name = String::new();
-    let mut local_only = chat.local_only;
 
     if let Some(pid) = persona_id
         && let Ok(Some(p)) =
             get_persona(&ctx.deps.pool, pid, chat.workspace_id, chat.created_by).await
     {
         persona_name = p.name;
-        if p.local_only {
-            local_only = true;
-        }
     }
     if let Some(sid) = chat.space_id
         && let Ok(Some(sp)) =
@@ -2614,7 +2610,6 @@ async fn trigger_skill_mining_tool(ctx: ToolContext, args: Value) -> Result<Valu
             space_id: chat.space_id,
             harness: harness_name,
             model: model_name,
-            local_only,
             source_kind: "manual".to_owned(),
             source_event_id: format!("manual:{}:{}", chat.id, Uuid::new_v4()),
             run_after: Some(Utc::now()),

@@ -342,6 +342,12 @@ impl Catalog {
         req: &Selection,
     ) -> Result<Selection, AppError> {
         if req.harness.is_empty() && req.model.is_empty() && req.effort.is_empty() {
+            if cur.harness.is_empty() {
+                return Err(AppError::invalid(
+                    "harness",
+                    "select a harness for this chat before sending a message",
+                ));
+            }
             return Ok(cur.clone());
         }
         let list = self.list(db, ws).await?;

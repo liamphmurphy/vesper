@@ -353,6 +353,17 @@ async fn resolve_auto_model_and_unknown_harness() {
         Err(e) => assert_eq!(e.to_string(), r#"harness: unknown harness "nope""#),
         Ok(s) => panic!("{s:?}"),
     }
+    match catalog
+        .resolve(None, ws, &Selection::default(), &Selection::default())
+        .await
+    {
+        Err(e) => assert!(e.to_string().contains("select a harness"), "{e}"),
+        Ok(s) => panic!("{s:?}"),
+    }
+    match catalog.resolve(None, ws, &cur, &sel("local", "", "")).await {
+        Err(e) => assert_eq!(e.to_string(), r#"harness: unknown harness "local""#),
+        Ok(s) => panic!("{s:?}"),
+    }
 }
 
 #[tokio::test]

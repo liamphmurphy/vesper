@@ -42,7 +42,6 @@ pub struct Persona {
     pub voice_mode: String,
     pub voice_name: String,
     pub voice_style: String,
-    pub local_only: bool,
     pub suggest_followups: bool,
     /// jsonb: a `prgates.Policy`.
     pub pr_gates: serde_json::Value,

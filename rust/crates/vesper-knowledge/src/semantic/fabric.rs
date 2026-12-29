@@ -63,7 +63,6 @@ pub struct SourceSettingView {
     pub label: String,
     pub description: String,
     pub enabled: bool,
-    pub local_only: bool,
     pub excluded_folders: Vec<String>,
     pub docs: usize,
     pub chunks: usize,
@@ -76,7 +75,6 @@ pub struct SourceSettingView {
 pub struct SourceSettingInput {
     pub source_kind: String,
     pub enabled: bool,
-    pub local_only: bool,
     #[serde(default)]
     pub excluded_folders: Vec<String>,
 }
@@ -95,7 +93,6 @@ pub struct WorkspaceSearchQuery {
     pub query: String,
     pub kinds: Vec<String>,
     pub include_agent: bool,
-    pub is_local_model: bool,
     pub respect_settings: bool,
     pub limit: usize,
 }
@@ -157,7 +154,6 @@ impl Service {
                 label: label.to_owned(),
                 description: description.to_owned(),
                 enabled: true,
-                local_only: false,
                 excluded_folders: Vec::new(),
                 docs: st.docs.get(kind).copied().unwrap_or(0),
                 chunks: st.chunks.get(kind).copied().unwrap_or(0),
@@ -165,7 +161,6 @@ impl Service {
             };
             if let Some(row) = by_kind.get(kind) {
                 view.enabled = row.enabled;
-                view.local_only = row.local_only;
                 view.excluded_folders.clone_from(&row.excluded_folders);
                 view.updated_at = Some(row.updated_at);
             }
@@ -204,7 +199,6 @@ impl Service {
             user,
             &kind,
             input.enabled,
-            input.local_only,
             &cleaned,
         )
         .await?;
@@ -226,7 +220,6 @@ impl Service {
             label: label.to_owned(),
             description: description.to_owned(),
             enabled: row.enabled,
-            local_only: row.local_only,
             excluded_folders: row.excluded_folders,
             updated_at: Some(row.updated_at),
         })
@@ -542,7 +535,6 @@ impl Service {
         let space_id = q.space_id;
         let include_agent = q.include_agent;
         let respect_settings = q.respect_settings;
-        let is_local_model = q.is_local_model;
 
         let (out, built_idf) = tokio::task::spawn_blocking(move || {
             let (idf, built_idf) = match cached_idf {
@@ -572,7 +564,7 @@ impl Service {
                 if !entry_visible_to_user(e, user_id, Some(user_id), include_agent, &mem_owner) {
                     continue;
                 }
-                if respect_settings && !source_setting_allows(&settings, e, is_local_model) {
+                if respect_settings && !source_setting_allows(&settings, e) {
                     continue;
                 }
                 let sim = f64::from(dot_f16(&q_vec, &e.vector_f16));
@@ -686,15 +678,11 @@ impl Service {
 pub(crate) fn source_setting_allows(
     settings: &HashMap<String, SemanticSourceSetting>,
     e: &SemanticEmbedding,
-    is_local_model: bool,
 ) -> bool {
     let Some(st) = settings.get(&e.source_kind) else {
         return true;
     };
     if !st.enabled {
-        return false;
-    }
-    if st.local_only && !is_local_model {
         return false;
     }
     if !st.excluded_folders.is_empty() && folder_matches_excluded(&e.path, &st.excluded_folders) {
