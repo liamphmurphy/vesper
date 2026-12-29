@@ -45,7 +45,6 @@ enum DesktopHost {
         let services = scratch ? nil : Services(directory: directory)
         let preferences = services?.preferences ?? SettingsStore(dataDirectory: directory)
         DesktopPreferences.publish(preferences, services: services)
-        let bridge = AppleFoundationBridge.shared
         let bonjour = services?.bonjour
         let saved = SessionStore.load(from: SessionStore.fileURL(dataDirectory: directory))
         func connect(_ url: URL, _ auth: APIAuth, _ profile: ServerProfile? = nil) {
@@ -81,10 +80,8 @@ enum DesktopHost {
                 // Viewer-only app bundle (no embedded server/PostgreSQL): open Connect to Vesper.
                 emit(["clientOnly": true])
             } else {
-                var environment = env
+                let environment = env
                 if !scratch {
-                    environment[AppleFoundationBridgeSecurity.tokenEnvName] = bridge.authToken
-                    bridge.startIfAvailable()
                     bonjour?.update(enabled: settings.stack.companionEnabled, port: settings.stack.companionPort)
                 }
                 let port = scratch ? Int(env["VESPER_SCRATCH_PORT"] ?? "") ?? 8080 : 8080
@@ -158,7 +155,6 @@ enum DesktopHost {
         services?.disconnect()
         await services?.contributedRunnerSupervisor.stop()
         bonjour?.stop()
-        bridge.stop()
         stack?.onSessionChange = nil
         await stack?.stop()
     }
