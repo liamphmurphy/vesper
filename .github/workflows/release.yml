@@ -42,6 +42,7 @@ on:
           - all
           - desktop
           - dmg
+          - linux
           - containers
 
 permissions:
@@ -113,6 +114,9 @@ jobs:
             dmg)
               run_microvm=true
               run_dmg=true
+              ;;
+            linux)
+              run_linux=true
               ;;
             containers)
               run_containers=true
@@ -788,45 +792,60 @@ jobs:
             .vesper-run/vesper-tui-${{ matrix.rust_target }}.tar.gz
             .vesper-run/vesper-tui-${{ matrix.rust_target }}.tar.gz.sha256
 
-  # Publishes desktop + TUI + rootfs assets once all requested desktop jobs pass.
-  # OCI containers and Helm charts publish independently in publish-manifests /
-  # publish-charts so server/K8s releases are never blocked by macOS runner queues.
-  publish-release:
-    name: Publish GitHub Release assets
-    needs: [version, microvm-images, dmg, linux-desktop]
-    if: >-
-      always() &&
-      needs.version.result == 'success' &&
-      (needs.version.outputs.run_dmg == 'true' || needs.version.outputs.run_linux == 'true') &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+  # Linux and macOS publish independently so a failure or runner queue on one
+  # desktop platform never blocks releasing the other. OCI containers and Helm
+  # charts already publish independently in publish-manifests / publish-charts.
+  publish-linux:
+    name: Publish GitHub Release assets (Linux)
+    needs: [version, linux-desktop]
+    if: needs.version.outputs.run_linux == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.run_microvm == 'true'
+      - uses: actions/checkout@v7
         with:
-          name: rootfs
-          path: dist
+          ref: ${{ needs.version.outputs.tag }}
       - uses: actions/download-artifact@v8
         with:
-          pattern: release-asset-*
+          pattern: release-asset-linux-*
           path: dist
           merge-multiple: true
-      - name: Create or update the GitHub Release
+      - name: Create or update the GitHub Release (Linux)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
-        run: |
-          ls -l dist
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            flags=()
-            if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-            gh release create "$TAG" dist/* --verify-tag --title "Vesper $VERSION" --generate-notes "${flags[@]}"
-          fi
+        run: ./scripts/publish-github-release.sh "$TAG" "$VERSION" "$PRERELEASE" dist/*
+
+  publish-macos:
+    name: Publish GitHub Release assets (macOS)
+    needs: [version, microvm-images, dmg]
+    if: needs.version.outputs.run_dmg == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rootfs
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-asset-dmg
+          path: dist
+      - name: Create or update the GitHub Release (macOS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: ./scripts/publish-github-release.sh "$TAG" "$VERSION" "$PRERELEASE" dist/*
