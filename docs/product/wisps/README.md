@@ -34,7 +34,7 @@ In **Settings → Personal → Wisps**, choose **Edit** between checks. Change t
 
 Save applies your choices at the next check. A failed save keeps your edits. If a check or another window changed the Wisp, reopen the latest version before saving. The original chat retains its own model and effort.
 
-**Unlimited** removes the Wisp spending cap while both worker and verifier use supported plan sign-ins. Plan limits still apply. A missing sign-in, an API key or a Local model requires a positive spending limit. If either plan sign-in changes, checks pause until you reconnect and resume or save a limit. Automatic releases always start with a limit.
+**Unlimited** removes the Wisp spending cap while both worker and verifier use supported plan sign-ins. Plan limits still apply. A missing sign-in or an API key requires a positive spending limit. If either plan sign-in changes, checks pause until you reconnect and resume or save a limit. Automatic releases always start with a limit.
 
 The [desktop review](desktop-review.md) shows the Wisp editor, chat cards and confirmation layout with sample data.
 
@@ -98,7 +98,7 @@ Require both opt-ins plus all six checks.
 
 - Start with failing disabled-create and disabled-wake tests. Cover fresh install, upgrades, two users and workspaces, both creation routes, direct MCP and HTTP, manual override, all wake paths, late delivery, approval, cancellation and re-enable. Prove zero new assignments while Off and unchanged ordinary goals and automations.
 - Test draft errors, edited placeholders, stale approvals, duplicate release, every automatic-release disqualifier in isolation, acceptance and Undo. Exercise silent baseline, queued events, budget reset, notification deduplication and disable during worker or verifier in Golden Spine with Postgres.
-- Exercise Claude Code, Codex, Antigravity and Local via registry fixtures. Report live and simulated results separately. Run targeted GPUI interaction tests, vendor and GPUI lints and PR gates. Verify keyboard, focus return, draft recovery, 760 and 1280 pt, both appearances, 175% text, high contrast and reduced motion. Capture before and after.
+- Exercise Claude Code, Codex and Antigravity via registry fixtures. Report live and simulated results separately. Run targeted GPUI interaction tests, vendor and GPUI lints and PR gates. Verify keyboard, focus return, draft recovery, 760 and 1280 pt, both appearances, 175% text, high contrast and reduced motion. Capture before and after.
 
 ## Phase 4 · Desktop and companion walkthrough
 

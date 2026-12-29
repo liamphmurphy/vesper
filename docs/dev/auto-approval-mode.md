@@ -1,8 +1,8 @@
 # Cross-harness auto approval mode
 
 This document specifies Vesper's third host approval mode — **`auto`** — for
-`host` and `contained` chat turns across all four registered harnesses
-(`claude-code`, `codex`, `antigravity`, and `local`).
+`host` and `contained` chat turns across all three registered harnesses
+(`claude-code`, `codex`, and `antigravity`).
 
 ## Motivation
 
@@ -17,10 +17,9 @@ review, audit trail, and fail-closed fallback UI.
 
 ## Ratified Design Decisions
 
-1. **Default classifier preference:** `harness_fast_first` (uses the chat's
-   harness fast tier over Node Link Path B first, falling back to a workspace
-   local model over Path A when needed; `local_only` chats and the `local`
-   harness strictly use Path A).
+1. **Classifier routing:** Uses the chat's harness fast tier over the Node Link
+   sidecar lane (`ServerFrame::ClassifyTool`), failing closed to a human
+   approval card when no capable runner node is available.
 2. **In-project edits in Stage 1:** Verified in-project `Edit`/`Write` calls
    (excluding sensitive credential/persistence/hook paths) fast-allow in
    Stage 1 on both `contained` and `host`.
@@ -61,7 +60,7 @@ from `chat_sessions.host_approval_mode`, falling back to the run spec):
   - Exact-match in-turn cache of calls already approved by Stage 2 in this
     turn.
 
-### Stage 2 — Dual-Path Warm Classifier (7 s Hard Timeout, Fail-Closed)
+### Stage 2 — Warm Sidecar Classifier (7 s Hard Timeout, Fail-Closed)
 
 - **Input isolation:** Sends only the trusted user turn prompt, redacted tool
   input (`redact_command_secrets`), and Vesper's deterministic `RiskFlag`s
@@ -69,10 +68,7 @@ from `chat_sessions.host_approval_mode`, falling back to the run spec):
 - **Strict JSON output:** `{ "decision": "allow" | "escalate", "reason": "<one line>" }`.
   Anything else (malformed JSON, unknown decision, timeout, disconnect, or
   unavailable backend) fails closed to a human approval card.
-- **Path A (Control Plane HTTP):** Calls `localmodel::Client` directly
-  in-process against the workspace's `fast` (then `default`) local model. Zero
-  runner slots, mandatory under `local_only` and `local` harness.
-- **Path B (Node Link Sidecar Lane):** Sends `ServerFrame::ClassifyTool` and
+- **Node Link Sidecar Lane:** Sends `ServerFrame::ClassifyTool` and
   awaits `ClientFrame::ClassifyToolResult` (`NODE_FEATURE_TOOL_CLASSIFIER`) on
   a dedicated per-node semaphore independent of `slot_limit` so a blocked turn
   can never deadlock against its own classifier call.
@@ -81,7 +77,6 @@ from `chat_sessions.host_approval_mode`, falling back to the run spec):
   directory, and an unconditional deny `check_tool` callback:
   - **Codex:** `thread/start` on a warm `codex app-server`.
   - **Antigravity:** `session/new` on a warm `agy acp --stdio`.
-  - **Local:** stateless reset on `vesper local-harness --stdio` (or Path A).
   - **Claude Code:** 0-turn pre-warmed standby process (consumed for one call,
     closed immediately, and replenished in the background).
 

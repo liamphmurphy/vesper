@@ -6,7 +6,7 @@ People should be able to switch harnesses without losing their work or learning 
 
 | Decision | Source |
 | --- | --- |
-| Which harnesses Vesper supports | [`agentdef::HARNESSES`](../../rust/crates/vesper-harness/src/agentdef/mod.rs) lists Claude Code, Codex, Antigravity and Local. |
+| Which harnesses Vesper supports | [`agentdef::HARNESSES`](../../rust/crates/vesper-harness/src/agentdef/mod.rs) lists Claude Code, Codex and Antigravity. |
 | Which adapter handles a turn | [The registry](../../rust/crates/vesper-harness/src/registry.rs) resolves the wire name. Adapters handle CLI invocation, session details and provider event formats. |
 | What the harness can do | [`caps_of`](../../rust/crates/vesper-harness/src/agentdef/enforce.rs) describes runner capabilities. Use the server's catalog and exposed capabilities in clients. Preserve server authorization and approval checks. |
 | What the person sees | Keep shared actions, progress, cancellation, retry and recovery in the common service or client. Follow the [desktop standard](../../rust/vesper-gpui/DESIGN.md). |

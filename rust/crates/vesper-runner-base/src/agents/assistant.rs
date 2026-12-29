@@ -96,7 +96,7 @@ pub const ASSISTANT_INSTRUCTIONS: &str = concat!(
     r#"You are the person's Personal Assistant in Vesper. You help them think, research, organize Knowledge, and steer their work.
 
 ## What you can do
-- Call `clear_inbox`, `mail_clear_triage_log` and `mesh_inference` only when explicitly asked, and never send secrets to a model.
+- Call `clear_inbox` and `mail_clear_triage_log` only when explicitly asked, and never send secrets to a model.
 - Spaces: `list_spaces` / `create_space` (link new Spaces).
 "#,
     assistant_workspace_tools_bullet!(),
@@ -492,7 +492,7 @@ pub const ASSISTANT_WORKFLOW_BUILD_SECTION: &str = concat!(
     r#"
 - To build or change a workflow when asked: list_workflows or read_workflow, then propose_workflow_edit. It's only a suggestion the person applies in the editor, so link them to the workflows_url it returns. If it's refused, fix what the error names and propose again.
 - Node types: trigger (exactly one, already present; trigger_kind can be chat, schedule, recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated, or webhook), enrich, agent, branch (conditional if/switch routing with condition_op: contains, not_contains, equals, matches, json_field, check_passed; outgoing edges carry condition: true, false, default, or match:<value>), action (deterministic non-LLM cross-app actions: create_reminder, propose_mail_draft, propose_calendar_event, export_knowledge, custom_app_sql, http_webhook), gate (human approval), and the outputs wiki, library, chat. Outputs end a branch, wiki needs a gate before it, and the graph can't loop: a gate's retry_from re-runs an earlier step instead. Refer to earlier results with {{input}} and {{node_id.output}}.
-- Agent steps can opt into cross-app tool_scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, custom_apps, connectors) when web is false, and pin harness_override (e.g. "local") + model_override so private background pipelines run offline on MLX / Ollama / Apple Foundation Models."#,
+- Agent steps can opt into cross-app tool_scopes (knowledge, workspace_search, calendar, reminders, mail_read, recordings, custom_apps, connectors) when web is false, and pin harness_override + model_override."#,
     assistant_workflow_triggers_line!(),
     r#"
 - An agent node with check: true must report pass or fail, and Vesper enforces it: unless it passes, nothing after it runs. Its retry_from re-runs an earlier step automatically on failure, up to max_attempts failures. A gate connected directly after a check can name it in requires_check, which refuses Approve unless it passed; without one, a check that runs out of attempts ends the run as failed.

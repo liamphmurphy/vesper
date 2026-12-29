@@ -95,9 +95,9 @@ pub static SKILL_PDFS: LazyLock<Skill> = LazyLock::new(|| {
 /// mentions them nor names their tools.
 fn workflow_editing_skill(off: &[OptionalFeature]) -> Skill {
     let description = if off.contains(&OptionalFeature::Triggers) {
-        "Read before building or changing one of the person's workflows (list_workflows, read_workflow, propose_workflow_edit): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps."
+        "Read before building or changing one of the person's workflows (list_workflows, read_workflow, propose_workflow_edit): node types (including branch and deterministic action nodes), opt-in tool_scopes, model pinning, checks, gates, and image steps."
     } else {
-        "Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, local model pinning, checks, gates, and image steps."
+        "Read before building or changing one of the person's workflows or event automations (list_workflows, read_workflow, propose_workflow_edit, list_triggers, propose_trigger, test_trigger): node types (including branch and deterministic action nodes), opt-in tool_scopes, model pinning, checks, gates, and image steps."
     };
     assistant_skill(
         "vesper-workflow-editing",
