@@ -119,7 +119,6 @@ pub const HARNESS_CHOICES: &[(&str, &str)] = &[
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("antigravity", "Antigravity"),
-    ("local", "Local (Ollama / MLX)"),
 ];
 
 /// Typed async client wrapper for Vesper's core chat, space, persona, repo,

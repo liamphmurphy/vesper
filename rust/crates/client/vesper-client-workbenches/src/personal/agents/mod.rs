@@ -6,7 +6,6 @@ pub mod checkpoints;
 pub mod doctor;
 pub mod evals;
 pub mod folder_sync;
-pub mod local_models;
 pub mod messaging;
 pub mod search;
 pub mod skills;
@@ -14,7 +13,7 @@ pub(crate) mod util;
 pub mod war_room;
 
 /// Coarse JSON FFI entry point for all Personal Agents & Ops workbench operations
-/// (War Room, Evals, Automations, Local Models, Folder Sync, Semantic Search / Related Context,
+/// (War Room, Evals, Automations, Folder Sync, Semantic Search / Related Context,
 /// Skill Proposals / Mining, Messaging Bridge, Turn Checkpoints, and Doctor / Heartbeat / Capability Profiles).
 #[uniffi::export]
 pub fn pe_agents_call(op: String, input_json: String) -> String {
@@ -24,8 +23,6 @@ pub fn pe_agents_call(op: String, input_json: String) -> String {
         evals::dispatch(&op, &input_json)
     } else if op.starts_with("automations.") {
         automations::dispatch(&op, &input_json)
-    } else if op.starts_with("local_models.") {
-        local_models::dispatch(&op, &input_json)
     } else if op.starts_with("folder_sync.") {
         folder_sync::dispatch(&op, &input_json)
     } else if op.starts_with("search.") {
@@ -71,12 +68,6 @@ mod tests {
             r#"{"op":"matches"}"#.to_string(),
         );
         assert!(auto.contains("Regex matches"));
-
-        let lm = pe_agents_call(
-            "local_models.default_base_url".to_string(),
-            r#"{"kind":"ollama"}"#.to_string(),
-        );
-        assert!(lm.contains("11434"));
 
         let fs = pe_agents_call(
             "folder_sync.direction_label".to_string(),

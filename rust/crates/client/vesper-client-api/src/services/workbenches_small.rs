@@ -1,4 +1,4 @@
-//! Rust domain API services for WarRoom, Evals, and LocalModels.
+//! Rust domain API services for WarRoom and Evals.
 
 use std::sync::Arc;
 
@@ -82,10 +82,6 @@ pub async fn api_evals_get_run(
         .get_json(&path, DEFAULT_TIMEOUT_SECS)
         .await
 }
-
-// ============================================================================
-// LocalModels Types & Endpoints
-// ============================================================================
 
 // ============================================================================
 // Unit Tests

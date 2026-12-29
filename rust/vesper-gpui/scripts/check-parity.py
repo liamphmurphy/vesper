@@ -37,7 +37,6 @@ expected = [
     "Messaging Bridge",
     "Repositories",
     "Workspace",
-    "Local & Offline Models",
     "Runners",
     "Spaces",
     "Sign-in",

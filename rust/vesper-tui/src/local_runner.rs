@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
-};
+use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 use vesper_node::{
     BoxTurnFuture, NodeError, NodeLinkClient, NodeLinkConfig, NodeSandboxMode, ProcessTurnExecutor,
     ProcessTurnExecutorConfig, TurnExecutionContext, TurnExecutor,
@@ -158,9 +156,8 @@ fn detect_installed_backends() -> Vec<String> {
         (HARNESS_CLAUDE_CODE, "claude"),
         (HARNESS_CODEX, "codex"),
         (HARNESS_ANTIGRAVITY, "agy"),
-        (HARNESS_LOCAL, ""),
     ] {
-        if bin.is_empty() || which_in_path(bin) {
+        if which_in_path(bin) {
             out.push(harness.to_string());
         }
     }

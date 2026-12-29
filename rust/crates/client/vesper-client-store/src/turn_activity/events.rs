@@ -440,7 +440,6 @@ pub fn status_of_tool(raw_tool: &str, input: &Value) -> TaStatusInfo {
         "propose_connector" => TaStatusInfo::new("connector", "suggesting a connector"),
         "list_messaging_bridges" => TaStatusInfo::new("inbox", "checking your messaging bridges"),
         "send_channel_notification" => TaStatusInfo::new("inbox", "sending you a notification"),
-        "list_local_models" => TaStatusInfo::new("install", "checking your local models"),
         "list_secret_names" => TaStatusInfo::new("secret", "checking which secrets you have"),
         "propose_secret" => TaStatusInfo::new("secret", "asking for a secret"),
         "list_custom_apps" | "get_custom_app" => {

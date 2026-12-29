@@ -45,9 +45,9 @@ impl Workspace {
         );
         data.insert("Profiles", json!({"profiles":[]}));
         data.insert("Recall sources",json!({"sources":[
-            {"label":"Knowledge","source_kind":"page","enabled":true,"local_only":true,"docs":76,"excluded_folders":["Private/"]},
-            {"label":"Chats","source_kind":"chat","enabled":true,"local_only":false,"docs":21},
-            {"label":"Mail","source_kind":"mail","enabled":false,"local_only":true,"docs":0,"excluded_folders":["Archive"]},
+            {"label":"Knowledge","source_kind":"page","enabled":true,"docs":76,"excluded_folders":["Private/"]},
+            {"label":"Chats","source_kind":"chat","enabled":true,"docs":21},
+            {"label":"Mail","source_kind":"mail","enabled":false,"docs":0,"excluded_folders":["Archive"]},
             {"label":"Calendar","source_kind":"calendar"}
         ]}));
         data.insert("Memory",json!({"memories":[{"id":"review","title":"Review preferences","type":"preference","summary":"Include the tests in the review.","space_name":"Engineering"}]}));
@@ -63,7 +63,7 @@ impl Workspace {
             {"id":"r","name":"Research","repo_count":0,"pr_gates":crate::shell::spaces::gate_preset("standard")}
         ]});
         self.spaces = serde_json::from_value(spaces["spaces"].clone()).unwrap();
-        for key in ["Settings spaces", "Setup spaces", "Lock spaces"] {
+        for key in ["Settings spaces", "Setup spaces"] {
             data.insert(key, spaces.clone());
         }
         data.insert("Templates",json!({"templates":[
