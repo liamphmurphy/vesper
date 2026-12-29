@@ -48,9 +48,11 @@ codesign_timestamp="${VESPER_CODESIGN_TIMESTAMP:-${is_developer_id}}"
 
 tmp_paths=()
 cleanup() {
+  local rc=$?
   for p in "${tmp_paths[@]+"${tmp_paths[@]}"}"; do
     [[ -n "${p}" && -e "${p}" ]] && rm -rf "${p}"
   done
+  return "${rc}"
 }
 trap cleanup EXIT
 
@@ -162,15 +164,23 @@ if [[ "${codesign_timestamp}" == "1" ]]; then
 else
   sign_flags+=(--timestamp=none)
 fi
-sign_macho() {
-  local extra=()
-  if [[ "${hardened_runtime}" == "1" ]]; then
-    extra+=(--options runtime)
+run_codesign() {
+  local out rc=0
+  out="$(codesign "$@" 2>&1)" || rc=$?
+  if [[ -n "${out}" ]]; then
+    printf '%s\n' "${out}" | grep -v 'replacing existing signature' >&2 || true
   fi
-  codesign "${sign_flags[@]}" "${extra[@]}" "$@"
+  return "${rc}"
+}
+sign_macho() {
+  local flags=("${sign_flags[@]}")
+  if [[ "${hardened_runtime}" == "1" ]]; then
+    flags+=(--options runtime)
+  fi
+  run_codesign "${flags[@]}" "$@"
 }
 sign_bundle() {
-  codesign "${sign_flags[@]}" "$@"
+  run_codesign "${sign_flags[@]}" "$@"
 }
 
 if [[ "${identity}" == "-" ]]; then
@@ -182,18 +192,18 @@ if (( !client_only )); then
   count=0
   for sub in postgres; do
     while IFS= read -r f; do
-      sign_macho "${f}" >/dev/null 2>&1 || { echo "codesign failed: ${f}" >&2; sign_macho "${f}"; exit 1; }
+      sign_macho "${f}" || { echo "codesign failed: ${f}" >&2; exit 1; }
       count=$((count + 1))
     done < <(find "${contents}/Resources/${sub}" -type f ! -type l -print0 | xargs -0 file --no-pad | grep ': Mach-O' | sed 's/: Mach-O.*$//')
   done
   log "signed ${count} Mach-O files"
-  sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper" 2>&1 | grep -v 'replacing existing signature' || true
+  sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper"
   if [[ -x "${contents}/Resources/bin/vesper-vz" ]]; then
-    sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper-vz" 2>&1 | grep -v 'replacing existing signature' || true
+    sign_macho --entitlements "${vz_entitlements}" "${contents}/Resources/bin/vesper-vz"
   fi
   for helper in vesper-matte vesper-pdf vesper-codegraph vesper-contained-exec; do
     if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
-      sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
+      sign_macho "${contents}/Resources/bin/${helper}"
     fi
   done
 fi
@@ -203,12 +213,13 @@ for helper in VesperHost VesperReader VesperConfirm VesperRecorder VesperDictati
     *) sign_macho "$contents/MacOS/$helper" ;;
   esac
 done
-sign_bundle "${contents}/Resources/Vesper_VesperCore.bundle" 2>&1 | grep -v 'replacing existing signature' || true
-sign_bundle "${contents}/Resources/Vesper_SwiftMath.bundle" 2>&1 | grep -v 'replacing existing signature' || true
+sign_bundle "${contents}/Resources/Vesper_VesperCore.bundle"
+sign_bundle "${contents}/Resources/Vesper_SwiftMath.bundle"
 if [[ "${hardened_runtime}" == "1" || -n "${provisioning_profile}" ]]; then
-  sign_macho --entitlements "${effective_app_entitlements}" "${app}" 2>&1 | grep -v 'replacing existing signature' || true
+  sign_macho --entitlements "${effective_app_entitlements}" "${app}"
 else
-  sign_macho "${app}" 2>&1 | grep -v 'replacing existing signature' || true
+  sign_macho "${app}"
 fi
+codesign --verify --strict "${app}"
 
 log "built ${app}"
