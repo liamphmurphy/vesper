@@ -18,7 +18,7 @@ use vesper_comms::connectors::Service as ConnectorsService;
 use vesper_comms::mail::service::Service as MailService;
 use vesper_comms::media::providers::gemini;
 use vesper_comms::media::{
-    MusicRunner, Registry as MediaRegistry, Service as MediaService, register_local_mlx_placeholder,
+    MusicRunner, Registry as MediaRegistry, Service as MediaService,
 };
 use vesper_comms::msgbridge::Service as MsgBridgeService;
 use vesper_comms::pdfrender::Native as NativePdfRenderer;
@@ -167,7 +167,6 @@ pub struct ApplicationServices {
 fn default_media_registry() -> Arc<MediaRegistry> {
     let reg = MediaRegistry::new();
     gemini::register(&reg, gemini::Options::default());
-    register_local_mlx_placeholder(&reg);
     Arc::new(reg)
 }
 

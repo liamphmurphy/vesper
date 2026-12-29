@@ -7270,7 +7270,7 @@ paths:
     post:
       operationId: refreshChatModels
       summary: Force a fresh reload of harness models and reasoning efforts
-      description: Bypasses the 1-hour plan-login cache, queues fresh model discovery on connected runners, re-probes enabled local model providers, and returns the updated catalog (falling back to cached models if a runner times out).
+      description: Bypasses the 1-hour plan-login cache, queues fresh model discovery on connected runners, and returns the updated catalog (falling back to cached models if a runner times out).
       tags: [chats]
       responses:
         "200":

@@ -26,7 +26,6 @@ use vesper_core::blob;
 use vesper_realtime::hub::Hub;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::engine::desktop_vm::DesktopVmBackend;
-use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 use crate::error::McpError;
@@ -257,7 +256,6 @@ pub struct Deps {
     pub hub: Hub,
     pub blobs: Option<Arc<blob::Store>>,
     pub node_jobs: Option<Arc<vesper_realtime::node_jobs::NodeJobDispatcher>>,
-    pub local_models: Option<Arc<LocalModelService>>,
     pub web_search_endpoint: Option<String>,
     pub version: Arc<str>,
     pub registry: Arc<ToolRegistry>,
@@ -293,7 +291,6 @@ impl Deps {
             hub,
             blobs: None,
             node_jobs: None,
-            local_models: None,
             web_search_endpoint: None,
             version: Arc::from("0.1.0"),
             registry: Arc::new(ToolRegistry::default_phase3a()),
@@ -316,12 +313,6 @@ impl Deps {
     #[must_use]
     pub fn with_blobs(mut self, blobs: Arc<blob::Store>) -> Self {
         self.blobs = Some(blobs);
-        self
-    }
-
-    #[must_use]
-    pub fn with_local_models(mut self, svc: Arc<LocalModelService>) -> Self {
-        self.local_models = Some(svc);
         self
     }
 

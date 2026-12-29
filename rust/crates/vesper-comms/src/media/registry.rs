@@ -90,22 +90,3 @@ impl Registry {
         self.lookup(id).is_some_and(|e| e.descriptor.supports(cap))
     }
 }
-
-/// Registers the extensible Local MLX placeholder slot shown in Settings so
-/// future Apple Silicon adapters slot in cleanly.
-pub fn register_local_mlx_placeholder(reg: &Registry) {
-    reg.register(Entry {
-        descriptor: Descriptor {
-            id: "local-mlx".to_owned(),
-            label: "Local MLX (Apple Silicon)".to_owned(),
-            description: "Extensible adapter slot · Not yet installed".to_owned(),
-            capabilities: vec![Capability::Music],
-            coming_soon: true,
-            fields: Vec::new(),
-        },
-        check_availability: Some(Arc::new(|_| {
-            (false, "Local MLX adapter is not installed yet".to_owned())
-        })),
-        new_provider: None,
-    });
-}

@@ -2424,30 +2424,6 @@ fn db_agent(a: &vesper_runner::agents::Agent) -> vesper_db::models::Agent {
     }
 }
 
-async fn check_local_only_egress(
-    deps: &Deps,
-    caller: &Caller,
-    scope: &ChatScope,
-    tool: &str,
-) -> Result<(), McpError> {
-    if let Some(lm) = deps.local_models.as_deref() {
-        let (local_only, _) = lm
-            .effective_local_only(
-                caller.agent.workspace_id,
-                scope.space_id,
-                scope.persona_id,
-                Some(scope.chat_id),
-            )
-            .await?;
-        if local_only {
-            return Err(McpError::conflict(format!(
-                "{tool} is disabled in Local Only mode"
-            )));
-        }
-    }
-    Ok(())
-}
-
 async fn is_local_caller_run(deps: &Deps, caller: &Caller) -> bool {
     let Some(run_id) = caller.run_id else {
         return false;
@@ -7133,8 +7109,7 @@ fn normalize_web_domain(raw: &str) -> Result<String, McpError> {
 
 async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: WebSearchIn = parse_args(args)?;
-    let scope = require_chat(&ctx.deps, &ctx.caller).await?;
-    check_local_only_egress(&ctx.deps, &ctx.caller, &scope, "web_search").await?;
+    let _scope = require_chat(&ctx.deps, &ctx.caller).await?;
     let Some(run_id) = ctx.caller.run_id else {
         return Err(McpError::conflict("web_search requires an active chat run"));
     };
@@ -7830,7 +7805,6 @@ async fn fetch_url_authorized(
 async fn fetch_url(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: FetchUrlIn = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
-    check_local_only_egress(&ctx.deps, &ctx.caller, &scope, "fetch_url").await?;
     let Some(run_id) = ctx.caller.run_id else {
         return Err(McpError::conflict("fetch_url requires an active chat run"));
     };

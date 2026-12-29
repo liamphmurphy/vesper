@@ -1,4 +1,4 @@
-//! Chat, history, schedules, and local models tools,
+//! Chat, history, and schedules tools,
 //! plus `set_chat_title`.
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +11,6 @@ use vesper_comms::connectors::KIND_DESKTOP_STDIO;
 use vesper_core::error::AppError;
 use vesper_db::models::Connector as DbConnector;
 use vesper_runner::agents::tokens::Caller;
-use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::personas::store as persona_store;
 use vesper_runner::runs::chat_personas::{
     PersonaCharacterProposalInput, PersonaProposalInput, chat_speaker_id,
@@ -57,10 +56,9 @@ const READ_CHAT_DEFAULT_LIMIT: i32 = 20;
 const READ_CHAT_MAX_LIMIT: i32 = 40;
 const READ_CHAT_MAX_CHARS: usize = 4000;
 
-/// Registers all Phase 0/1 chat, space, persona, history, schedule, local-model,
+/// Registers all Phase 0/1 chat, space, persona, history, schedule,
 /// and Step-Into-Run tools.
 pub fn register(reg: &mut ToolRegistry) {
-    mesh::register(reg);
     reg.register(ToolDef::new(
         "set_chat_title",
         "Name this conversation after the person's first message: a concise title of 2 to 6 words. Does nothing if the person already named it.",
@@ -562,17 +560,6 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         false,
         delete_scheduled_task,
-    ));
-
-    reg.register(ToolDef::new(
-        "list_local_models",
-        "List configured local/offline LLM providers (Ollama, MLX, OpenAI-compatible, Apple Foundation Models), discovered models, and whether the current chat/Space/Persona is locked to Local Only.",
-        json!({
-            "type": "object",
-            "properties": {}
-        }),
-        true,
-        list_local_models,
     ));
 }
 
@@ -2295,37 +2282,6 @@ async fn delete_scheduled_task(ctx: ToolContext, args: Value) -> Result<Value, M
         "task_id": task_id,
         "state": "deleted",
         "tell_the_person": "Deleted: it won't run again."
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// list_local_models
-// ---------------------------------------------------------------------------
-
-#[path = "chat/mesh.rs"]
-mod mesh;
-
-fn require_local_models(deps: &Deps) -> Result<&LocalModelService, McpError> {
-    deps.local_models
-        .as_deref()
-        .ok_or_else(|| McpError::conflict("Local models service is not configured"))
-}
-
-async fn list_local_models(ctx: ToolContext, _args: Value) -> Result<Value, McpError> {
-    let s = person_chat_scope(&ctx.deps, &ctx.caller, "list_local_models").await?;
-    let svc = require_local_models(&ctx.deps)?;
-    let ws = ctx.caller.agent.workspace_id;
-    let providers = svc.list_providers(ws).await?;
-    let models = svc.local_models_for_catalog(ws).await?;
-    let (local_only, reason) = svc
-        .effective_local_only(ws, s.space_id, s.persona_id, Some(s.chat_id))
-        .await?;
-    Ok(json!({
-        "providers": providers,
-        "models": models,
-        "mesh_capabilities": mesh::capabilities(&ctx),
-        "chat_local_only": local_only,
-        "local_only_source": reason
     }))
 }
 

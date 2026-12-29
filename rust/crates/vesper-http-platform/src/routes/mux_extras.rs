@@ -28,7 +28,6 @@ use vesper_comms::media::providers::gemini;
 use vesper_comms::media::{
     Descriptor, ErrorKind as ProviderErrorKind, ProviderError, Registry as MediaRegistry,
     ResolveError, Service as MediaService, SpeechClip, SpeechGenerator, SpeechRequest,
-    register_local_mlx_placeholder,
 };
 use vesper_comms::msgbridge::Service as MsgBridgeService;
 use vesper_comms::speech::{
@@ -690,45 +689,6 @@ fn check_vm_runtime() -> DoctorCheck {
     c
 }
 
-async fn check_local_models(state: &AppState, ws: Uuid) -> DoctorCheck {
-    let mut c = check("local_models", "Local Models (Ollama / MLX)", "runtime");
-    let count: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "SELECT count(*) FROM local_model_providers WHERE workspace_id = $1 AND enabled = TRUE",
-    )
-    .bind(ws)
-    .fetch_one(&state.pool)
-    .await;
-    match count {
-        Err(e) => {
-            c.status = STATUS_ERROR.into();
-            c.summary = "Local model provider query failed".into();
-            c.detail = e.to_string();
-            return c;
-        }
-        Ok(n) if n > 0 => {
-            c.status = STATUS_OK.into();
-            c.summary = format!("{n} local provider(s) configured");
-            return c;
-        }
-        Ok(_) => {}
-    }
-    // Quick non-blocking local Ollama probe (250ms timeout).
-    if let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(250))
-        .build()
-        && let Ok(resp) = client.get("http://127.0.0.1:11434/api/tags").send().await
-        && resp.status() == reqwest::StatusCode::OK
-    {
-        c.status = STATUS_OK.into();
-        c.summary = "Local Ollama reachable on 127.0.0.1:11434".into();
-        return c;
-    }
-    c.status = STATUS_WARN.into();
-    c.summary = "No local Ollama/MLX provider detected".into();
-    c.detail = "Optional: start Ollama or MLX and add it in Settings → Local Models.".into();
-    c
-}
-
 async fn check_tailscale() -> DoctorCheck {
     let mut c = check("tailscale", "Tailscale & Companion Network", "network");
     c.repair_action = "refresh_network".into();
@@ -816,7 +776,6 @@ async fn run_doctor(state: &AppState, ws: Uuid) -> DoctorReport {
     let checks = vec![
         check_postgres(state).await,
         check_vm_runtime(),
-        check_local_models(state, ws).await,
         check_tailscale().await,
         check_messaging_bridge(state, ws).await,
         check_heartbeat(state, ws).await,
@@ -1316,7 +1275,6 @@ struct SpeechQuery {
 fn default_media_registry() -> Arc<MediaRegistry> {
     let reg = MediaRegistry::new();
     gemini::register(&reg, gemini::Options::default());
-    register_local_mlx_placeholder(&reg);
     Arc::new(reg)
 }
 

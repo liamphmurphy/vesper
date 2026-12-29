@@ -10,14 +10,12 @@
 use std::sync::Arc;
 
 use vesper_mcp::Deps;
-use vesper_runner::localmodel::Service as LocalModelService;
 
 use crate::AppState;
 use crate::routes::{customapps, github_prs};
 
 /// Applies runtime [`AppState`] overrides onto `deps` (sharing the compiled
-/// [`vesper_mcp::ApplicationServices`] container) and ensures `local_models`
-/// and `codegraph_provider` are wired.
+/// [`vesper_mcp::ApplicationServices`] container) and wires `codegraph_provider`.
 pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
     let pool = &state.pool;
     let mut deps = deps;
@@ -80,17 +78,6 @@ pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
         deps = deps.with_connector_caller(caller);
     }
 
-    if std::env::var("VESPER_MESH_INFERENCE").as_deref() == Ok("1") {
-        deps.node_jobs = Some(Arc::clone(&state.node_jobs));
-    }
-    if deps.local_models.is_none() {
-        let mut svc = LocalModelService::new(pool.clone());
-        svc.secret_box = state
-            .secret_box
-            .clone()
-            .or_else(|| deps.services.secrets_key.clone());
-        deps = deps.with_local_models(Arc::new(svc));
-    }
     deps
 }
 
@@ -130,7 +117,6 @@ mod tests {
         };
         let deps = install_mcp_extensions(&state, state.mcp_deps.clone());
         // Every domain service is wired at compile time on `deps.services`.
-        assert!(deps.local_models.is_some());
         assert!(deps.codegraph_provider.is_some());
         assert!(deps.services.connectors.is_some());
         assert_eq!(deps.services.artifacts.bucket, "artifacts");

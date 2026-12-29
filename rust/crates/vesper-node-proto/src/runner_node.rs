@@ -938,7 +938,6 @@ pub enum NodeJobKind {
     /// unsaved work; see [`WorkspaceReleaseRequest`].
     WorkspaceRelease,
     ChatImage,
-    Inference,
     ReadWorkspaceFile,
     K8sSnapshot,
     HelmReview,
@@ -962,7 +961,6 @@ impl NodeJobKind {
             Self::WorkspaceCleanup => "job:workspace_cleanup",
             Self::WorkspaceRelease => "job:workspace_release",
             Self::ChatImage => "job:chat_image",
-            Self::Inference => "job:inference",
             Self::ReadWorkspaceFile => "job:read_workspace_file",
             Self::RunnerDeploy => "job:runner_deploy",
             Self::ControlPlaneUpgrade => "job:control_plane_upgrade",

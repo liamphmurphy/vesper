@@ -1,5 +1,5 @@
 //! DB-backed integration tests for Phase 0/1 chat, space, history, schedule,
-//! local model, and Goal mode MCP tools.
+//! and Goal mode MCP tools.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,15 +15,12 @@ use vesper_mcp::{Deps, ToolContext, ToolRegistry};
 use vesper_realtime::hub::Hub;
 use vesper_runner::agents::store::Agent;
 use vesper_runner::agents::tokens::Caller;
-use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 use vesper_runner::store::goal_wakes::change_wisp_settings;
 use vesper_runner::store::learning;
 
 #[path = "chat_tools/k8s.rs"]
 mod k8s;
-#[path = "chat_tools/mesh.rs"]
-mod mesh;
 
 struct Harness {
     _db: testdb::TestDb,
@@ -142,11 +139,8 @@ impl Harness {
 
         let reg = ToolRegistry::default_phase3a();
         let runs = Arc::new(RunsService::new(pool.clone()));
-        let local_models = Arc::new(LocalModelService::new(pool.clone()));
         let hub = Hub::with_channel(&format!("mcp_chat_test_{}", Uuid::new_v4().simple()));
-        let deps = Deps::new(pool.clone(), runs, hub)
-            .with_local_models(local_models)
-            .with_registry(reg.clone());
+        let deps = Deps::new(pool.clone(), runs, hub).with_registry(reg.clone());
 
         Some(Self {
             _db: db,
@@ -218,7 +212,6 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
         ("list_scheduled_tasks", true),
         ("update_scheduled_task", false),
         ("delete_scheduled_task", false),
-        ("list_local_models", true),
         ("send_channel_notification", false),
     ];
     for (name, read_only) in expected {
@@ -1048,54 +1041,6 @@ async fn scheduled_task_crud_lifecycle() {
 
     let listed_after = h.call("list_scheduled_tasks", json!({})).await.unwrap();
     assert!(listed_after["tasks"].as_array().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn list_local_models_reports_providers_and_privacy_lock() {
-    let Some(h) = Harness::new().await else {
-        return;
-    };
-
-    // Without LocalModelService configured -> conflict.
-    let no_local_deps = Deps::new(h.pool.clone(), Arc::clone(&h.deps.runs), h.deps.hub.clone());
-    let err = h
-        .call_with_deps(
-            no_local_deps,
-            Some(h.run_id),
-            "list_local_models",
-            json!({}),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, McpError::Conflict(_)));
-
-    // Lock the space to local_only and insert a local provider row.
-    sqlx::query("UPDATE chat_spaces SET local_only = true WHERE id = $1")
-        .bind(h.space)
-        .execute(&h.pool)
-        .await
-        .unwrap();
-
-    sqlx::query(
-        "INSERT INTO local_model_providers \
-         (workspace_id, name, kind, base_url, default_model, enabled, discovered_models_json) \
-         VALUES ($1, 'Local Ollama', 'ollama', 'http://127.0.0.1:11434', 'llama3.2', true, \
-                 '[{\"id\":\"llama3.2\",\"owned_by\":\"ollama\",\"context_window\":8192}]'::jsonb)",
-    )
-    .bind(h.ws)
-    .execute(&h.pool)
-    .await
-    .unwrap();
-
-    let res = h.call("list_local_models", json!({})).await.unwrap();
-    assert_eq!(res["chat_local_only"], true);
-    assert_eq!(res["local_only_source"], "space");
-    let providers = res["providers"].as_array().unwrap();
-    assert_eq!(providers.len(), 1);
-    assert_eq!(providers[0]["name"], "Local Ollama");
-    let models = res["models"].as_array().unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0]["model_id"], "llama3.2");
 }
 
 #[tokio::test]
