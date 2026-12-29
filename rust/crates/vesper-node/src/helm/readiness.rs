@@ -369,22 +369,37 @@ impl HelmReviewHandler {
                 return (Check::Failed, None);
             }
         }
-        let identity = format!(
-            "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v{version}"
-        );
-        let verified = output(
-            cluster_command(&self.cfg, &cosign).args([
-                "verify",
-                "--certificate-identity",
-                &identity,
-                "--certificate-oidc-issuer",
-                "https://token.actions.githubusercontent.com",
-                &pinned,
-            ]),
-            "signature",
-        )
-        .await
-        .is_ok();
+        // Releases from v0.9.46+ are signed by the consolidated `release.yml`;
+        // fall back to the retired `release-containers.yml` identity so earlier
+        // signed tags remain verifiable.
+        let identities = [
+            format!(
+                "https://github.com/liamphmurphy/vesper/.github/workflows/release.yml@refs/tags/v{version}"
+            ),
+            format!(
+                "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v{version}"
+            ),
+        ];
+        let mut verified = false;
+        for identity in &identities {
+            if output(
+                cluster_command(&self.cfg, &cosign).args([
+                    "verify",
+                    "--certificate-identity",
+                    identity,
+                    "--certificate-oidc-issuer",
+                    "https://token.actions.githubusercontent.com",
+                    &pinned,
+                ]),
+                "signature",
+            )
+            .await
+            .is_ok()
+            {
+                verified = true;
+                break;
+            }
+        }
         (check(verified), verified.then(|| digest.to_owned()))
     }
 }
