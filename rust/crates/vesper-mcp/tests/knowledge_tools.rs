@@ -14,7 +14,6 @@ use vesper_mcp::{Deps, ToolContext, ToolRegistry};
 use vesper_realtime::hub::Hub;
 use vesper_runner::agents::store::Agent;
 use vesper_runner::agents::tokens::Caller;
-use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
 struct Harness {
@@ -135,11 +134,8 @@ impl Harness {
 
         let reg = ToolRegistry::default_phase3a();
         let runs = Arc::new(RunsService::new(pool.clone()));
-        let local_models = Arc::new(LocalModelService::new(pool.clone()));
         let hub = Hub::with_channel(&format!("mcp_chat_test_{}", Uuid::new_v4().simple()));
-        let deps = Deps::new(pool.clone(), runs, hub)
-            .with_local_models(local_models)
-            .with_registry(reg.clone());
+        let deps = Deps::new(pool.clone(), runs, hub).with_registry(reg.clone());
 
         Some(Self {
             _db: db,

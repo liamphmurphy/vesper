@@ -2,7 +2,7 @@
 //! server.
 //!
 //! Targets the unified [`vesper_harness`] contract across Claude Code, Codex,
-//! Antigravity and local models, and separates host-side execution
+//! and Antigravity, and separates host-side execution
 //! (`vesper-guest-proto` + microVM driver/egress proxy or fake backend) from
 //! Postgres run/turn orchestration.
 //!
@@ -20,6 +20,6 @@ pub use vesper_core::pageview;
 pub use vesper_microvm::microvm;
 pub use vesper_runner_base::{
     agents, auth_profiles, capprofile, chatmodels, doctor, execution, heartbeat, ingestguard,
-    localmodel, personas, policy, prgates, repositories, schedule, store, usage, vmdeps,
+    personas, policy, prgates, repositories, schedule, store, usage, vmdeps,
 };
 pub use vesper_runner_runs::runs;

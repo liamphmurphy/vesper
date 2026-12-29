@@ -3,14 +3,13 @@
 //! Cancellation of discovery is dropping the future, and the current-login-only
 //! marker is the explicit [`PlanQuery::current_login_only`].
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures_util::future::{BoxFuture, join_all};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_LOCAL};
+use vesper_harness::agentdef::HARNESS_ANTIGRAVITY;
 use vesper_harness::gocompat::go_quote;
 
 use super::auto::{MODEL_AUTO, remember_offered};
@@ -20,7 +19,6 @@ use super::subscription::subscription_login;
 use super::{
     CHAT_HARNESSES, DiscoverError, Harness, Model, fallback_efforts, key_secret, label, store,
 };
-use crate::localmodel::{CatalogModel, Service};
 
 /// A `request` effort that clears a chat's effort back to automatic.
 pub const EFFORT_DEFAULT: &str = "default";
@@ -28,7 +26,6 @@ pub const EFFORT_DEFAULT: &str = "default";
 const DISCOVERY_FAILED: &str =
     "model discovery failed; check provider credentials and connectivity";
 const CLI_FAILED: &str = "Could not read models from the local CLI. Check that it is installed and signed in on the API host.";
-const NO_LOCAL_PROVIDERS: &str = "no enabled local model providers configured";
 
 /// Lists a harness's models with a key:
 /// `(harness, key)`.
@@ -59,10 +56,6 @@ pub struct PlanQuery {
 pub type PlanModelsFn =
     Arc<dyn Fn(PlanQuery) -> BoxFuture<'static, Result<Vec<Model>, DiscoverError>> + Send + Sync>;
 
-/// Lists the models of a workspace's enabled local providers.
-pub type LocalModelsFn =
-    Arc<dyn Fn(Uuid) -> BoxFuture<'static, Result<Vec<Model>, AppError>> + Send + Sync>;
-
 /// The one operation the catalog needs from the secrets service
 /// (`Reveal`), which isn't ported yet: decrypt a workspace secret by name.
 pub trait SecretReader: Send + Sync {
@@ -81,13 +74,6 @@ pub struct Catalog {
     /// Lists a saved plan login's models where the API has no CLI, by
     /// asking a runner. `discover`, when set, takes precedence.
     pub plan_models: Option<PlanModelsFn>,
-    /// Lists models from enabled local/offline providers. Omitted from the
-    /// picker when unset or empty, so workspaces without local providers
-    /// see no noise.
-    pub local_models: Option<LocalModelsFn>,
-    /// Re-probes enabled local/offline providers before listing their models,
-    /// used by [`Catalog::refresh`]. Falls back to [`Catalog::local_models`].
-    pub refresh_local_models: Option<LocalModelsFn>,
 }
 
 impl std::fmt::Debug for Catalog {
@@ -97,88 +83,8 @@ impl std::fmt::Debug for Catalog {
             .field("secrets", &self.secrets.is_some())
             .field("discover", &self.discover.is_some())
             .field("plan_models", &self.plan_models.is_some())
-            .field("local_models", &self.local_models.is_some())
-            .field("refresh_local_models", &self.refresh_local_models.is_some())
             .finish()
     }
-}
-
-/// A [`Catalog::local_models`] loader backed by the workspace's enabled
-/// `local_model_providers` rows.
-pub fn local_models_from_pool(pool: PgPool) -> LocalModelsFn {
-    let svc = Arc::new(Service::new(pool));
-    Arc::new(move |ws| {
-        let svc = svc.clone();
-        Box::pin(async move {
-            let items = svc.local_models_for_catalog(ws).await?;
-            Ok(local_catalog_to_models(&items))
-        })
-    })
-}
-
-/// Probes each enabled local provider concurrently (bounded to 5s each) before
-/// reading the updated catalog, so manual refresh picks up newly loaded local
-/// models without failing when an offline provider is unreachable.
-pub fn local_models_refresh_from_pool(pool: PgPool) -> LocalModelsFn {
-    let svc = Arc::new(Service::new(pool));
-    Arc::new(move |ws| {
-        let svc = svc.clone();
-        Box::pin(async move {
-            let providers = svc.list_providers(ws).await?;
-            let enabled: Vec<Uuid> = providers
-                .into_iter()
-                .filter(|p| p.enabled)
-                .map(|p| p.id)
-                .collect();
-            let _ = join_all(enabled.into_iter().map(|id| {
-                let svc = svc.clone();
-                async move {
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        svc.probe_provider(ws, id),
-                    )
-                    .await;
-                }
-            }))
-            .await;
-            let items = svc.local_models_for_catalog(ws).await?;
-            Ok(local_catalog_to_models(&items))
-        })
-    })
-}
-
-/// One picker entry per model ID across local providers; the first model
-/// some provider uses as its default tier is the default, else the first.
-pub fn local_catalog_to_models(items: &[CatalogModel]) -> Vec<Model> {
-    let mut out: Vec<Model> = Vec::new();
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut default_idx: Option<usize> = None;
-    for item in items {
-        let id = item.model_id.trim();
-        if id.is_empty() {
-            continue;
-        }
-        let is_default = item.tiers.iter().any(|t| t == "default");
-        let idx = match seen.get(id) {
-            Some(&idx) => idx,
-            None => {
-                seen.insert(id, out.len());
-                out.push(Model {
-                    id: id.to_string(),
-                    label: id.to_string(),
-                    ..Model::default()
-                });
-                out.len() - 1
-            }
-        };
-        if is_default && default_idx.is_none() {
-            default_idx = Some(idx);
-        }
-    }
-    if let Some(m) = out.get_mut(default_idx.unwrap_or(0)) {
-        m.default = true;
-    }
-    out
 }
 
 /// A chat's harness, model and reasoning effort ("" is automatic: the
@@ -269,25 +175,6 @@ impl Catalog {
                 out.push(self.finish(step, ws, false, false, force_refresh).await);
             }
         }
-        let local_loader = if force_refresh {
-            self.refresh_local_models
-                .as_ref()
-                .or(self.local_models.as_ref())
-        } else {
-            self.local_models.as_ref()
-        };
-        if let Some(local_models) = local_loader {
-            let models = local_models(ws).await?;
-            if !models.is_empty() {
-                out.push(Harness {
-                    harness: HARNESS_LOCAL.to_string(),
-                    label: label(HARNESS_LOCAL).to_string(),
-                    available: true,
-                    models,
-                    ..Harness::default()
-                });
-            }
-        }
         remember_offered(ws, &out);
         Ok(out)
     }
@@ -301,25 +188,6 @@ impl Catalog {
         ws: Uuid,
         name: &str,
     ) -> Result<Option<Harness>, AppError> {
-        if name == HARNESS_LOCAL {
-            let mut h = Harness {
-                harness: name.to_string(),
-                label: label(name).to_string(),
-                ..Harness::default()
-            };
-            let models = match &self.local_models {
-                Some(f) => f(ws).await?,
-                None => Vec::new(),
-            };
-            if models.is_empty() {
-                h.unavailable_reason = NO_LOCAL_PROVIDERS.to_string();
-                return Ok(Some(h));
-            }
-            h.available = true;
-            h.models = models;
-            remember_offered(ws, std::slice::from_ref(&h));
-            return Ok(Some(h));
-        }
         if !CHAT_HARNESSES.contains(&name) {
             return Ok(None);
         }
@@ -474,6 +342,12 @@ impl Catalog {
         req: &Selection,
     ) -> Result<Selection, AppError> {
         if req.harness.is_empty() && req.model.is_empty() && req.effort.is_empty() {
+            if cur.harness.is_empty() {
+                return Err(AppError::invalid(
+                    "harness",
+                    "select a harness for this chat before sending a message",
+                ));
+            }
             return Ok(cur.clone());
         }
         let list = self.list(db, ws).await?;
@@ -533,12 +407,6 @@ fn resolve_model<'a>(
     };
     let mut model = current_model.to_string();
     let Some(h) = list.iter().rev().find(|h| h.harness == harness_name) else {
-        if harness_name == HARNESS_LOCAL {
-            return Err(AppError::invalid(
-                "harness",
-                "Local is unavailable: configure an enabled local model provider in Settings → Local & Offline Models",
-            ));
-        }
         return Err(AppError::invalid(
             "harness",
             format!("unknown harness {}", go_quote(req_harness)),

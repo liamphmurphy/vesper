@@ -1,4 +1,4 @@
-//! vesper-http-comms: Comms (mail, calendar, connectors, messaging), custom apps, media/voice and local-model routes
+//! vesper-http-comms: Comms (mail, calendar, connectors, messaging), custom apps, and media/voice routes
 //! of the axum HTTP surface, merged into the full API by `vesper-http`.
 //!
 //! Re-exports `vesper-http-base` so the route modules' `crate::` paths
@@ -16,7 +16,6 @@ pub fn router() -> Router<AppState> {
         .merge(routes::comms::router())
         .merge(routes::customapps::router())
         .merge(routes::media_voice::router())
-        .merge(routes::local_models::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered by this group's

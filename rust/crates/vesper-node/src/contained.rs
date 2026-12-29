@@ -548,7 +548,6 @@ pub fn missing_login(
                 "GOOGLE_GENAI_USE_VERTEXAI",
             ],
         ),
-        HarnessKind::Local => return None,
     };
     let has_key = keys
         .iter()

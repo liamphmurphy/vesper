@@ -26,7 +26,7 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::personas::store as persona_store;
 use vesper_runner::runs::is_chat_purpose;
 use vesper_runner::store::chat::chat_session_for_run;
-use vesper_runner::store::chat_spaces::{get_chat_space, get_chat_space_by_id};
+use vesper_runner::store::chat_spaces::get_chat_space_by_id;
 use vesper_runner::store::runs::get_run;
 
 use crate::error::McpError;
@@ -2059,67 +2059,6 @@ fn parse_external_url(raw: &str) -> Result<Url, McpError> {
     Ok(u)
 }
 
-async fn check_local_only_egress(
-    deps: &Deps,
-    caller: &Caller,
-    scope: &ChatScope,
-    tool_name: &str,
-) -> Result<(), McpError> {
-    let ws = caller.agent.workspace_id;
-    if let Some(lm) = &deps.local_models {
-        let (local_only, reason) = lm
-            .effective_local_only(ws, scope.space_id, scope.persona_id, Some(scope.chat_id))
-            .await?;
-        if local_only {
-            return Err(McpError::conflict(format!(
-                "{tool_name} is disabled because this chat is locked to local-only mode ({reason})"
-            )));
-        }
-        return Ok(());
-    }
-
-    let mut space_id = scope.space_id;
-    let mut persona_id = scope.persona_id;
-    if let Some(run_id) = caller.run_id
-        && let Some(chat) = chat_session_for_run(&deps.pool, Some(run_id)).await?
-    {
-        if chat.local_only {
-            return Err(McpError::conflict(format!(
-                "{tool_name} is disabled because this chat is locked to local-only mode (session)"
-            )));
-        }
-        if space_id.is_none() {
-            space_id = chat.space_id;
-        }
-        if persona_id.is_none() {
-            persona_id = chat.persona_id;
-        }
-    }
-    if let Some(sid) = space_id
-        && !sid.is_nil()
-        && let Some(sp) = get_chat_space(&deps.pool, sid, ws, scope.user_id).await?
-    {
-        if sp.local_only {
-            return Err(McpError::conflict(format!(
-                "{tool_name} is disabled because this chat is locked to local-only mode (space)"
-            )));
-        }
-        if persona_id.is_none() {
-            persona_id = sp.persona_id;
-        }
-    }
-    if let Some(pid) = persona_id
-        && !pid.is_nil()
-        && let Some(p) = persona_store::get_persona(&deps.pool, pid, ws, scope.user_id).await?
-        && p.local_only
-    {
-        return Err(McpError::conflict(format!(
-            "{tool_name} is disabled because this chat is locked to local-only mode (persona)"
-        )));
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // HTTP Client handlers
 // ---------------------------------------------------------------------------
@@ -2410,8 +2349,7 @@ struct HttpRunRequestIn {
 
 async fn http_run_request(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: HttpRunRequestIn = serde_json::from_value(args)?;
-    let s = require_chat(&ctx.deps, &ctx.caller).await?;
-    check_local_only_egress(&ctx.deps, &ctx.caller, &s, "http_run_request").await?;
+    let _s = require_chat(&ctx.deps, &ctx.caller).await?;
 
     let req_id = Uuid::parse_str(input.request_id.trim())
         .map_err(|_| McpError::App(AppError::invalid("request_id", "must be a UUID")))?;

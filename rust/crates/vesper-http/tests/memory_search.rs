@@ -128,7 +128,6 @@ async fn source_settings_round_trip_persists() {
         Some(json!({
             "source_kind": "page",
             "enabled": false,
-            "local_only": true,
             "excluded_folders": ["/Private/", "private", "Notes"],
         })),
     )
@@ -136,7 +135,6 @@ async fn source_settings_round_trip_persists() {
     assert_eq!(st, StatusCode::OK, "{view}");
     assert_eq!(view["source_kind"], "page");
     assert_eq!(view["enabled"], false);
-    assert_eq!(view["local_only"], true);
     assert_eq!(view["excluded_folders"], json!(["Private", "Notes"]));
 
     let (_, body) = call(
@@ -155,7 +153,6 @@ async fn source_settings_round_trip_persists() {
         .unwrap()
         .clone();
     assert_eq!(page["enabled"], false);
-    assert_eq!(page["local_only"], true);
     assert_eq!(page["excluded_folders"], json!(["Private", "Notes"]));
 
     let (st, err) = call(

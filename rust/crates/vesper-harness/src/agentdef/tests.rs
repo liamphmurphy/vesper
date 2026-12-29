@@ -658,17 +658,7 @@ fn caps_invariants() {
         assert_eq!(IMAGE_HARNESSES.contains(&h), c.workflow_image_gen);
     }
     assert_eq!(caps_of("nonexistent"), Caps::default());
-    let local = caps_of(HARNESS_LOCAL);
-    assert!(
-        !local.subagents
-            && !local.steer
-            && !local.vision
-            && !local.full_tier
-            && !local.native_file_tools
-            && local.skills_dir.is_empty()
-    );
-    // Asides read their parent's checkout with the harness's own file tools;
-    // Local has none (only Vesper MCP), so its asides keep the snapshot.
+    // Asides read their parent's checkout with the harness's own file tools.
     for h in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
         assert!(caps_of(h).native_file_tools, "{h}");
     }
@@ -892,7 +882,7 @@ fn guides_match_go_golden() {
     assert_eq!(subagent_guide(&rr), g[g.len() - 3]);
     assert_eq!(
         plan_guide(&Resolved {
-            harness: HARNESS_LOCAL.into(),
+            harness: HARNESS_ANTIGRAVITY.into(),
             ..Resolved::default()
         }),
         g[g.len() - 2]

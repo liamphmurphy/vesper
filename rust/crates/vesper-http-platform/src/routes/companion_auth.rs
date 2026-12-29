@@ -1861,17 +1861,7 @@ async fn harness_connected(state: &AppState, workspace_id: Uuid) -> Result<bool,
     .fetch_one(&state.pool)
     .await
     .map_err(|e| ApiError::internal("check harness secrets", e))?;
-    if has_secret {
-        return Ok(true);
-    }
-    let has_local: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM local_model_providers WHERE workspace_id = $1 AND enabled = true)",
-    )
-    .bind(workspace_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("check local model providers", e))?;
-    Ok(has_local)
+    Ok(has_secret)
 }
 
 async fn to_me(state: &AppState, u: &User) -> Result<UserOut, ApiError> {

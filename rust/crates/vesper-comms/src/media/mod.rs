@@ -26,9 +26,7 @@ pub use provider::{
     StreamingSpeechGenerator, VideoClip, VideoFrame, VideoGenerator, VideoProgress,
     VideoProgressFn, VideoRequest, Voice,
 };
-pub use registry::{
-    AvailabilityFn, Entry, ProviderFactoryFn, Registry, register_local_mlx_placeholder,
-};
+pub use registry::{AvailabilityFn, Entry, ProviderFactoryFn, Registry};
 pub use service::{
     CheckResult, ImageProviderStatus, ProviderView, ProvidersSnapshot, ResolveError, Service,
 };
@@ -158,7 +156,6 @@ mod tests {
         fake::register_video(&reg, Arc::clone(&ctrl));
         fake::register_speech(&reg, Arc::clone(&ctrl));
         fake::register_image(&reg, "gemini", Arc::clone(&ctrl));
-        register_local_mlx_placeholder(&reg);
 
         let svc = Service {
             pool: db.pool.clone(),
@@ -169,7 +166,7 @@ mod tests {
 
         // Initially unavailable until API key is saved.
         let snap = svc.list_providers(ws).await.expect("list");
-        assert_eq!(snap.providers.len(), 5);
+        assert_eq!(snap.providers.len(), 4);
         assert!(snap.defaults.is_empty());
 
         let view = svc

@@ -91,15 +91,9 @@ pub fn stricter(a: Mode, b: Mode) -> Mode {
 pub const HARNESS_CLAUDE_CODE: &str = "claude-code";
 pub const HARNESS_CODEX: &str = "codex";
 pub const HARNESS_ANTIGRAVITY: &str = "antigravity";
-pub const HARNESS_LOCAL: &str = "local";
 
 /// Every harness name a definition may use.
-pub const HARNESSES: [&str; 4] = [
-    HARNESS_CLAUDE_CODE,
-    HARNESS_CODEX,
-    HARNESS_ANTIGRAVITY,
-    HARNESS_LOCAL,
-];
+pub const HARNESSES: [&str; 3] = [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY];
 
 /// The harnesses as a type, for code that branches on them. Specs keep the
 /// wire name (`Resolved::harness`) because a frozen spec may name a harness
@@ -109,7 +103,6 @@ pub enum HarnessKind {
     ClaudeCode,
     Codex,
     Antigravity,
-    Local,
 }
 
 impl HarnessKind {
@@ -118,7 +111,6 @@ impl HarnessKind {
             HARNESS_CLAUDE_CODE => Some(HarnessKind::ClaudeCode),
             HARNESS_CODEX => Some(HarnessKind::Codex),
             HARNESS_ANTIGRAVITY => Some(HarnessKind::Antigravity),
-            HARNESS_LOCAL => Some(HarnessKind::Local),
             _ => None,
         }
     }
@@ -130,7 +122,6 @@ impl HarnessKind {
             "claude" | "claude-code" | "claude_code" => Some(HarnessKind::ClaudeCode),
             "codex" => Some(HarnessKind::Codex),
             "agy" | "antigravity" => Some(HarnessKind::Antigravity),
-            "local" => Some(HarnessKind::Local),
             _ => None,
         }
     }
@@ -140,7 +131,6 @@ impl HarnessKind {
             HarnessKind::ClaudeCode => HARNESS_CLAUDE_CODE,
             HarnessKind::Codex => HARNESS_CODEX,
             HarnessKind::Antigravity => HARNESS_ANTIGRAVITY,
-            HarnessKind::Local => HARNESS_LOCAL,
         }
     }
 }

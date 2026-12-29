@@ -51,7 +51,6 @@ fn space(name: &str) -> ChatSpace {
         created_at: Utc::now(),
         updated_at: Utc::now(),
         app: None,
-        local_only: false,
         capability_profile: String::new(),
         coordinator_chat_id: None,
         coordinator_default_tier: String::new(),

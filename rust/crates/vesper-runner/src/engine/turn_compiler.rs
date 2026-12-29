@@ -44,18 +44,12 @@ use super::workflow_images::{WORKFLOW_IMAGE_DIR, WorkflowGemini};
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
 use crate::execution::{HOST_APPROVAL_HOOK_SECS, is_host_class, run_host_node, run_isolation};
-use crate::localmodel::locality::{
-    LocalModelLocality, discover_mesh_local_models, is_private_tailnet_url,
-    validate_local_only_privacy_target, validate_local_only_provider,
-};
-use crate::localmodel::{Provider as LocalProvider, Service as LocalModels};
 use crate::repositories::canonical;
 use crate::runs::attachments::{
     CHAT_ATTACHMENT_ZIP_TYPE, MAX_CHAT_ATTACHMENT_BYTES, chat_attachment_disk_name,
     chat_attachment_name,
 };
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
-use crate::runs::chat_personas::chat_speaker_id;
 use crate::runs::chatrefs::ChatRefs;
 use crate::runs::execution::resolve_execution_settings;
 use crate::runs::goals::{TRIGGER_GOAL_VERIFIER, TRIGGER_GOAL_WORKER};
@@ -782,51 +776,6 @@ pub struct TurnCompiler {
     workflow_gemini: Option<Arc<WorkflowGemini>>,
 }
 
-fn match_local_provider_for_model<'a>(
-    providers: &'a [LocalProvider],
-    model: &str,
-) -> Option<&'a LocalProvider> {
-    let trimmed = model.trim();
-    let matches_exact = |p: &&LocalProvider| {
-        !trimmed.is_empty()
-            && (p.default_model == trimmed
-                || p.fast_model == trimmed
-                || p.deep_model == trimmed
-                || p.discovered_models.iter().any(|dm| dm.id == trimmed))
-    };
-    let has_any_model = |p: &&LocalProvider| {
-        !p.default_model.is_empty()
-            || !p.fast_model.is_empty()
-            || !p.deep_model.is_empty()
-            || !p.discovered_models.is_empty()
-    };
-
-    let enabled: Vec<&LocalProvider> = providers.iter().filter(|p| p.enabled).collect();
-    let found_enabled = match trimmed.to_ascii_lowercase().as_str() {
-        "fast" => enabled
-            .iter()
-            .copied()
-            .find(|p| !p.fast_model.is_empty())
-            .or_else(|| enabled.iter().copied().find(has_any_model)),
-        "deep" => enabled
-            .iter()
-            .copied()
-            .find(|p| !p.deep_model.is_empty())
-            .or_else(|| enabled.iter().copied().find(has_any_model)),
-        "" | "default" => enabled
-            .iter()
-            .copied()
-            .find(|p| !p.default_model.is_empty())
-            .or_else(|| enabled.iter().copied().find(has_any_model)),
-        _ => enabled
-            .iter()
-            .copied()
-            .find(matches_exact)
-            .or_else(|| enabled.first().copied()),
-    };
-    found_enabled.or_else(|| providers.iter().find(matches_exact))
-}
-
 // The CLI reads its MCP bearer at startup. Only reuse an existing run
 // grant on the same assignment, after checking it is still valid. Never
 // extend its expiry, persist plaintext or transfer a grant between nodes.
@@ -933,7 +882,6 @@ impl TurnCompiler {
     }
 
     /// Compiles a claimed turn into a self-contained [`PreparedTurnSpec`]:
-    /// - Enforces fail-closed `local_only` locality locks before minting tokens or revealing secrets
     /// - Mints or revalidates a scoped `vsp_…` run token (`TOKEN_KIND_RUN`)
     /// - Resolves attached repositories into `Vec<RepoCheckoutSpec>`
     /// - Resolves turn attachments into `Vec<AttachmentDigest>` (with SHA-256 CAS digests)
@@ -1122,117 +1070,9 @@ impl TurnCompiler {
             resolved_spec.model.clone_from(m);
         }
 
-        // 0. Enforce Local-Only privacy locks fail-closed before minting tokens or brokering secrets.
-        let lm = LocalModels::new(self.pool.clone());
-        // A draft job uses its owner's privacy settings without inheriting
-        // chat context, repositories, connectors or a resumable session.
         let wisp_draft = loaded_run.as_ref().is_some_and(|r| {
             r.purpose == "workflow" && r.resolved_spec["control_plane_job"]["kind"] == "wisp_draft"
         });
-        let draft_chat = if wisp_draft {
-            let id: Uuid = sqlx::query_scalar(
-                "SELECT chat_id FROM wisp_drafts WHERE run_id=$1 AND workspace_id=$2",
-            )
-            .bind(input.run_id)
-            .bind(input.workspace_id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)?;
-            Some(
-                qc::get_chat_session(&self.pool, id, input.workspace_id)
-                    .await
-                    .map_err(db)?
-                    .ok_or(AppError::NotFound)?,
-            )
-        } else {
-            None
-        };
-        let privacy_chat = draft_chat.as_ref().or(chat_session.as_ref());
-        let space_id = privacy_chat.and_then(|c| c.space_id);
-        let session_id = privacy_chat.map(|c| c.id);
-        let speaker_persona_id = privacy_chat
-            .and_then(chat_speaker_id)
-            .filter(|id| !id.is_nil());
-        let agent_persona_id = (!agent_id.is_nil()).then_some(agent_id);
-        let primary_persona = speaker_persona_id.or(agent_persona_id);
-        let (mut is_local_only, _) = lm
-            .effective_local_only(input.workspace_id, space_id, primary_persona, session_id)
-            .await?;
-        if !is_local_only
-            && let Some(agent_pid) = agent_persona_id
-            && primary_persona != Some(agent_pid)
-        {
-            let (agent_locked, _) = lm
-                .effective_local_only(input.workspace_id, None, Some(agent_pid), None)
-                .await?;
-            is_local_only = agent_locked;
-        }
-        if is_local_only {
-            let canonical_backend = normalize_backend(&input.harness);
-            if canonical_backend != "local" {
-                validate_local_only_privacy_target(None, true, false)?;
-            } else {
-                let allow_mesh_opt = resolved_spec.option("allow_mesh_on_private_tailnet")
-                    == "true"
-                    || std::env::var("VESPER_ALLOW_LOCAL_ONLY_MESH")
-                        .ok()
-                        .as_deref()
-                        == Some("1");
-                let providers = lm.list_providers(input.workspace_id).await?;
-                let target_model = input
-                    .model
-                    .as_deref()
-                    .unwrap_or(resolved_spec.model.as_str());
-                if let Some(prov) = match_local_provider_for_model(&providers, target_model) {
-                    let allow_mesh = allow_mesh_opt && is_private_tailnet_url(&prov.base_url);
-                    validate_local_only_provider(prov, true, allow_mesh)?;
-                } else {
-                    let trimmed_model = target_model.trim();
-                    let is_apple_edge = matches!(
-                        trimmed_model.to_ascii_lowercase().as_str(),
-                        "apple_foundation" | "apple-foundation" | "foundation"
-                    ) || resolved_spec
-                        .option("local_provider_kind")
-                        .eq_ignore_ascii_case("apple_foundation");
-                    if is_apple_edge {
-                        validate_local_only_privacy_target(
-                            Some(LocalModelLocality::Edge),
-                            true,
-                            allow_mesh_opt,
-                        )?;
-                    } else {
-                        let nodes = vesper_db::runner_nodes::list_workspace_runner_nodes(
-                            &self.pool,
-                            input.workspace_id,
-                        )
-                        .await
-                        .map_err(db)?;
-                        let mesh_offers = discover_mesh_local_models(&nodes, Utc::now());
-                        let req_cap = resolved_spec.option("inference_capability");
-                        let matching_mesh: Vec<_> = mesh_offers
-                            .into_iter()
-                            .filter(|o| {
-                                (!req_cap.is_empty() && o.capability.eq_ignore_ascii_case(req_cap))
-                                    || (!trimmed_model.is_empty()
-                                        && (o.model_id.as_deref() == Some(trimmed_model)
-                                            || o.capability.eq_ignore_ascii_case(trimmed_model)))
-                            })
-                            .collect();
-                        if matching_mesh.is_empty() {
-                            validate_local_only_privacy_target(None, true, false)?;
-                        } else {
-                            let has_tailnet =
-                                matching_mesh.iter().any(|o| !o.tailscale_addrs.is_empty());
-                            validate_local_only_privacy_target(
-                                Some(LocalModelLocality::Mesh),
-                                true,
-                                allow_mesh_opt && has_tailnet,
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
 
         let scopes = if !input.scopes.is_empty() {
             input.scopes.clone()
@@ -2494,12 +2334,11 @@ mod legacy_tests_shim {
 }
 
 #[cfg(test)]
-mod locality_and_hydration_tests {
+mod hydration_tests {
     use super::*;
-    use crate::localmodel::UpsertProviderInput;
 
     #[tokio::test]
-    async fn turn_compiler_enforces_local_only_locality_and_hydration_override() {
+    async fn turn_compiler_respects_hydration_override() {
         let db = match vesper_db::testdb::new().await {
             Ok(db) => db,
             Err(e) if e.is_skip() => return,
@@ -2520,11 +2359,11 @@ mod locality_and_hydration_tests {
             &db.pool,
             &crate::agents::store::CreateAgentParams {
                 workspace_id: user.workspace_id,
-                name: "PrivacyAgent".into(),
-                handle: "privacy-agent".into(),
+                name: "HydrationAgent".into(),
+                handle: "hydration-agent".into(),
                 color_index: 0,
                 role: "Engineer".into(),
-                specialty: "Privacy".into(),
+                specialty: "Hydration".into(),
                 model: "claude-sonnet-4-6".into(),
                 status: "idle".into(),
                 kind: None,
@@ -2539,7 +2378,7 @@ mod locality_and_hydration_tests {
                 workspace_id: user.workspace_id,
                 created_by: user.id,
                 agent_id: agent.id,
-                title: "Privacy Locked Chat".into(),
+                title: "Hydration Chat".into(),
                 harness: "claude-code".into(),
                 model: "claude-sonnet-4-6".into(),
                 effort: "medium".into(),
@@ -2554,12 +2393,7 @@ mod locality_and_hydration_tests {
         .unwrap()
         .unwrap();
 
-        let lm = LocalModels::new(db.pool.clone());
-        lm.set_session_local_only(user.workspace_id, chat.id, true)
-            .await
-            .unwrap();
-
-        let cloud_run = qs::create_run(
+        let run = qs::create_run(
             &db.pool,
             &qs::CreateRunParams {
                 workspace_id: user.workspace_id,
@@ -2582,109 +2416,22 @@ mod locality_and_hydration_tests {
 
         let compiler = TurnCompiler::new(db.pool.clone(), None, "http://127.0.0.1:8080");
 
-        // 1. Non-local cloud harness must be rejected fail-closed under `local_only`.
-        let cloud_err = compiler
+        let warm_spec = compiler
             .compile(CompileTurnInput {
-                run_id: cloud_run.id,
+                run_id: run.id,
                 turn_id: Uuid::now_v7(),
                 workspace_id: user.workspace_id,
                 agent_id: Some(agent.id),
                 chat_id: Some(chat.id),
                 harness: "claude-code".into(),
-                prompt: "Sensitive prompt".into(),
-                ..CompileTurnInput::default()
-            })
-            .await
-            .expect_err("cloud harness must be rejected for local_only chat");
-        assert!(matches!(cloud_err, AppError::Conflict { .. }));
-
-        // 2. `local` harness backed by a remote cloud `openai_compat` URL must also be rejected!
-        let remote_prov_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO local_model_providers (
-                id, workspace_id, name, kind, base_url, api_key_enc,
-                default_model, fast_model, deep_model,
-                enabled, auto_fallback, background_tasks_local
-            ) VALUES ($1, $2, 'Remote Cloud OpenAI', 'openai_compat', 'https://api.openai.com/v1', NULL, 'gpt-4.1-mini', '', '', true, false, false)",
-        )
-        .bind(remote_prov_id)
-        .bind(user.workspace_id)
-        .execute(&db.pool)
-        .await
-        .unwrap();
-
-        let local_run = qs::create_run(
-            &db.pool,
-            &qs::CreateRunParams {
-                workspace_id: user.workspace_id,
-                agent_id: agent.id,
-                mode: "managed".into(),
-                state: "running".into(),
-                resolved_spec: serde_json::json!({
-                    "harness": "local",
-                    "model": "gpt-4.1-mini",
-                }),
-                definition_version_id: None,
-                harness: "local".into(),
-                model: "gpt-4.1-mini".into(),
-                purpose: "chat".into(),
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        let remote_local_err = compiler
-            .compile(CompileTurnInput {
-                run_id: local_run.id,
-                turn_id: Uuid::now_v7(),
-                workspace_id: user.workspace_id,
-                agent_id: Some(agent.id),
-                chat_id: Some(chat.id),
-                harness: "local".into(),
-                model: Some("gpt-4.1-mini".into()),
-                prompt: "Sensitive local prompt".into(),
-                ..CompileTurnInput::default()
-            })
-            .await
-            .expect_err("remote openai_compat URL must be rejected for local_only chat");
-        assert!(matches!(remote_local_err, AppError::Conflict { .. }));
-
-        // 3. Switching to a loopback `127.0.0.1` Ollama provider succeeds, and
-        // `hydrate_from_checkpoint_override` controls `hydrate_from_checkpoint`.
-        lm.delete_provider(user.workspace_id, remote_prov_id)
-            .await
-            .unwrap();
-        lm.upsert_provider(
-            user.workspace_id,
-            UpsertProviderInput {
-                name: "Local Ollama".into(),
-                kind: "ollama".into(),
-                base_url: "http://127.0.0.1:11434/v1".into(),
-                default_model: "qwen2.5-coder:7b".into(),
-                enabled: Some(true),
-                ..UpsertProviderInput::default()
-            },
-        )
-        .await
-        .unwrap();
-
-        let warm_spec = compiler
-            .compile(CompileTurnInput {
-                run_id: local_run.id,
-                turn_id: Uuid::now_v7(),
-                workspace_id: user.workspace_id,
-                agent_id: Some(agent.id),
-                chat_id: Some(chat.id),
-                harness: "local".into(),
-                model: Some("qwen2.5-coder:7b".into()),
+                model: Some("claude-sonnet-4-6".into()),
                 checkpoint_branch: Some("vesper/cp/warm".into()),
                 hydrate_from_checkpoint_override: Some(false),
-                prompt: "Warm local turn".into(),
+                prompt: "Warm turn".into(),
                 ..CompileTurnInput::default()
             })
             .await
-            .expect("loopback edge local model must be allowed under local_only");
+            .expect("warm turn compile");
         assert!(!warm_spec.hydrate_from_checkpoint);
         assert_eq!(
             warm_spec.checkpoint_branch.as_deref(),
@@ -2693,95 +2440,21 @@ mod locality_and_hydration_tests {
 
         let cold_spec = compiler
             .compile(CompileTurnInput {
-                run_id: local_run.id,
+                run_id: run.id,
                 turn_id: Uuid::now_v7(),
                 workspace_id: user.workspace_id,
                 agent_id: Some(agent.id),
                 chat_id: Some(chat.id),
-                harness: "local".into(),
-                model: Some("qwen2.5-coder:7b".into()),
+                harness: "claude-code".into(),
+                model: Some("claude-sonnet-4-6".into()),
                 checkpoint_branch: Some("vesper/cp/cold".into()),
                 hydrate_from_checkpoint_override: Some(true),
-                prompt: "Cold failover local turn".into(),
+                prompt: "Cold failover turn".into(),
                 ..CompileTurnInput::default()
             })
             .await
             .expect("cold failover compile");
         assert!(cold_spec.hydrate_from_checkpoint);
-
-        // 4. Mesh-only model (no row in `local_model_providers`) fails closed under `local_only`
-        // unless `allow_mesh_on_private_tailnet` is enabled AND the node is on a private tailnet.
-        for p in lm.list_providers(user.workspace_id).await.unwrap() {
-            lm.delete_provider(user.workspace_id, p.id).await.unwrap();
-        }
-        sqlx::query(
-            "INSERT INTO runner_nodes (id, workspace_id, name, hostname, os, arch, backends, \
-             capabilities, slot_limit, active_slots, power_state, ac_only, state, \
-             tailscale_addrs, token_hash, last_heartbeat_at) \
-             VALUES ('node-tailnet-gpu', $1, 'Tailnet GPU', 'gpu.tailnet.ts.net', 'linux', 'x86_64', \
-                     ARRAY['local'], ARRAY['inference:ollama:deepseek-r1:32b'], 4, 0, 'ac', false, \
-                     'active', ARRAY['100.64.10.9'], $2, now())",
-        )
-        .bind(user.workspace_id)
-        .bind(&b"hash-tailnet-gpu"[..])
-        .execute(&db.pool)
-        .await
-        .unwrap();
-
-        let mesh_denied = compiler
-            .compile(CompileTurnInput {
-                run_id: local_run.id,
-                turn_id: Uuid::now_v7(),
-                workspace_id: user.workspace_id,
-                agent_id: Some(agent.id),
-                chat_id: Some(chat.id),
-                harness: "local".into(),
-                model: Some("deepseek-r1:32b".into()),
-                prompt: "Mesh local prompt without tailnet opt-in".into(),
-                ..CompileTurnInput::default()
-            })
-            .await
-            .expect_err("mesh-only local model must fail closed when tailnet mesh opt-in is off");
-        assert!(matches!(mesh_denied, AppError::Conflict { .. }));
-
-        let mesh_opt_in_run = qs::create_run(
-            &db.pool,
-            &qs::CreateRunParams {
-                workspace_id: user.workspace_id,
-                agent_id: agent.id,
-                mode: "managed".into(),
-                state: "running".into(),
-                resolved_spec: serde_json::json!({
-                    "harness": "local",
-                    "model": "deepseek-r1:32b",
-                    "harness_options": {
-                        "allow_mesh_on_private_tailnet": "true"
-                    }
-                }),
-                definition_version_id: None,
-                harness: "local".into(),
-                model: "deepseek-r1:32b".into(),
-                purpose: "chat".into(),
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        compiler
-            .compile(CompileTurnInput {
-                run_id: mesh_opt_in_run.id,
-                turn_id: Uuid::now_v7(),
-                workspace_id: user.workspace_id,
-                agent_id: Some(agent.id),
-                chat_id: Some(chat.id),
-                harness: "local".into(),
-                model: Some("deepseek-r1:32b".into()),
-                prompt: "Mesh local prompt with private tailnet opt-in".into(),
-                ..CompileTurnInput::default()
-            })
-            .await
-            .expect("private tailnet mesh model must succeed when allow_mesh_on_private_tailnet is enabled");
 
         db.close().await;
     }

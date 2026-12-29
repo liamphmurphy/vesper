@@ -118,14 +118,13 @@ impl HeartbeatNotifier for BridgeDoctorAdapter {
 // ---------------------------------------------------------------------------
 
 /// Constructs a [`vesper_comms::media::Service`] with the default provider
-/// registry (Gemini + local MLX placeholder).
+/// registry (Gemini).
 pub fn build_media_service(
     pool: PgPool,
     secrets: vesper_db::secrets::Service,
 ) -> Arc<media::Service> {
     let registry = Arc::new(media::Registry::new());
     media::providers::gemini::register(&registry, media::providers::gemini::Options::default());
-    media::register_local_mlx_placeholder(&registry);
     Arc::new(media::Service::new(pool, Some(secrets), Some(registry)))
 }
 
@@ -272,7 +271,6 @@ impl TurnRecall for RecallAdapter {
                     space_id: q.space_id,
                     prompt: q.prompt,
                     already_indexed_memory_ids: q.already_indexed_memory_ids,
-                    is_local_model: q.is_local_model,
                     ..vesper_knowledge::semantic::RecallQuery::default()
                 })
                 .await?;

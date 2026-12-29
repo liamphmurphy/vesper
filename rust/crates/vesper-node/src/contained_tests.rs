@@ -463,7 +463,6 @@ fn missing_login_names_harnesses_without_a_usable_login() {
     assert!(why.contains("Claude Code"), "{why}");
     let why = missing_login(HarnessKind::Codex, home, &none, false).unwrap();
     assert!(why.contains("~/.codex/auth.json"), "{why}");
-    assert!(missing_login(HarnessKind::Local, home, &none, true).is_none());
 
     // An API key (not a blank one) is a login.
     let key = env("GEMINI_API_KEY", "k");

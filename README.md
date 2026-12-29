@@ -13,7 +13,7 @@
   </p>
 </div>
 
-Vesper lets you switch between **Claude Code**, **Codex**, **Antigravity**, and **local models** in the same chat. Your personas, memory, notes, and apps stay in your workspace when you change models.
+Vesper lets you switch between **Claude Code**, **Codex**, and **Antigravity** in the same chat. Your personas, memory, notes, and apps stay in your workspace when you change models.
 
 The desktop is built in **Rust with GPUI**. The Mac app bundles its own server, database, and agent runner. Open **Home** to start a chat, pick up a project, or see which decisions are waiting for you.
 
@@ -27,7 +27,7 @@ The Mac release requires **Apple Silicon and macOS 26 or later**. You can run it
 
 1. Download `Vesper-arm64.dmg` from [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases), open it, and drag **Vesper** into **Applications**.
 2. Open Vesper while online. The first launch downloads the Linux image used to run agents in isolated virtual machines.
-3. In **Connect a model**, choose a provider, verify your sign-in or credential, and select a persona for your first chat. To use a local provider such as Ollama or MLX, open **Settings → Local & Offline Models**.
+3. In **Connect a model**, choose a provider, verify your sign-in or credential, and select a persona for your first chat.
 
 ### Other clients
 
@@ -98,7 +98,7 @@ Use a **Workflow** when you want to repeat the same steps. In this example, a pe
 
 The Mac app uses a Swift helper, **VesperHost**, for Apple services and to supervise the local Rust server. The server stores workspace data in PostgreSQL 17 and local files under `~/Library/Application Support/vesper-desktop` by default. The default Mac runner uses [Apple Virtualization microVMs](docs/dev/microvm-architecture.md).
 
-Choosing a cloud model sends your prompt and relevant context to its provider. You can restrict a Space or persona to **local models**. If no local model is available, those requests pause. Use **Settings → Memory** to review saved memories and **Settings → Connectors & Plugins** to manage integrations.
+Choosing a model sends your prompt and relevant context to its provider. Use **Settings → Memory** to review saved memories and **Settings → Connectors & Plugins** to manage integrations.
 
 For a self-hosted setup, `vesper serve` manages workspace state and `vesper runner` connects over Node Link to execute turns. See the [bare metal and NixOS guide](docs/deploy/bare-metal-nixos.md) or [Kubernetes and Helm guide](docs/deploy/kubernetes.md).
 

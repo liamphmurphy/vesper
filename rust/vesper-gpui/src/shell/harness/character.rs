@@ -33,7 +33,7 @@ impl RenderOnce for Character {
                 .debug_selector(move || format!("{slot}-character-{harness}"));
             if still || !working || cx.reduce_motion() || !w.is_visible() || !w.is_window_active() {
                 return terminal
-                    .child(frame(|_| local_frame(0.)))
+                    .child(frame(|_| fallback_frame(0.)))
                     .into_any_element();
             }
             return terminal
@@ -44,7 +44,7 @@ impl RenderOnce for Character {
                         .with_max_fps(20.),
                     |v, t| {
                         v.child(frame(move |reduce| {
-                            local_frame(if reduce { 0. } else { t })
+                            fallback_frame(if reduce { 0. } else { t })
                         }))
                     },
                 )
@@ -71,7 +71,7 @@ impl RenderOnce for Character {
     }
 }
 
-fn local_frame(phase: f32) -> String {
+fn fallback_frame(phase: f32) -> String {
     let ink = palette::raw(style::GREEN);
     let face = palette::raw(style::RAISED);
     let opacity = 0.7 + 0.3 * (phase * std::f32::consts::TAU).cos();
@@ -159,9 +159,9 @@ mod tests {
     #[test]
     fn harness_art_renders_distinct_idle_and_working_frames() {
         let renderer = SvgRenderer::new(std::sync::Arc::new(()));
-        let still = local_frame(0.);
+        let still = fallback_frame(0.);
         renderer.parse_svg(still.as_bytes()).unwrap();
-        assert_ne!(still, local_frame(0.5));
+        assert_ne!(still, fallback_frame(0.5));
         for kind in [
             ScHarnessKind::Robot,
             ScHarnessKind::Comet,

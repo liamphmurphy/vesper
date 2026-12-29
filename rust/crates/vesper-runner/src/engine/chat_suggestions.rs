@@ -24,8 +24,8 @@ use vesper_harness::session::{
 };
 
 use super::backend::{ExecSpec, Process};
+use super::clip_runes;
 use super::execution::{Ctx, db};
-use super::local_turn::clip_runes;
 use super::prepare::{harness_key, turn_wrapper};
 use super::runner_lifecycle::{Runner, TOKEN_ENV};
 use super::runner_start::has_secret;
@@ -325,7 +325,7 @@ pub async fn chat_suggestion_request(
     .await
     .map_err(db)?;
     for c in chats {
-        if c.temporary || c.local_only {
+        if c.temporary {
             // Nothing said in a temporary chat outlives it.
             continue;
         }

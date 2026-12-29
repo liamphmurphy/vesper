@@ -1,6 +1,6 @@
 [package]
 name = "vesper-http-comms"
-description = "Layer 3 comms, custom apps, media/voice and local-model routes of the axum HTTP surface."
+description = "Layer 3 comms, custom apps, and media/voice routes of the axum HTTP surface."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

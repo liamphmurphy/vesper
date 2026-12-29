@@ -1,7 +1,7 @@
 //! Bind both streaming previews and settlement to the user message for
 //! this turn. A newer question may already be queued in the same chat.
 //! Privacy is decided per turn: web access on, and a chat that is not
-//! local-only, temporary or hidden. The question itself can only veto.
+//! temporary or hidden. The question itself can only veto.
 use super::allowed;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -21,16 +21,12 @@ impl VisualTurn {
     ) -> sqlx::Result<Option<Self>> {
         sqlx::query_as(
             "SELECT m.body_md AS question,
-                (NOT s.local_only AND NOT s.temporary AND NOT s.hidden
-                 AND NOT COALESCE(sp.local_only,false)
-                 AND NOT EXISTS (SELECT 1 FROM personas p WHERE p.local_only
-                    AND p.id IN (m.persona_id,s.speaker_persona_id,s.persona_id,sp.persona_id))
+                (NOT s.temporary AND NOT s.hidden
                  AND COALESCE(r.resolved_spec->'harness_options'->>'web_search'='true',false)) AS web
              FROM chat_messages m
              JOIN chat_sessions s ON s.id=m.session_id
              JOIN run_turns t ON t.id=m.run_turn_id
              JOIN runs r ON r.id=t.run_id AND r.workspace_id=s.workspace_id
-             LEFT JOIN chat_spaces sp ON sp.id=s.space_id
              WHERE s.workspace_id=$1 AND s.id=$2 AND t.id=$3 AND m.role='user'
                AND m.context_refs='[]'::jsonb
                AND NOT EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id)

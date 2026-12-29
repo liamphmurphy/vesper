@@ -246,11 +246,6 @@ fn harness_key_maps_each_harness_and_refuses_unknown_ones() {
     let agy = harness_key(&spec(HARNESS_ANTIGRAVITY, &[])).unwrap();
     assert_eq!(agy.secret, "harness:google");
     assert!(agy.env.is_empty());
-    // The local harness has no key; nothing falls back to another's.
-    assert_eq!(
-        harness_key(&spec(HARNESS_LOCAL, &[])).unwrap(),
-        HarnessKey::default()
-    );
     assert!(harness_key(&spec("mystery", &[])).is_err());
 }
 
@@ -772,12 +767,7 @@ fn rendered_chats_leave_out_optional_features_that_are_off() {
         }
         text
     };
-    for harness in [
-        HARNESS_CLAUDE_CODE,
-        HARNESS_CODEX,
-        HARNESS_ANTIGRAVITY,
-        HARNESS_LOCAL,
-    ] {
+    for harness in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
         for coding in [false, true] {
             let on = everything(harness, coding, &[]);
             for t in [

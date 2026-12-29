@@ -166,7 +166,6 @@ fn turn_detail_rows_normalize_every_harness_and_format_fields() {
         ("claude-code", "Claude Code"),
         ("codex", "Codex"),
         ("antigravity", "Antigravity"),
-        ("local", "Local"),
     ] {
         let rows = turn_detail_rows(&serde_json::json!({
             "harness": raw,

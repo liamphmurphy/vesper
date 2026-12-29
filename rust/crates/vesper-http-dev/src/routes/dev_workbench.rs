@@ -2515,7 +2515,7 @@ async fn trigger_skill_mining_job(
     let chat_id = parse_uuid(&req.chat_id, "chat_id")?;
 
     let row = sqlx::query(
-        "SELECT id, created_by, temporary, title, harness, model, local_only \
+        "SELECT id, created_by, temporary, title, harness, model \
          FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
     )
     .bind(chat_id)
@@ -2552,7 +2552,6 @@ async fn trigger_skill_mining_job(
             space_id: None,
             harness: row.get::<String, _>("harness"),
             model: row.get::<String, _>("model"),
-            local_only: row.get::<bool, _>("local_only"),
             source_kind: "manual".to_owned(),
             source_event_id: format!("manual:{chat_id}"),
             payload: MiningPayload::default(),

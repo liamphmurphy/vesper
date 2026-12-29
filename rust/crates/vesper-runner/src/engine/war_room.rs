@@ -23,10 +23,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, OPTION_NO_TOOLS,
-    Resolved,
-};
+use vesper_harness::agentdef::{HARNESSES, HarnessKind, OPTION_NO_TOOLS, Resolved};
 use vesper_harness::core::{Turn, Usage, Workspace};
 use vesper_harness::registry::for_configured;
 
@@ -36,8 +33,7 @@ use super::execution::{Ctx, db};
 use super::prepare::{harness_key, turn_wrapper};
 use super::runner_lifecycle::{Runner, TOKEN_ENV};
 use super::runner_start::has_secret;
-use crate::chatmodels::{Catalog, key_secret, local_models_from_pool};
-use crate::localmodel::{ChatCompletionRequest, ChatMessage, Client, Service as LocalModelService};
+use crate::chatmodels::{Catalog, key_secret};
 
 /// Caps concurrent War Room deliberations per runner.
 const MAX_CONCURRENT_WAR_ROOMS: i32 = 2;
@@ -355,7 +351,7 @@ impl RawSessionRow {
 }
 
 /// Splits a War Room model spec (`"harness:model"`, e.g. `"claude-code:..."`,
-/// `"claude_code:..."`, `"codex:..."`, `"antigravity:..."`, `"local:..."`) into
+/// `"claude_code:..."`, `"codex:..."`, `"antigravity:..."`) into
 /// its harness and model ID. Empty, `"default"`, or `"auto"` return `("", "")`.
 /// A bare model name without a known harness prefix returns `("", trimmed)`.
 pub fn parse_model_spec(raw: &str) -> (String, String) {
@@ -368,10 +364,8 @@ pub fn parse_model_spec(raw: &str) -> (String, String) {
     {
         let p = prefix.trim().to_ascii_lowercase();
         let rest = rest.trim().to_string();
-        match p.as_str() {
-            "claude_code" | "claude-code" => return (HARNESS_CLAUDE_CODE.to_string(), rest),
-            "codex" | "antigravity" | "local" => return (p, rest),
-            _ => {}
+        if let Some(kind) = HarnessKind::from_alias(&p) {
+            return (kind.as_str().to_string(), rest);
         }
     }
     (String::new(), s.to_string())
@@ -1362,58 +1356,19 @@ impl Runner {
             .await?;
         let (sys_prompt, user_prompt) = build_war_room_prompts(req);
 
-        let (raw_text, model_used) = if h_name == HARNESS_LOCAL {
-            let lm = LocalModelService {
-                secret_box: self.secret_box.clone(),
-                ..LocalModelService::new(self.pool.clone())
-            };
-            let (prov, resolved_model, api_key) = lm
-                .resolve_local_model(req.workspace_id, &model_id)
-                .await
-                .map_err(|e| {
-                    AppError::internal(format!("resolve local model {model_id:?}: {e}"))
-                })?;
-            let completion_req = ChatCompletionRequest {
-                base_url: prov.base_url,
-                api_key,
-                model: resolved_model.clone(),
-                messages: vec![
-                    ChatMessage {
-                        role: "system".to_string(),
-                        content: sys_prompt,
-                        ..ChatMessage::default()
-                    },
-                    ChatMessage {
-                        role: "user".to_string(),
-                        content: user_prompt,
-                        ..ChatMessage::default()
-                    },
-                ],
-                ..ChatCompletionRequest::default()
-            };
-            let res = Client::new(None)
-                .chat_completion_stream(&completion_req, &mut |_| {}, &ctx.cancel)
-                .await
-                .map_err(|e| AppError::internal(format!("local model {resolved_model:?}: {e}")))?;
-            (
-                res.content,
-                format_model_spec(HARNESS_LOCAL, &resolved_model),
+        let text = self
+            .run_war_room_harness_turn(
+                ctx,
+                req.workspace_id,
+                &h_name,
+                &model_id,
+                &sys_prompt,
+                &user_prompt,
             )
-        } else {
-            let text = self
-                .run_war_room_harness_turn(
-                    ctx,
-                    req.workspace_id,
-                    &h_name,
-                    &model_id,
-                    &sys_prompt,
-                    &user_prompt,
-                )
-                .await?;
-            (text, format_model_spec(&h_name, &model_id))
-        };
+            .await?;
+        let model_used = format_model_spec(&h_name, &model_id);
 
-        let mut parsed = parse_war_room_response(&raw_text, req).map_err(|err| {
+        let mut parsed = parse_war_room_response(&text, req).map_err(|err| {
             AppError::internal(format!("{} ({model_used}): {err}", req.persona.name))
         })?;
         parsed.model_used = model_used;
@@ -1435,17 +1390,9 @@ impl Runner {
             return Ok((h_name, model_id));
         }
 
-        // Bare model ID without harness prefix: check if it matches a local provider.
         if !model_id.is_empty() {
-            let lm = LocalModelService {
-                secret_box: self.secret_box.clone(),
-                ..LocalModelService::new(self.pool.clone())
-            };
-            if let Ok((_, resolved, _)) = lm.resolve_local_model(ws, &model_id).await {
-                return Ok((HARNESS_LOCAL.to_string(), resolved));
-            }
             return Err(AppError::internal(format!(
-                "model {raw_spec:?} must specify a harness prefix (e.g. claude_code:, codex:, antigravity:, local:)"
+                "model {raw_spec:?} must specify a harness prefix (e.g. claude_code:, codex:, antigravity:)"
             )));
         }
 
@@ -1453,7 +1400,6 @@ impl Runner {
         let cat = Catalog {
             require_key: self.cfg.require_harness_key,
             secrets: self.secrets.clone(),
-            local_models: Some(local_models_from_pool(self.pool.clone())),
             ..Catalog::default()
         };
         let mut conn = self.pool.acquire().await.ok();
@@ -1471,7 +1417,7 @@ impl Runner {
         drop(conn);
 
         // Fallback check: cached harness_model_listings in Postgres (for plan logins).
-        for candidate in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
+        for candidate in HARNESSES {
             if let Ok(m) = self.default_model_for_harness(ws, candidate).await
                 && !m.is_empty()
             {
@@ -1480,28 +1426,11 @@ impl Runner {
         }
 
         Err(AppError::internal(
-            "no harness configured for War Room; connect Claude Code, Codex, Antigravity, or a local model in Settings",
+            "no harness configured for War Room; connect Claude Code, Codex, or Antigravity in Settings",
         ))
     }
 
     async fn default_model_for_harness(&self, ws: Uuid, h_name: &str) -> Result<String, AppError> {
-        if h_name == HARNESS_LOCAL {
-            let lm = LocalModelService::new(self.pool.clone());
-            let models = lm.local_models_for_catalog(ws).await.unwrap_or_default();
-            if models.is_empty() {
-                return Err(AppError::internal(
-                    "no enabled local model providers configured",
-                ));
-            }
-            if let Some(m) = models
-                .iter()
-                .find(|m| m.tiers.iter().any(|t| t == "default") && !m.model_id.trim().is_empty())
-            {
-                return Ok(m.model_id.trim().to_string());
-            }
-            return Ok(models[0].model_id.trim().to_string());
-        }
-
         if self.cfg.require_harness_key {
             let Some(secrets) = &self.secrets else {
                 return Err(AppError::internal(format!("{h_name} isn't set up")));

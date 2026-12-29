@@ -709,7 +709,6 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.resources = vesper_node::collect_host_resources();
     link_cfg.auto_refresh_resources = true;
 
-    mesh::configure(&mut link_cfg, &mut registry)?;
     let mut client = NodeLinkClient::new(link_cfg, executor)
         .context("build NodeLinkClient")?
         .with_job_registry(registry);
@@ -822,9 +821,6 @@ pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String
     (backends, capabilities)
 }
 
-#[path = "node_jobs/mesh.rs"]
-mod mesh;
-
 fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
     let trimmed = server_url.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
@@ -914,8 +910,6 @@ pub async fn spawn_loopback_node_link_full(
     };
     cfg.resources = vesper_node::collect_host_resources();
     cfg.auto_refresh_resources = true;
-    let mut job_registry = job_registry;
-    mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
         .context("build loopback NodeLinkClient")?
         .with_job_registry(job_registry);

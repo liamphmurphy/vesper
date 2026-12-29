@@ -301,8 +301,6 @@ struct SourceSettingBody {
     #[serde(default)]
     enabled: bool,
     #[serde(default)]
-    local_only: bool,
-    #[serde(default)]
     excluded_folders: Option<Vec<String>>,
 }
 
@@ -316,7 +314,6 @@ async fn put_source_setting(State(state): State<AppState>, ext: Extensions, body
             SourceSettingInput {
                 source_kind: b.source_kind,
                 enabled: b.enabled,
-                local_only: b.local_only,
                 excluded_folders: b.excluded_folders.unwrap_or_default(),
             },
         )

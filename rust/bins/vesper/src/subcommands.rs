@@ -1,5 +1,5 @@
 //! Subcommands wired into the `vesper` CLI binary:
-//! `export`, `import`, `pack`, `doctor`, `local-harness`, `app`, and `app-import`.
+//! `export`, `import`, `pack`, `doctor`, `app`, and `app-import`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -903,31 +903,6 @@ pub async fn run_doctor(args: DoctorArgs, shutdown: Shutdown) -> anyhow::Result<
 }
 
 // ---------------------------------------------------------------------------
-// `vesper local-harness`
-// ---------------------------------------------------------------------------
-
-pub async fn run_local_harness(args: Vec<String>, shutdown: Shutdown) -> anyhow::Result<()> {
-    let cancel = shutdown_token(shutdown);
-    let env_fn = |key: &str| std::env::var(key).unwrap_or_default();
-    if args.iter().any(|a| a == "--stdio") {
-        vesper_harness::local::run_stdio_cli(
-            &args,
-            &env_fn,
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-            &cancel,
-        )
-        .await
-        .map_err(|e| anyhow!("{e}"))
-    } else {
-        let mut stdout = io::stdout();
-        vesper_harness::local::run_cli(&args, &env_fn, &mut stdout, &cancel)
-            .await
-            .map_err(|e| anyhow!("{e}"))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // `vesper app` & `vesper app-import`
 // ---------------------------------------------------------------------------
 
@@ -1737,8 +1712,7 @@ impl MicroVmNodeTurnExecutor {
                 timer.harness_started();
 
                 // One-shot `adapter.invocation()` turns (`codex exec`, `claude -p`,
-                // `agy -p`, `vesper local-harness --prompt-file`) pass the prompt via
-                // argv/file and do not read steer lines from stdin. Closing the guest
+                // `agy -p`) pass the prompt via argv/file and do not read steer lines from stdin. Closing the guest
                 // stdin immediately prevents `codex exec` from blocking on EOF
                 // ("Reading additional input from stdin...").
                 drop(proc.take_stdin());

@@ -113,13 +113,12 @@ impl Service {
         }
     }
 
-    /// Executes all 6 runtime health checks for a workspace (`ws_id` may be
+    /// Executes all 5 runtime health checks for a workspace (`ws_id` may be
     /// `Uuid::nil()` when invoked from standalone CLI mode).
     pub async fn run(&self, ws_id: Uuid) -> Report {
         let checks = vec![
             self.check_postgres().await,
             self.check_vm_runtime(),
-            self.check_local_models(ws_id).await,
             self.check_tailscale().await,
             self.check_messaging_bridge(ws_id).await,
             self.check_heartbeat(ws_id).await,
@@ -296,55 +295,6 @@ impl Service {
                 }
             }
         }
-        c
-    }
-
-    async fn check_local_models(&self, ws_id: Uuid) -> Check {
-        let mut c = Check {
-            id: "local_models".to_string(),
-            name: "Local Models (Ollama / MLX)".to_string(),
-            category: "runtime".to_string(),
-            ..Check::default()
-        };
-        if let Some(pool) = &self.pool
-            && ws_id != Uuid::nil()
-        {
-            match sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM local_model_providers WHERE workspace_id = $1 AND enabled = TRUE",
-            )
-            .bind(ws_id)
-            .fetch_one(pool)
-            .await
-            {
-                Ok(count) if count > 0 => {
-                    c.status = STATUS_OK.to_string();
-                    c.summary = format!("{count} local provider(s) configured");
-                    return c;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    c.status = STATUS_ERROR.to_string();
-                    c.summary = "Local model provider query failed".to_string();
-                    c.detail = err.to_string();
-                    return c;
-                }
-            }
-        }
-        // Quick non-blocking local Ollama probe (250ms timeout).
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_millis(250))
-            .build()
-            && let Ok(resp) = client.get("http://127.0.0.1:11434/api/tags").send().await
-            && resp.status().is_success()
-        {
-            c.status = STATUS_OK.to_string();
-            c.summary = "Local Ollama reachable on 127.0.0.1:11434".to_string();
-            return c;
-        }
-        c.status = STATUS_WARN.to_string();
-        c.summary = "No local Ollama/MLX provider detected".to_string();
-        c.detail =
-            "Optional: start Ollama or MLX and add it in Settings → Local Models.".to_string();
         c
     }
 
@@ -656,7 +606,7 @@ mod tests {
         let ws = Uuid::new_v4();
 
         let rep = svc.run(ws).await;
-        assert_eq!(rep.checks.len(), 6);
+        assert_eq!(rep.checks.len(), 5);
         let pg = rep.checks.iter().find(|c| c.id == "postgres").unwrap();
         assert_eq!(pg.status, STATUS_WARN);
         let br = rep
@@ -679,7 +629,7 @@ mod tests {
 
         // Repair actions: sync_needs_you, reseed_defaults, run_heartbeat, refresh_network, unknown.
         let (rep2, msg) = svc.repair(ws, "sync_needs_you").await.unwrap();
-        assert_eq!(rep2.checks.len(), 6);
+        assert_eq!(rep2.checks.len(), 5);
         assert!(msg.contains("Synchronized"));
         assert_eq!(bridge.sync_calls.load(Ordering::SeqCst), 1);
 
@@ -710,27 +660,15 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::query(
-            "INSERT INTO local_model_providers (workspace_id, name, kind, base_url, enabled) \
-             VALUES ($1, 'Local Ollama', 'ollama', 'http://127.0.0.1:11434', TRUE)",
-        )
-        .bind(ws)
-        .execute(&db.pool)
-        .await
-        .unwrap();
-
         let hb = Arc::new(heartbeat::Service::new(Some(db.pool.clone()), None));
         let svc = Service::new(Some(db.pool.clone()), None, Some(hb));
 
         let rep = svc.run(ws).await;
         let pg = rep.checks.iter().find(|c| c.id == "postgres").unwrap();
         assert_eq!(pg.status, STATUS_OK, "{pg:?}");
-        let lm = rep.checks.iter().find(|c| c.id == "local_models").unwrap();
-        assert_eq!(lm.status, STATUS_OK, "{lm:?}");
-        assert!(lm.summary.contains("1 local provider"));
 
         let (repaired, msg) = svc.repair(ws, "reseed_defaults").await.unwrap();
         assert!(!msg.is_empty());
-        assert_eq!(repaired.checks.len(), 6);
+        assert_eq!(repaired.checks.len(), 5);
     }
 }

@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn estimate_cost_usd_pricing() {
-        assert_eq!(estimate_cost_usd("local", "qwen", 1000, 1000, 0), 0.0);
+        assert_eq!(estimate_cost_usd("dry-run", "mock", 1000, 1000, 0), 0.0);
         let cost = estimate_cost_usd("claude", "claude-sonnet-4-5", 1_000_000, 1_000_000, 0);
         assert!((cost - 18.0).abs() < 1e-6);
         // Canonical harness defaults when model string is generic/empty.
@@ -246,7 +246,6 @@ mod tests {
         assert_eq!(normalize_harness("codex"), "codex");
         assert_eq!(normalize_harness("agy"), "antigravity");
         assert_eq!(normalize_harness("Antigravity"), "antigravity");
-        assert_eq!(normalize_harness("local"), "local");
         assert!(is_dry_run_harness("dry-run"));
         assert!(is_dry_run_harness("recorded"));
         assert!(!is_dry_run_harness("claude-code"));
@@ -309,7 +308,7 @@ mod tests {
             .expect("create suite");
         assert_eq!(suite.cases.len(), 3);
 
-        for harness in ["claude-code", "codex", "antigravity", "local"] {
+        for harness in ["claude-code", "codex", "antigravity"] {
             let stale = RunInput {
                 harness: harness.into(),
                 expected_updated_at: Some(suite.updated_at - chrono::Duration::seconds(1)),

@@ -64,7 +64,6 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("messaging-bridge", "Messaging Bridge", ""),
     ("repositories", "Repositories", ""),
     ("workspace", "Workspace", "Workspace"),
-    ("local-models", "Local & Offline Models", ""),
     ("runners", "Runners", ""),
     ("spaces", "Spaces", ""),
     ("sign-in", "Sign-in", ""),
@@ -197,12 +196,6 @@ impl Prefs {
             ],
             "runners" => &[("Runner", "runner"), ("Models", "chat-models")],
             "power" => &[("Runner", "runner")],
-            "local-models" => &[
-                ("Providers", "local-models/providers"),
-                ("Locks", "local-models/privacy-locks"),
-                ("Personas", "personas"),
-                ("Lock spaces", "chat-spaces"),
-            ],
             "sign-in" => &[("Owner", "auth/status"), ("Profiles", "auth-profiles")],
             "backups" => &[("Backup encryption", "instance/backup-encryption")],
             "companion" => &[("Devices", "companion/status")],
@@ -241,7 +234,6 @@ fn pane_icon(page: &str) -> Glyph {
         "messaging-bridge" => Glyph::MessageSquare,
         "repositories" => Glyph::GitBranch,
         "workspace" => Glyph::Folder,
-        "local-models" => Glyph::Cpu,
         "runners" => Glyph::Network,
         "spaces" => Glyph::Layers,
         "sign-in" => Glyph::CircleUser,
@@ -455,22 +447,16 @@ pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
         ]
     }));
     data.insert("Recall sources",json!({"sources":[
-        {"label":"Knowledge","source_kind":"page","enabled":true,"local_only":true,"docs":76,"excluded_folders":["Private/"]},
-        {"label":"Mail","source_kind":"mail","enabled":false,"local_only":true,"docs":0},
-        {"label":"Chats","source_kind":"chat","enabled":true,"local_only":false,"docs":21}
+        {"label":"Knowledge","source_kind":"page","enabled":true,"docs":76,"excluded_folders":["Private/"]},
+        {"label":"Mail","source_kind":"mail","enabled":false,"docs":0},
+        {"label":"Chats","source_kind":"chat","enabled":true,"docs":21}
     ]}));
     data.insert("Image engine",json!({"engine":"auto","options":[{"engine":"codex","label":"Codex","available":true},{"engine":"gemini","label":"Gemini API","available":false}]}));
     data.insert("Media providers",json!({"providers":[{"id":"studio","label":"Studio","enabled":true,"available":true,"capabilities":["tts","music"]}],"defaults":{"tts":"studio"}}));
     let spaces =
         json!({"spaces":[{"id":"v","name":"Vesper","repo_count":2},{"id":"w","name":"Personal"}]});
-    data.insert("Setup spaces", spaces.clone());
-    data.insert("Lock spaces", spaces);
+    data.insert("Setup spaces", spaces);
     data.insert("Credentials", json!({"secrets":[]}));
-    data.insert(
-        "Locks",
-        json!({"spaces":[{"id":"w","name":"Personal","local_only":true}],"personas":[]}),
-    );
-    data.insert("Providers",json!({"providers":[{"id":"p","name":"Studio","kind":"ollama","base_url":"http://localhost:11434","enabled":true,"last_status":"ok","default_model":"qwen","discovered_models":[{"id":"qwen"},{"id":"gemma"}]}]}));
 }
 
 #[cfg(all(test, feature = "snapshots"))]

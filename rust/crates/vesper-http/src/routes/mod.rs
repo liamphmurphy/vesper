@@ -1,7 +1,7 @@
 //! Domain route modules of `vesper-http`, re-exported from the route-group
 //! crates under the paths they had before the split.
 
-pub use vesper_http_comms::routes::{comms, customapps, local_models, media_voice};
+pub use vesper_http_comms::routes::{comms, customapps, media_voice};
 pub use vesper_http_dev::routes::{
     desktop_plugins, desktops, dev_infra, dev_workbench, folder_sync_remote, github_prs,
 };

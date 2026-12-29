@@ -10,7 +10,6 @@
 //! vesper export         write every table and stored object to one archive (-o FILE)
 //! vesper import         load such an archive into this instance ([--replace] FILE)
 //! vesper sign-in-link   print a one-time link that signs a browser in (-code: just the code)
-//! vesper local-harness  run a local-model harness turn
 //! vesper doctor         run local environment/DB/blob/harness health diagnostics
 //! vesper pack           inspect, install, or export vesper-pack.json bundles
 //! ```
@@ -85,11 +84,6 @@ enum Command {
         )]
         args: Vec<String>,
     },
-    /// Run a local-model harness turn (reads VESPER_LOCAL_* env vars).
-    LocalHarness {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Run local environment, database, blob, and harness diagnostics.
     Doctor(DoctorArgs),
     /// Inspect, install, or export Vesper capability packs.
@@ -101,8 +95,8 @@ enum Command {
 /// Single-dash long flags are accepted (e.g. `vesper app
 /// -data-dir /x -addr 127.0.0.1:8080`, as `StackLaunch` in macOS passes).
 /// Normalize those known flags to `--<flag>` before `clap` parses them so
-/// both spellings work seamlessly while leaving `sign-in-link -code` and
-/// `local-harness` passthrough args untouched.
+/// both spellings work seamlessly while leaving `sign-in-link -code`
+/// passthrough args untouched.
 fn normalize_go_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
     const GO_LONG_FLAGS: &[&str] = &[
         "data-dir",
@@ -125,7 +119,7 @@ fn normalize_go_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
     let Some(subcmd) = iter.next() else {
         return out;
     };
-    let passthrough = matches!(subcmd.as_str(), "sign-in-link" | "local-harness");
+    let passthrough = subcmd == "sign-in-link";
     out.push(subcmd);
     if passthrough {
         out.extend(iter);
@@ -199,7 +193,6 @@ fn main() -> ExitCode {
                 let code_only = args.first().is_some_and(|a| a == "-code");
                 commands::print_sign_in_link(code_only, shutdown).await
             }
-            Command::LocalHarness { args } => subcommands::run_local_harness(args, shutdown).await,
             Command::Doctor(args) => subcommands::run_doctor(args, shutdown).await,
             Command::Pack(args) => subcommands::run_pack(args),
             Command::Search(args) => subcommands::run_search(args, shutdown).await,
@@ -342,27 +335,6 @@ mod tests {
                 repair: None,
                 storage: true,
             }))
-        );
-
-        let cli = Cli::try_parse_from([
-            "vesper",
-            "local-harness",
-            "--prompt-file",
-            "/tmp/prompt.txt",
-            "--model",
-            "qwen2.5",
-        ])
-        .expect("local-harness");
-        assert_eq!(
-            cli.command,
-            Some(Command::LocalHarness {
-                args: vec![
-                    "--prompt-file".to_string(),
-                    "/tmp/prompt.txt".to_string(),
-                    "--model".to_string(),
-                    "qwen2.5".to_string(),
-                ],
-            })
         );
 
         let cli = Cli::try_parse_from([

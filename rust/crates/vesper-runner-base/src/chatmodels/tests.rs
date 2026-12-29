@@ -3,8 +3,8 @@
 //! database tests are in `db_tests.rs`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -13,9 +13,7 @@ use futures_util::future::BoxFuture;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{
-    EFFORTS, HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
-};
+use vesper_harness::agentdef::{EFFORTS, HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 
 use super::discovery::{discover_http, discover_with_env};
 use super::local::discover_local_with_env;
@@ -355,6 +353,17 @@ async fn resolve_auto_model_and_unknown_harness() {
         Err(e) => assert_eq!(e.to_string(), r#"harness: unknown harness "nope""#),
         Ok(s) => panic!("{s:?}"),
     }
+    match catalog
+        .resolve(None, ws, &Selection::default(), &Selection::default())
+        .await
+    {
+        Err(e) => assert!(e.to_string().contains("select a harness"), "{e}"),
+        Ok(s) => panic!("{s:?}"),
+    }
+    match catalog.resolve(None, ws, &cur, &sel("local", "", "")).await {
+        Err(e) => assert_eq!(e.to_string(), r#"harness: unknown harness "local""#),
+        Ok(s) => panic!("{s:?}"),
+    }
 }
 
 #[tokio::test]
@@ -412,16 +421,6 @@ async fn check_and_check_key() {
         .unwrap();
     assert!(h.available);
     assert_eq!(auto_model(ws, HARNESS_CODEX, "x", "high", true), "codex-m");
-    let local = catalog
-        .check(None, ws, HARNESS_LOCAL)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!local.available);
-    assert_eq!(
-        local.unavailable_reason,
-        "no enabled local model providers configured"
-    );
     assert_eq!(
         catalog.check_key(HARNESS_CODEX, "good").await.unwrap()[0].id,
         "codex-m"
@@ -612,115 +611,6 @@ fn antigravity_is_a_chat_harness_with_native_plan_login() {
     let valid =
         r#"{"v":1,"files":{".config/antigravity/plugin-secrets.json":"{\"token\":\"ok\"}"}}"#;
     assert!(Catalog::plan_login(HARNESS_ANTIGRAVITY, valid));
-}
-
-fn local_models_fn(models: Arc<Mutex<Vec<Model>>>, ws: Uuid) -> LocalModelsFn {
-    Arc::new(move |got| {
-        assert_eq!(got, ws);
-        let m = models.lock().unwrap().clone();
-        Box::pin(async move { Ok(m) })
-    })
-}
-
-#[tokio::test]
-async fn local_models_included_in_catalog_and_resolved() {
-    let ws = Uuid::new_v4();
-    let local = Arc::new(Mutex::new(Vec::new()));
-    let catalog = Catalog {
-        discover: Some(discover_fn(|h, _| {
-            Ok(vec![model(&format!("{h}-default"), true, &["low", "high"])])
-        })),
-        local_models: Some(local_models_fn(local.clone(), ws)),
-        ..Catalog::default()
-    };
-    let cc = HARNESS_CLAUDE_CODE;
-
-    let list = catalog.list(None, ws).await.unwrap();
-    assert_eq!(list.len(), CHAT_HARNESSES.len());
-    match catalog
-        .resolve(
-            None,
-            ws,
-            &sel(cc, "claude-code-default", ""),
-            &sel(HARNESS_LOCAL, "apple-foundation-default", ""),
-        )
-        .await
-    {
-        Err(e) => assert!(e.to_string().contains("Local is unavailable"), "{e}"),
-        Ok(s) => panic!("{s:?}"),
-    }
-
-    *local.lock().unwrap() = vec![
-        Model {
-            label: "apple-foundation-default".into(),
-            ..model("apple-foundation-default", true, &[])
-        },
-        Model {
-            label: "qwen2.5-coder:32b".into(),
-            ..model("qwen2.5-coder:32b", false, &[])
-        },
-    ];
-    let list = catalog.list(None, ws).await.unwrap();
-    assert_eq!(list.len(), CHAT_HARNESSES.len() + 1);
-    let lh = list.last().unwrap();
-    assert_eq!(lh.harness, HARNESS_LOCAL);
-    assert_eq!(lh.label, "Local");
-    assert!(lh.available && lh.models.len() == 2 && lh.models[0].default);
-    assert_eq!(lh.models[0].id, "apple-foundation-default");
-
-    let got = catalog
-        .resolve(
-            None,
-            ws,
-            &sel(cc, "claude-code-default", "high"),
-            &sel(HARNESS_LOCAL, "apple-foundation-default", ""),
-        )
-        .await
-        .unwrap();
-    assert_eq!(got, sel(HARNESS_LOCAL, "apple-foundation-default", ""));
-
-    let got = catalog
-        .resolve(
-            None,
-            ws,
-            &sel(cc, "claude-code-default", ""),
-            &sel(HARNESS_LOCAL, "", ""),
-        )
-        .await
-        .unwrap();
-    assert_eq!(got.model, "apple-foundation-default");
-
-    let checked = catalog
-        .check(None, ws, HARNESS_LOCAL)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(checked.available && checked.models.len() == 2);
-}
-
-#[test]
-fn local_catalog_to_models_picks_the_default_tier() {
-    let item = |id: &str, tiers: &[&str]| crate::localmodel::CatalogModel {
-        provider_id: Uuid::nil(),
-        provider_name: "p".into(),
-        provider_kind: "mlx".into(),
-        model_id: id.into(),
-        owned_by: String::new(),
-        context_window: 0,
-        tiers: tiers.iter().map(|s| s.to_string()).collect(),
-    };
-    let got = local_catalog_to_models(&[
-        item("a", &[]),
-        item(" ", &[]),
-        item("b", &["fast"]),
-        item("a", &["default"]),
-        item("c", &["default"]),
-    ]);
-    let ids: Vec<_> = got.iter().map(|m| (m.id.as_str(), m.default)).collect();
-    assert_eq!(ids, [("a", true), ("b", false), ("c", false)]);
-    assert!(local_catalog_to_models(&[]).is_empty());
-    let first = local_catalog_to_models(&[item("x", &[]), item("y", &[])]);
-    assert!(first[0].default && !first[1].default);
 }
 
 #[tokio::test]
@@ -1006,41 +896,4 @@ fn discovery_argv_matches_go() {
 #[test]
 fn default_listing_ttl_is_one_hour() {
     assert_eq!(DEFAULT_LISTING_TTL, std::time::Duration::from_secs(3600));
-}
-
-#[tokio::test]
-async fn catalog_refresh_uses_refresh_local_models_loader() {
-    let normal_calls = Arc::new(AtomicUsize::new(0));
-    let refresh_calls = Arc::new(AtomicUsize::new(0));
-    let nc = normal_calls.clone();
-    let rc = refresh_calls.clone();
-    let catalog = Catalog {
-        discover: Some(discover_fn(|h, _| {
-            Ok(vec![model(&format!("{h}-m"), true, &["medium"])])
-        })),
-        local_models: Some(Arc::new(move |_| {
-            nc.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(vec![model("local-cached", true, &[])]) })
-        })),
-        refresh_local_models: Some(Arc::new(move |_| {
-            rc.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(vec![model("local-fresh", true, &[])]) })
-        })),
-        ..Catalog::default()
-    };
-    let ws = Uuid::new_v4();
-    let listed = catalog.list_waiting(None, ws).await.unwrap();
-    assert_eq!(normal_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
-    let local = listed.iter().find(|h| h.harness == HARNESS_LOCAL).unwrap();
-    assert_eq!(local.models[0].id, "local-cached");
-
-    let refreshed = catalog.refresh(None, ws).await.unwrap();
-    assert_eq!(normal_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
-    let local = refreshed
-        .iter()
-        .find(|h| h.harness == HARNESS_LOCAL)
-        .unwrap();
-    assert_eq!(local.models[0].id, "local-fresh");
 }

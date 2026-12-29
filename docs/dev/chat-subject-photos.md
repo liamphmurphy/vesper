@@ -1,8 +1,8 @@
 # Photos in Chat
 
 The model decides when a picture helps, and it authors every photo a reply
-shows. There is one image path on every harness (Claude Code, Codex,
-Antigravity and Local): the harness's own web search finds a page or image,
+shows. There is one image path on every harness (Claude Code, Codex and
+Antigravity): the harness's own web search finds a page or image,
 and the reply names it in `<Image url="…" query="Subject" />` inside a `ui`
 block, or in a gallery or Markdown image it writes. Phrases in the person's
 message can only veto a visual (text-only, no images, no web); they never add

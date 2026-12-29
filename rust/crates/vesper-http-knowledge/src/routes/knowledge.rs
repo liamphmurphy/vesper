@@ -2566,7 +2566,7 @@ async fn reply_previews(
          JOIN chat_messages m ON m.run_id=r.id
          JOIN chat_sessions s ON s.id=m.session_id AND s.workspace_id=r.workspace_id
          WHERE r.workspace_id=$1 AND s.created_by=$2 AND s.space_id IS NULL
-         AND NOT s.local_only AND NOT s.temporary AND s.repo_url IS NULL
+         AND NOT s.temporary AND s.repo_url IS NULL
          AND r.resolved_spec->'harness_options'->>'web_search'='true'
          AND (m.id=$3 OR r.id=(SELECT run_id FROM run_turns WHERE id=$4)))",
         )

@@ -7,7 +7,7 @@ fn wisp_actions_are_shared_across_the_harness_registry() {
     ))
     .unwrap();
     let harnesses = catalog.as_array().unwrap();
-    assert_eq!(harnesses.len(), 4);
+    assert_eq!(harnesses.len(), 3);
     for harness in harnesses {
         let mut goal = json!({
             "id": "errand",

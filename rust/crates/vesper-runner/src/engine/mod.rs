@@ -45,8 +45,15 @@ pub mod goals;
 pub mod handoff;
 pub mod hold;
 pub mod lfs_cache;
-pub mod local_turn;
 pub mod mail_triage;
+
+/// The first `n` characters of `s`.
+pub fn clip_runes(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
 pub mod model_listings;
 pub mod node_control;
 mod node_images;

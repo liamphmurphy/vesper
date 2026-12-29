@@ -4,7 +4,7 @@
 
 Follow the [harness standard](docs/dev/harness-compatibility.md) for every
 user-facing change. Cover all registered harnesses, currently Claude Code,
-Codex, Antigravity and Local. Keep behavior shared and provider protocols
+Codex and Antigravity. Keep behavior shared and provider protocols
 in adapters. Use capabilities for differences, preserve user work and give
 a clear fallback. Test the affected behavior across the registry, including
 failure and recovery. Run `make lint-vendor-agnostic` for relevant changes.

@@ -51,7 +51,7 @@ fn resource(page: &str) -> Resource {
                 ("Prompt", "body", 6),
             ],
         },
-        "connectors" => Resource {
+        _ => Resource {
             title: "connector",
             key: "Connectors",
             list: "connectors",
@@ -60,25 +60,6 @@ fn resource(page: &str) -> Resource {
                 ("Name", "name", 1),
                 ("Remote URL", "url", 1),
                 ("Bearer token · optional", "token", 0),
-            ],
-        },
-        _ => Resource {
-            title: "provider",
-            key: "Providers",
-            list: "providers",
-            path: "local-models/providers",
-            fields: &[
-                ("Name", "name", 1),
-                (
-                    "Kind · ollama, mlx, openai_compat, apple_foundation",
-                    "kind",
-                    1,
-                ),
-                ("Base URL", "base_url", 1),
-                ("Default model", "default_model", 1),
-                ("Fast model", "fast_model", 1),
-                ("Deep model", "deep_model", 1),
-                ("API key · optional", "api_key", 0),
             ],
         },
     }
@@ -115,7 +96,6 @@ impl Workspace {
                 "tone" if create => "neutral".into(),
                 "color" if create => "#548bff".into(),
                 "type" if create => "fact".into(),
-                "kind" if create => "ollama".into(),
                 _ if rows == 0 => String::new(),
                 _ => string(&old, key),
             };

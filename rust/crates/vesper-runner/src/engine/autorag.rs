@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::HARNESS_LOCAL;
 
 use super::execution::db;
 use super::prepare::chat_memory_opening;
@@ -52,7 +51,6 @@ pub struct RecallQuery {
     /// Memories already in the always-loaded index, so recall prefers the
     /// long tail (`None`: none known).
     pub already_indexed_memory_ids: Option<HashSet<Uuid>>,
-    pub is_local_model: bool,
 }
 
 /// What a recall found, with the turn's prompt suffix already formatted
@@ -179,7 +177,6 @@ pub async fn auto_rag_for_turn(
         space_id: space,
         prompt,
         already_indexed_memory_ids: indexed_ids,
-        is_local_model: turn.harness == HARNESS_LOCAL,
     };
     let res = match timeout_at(deadline, recall.recall_for_turn(q)).await {
         Ok(Ok(res)) => res,

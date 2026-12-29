@@ -164,7 +164,7 @@ pub fn merge_skills(sets: &[&[Skill]]) -> Vec<Skill> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL};
+    use crate::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 
     fn dump(files: &BTreeMap<String, Vec<u8>>) -> String {
         let mut out = String::new();
@@ -225,10 +225,6 @@ mod tests {
             (
                 HARNESS_ANTIGRAVITY,
                 include_str!("../testdata/golden/skill_files_antigravity.txt"),
-            ),
-            (
-                HARNESS_LOCAL,
-                include_str!("../testdata/golden/skill_files_local.txt"),
             ),
         ];
         for (h, want) in golden {

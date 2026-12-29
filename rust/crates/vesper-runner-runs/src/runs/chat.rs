@@ -58,7 +58,7 @@ use super::{
 };
 use crate::agents::assistant::{assistant_instructions_for, ensure_assistant};
 use crate::agents::{Agent, resolve};
-use crate::chatmodels::{Catalog, Selection, auto_effort, auto_model, local_models_from_pool};
+use crate::chatmodels::{Catalog, Selection, auto_effort, auto_model};
 use crate::execution::{SEGMENT_REASON_BACKEND_CHANGED, is_host_class, run_host_approval_mode};
 use crate::personas::store::{Persona, default_persona, get_persona};
 use crate::repositories::{self, Owner};
@@ -907,10 +907,6 @@ impl Service {
             secrets: self.secrets.clone(),
             discover: self.model_discovery.clone(),
             plan_models: self.plan_models.clone(),
-            local_models: Some(local_models_from_pool(self.pool.clone())),
-            refresh_local_models: Some(
-                vesper_runner_base::chatmodels::local_models_refresh_from_pool(self.pool.clone()),
-            ),
         }
     }
 

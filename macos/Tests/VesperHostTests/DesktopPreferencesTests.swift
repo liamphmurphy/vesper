@@ -49,12 +49,12 @@ struct DesktopPreferencesTests {
     @Test func gpuiEditorKeysResolveToNativePanes() {
         let panes: [SettingsPane] = [
             .appearance, .memory, .promptTemplates, .personas, .secrets, .connectors, .mail,
-            .calendar, .messagingBridge, .repositories, .workspace, .localModels, .runners,
+            .calendar, .messagingBridge, .repositories, .workspace, .runners,
             .spaces, .general, .backups
         ]
         #expect(panes.map(\.rawValue) == [
             "appearance", "memory", "prompt-templates", "personas", "secrets", "connectors", "mail",
-            "calendar", "messaging-bridge", "repositories", "workspace", "local-models", "runners",
+            "calendar", "messaging-bridge", "repositories", "workspace", "runners",
             "spaces", "general", "backups"
         ])
     }

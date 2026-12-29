@@ -31,13 +31,6 @@ fn matches(query: &str) -> Vec<Hit> {
         ("runners", "Host folders", "workspace checkout", 1),
         ("runners", "Environment & cache", "toolbox storage", 2),
         (
-            "local-models",
-            "Offline models",
-            "deep default fast local providers",
-            0,
-        ),
-        ("local-models", "Local-only rules", "privacy locks", 1),
-        (
             "prompt-templates",
             "Template scope",
             "slash commands variables preview",
@@ -174,7 +167,6 @@ impl Workspace {
                     "secrets" => "Credentials",
                     "connectors" => "Connectors",
                     "calendar" => "Calendar",
-                    "local-models" => "Local models",
                     _ => name,
                 };
                 d = d.child(
@@ -270,7 +262,7 @@ impl Workspace {
                 .primary(),
             ),
             "secrets" | "connectors" | "mail" | "calendar" | "messaging-bridge"
-            | "repositories" | "workspace" | "local-models" | "runners" | "sign-in" => None,
+            | "repositories" | "workspace" | "runners" | "sign-in" => None,
             _ => self.mac_action(page, cx),
         }
     }
@@ -318,7 +310,6 @@ impl Workspace {
             "messaging-bridge" => "Vesper workspace   ·   Messages from approved senders only",
             "repositories" => "GitHub   ·   Review access and push policies for each repository.",
             "workspace" => "Vesper   ·   These defaults apply across the workspace.",
-            "local-models" => "This Mac   ·   Local providers and restrictions on cloud use",
             "runners" => "Vesper workspace   ·   Runner health and capacity",
             "spaces" => "Vesper workspace   ·   Review memory boundaries and pull request checks.",
             "sign-in" => "Manage how you sign in from other devices.",
@@ -352,7 +343,6 @@ impl Workspace {
             "sign-in" => self.personal_pane(page, cx),
             "workspace" => self.workspace_settings(cx),
             "runners" => self.runner_settings(page, cx),
-            "local-models" => self.local_providers(cx),
             "spaces" => self.space_settings(cx),
             _ => match group_index(page) {
                 0 => self.personal_pane(page, cx),
@@ -473,14 +463,13 @@ mod tests {
 
     #[test]
     fn groups_cover_the_inventory_and_search_opens_the_matching_tab() {
-        assert_eq!(groups().map(|g| g.len()).collect::<Vec<_>>(), [6, 6, 5, 10]);
+        assert_eq!(groups().map(|g| g.len()).collect::<Vec<_>>(), [6, 6, 4, 10]);
         for (i, g) in groups().enumerate() {
             assert!(g.iter().all(|(key, _, _)| group_index(key) == i));
         }
         let hits = matches("  PALETTE  ");
         assert_eq!(hits.len(), 3);
         assert!(hits.contains(&("appearance", "Palette", 0)));
-        assert!(matches("privacy locks").contains(&("local-models", "Local-only rules", 1)));
         assert!(matches("media providers").contains(&("workspace", "Media providers", 1)));
         assert!(matches("wisps").contains(&("wisps", "Wisps", 0)));
         assert!(matches("war room").contains(&("workspace", "Features", 3)));

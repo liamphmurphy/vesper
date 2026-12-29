@@ -198,16 +198,6 @@ enums:
       - name: "replace"
       - name: "keepBoth"
         raw: "keep_both"
-  - name: "LocalModelProviderKind"
-    rust_owned: true
-    conformances: ["String", "CaseIterable", "Codable", "Sendable", "Equatable", "Hashable"]
-    cases:
-      - name: "ollama"
-      - name: "mlx"
-      - name: "openaiCompat"
-        raw: "openai_compat"
-      - name: "appleFoundation"
-        raw: "apple_foundation"
   - name: "MailDraftStatus"
     rust_owned: true
     conformances: ["String", "CaseIterable", "Codable", "Sendable", "Equatable", "Hashable"]
@@ -337,8 +327,6 @@ enums:
         raw: "messaging-bridge"
       - name: "repositories"
       - name: "workspace"
-      - name: "localModels"
-        raw: "local-models"
       - name: "runners"
       - name: "spaces"
       - name: "signIn"
@@ -1527,47 +1515,6 @@ structs:
       - name: "assertions"
         type: "[EvalAssertion]"
         init_default: "[]"
-  - name: "CatalogLocalModel"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "providerId"
-        type: "String"
-        json_key: "provider_id"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "providerName"
-        type: "String"
-        json_key: "provider_name"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "providerKind"
-        type: "String"
-        json_key: "provider_kind"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "modelId"
-        type: "String"
-        json_key: "model_id"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "ownedBy"
-        type: "String"
-        json_key: "owned_by"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "contextWindow"
-        type: "Int"
-        json_key: "context_window"
-        init_default: "0"
-        decode_fallback: "0"
-      - name: "tiers"
-        type: "[String]"
-        init_default: "[]"
-        decode_fallback: "[]"
   - name: "ChatChecklistBlock"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
@@ -2281,44 +2228,6 @@ structs:
       - name: "enabled"
         type: "Bool"
         init_default: "true"
-  - name: "CreateLocalModelProviderBody"
-    conformances: ["Codable", "Sendable", "Equatable"]
-    has_coding_keys: true
-    fields:
-      - name: "name"
-        type: "String"
-      - name: "kind"
-        type: "String"
-      - name: "baseURL"
-        type: "String"
-        json_key: "base_url"
-      - name: "apiKey"
-        type: "String?"
-        json_key: "api_key"
-        init_default: "nil"
-      - name: "defaultModel"
-        type: "String"
-        json_key: "default_model"
-        init_default: '""'
-      - name: "fastModel"
-        type: "String"
-        json_key: "fast_model"
-        init_default: '""'
-      - name: "deepModel"
-        type: "String"
-        json_key: "deep_model"
-        init_default: '""'
-      - name: "enabled"
-        type: "Bool?"
-        init_default: "true"
-      - name: "autoFallback"
-        type: "Bool?"
-        json_key: "auto_fallback"
-        init_default: "false"
-      - name: "backgroundTasksLocal"
-        type: "Bool?"
-        json_key: "background_tasks_local"
-        init_default: "false"
   - name: "CreateReaderAnnotationBody"
     conformances: ["Codable", "Sendable", "Equatable"]
     has_coding_keys: true
@@ -2674,26 +2583,6 @@ structs:
       - name: "syncedAt"
         type: "String"
         json_key: "synced_at"
-  - name: "DiscoveredLocalModel"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "id"
-        type: "String"
-        decode_required: true
-      - name: "ownedBy"
-        type: "String"
-        json_key: "owned_by"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "contextWindow"
-        type: "Int"
-        json_key: "context_window"
-        init_default: "0"
-        decode_fallback: "0"
   - name: "DocHeadingItem"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Codable"]
@@ -5020,190 +4909,6 @@ structs:
         json_key: "captured_at"
         init_default: "\"\""
         decode_fallback: "\"\""
-  - name: "LocalModelProvider"
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "id"
-        type: "String"
-        decode_required: true
-      - name: "workspaceId"
-        type: "String"
-        json_key: "workspace_id"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "name"
-        type: "String"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "kind"
-        type: "String"
-        init_default: "LocalModelProviderKind.ollama.rawValue"
-        decode_fallback: "LocalModelProviderKind.ollama.rawValue"
-      - name: "baseURL"
-        type: "String"
-        json_key: "base_url"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "hasAPIKey"
-        type: "Bool"
-        json_key: "has_api_key"
-        init_default: "false"
-        decode_fallback: "false"
-      - name: "defaultModel"
-        type: "String"
-        json_key: "default_model"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "fastModel"
-        type: "String"
-        json_key: "fast_model"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "deepModel"
-        type: "String"
-        json_key: "deep_model"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "enabled"
-        type: "Bool"
-        init_default: "true"
-        decode_fallback: "true"
-      - name: "autoFallback"
-        type: "Bool"
-        json_key: "auto_fallback"
-        init_default: "false"
-        decode_fallback: "false"
-      - name: "backgroundTasksLocal"
-        type: "Bool"
-        json_key: "background_tasks_local"
-        init_default: "false"
-        decode_fallback: "false"
-      - name: "discoveredModels"
-        type: "[DiscoveredLocalModel]"
-        json_key: "discovered_models"
-        init_default: "[]"
-        decode_fallback: "[]"
-      - name: "lastCheckedAt"
-        type: "String?"
-        json_key: "last_checked_at"
-        init_default: "nil"
-      - name: "lastStatus"
-        type: "String"
-        json_key: "last_status"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "lastError"
-        type: "String"
-        json_key: "last_error"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "createdAt"
-        type: "String"
-        json_key: "created_at"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "updatedAt"
-        type: "String"
-        json_key: "updated_at"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-  - name: "LocalModelProviderResponse"
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_coding_keys: true
-    fields:
-      - name: "provider"
-        type: "LocalModelProvider"
-  - name: "LocalModelsProvidersResponse"
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "providers"
-        type: "[LocalModelProvider]"
-        init_default: "[]"
-        decode_fallback: "[]"
-  - name: "LocalModelsStatusResponse"
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "providers"
-        type: "[LocalModelProvider]"
-        init_default: "[]"
-        decode_fallback: "[]"
-      - name: "models"
-        type: "[CatalogLocalModel]"
-        init_default: "[]"
-        decode_fallback: "[]"
-      - name: "autoFallback"
-        type: "Bool"
-        json_key: "auto_fallback"
-        init_default: "false"
-        decode_fallback: "false"
-      - name: "backgroundTasksLocal"
-        type: "Bool"
-        json_key: "background_tasks_local"
-        init_default: "false"
-        decode_fallback: "false"
-      - name: "hasHealthyProvider"
-        type: "Bool"
-        json_key: "has_healthy_provider"
-        init_default: "false"
-        decode_fallback: "false"
-  - name: "LocalOnlyToggleResponse"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "id"
-        type: "String"
-        decode_required: true
-      - name: "localOnly"
-        type: "Bool"
-        json_key: "local_only"
-        decode_fallback: "false"
-  - name: "LocalPrivacyLockItem"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "id"
-        type: "String"
-        decode_required: true
-      - name: "name"
-        type: "String"
-        init_default: "\"\""
-        decode_fallback: "\"\""
-      - name: "localOnly"
-        type: "Bool"
-        json_key: "local_only"
-        init_default: "true"
-        decode_fallback: "false"
-  - name: "LocalPrivacyLocksResponse"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    has_custom_decoder: true
-    has_coding_keys: true
-    fields:
-      - name: "spaces"
-        type: "[LocalPrivacyLockItem]"
-        init_default: "[]"
-        decode_fallback: "[]"
-      - name: "personas"
-        type: "[LocalPrivacyLockItem]"
-        init_default: "[]"
-        decode_fallback: "[]"
   - name: "MailAccountSummary"
     rust_owned: true
     conformances: ["Codable", "Sendable", "Equatable", "Hashable", "Identifiable"]
@@ -8410,48 +8115,6 @@ structs:
         type: "Int"
       - name: "pre"
         type: "String"
-  - name: "PatchLocalModelProviderBody"
-    conformances: ["Codable", "Sendable", "Equatable"]
-    has_public_init: true
-    has_coding_keys: true
-    fields:
-      - name: "name"
-        type: "String?"
-        init_default: "nil"
-      - name: "kind"
-        type: "String?"
-        init_default: "nil"
-      - name: "baseURL"
-        type: "String?"
-        json_key: "base_url"
-        init_default: "nil"
-      - name: "apiKey"
-        type: "String?"
-        json_key: "api_key"
-        init_default: "nil"
-      - name: "defaultModel"
-        type: "String?"
-        json_key: "default_model"
-        init_default: "nil"
-      - name: "fastModel"
-        type: "String?"
-        json_key: "fast_model"
-        init_default: "nil"
-      - name: "deepModel"
-        type: "String?"
-        json_key: "deep_model"
-        init_default: "nil"
-      - name: "enabled"
-        type: "Bool?"
-        init_default: "nil"
-      - name: "autoFallback"
-        type: "Bool?"
-        json_key: "auto_fallback"
-        init_default: "nil"
-      - name: "backgroundTasksLocal"
-        type: "Bool?"
-        json_key: "background_tasks_local"
-        init_default: "nil"
   - name: "PersonaToneInfo"
     conformances: ["Sendable", "Equatable"]
     fields:
@@ -9435,11 +9098,6 @@ structs:
         type: "Bool"
         init_default: "true"
         decode_fallback: "true"
-      - name: "localOnly"
-        type: "Bool"
-        json_key: "local_only"
-        init_default: "false"
-        decode_fallback: "false"
       - name: "excludedFolders"
         type: "[String]"
         json_key: "excluded_folders"
@@ -9526,15 +9184,6 @@ structs:
         type: "String"
       - name: "mode"
         type: "String"
-  - name: "SetLocalOnlyBody"
-    rust_owned: true
-    conformances: ["Codable", "Sendable", "Equatable"]
-    has_public_init: true
-    has_coding_keys: true
-    fields:
-      - name: "localOnly"
-        type: "Bool"
-        json_key: "local_only"
   - name: "ShellApp"
     rust_owned: true
     conformances: ["Codable", "Sendable", "Hashable", "Identifiable"]
@@ -10166,9 +9815,6 @@ structs:
         json_key: "source_kind"
       - name: "enabled"
         type: "Bool"
-      - name: "localOnly"
-        type: "Bool"
-        json_key: "local_only"
       - name: "excludedFolders"
         type: "[String]"
         json_key: "excluded_folders"

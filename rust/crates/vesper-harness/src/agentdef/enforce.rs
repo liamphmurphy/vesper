@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL};
+use super::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 use crate::gocompat::{is_false, is_zero_i64, null_default};
 
 /// What Vesper can enforce or observe on a harness. Field order and
@@ -135,16 +135,6 @@ pub struct Caps {
         deserialize_with = "null_default"
     )]
     pub native_file_tools: bool,
-    /// Runs against a configured local-model HTTP endpoint rather than an
-    /// external CLI binary, so control-plane features (such as automatic tool
-    /// classification) can call the local model directly in-process without
-    /// spawning a sidecar CLI session.
-    #[serde(
-        default,
-        skip_serializing_if = "is_false",
-        deserialize_with = "null_default"
-    )]
-    pub local_model_transport: bool,
 }
 
 /// Bounds a Vesper MCP tool call on the CLI harnesses.
@@ -158,7 +148,6 @@ pub fn capabilities() -> BTreeMap<&'static str, Caps> {
         (HARNESS_ANTIGRAVITY, caps_of(HARNESS_ANTIGRAVITY)),
         (HARNESS_CLAUDE_CODE, caps_of(HARNESS_CLAUDE_CODE)),
         (HARNESS_CODEX, caps_of(HARNESS_CODEX)),
-        (HARNESS_LOCAL, caps_of(HARNESS_LOCAL)),
     ])
 }
 
@@ -220,16 +209,6 @@ pub fn caps_of(harness: &str) -> Caps {
             subagents: true,
             full_tier: true,
             native_file_tools: true,
-            ..Caps::default()
-        },
-        HARNESS_LOCAL => Caps {
-            tool_gating: true,
-            permission_prompt: true,
-            native_cost: true,
-            resume: true,
-            reports_context_tokens: true,
-            mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
-            local_model_transport: true,
             ..Caps::default()
         },
         _ => Caps::default(),

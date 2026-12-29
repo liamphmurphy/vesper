@@ -315,57 +315,6 @@ impl Workspace {
         }
         panel
     }
-
-    pub(super) fn local_tiers(&self, v: &Value, cx: &Cx) -> Div {
-        let mut options = Choices::new();
-        for id in ["fast_model", "default_model", "deep_model"]
-            .map(|k| field(v, k))
-            .into_iter()
-            .chain(array(v, "discovered_models").iter().map(|m| field(m, "id")))
-        {
-            if !id.is_empty() && !options.iter().any(|(k, _)| k == id) {
-                options.push((id.into(), id.into()))
-            }
-        }
-        let mut panel = stack().gap_2();
-        if options.is_empty() {
-            return panel.child(muted(
-                "Test the connection to discover models or enter model IDs in Edit.",
-            ));
-        }
-        let mut tiers = row().flex_wrap();
-        for (tier, key) in [
-            ("Deep", "deep_model"),
-            ("Default", "default_model"),
-            ("Fast", "fast_model"),
-        ] {
-            let mut choices = vec![(String::new(), "Automatic".into())];
-            choices.extend(options.iter().cloned());
-            let id = field(v, "id");
-            let path = format!("local-models/providers/{id}");
-            let control = picker(
-                format!("local-{id}-{tier}"),
-                format!("{} {tier}", field(v, "name")),
-                field(v, key),
-                choices,
-                self.saving_setting("Providers"),
-                cx,
-                move |s, id, w, cx| {
-                    s.hub_write(Method::PATCH, path.clone(), Some(json!({(key):id})), w, cx)
-                },
-            );
-            tiers = tiers.child(
-                stack()
-                    .flex_1()
-                    .min_w(rems(10.))
-                    .gap_1()
-                    .child(muted(tier))
-                    .child(control),
-            );
-        }
-        panel = panel.child(tiers);
-        panel
-    }
 }
 
 #[cfg(test)]

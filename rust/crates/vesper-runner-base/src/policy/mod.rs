@@ -15,7 +15,7 @@ pub use tool::{
     is_image_tool_name, is_web_tool, repo_path, search_result_links, tool_scopes, write_targets,
 };
 pub use tool_classifier::{
-    AutoTurnCache, CLASSIFIER_TIMEOUT, ClassifierCardMeta, ClassifierPreference, ClassifierRequest,
-    ClassifierVerdict, MAX_CLASSIFIER_CALLS_PER_TURN, MAX_CLASSIFIER_COMMAND_CHARS, Stage1Decision,
+    AutoTurnCache, CLASSIFIER_TIMEOUT, ClassifierCardMeta, ClassifierRequest, ClassifierVerdict,
+    MAX_CLASSIFIER_CALLS_PER_TURN, MAX_CLASSIFIER_COMMAND_CHARS, Stage1Decision,
     ToolClassifierBackend,
 };

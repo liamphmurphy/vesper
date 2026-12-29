@@ -423,7 +423,6 @@ async fn catalog_plan_login_uses_plan_models() {
         })),
         // With discover set it wins (tests rely on that override).
         discover: Some(discover_fn(|h, _| Ok(vec![model(h, true, &[])]))),
-        ..Catalog::default()
     };
     let list = e.list(&cat).await;
     assert!(
@@ -703,21 +702,4 @@ async fn queued_listings_force_refresh_bypasses_fresh_cache_and_waits() {
     let fallback = e.quick().models(&e.force()).await.unwrap();
     let fallback_ids: Vec<&str> = fallback.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(fallback_ids, ["opus", "helium"]);
-}
-
-#[tokio::test]
-async fn local_models_from_pool_lists_enabled_providers() {
-    let Some(e) = env().await else { return };
-    sqlx::query(
-        "INSERT INTO local_model_providers (workspace_id, name, kind, base_url, default_model, discovered_models_json)
-         VALUES ($1, 'MLX', 'mlx', 'http://127.0.0.1:1', 'qwen', '[{\"id\":\"llama\"},{\"id\":\"qwen\"}]'::jsonb)",
-    )
-    .bind(e.ws)
-    .execute(&e.pool)
-    .await
-    .unwrap();
-    let f = local_models_from_pool(e.pool.clone());
-    let models = f(e.ws).await.unwrap();
-    let ids: Vec<_> = models.iter().map(|m| (m.id.as_str(), m.default)).collect();
-    assert_eq!(ids, [("llama", false), ("qwen", true)]);
 }

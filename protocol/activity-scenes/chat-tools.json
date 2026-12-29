@@ -94,7 +94,6 @@
     "list_inbox",
     "list_installed_packages",
     "list_learning_modules",
-    "list_local_models",
     "list_messaging_bridges",
     "list_page_reviews",
     "list_page_versions",

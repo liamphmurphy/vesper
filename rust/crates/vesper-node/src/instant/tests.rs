@@ -4,7 +4,7 @@ use crate::TurnRedactor;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, HARNESSES,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESSES,
 };
 use vesper_harness::registry;
 
@@ -33,12 +33,6 @@ fn simulator(
     let task = tokio::spawn(async move {
         let mut requests = BufReader::new(input).lines();
         let mut count = 0;
-        if backend == HARNESS_LOCAL {
-            output
-                .write_all(b"{\"type\":\"init\",\"session_id\":\"sid\"}\n")
-                .await
-                .unwrap();
-        }
         while let Ok(Some(line)) = requests.next_line().await {
             let req: Value = serde_json::from_str(&line).unwrap();
             let id = &req["id"];
@@ -101,10 +95,6 @@ fn simulator(
                 HARNESS_ANTIGRAVITY => vec![
                     json!({"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}}),
                     json!({"id":id,"result":{"stopReason":"end_turn"}}),
-                ],
-                HARNESS_LOCAL => vec![
-                    json!({"type":"text_delta","text":text}),
-                    json!({"type":"done","text":text}),
                 ],
                 _ => panic!("missing session simulator for {backend}"),
             };
@@ -546,7 +536,7 @@ async fn fallback_is_only_allowed_before_prompt_delivery() {
 
 #[test]
 fn fingerprint_includes_authority_and_workspace_but_excludes_the_message() {
-    let mut s = spec(HARNESS_LOCAL);
+    let mut s = spec(HARNESS_CLAUDE_CODE);
     let mut env = BTreeMap::new();
     let ws = Workspace::default();
     let key = fingerprint(&s, &ws, &env, false).unwrap();

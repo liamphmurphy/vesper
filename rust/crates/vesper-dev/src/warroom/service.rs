@@ -37,10 +37,7 @@ pub fn parse_model_spec(raw: &str) -> (String, String) {
     if let Some((prefix, rest)) = s.split_once(':') {
         let p = prefix.trim().to_ascii_lowercase();
         let r = rest.trim().to_string();
-        if matches!(
-            p.as_str(),
-            "claude_code" | "codex" | "antigravity" | "local"
-        ) {
+        if vesper_harness::agentdef::HarnessKind::from_alias(&p).is_some() {
             return (p, r);
         }
     }

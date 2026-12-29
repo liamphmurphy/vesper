@@ -739,7 +739,7 @@ pub fn estimate_cost_usd(
     cache_read_tok: i64,
 ) -> f64 {
     let h = harness.trim().to_ascii_lowercase();
-    if matches!(h.as_str(), "local" | "dry-run" | "recorded") {
+    if matches!(h.as_str(), "dry-run" | "recorded") {
         return 0.0;
     }
     let input_tok = input_tok.max(0);

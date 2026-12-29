@@ -247,17 +247,6 @@ fn chats_match_go() {
         include_str!("../../testdata/golden/chat_full_agy.md"),
     );
 
-    let mut s = spec(
-        "local",
-        &[("web_search", "true")],
-        &[("repo:write", "allowed"), ("wiki:write", "denied")],
-    );
-    s.skills = skills();
-    golden(
-        &chat_agents_md(&s, &[], "PAY", "  ", None),
-        include_str!("../../testdata/golden/chat_local_skills.md"),
-    );
-
     let s = spec(
         "claude-code",
         &[("web_search", "true")],

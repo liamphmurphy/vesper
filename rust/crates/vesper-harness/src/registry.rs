@@ -1,12 +1,11 @@
 //! `harness.For` / `harness.ForConfigured`: the adapter for a resolved
 //! harness name.
 
-use crate::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL};
+use crate::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 use crate::antigravity::Antigravity;
 use crate::claude::ClaudeCode;
 use crate::codex::Codex;
 use crate::core::{Harness, HarnessError, PriceTable, Usage};
-use crate::local::LocalHarness;
 
 /// The adapter for `name` with no price overrides and no session baseline.
 pub fn for_name(name: &str) -> Result<Box<dyn Harness>, HarnessError> {
@@ -33,7 +32,6 @@ pub fn for_configured(
         HARNESS_ANTIGRAVITY => Ok(Box::new(Antigravity {
             prices: prices.clone(),
         })),
-        HARNESS_LOCAL => Ok(Box::new(LocalHarness::default())),
         _ => Err(HarnessError::UnknownHarness(name.to_string())),
     }
 }

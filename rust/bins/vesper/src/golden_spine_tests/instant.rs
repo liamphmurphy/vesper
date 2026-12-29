@@ -125,7 +125,6 @@ enum Mode {
 
 struct Trial {
     cases: &'static Cases,
-    local_url: Option<String>,
     mode: Mode,
     harness: String,
     model: String,
@@ -185,10 +184,6 @@ impl Trial {
         if !self.effort.is_empty() {
             spec.harness_options
                 .insert("effort".into(), self.effort.clone());
-        }
-        if let Some(url) = &self.local_url {
-            spec.harness_options
-                .insert("local_base_url".into(), url.clone());
         }
         let mut system_append = String::new();
         let prompt = body.to_owned();
@@ -397,16 +392,6 @@ fn first_word_requires_readable_content_and_a_boundary() {
 }
 
 async fn measure(spine: &Spine, trial: &Trial) -> Result<()> {
-    if let Some(url) = &trial.local_url {
-        // The test database has no users' local provider configuration.
-        sqlx::query(
-            "INSERT INTO local_model_providers
-                (id, workspace_id, name, kind, base_url, default_model, fast_model,
-                 deep_model, enabled, auto_fallback, background_tasks_local)
-             VALUES ($1, $2, 'Spike loopback', 'openai_compat', $3, $4, $4, '', true, false, false)"
-        ).bind(Uuid::new_v4()).bind(spine.workspace_id).bind(url).bind(&trial.model)
-            .execute(&spine.pool).await?;
-    }
     let chat = spine
         .runs
         .start_chat(
@@ -716,11 +701,6 @@ async fn instant_live() -> Result<()> {
         _ => anyhow::bail!("invalid SPIKE_MODE"),
     };
     let dir = tempfile::tempdir()?;
-    let local_url = std::env::var("SPIKE_LOCAL_PORT")
-        .ok()
-        .map(|port| port.parse::<u16>())
-        .transpose()?
-        .map(|port| format!("http://127.0.0.1:{port}/v1"));
     let turns = std::env::var("SPIKE_TURNS")
         .unwrap_or_else(|_| "4".into())
         .parse()?;
@@ -732,7 +712,6 @@ async fn instant_live() -> Result<()> {
         turns,
         lead: Duration::from_millis(lead),
         probe: Arc::new(Mutex::new(Probe::default())),
-        local_url,
         cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("composition") {
             &COMPOSITIONS
         } else if std::env::var("SPIKE_CASES").as_deref() == Ok("images") {

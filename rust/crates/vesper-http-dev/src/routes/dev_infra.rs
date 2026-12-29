@@ -3054,7 +3054,6 @@ mod tests {
                     "claude-code".into(),
                     "codex".into(),
                     "antigravity".into(),
-                    "local".into(),
                     "microvm".into(),
                 ],
                 &[]
@@ -3067,7 +3066,6 @@ mod tests {
                     "claude-code".into(),
                     "codex".into(),
                     "antigravity".into(),
-                    "local".into(),
                     "host".into(),
                 ],
                 &[]
@@ -3076,7 +3074,7 @@ mod tests {
         );
         assert_eq!(
             primary_node_backend(
-                &["claude-code".into(), "local".into()],
+                &["claude-code".into()],
                 &["desktop:port=9100".into(), "BACKEND:bwrap".into()],
             ),
             "bwrap"
@@ -3097,7 +3095,7 @@ mod tests {
         let row = sample_runner_node(
             "mac-liam-s-macbook-pro-microvm",
             ws,
-            vec!["claude-code", "codex", "antigravity", "local", "microvm"],
+            vec!["claude-code", "codex", "antigravity", "microvm"],
             4,
             Some(older),
         );
@@ -3231,8 +3229,8 @@ mod tests {
         );
 
         // Enroll 3 nodes in this workspace (1 disconnected, 2 connected) plus 1 in another workspace.
-        let all_harnesses_vm = ["claude-code", "codex", "antigravity", "local", "microvm"];
-        let all_harnesses_host = ["claude-code", "codex", "antigravity", "local", "host"];
+        let all_harnesses_vm = ["claude-code", "codex", "antigravity", "microvm"];
+        let all_harnesses_host = ["claude-code", "codex", "antigravity", "host"];
         enroll_test_node(&db.pool, ws, "offline-mac", &all_harnesses_host, 4, "0.9.4").await;
         enroll_test_node(
             &db.pool,

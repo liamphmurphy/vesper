@@ -37,7 +37,6 @@ fn simple_web_section(s: &str) -> Option<&'static str> {
         "mail" => Some("mail"),
         "calendar" | "reminders" => Some("calendar"),
         "messaging-bridge" => Some("messaging-bridge"),
-        "local-models" => Some("local-models"),
         "repositories" => Some("repositories"),
         "runners" => Some("runners"),
         "sign-in" => Some("sign-in"),
@@ -69,7 +68,7 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
             Some("theme dark light mode font text size palette colors harness activity")
         }
         "memory" => Some(
-            "memories recall sources local only cloud privacy excluded folders mailboxes facts import export forget everything",
+            "memories recall sources privacy excluded folders mailboxes facts import export forget everything",
         ),
         "prompt-templates" => {
             Some("prompt templates slash commands macros snippets clipboard variables")
@@ -91,9 +90,6 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
         "companion" => Some("iphone ios mobile companion tailscale lan qr pair remote"),
         "workspace" => Some(
             "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini compaction compact auto-compact rollover context window token cap threshold",
-        ),
-        "local-models" => Some(
-            "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock deep default fast fallback background",
         ),
         "runners" => Some(
             "automatic subagent model tier routing deep standard fast claude code codex antigravity parent effort runner backends microvm docker fake concurrency slots host folders environment test",
