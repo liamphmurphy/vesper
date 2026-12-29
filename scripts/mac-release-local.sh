@@ -181,12 +181,14 @@ fi
 tmp_dir=""
 version_bumped=0
 cleanup() {
+  local rc=$?
   if [[ "$version_bumped" == "1" ]]; then
     git -C "$repo_root" checkout -- VERSION 2>/dev/null || true
   fi
   if [[ -n "$tmp_dir" && -d "$tmp_dir" ]]; then
     rm -rf "$tmp_dir"
   fi
+  return "${rc}"
 }
 trap cleanup EXIT
 
@@ -197,7 +199,7 @@ if [[ -n "$from_run" ]]; then
   run_id="$from_run"
   if [[ "$run_id" == "auto" ]]; then
     log "looking up latest release workflow run for ${tag}"
-    run_id="$(gh run list "${gh_repo_args[@]}" \
+    run_id="$(gh run list "${gh_repo_args[@]+"${gh_repo_args[@]}"}" \
       --workflow release.yml \
       --branch "$tag" \
       --limit 5 \
@@ -211,10 +213,10 @@ if [[ -n "$from_run" ]]; then
   mkdir -p "$img_dir"
 
   log "downloading kernel artifact from run ${run_id}"
-  gh run download "${gh_repo_args[@]}" "$run_id" -n kernel -D "$img_dir"
+  gh run download "${gh_repo_args[@]+"${gh_repo_args[@]}"}" "$run_id" -n kernel -D "$img_dir"
   if [[ "$dmg_only" == "0" ]]; then
     log "downloading rootfs artifact from run ${run_id}"
-    gh run download "${gh_repo_args[@]}" "$run_id" -n rootfs -D "$img_dir"
+    gh run download "${gh_repo_args[@]+"${gh_repo_args[@]}"}" "$run_id" -n rootfs -D "$img_dir"
   fi
 elif [[ "$build_images" == "1" ]]; then
   log "building kernel and rootfs locally into ${img_dir}"
@@ -280,9 +282,9 @@ if [[ "$no_upload" == "1" ]]; then
   exit 0
 fi
 
-if gh release view "${gh_repo_args[@]}" "$tag" >/dev/null 2>&1; then
+if gh release view "${gh_repo_args[@]+"${gh_repo_args[@]}"}" "$tag" >/dev/null 2>&1; then
   log "updating existing GitHub release ${tag}"
-  gh release upload "${gh_repo_args[@]}" "$tag" "${upload_files[@]}" --clobber
+  gh release upload "${gh_repo_args[@]+"${gh_repo_args[@]}"}" "$tag" "${upload_files[@]}" --clobber
 else
   if [[ "$dmg_only" == "1" ]]; then
     die "release ${tag} does not exist yet; cannot use --dmg-only without agent-base.erofs"
@@ -292,8 +294,8 @@ else
     flags+=(--prerelease)
   fi
   log "creating GitHub release ${tag} (prerelease=${prerelease})"
-  gh release create "${gh_repo_args[@]}" "$tag" "${upload_files[@]}" \
-    --verify-tag --title "Vesper ${version}" --generate-notes "${flags[@]}"
+  gh release create "${gh_repo_args[@]+"${gh_repo_args[@]}"}" "$tag" "${upload_files[@]}" \
+    --verify-tag --title "Vesper ${version}" --generate-notes "${flags[@]+"${flags[@]}"}"
 fi
 
 log "published ${tag}"
