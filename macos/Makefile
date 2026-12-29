@@ -64,7 +64,7 @@ dmg-local:
 	$(call pack_dmg,$(LOCAL_DMG))
 
 # Builds both viewer and full local stack DMGs while compiling vesper-gpui and VesperHost once.
-# Used by .github/workflows/mac-release.yml and scripts/mac-release-local.sh.
+# Used by .github/workflows/release.yml and scripts/mac-release-local.sh.
 dmg-all: dmg
 	./scripts/build-app.sh --from-build
 	$(call pack_dmg,$(LOCAL_DMG))

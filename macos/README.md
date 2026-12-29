@@ -64,7 +64,7 @@ and `deploy/microvm/vz.entitlements` for `bin/vesper`).
 - **DMG notarization:** store a `notarytool` profile once (`xcrun notarytool store-credentials vesper-notary …`)
   and set `VESPER_NOTARY_PROFILE=vesper-notary`. `make -C macos dmg` and `scripts/mac-release-local.sh`
   will sign, notarize, and staple `Vesper-arm64.dmg` before writing its `.sha256`.
-  In GitHub Actions (`.github/workflows/mac-release.yml`), set `MACOS_CERT_P12_BASE64`,
+  In GitHub Actions (`.github/workflows/release.yml`), set `MACOS_CERT_P12_BASE64`,
   `MACOS_CERT_PASSWORD`, `VESPER_CODESIGN_IDENTITY`, `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`,
   and `APPLE_API_ISSUER_ID` (plus optional `MACOS_PROVISIONING_PROFILE_BASE64`).
 - **Data Protection Keychain:** macOS requires an embedded provisioning profile to authorize

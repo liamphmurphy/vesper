@@ -37,7 +37,7 @@ grep -q -- "Vesper-arm64.dmg" <<<"$macos_dmg_local_out"
 grep -q -- "./scripts/build-app.sh --client-only" <<<"$macos_dmg_all_out"
 grep -q -- "./scripts/build-app.sh --from-build" <<<"$macos_dmg_all_out"
 
-bash -n scripts/package-linux.sh scripts/package-linux-appimage.sh macos/scripts/build-app.sh scripts/mac-release-local.sh rust/vesper-gpui/scripts/compile-helpers.sh
+bash -n scripts/package-linux.sh scripts/package-linux-appimage.sh macos/scripts/build-app.sh scripts/mac-release-local.sh rust/vesper-gpui/scripts/compile-helpers.sh deploy/microvm/build-images.sh deploy/docker/smoke-test.sh deploy/charts/kind-e2e.sh
 
 if [[ "$(uname -s)" != Linux ]]; then
     echo "Make target and syntax checks passed (Linux staging checks skipped on $(uname -s))."

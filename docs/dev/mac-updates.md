@@ -1,6 +1,6 @@
 # Mac app: how Vesper.app updates (LAZYAGENTS-249)
 
-Status: **Developer ID signed, notarized, and self-updating** for release builds (with automatic fallback to opening the GitHub release page on local ad-hoc dev builds). Releases are published from version tags via `.github/workflows/mac-release.yml` or `scripts/mac-release-local.sh`.
+Status: **Developer ID signed, notarized, and self-updating** for release builds (with automatic fallback to opening the GitHub release page on local ad-hoc dev builds). Releases are published from version tags via `.github/workflows/release.yml` or `scripts/mac-release-local.sh`.
 
 ## How updates work
 
@@ -21,7 +21,7 @@ Release builds are signed with Developer ID + Hardened Runtime and notarized wit
 
 ## Publishing a release
 
-`.github/workflows/mac-release.yml` publishes from a version tag:
+`.github/workflows/release.yml` publishes from a version tag:
 
 ```sh
 git tag v0.2.0 && git push origin v0.2.0

@@ -143,7 +143,9 @@ case "$1" in
   manifest) cat layer;;
   verify)
     test "$2" = "--certificate-identity"
-    test "$3" = "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v1.0.1"
+    expected="https://github.com/liamphmurphy/vesper/.github/workflows/release.yml@refs/tags/v1.0.1"
+    if test -f expected_identity; then expected="$(cat expected_identity)"; fi
+    test "$3" = "$expected"
     test "$5" = "https://token.actions.githubusercontent.com"
     case "$6" in *"@$(cat digest)") exit 0;; *) exit 5;; esac;;
   *) exit 6;;
@@ -193,6 +195,25 @@ async fn control_plane_review_is_read_only_pinned_and_partial_without_tools() {
     assert_eq!(report.permissions, Check::Passed);
     assert_eq!(report.chart_signature, Check::Passed);
     assert_eq!(report.image_signature, Check::Passed);
+    // Legacy tags signed by the retired release-containers.yml still verify.
+    std::fs::write(
+        root.path().join("expected_identity"),
+        "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v1.0.1",
+    )
+    .unwrap();
+    let legacy = host.review(&req).await.unwrap().readiness.unwrap();
+    assert_eq!(legacy.chart_signature, Check::Passed);
+    assert_eq!(legacy.image_signature, Check::Passed);
+    // Unrecognized workflow identities are still rejected.
+    std::fs::write(
+        root.path().join("expected_identity"),
+        "https://github.com/liamphmurphy/vesper/.github/workflows/untrusted.yml@refs/tags/v1.0.1",
+    )
+    .unwrap();
+    let untrusted = host.review(&req).await.unwrap().readiness.unwrap();
+    assert_eq!(untrusted.chart_signature, Check::Failed);
+    assert_eq!(untrusted.image_signature, Check::Failed);
+    std::fs::remove_file(root.path().join("expected_identity")).unwrap();
     std::fs::write(root.path().join("layer"), "changed").unwrap();
     assert_eq!(
         host.review(&req)

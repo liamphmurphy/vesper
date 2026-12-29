@@ -1,0 +1,832 @@
+name: release
+
+# Unified tagged release pipeline for Vesper.
+# Builds, verifies, signs, and publishes all release deliverables from a single
+# semver tag (`vMAJOR.MINOR.PATCH[-suffix]`):
+#   - OCI containers (linux/amd64, linux/arm64): ghcr.io/<owner>/vesper & vesper-runner
+#   - OCI Helm charts: oci://ghcr.io/<owner>/charts/{vesper-control-plane,vesper-runner,vesper}
+#   - MicroVM guest kernel (vmlinux) & rootfs (agent-base.erofs)
+#   - macOS arm64 DMGs: Vesper-arm64-client.dmg (viewer) & Vesper-arm64.dmg (full local stack)
+#   - Linux AppImages (x86_64 & aarch64): viewer-only & full local stack
+#   - vesper-tui tarballs (aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu)
+#
+# Caching:
+#   - OCI images (`agent-base`, `vesper`, `vesper-runner`) and `vmlinux` share a
+#     tag-to-tag BuildKit registry cache at `ghcr.io/<owner>/vesper-buildcache`.
+#   - `VesperClientFFI` is restored read-only from `ci.yml`'s `main` cache.
+#   - Each desktop platform compiles shared binaries once for viewer, full local
+#     stack, and `vesper-tui`.
+#
+# Release: git tag v0.2.0 && git push origin v0.2.0
+# Suffixes (e.g. v0.2.0-rc.1) publish as a GitHub pre-release (ignored by app
+# auto-update) and omit the floating `latest` / `MAJOR.MINOR` OCI image tags.
+#
+# macOS signing: Developer ID + Hardened Runtime + notarization when
+# MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, VESPER_CODESIGN_IDENTITY, and
+# APPLE_API_KEY_* are set; otherwise falls back to ad-hoc signing.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vMAJOR.MINOR.PATCH[-suffix] tag to build and publish"
+        required: true
+      target:
+        description: "Which release lanes to run"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - desktop
+          - dmg
+          - containers
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      major_minor: ${{ steps.v.outputs.major_minor }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      owner_lc: ${{ steps.v.outputs.owner_lc }}
+      cache_repo: ${{ steps.v.outputs.cache_repo }}
+      run_containers: ${{ steps.v.outputs.run_containers }}
+      run_microvm: ${{ steps.v.outputs.run_microvm }}
+      run_dmg: ${{ steps.v.outputs.run_dmg }}
+      run_linux: ${{ steps.v.outputs.run_linux }}
+    steps:
+      - id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_TARGET: ${{ github.event.inputs.target }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          tag="$REF_NAME"
+          target="all"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+            target="${INPUT_TARGET:-all}"
+          fi
+          # Semver only, as Updates.swift parses it; anything else never reaches a shell or URL.
+          if ! [[ "$tag" =~ ^v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(-[0-9A-Za-z.-]{1,64})?$ ]]; then
+            echo "::error::Tag '$tag' isn't vMAJOR.MINOR.PATCH (optionally -suffix)"
+            exit 1
+          fi
+          major_minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          version="${tag#v}"
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          owner_lc="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+
+          run_containers=false
+          run_microvm=false
+          run_dmg=false
+          run_linux=false
+          case "$target" in
+            all)
+              run_containers=true
+              run_microvm=true
+              run_dmg=true
+              run_linux=true
+              ;;
+            desktop)
+              run_microvm=true
+              run_dmg=true
+              run_linux=true
+              ;;
+            dmg)
+              run_microvm=true
+              run_dmg=true
+              ;;
+            containers)
+              run_containers=true
+              ;;
+            *)
+              echo "::error::Unsupported release target '$target'"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "major_minor=$major_minor"
+            echo "prerelease=$prerelease"
+            echo "owner_lc=$owner_lc"
+            echo "cache_repo=ghcr.io/${owner_lc}/vesper-buildcache"
+            echo "run_containers=$run_containers"
+            echo "run_microvm=$run_microvm"
+            echo "run_dmg=$run_dmg"
+            echo "run_linux=$run_linux"
+          } >> "$GITHUB_OUTPUT"
+
+  packaging-checks:
+    name: Container packaging invariants
+    needs: [version]
+    if: needs.version.outputs.run_containers == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Run container packaging self-test
+        run: ./deploy/docker/test-packaging.sh
+
+  # Builds vesper + agent-base + vesper-runner once per architecture with GHCR
+  # BuildKit registry caching. On linux/arm64, runs the live read-only smoke test
+  # on the built images before pushing digests so smoke and build-digest never
+  # duplicate work or race on cache writes.
+  containers:
+    name: Build & smoke-test OCI images (${{ matrix.platform }})
+    needs: [version, packaging-checks]
+    if: needs.version.outputs.run_containers == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/arm64
+            arch_slug: arm64
+            os: ubuntu-24.04-arm
+            run_smoke: true
+          - platform: linux/amd64
+            arch_slug: amd64
+            os: ubuntu-24.04
+            run_smoke: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Record checked-out revision
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build vesper control-plane image for live smoke test
+        if: matrix.run_smoke
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper.Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: vesper:smoke
+          cache-from: type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-${{ matrix.arch_slug }}
+          cache-to: type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-${{ matrix.arch_slug }},mode=max
+
+      - name: Build vesper-runner execution-plane image (on agent-base) for live smoke test
+        if: matrix.run_smoke
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
+          load: true
+          set: |
+            *.platform=${{ matrix.platform }}
+            agent-base.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:agent-base-${{ matrix.arch_slug }}
+            agent-base.cache-to=type=registry,ref=${{ needs.version.outputs.cache_repo }}:agent-base-${{ matrix.arch_slug }},mode=max
+            vesper-runner.tags=vesper-runner:smoke
+            vesper-runner.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-runner-${{ matrix.arch_slug }}
+            vesper-runner.cache-from+=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-${{ matrix.arch_slug }}
+            vesper-runner.cache-to=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-runner-${{ matrix.arch_slug }},mode=max
+
+      - name: Run live read-only container smoke test
+        if: matrix.run_smoke
+        run: ./deploy/docker/smoke-test.sh vesper:smoke vesper-runner:smoke
+
+      # On arm64, every layer is already warm in the local BuildKit daemon from
+      # the smoke steps above (seconds to push by digest). On amd64, this builds
+      # once and populates the amd64 registry caches.
+      - name: Push vesper by digest (${{ matrix.platform }})
+        id: build-vesper
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper.Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+          outputs: type=image,name=ghcr.io/${{ needs.version.outputs.owner_lc }}/vesper,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-${{ matrix.arch_slug }}
+          cache-to: ${{ !matrix.run_smoke && format('type=registry,ref={0}:vesper-{1},mode=max', needs.version.outputs.cache_repo, matrix.arch_slug) || '' }}
+
+      - name: Push vesper-runner by digest (${{ matrix.platform }})
+        id: build-vesper-runner
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
+          set: |
+            *.platform=${{ matrix.platform }}
+            agent-base.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:agent-base-${{ matrix.arch_slug }}
+            ${{ !matrix.run_smoke && format('agent-base.cache-to=type=registry,ref={0}:agent-base-{1},mode=max', needs.version.outputs.cache_repo, matrix.arch_slug) || '' }}
+            vesper-runner.tags=
+            vesper-runner.labels.org.opencontainers.image.version=${{ needs.version.outputs.tag }}
+            vesper-runner.labels.org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+            vesper-runner.output=type=image,name=ghcr.io/${{ needs.version.outputs.owner_lc }}/vesper-runner,push-by-digest=true,name-canonical=true,push=true
+            vesper-runner.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-runner-${{ matrix.arch_slug }}
+            vesper-runner.cache-from+=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-${{ matrix.arch_slug }}
+            ${{ !matrix.run_smoke && format('vesper-runner.cache-to=type=registry,ref={0}:vesper-runner-{1},mode=max', needs.version.outputs.cache_repo, matrix.arch_slug) || '' }}
+
+      - name: Export image digest artifacts
+        run: |
+          mkdir -p /tmp/digests/vesper /tmp/digests/vesper-runner
+          vesper_digest="${{ steps.build-vesper.outputs.digest }}"
+          runner_digest="${{ fromJSON(steps.build-vesper-runner.outputs.metadata)['vesper-runner']['containerimage.digest'] }}"
+          touch "/tmp/digests/vesper/${vesper_digest#sha256:}"
+          touch "/tmp/digests/vesper-runner/${runner_digest#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-vesper--${{ matrix.arch_slug }}
+          path: /tmp/digests/vesper/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-vesper-runner--${{ matrix.arch_slug }}
+          path: /tmp/digests/vesper-runner/*
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-charts:
+    name: Verify & kind E2E smoke-test Helm charts
+    needs: [version, packaging-checks, containers]
+    if: needs.version.outputs.run_containers == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+      - name: Run chart verification, lint, template, and packaging dry-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh deploy/charts/vesper-control-plane/tests/verify-chart.sh
+          sh deploy/charts/vesper-runner/tests/verify-chart.sh
+          sh deploy/charts/vesper/tests/verify-chart.sh
+
+          helm lint deploy/charts/vesper-control-plane \
+            --set database.existingSecret=vesper-db \
+            --set auth.existingSecret=vesper-auth
+          helm template vesper-cp deploy/charts/vesper-control-plane \
+            --set database.existingSecret=vesper-db \
+            --set auth.existingSecret=vesper-auth \
+            --set ingress.enabled=true \
+            --set gateway.enabled=true >/dev/null
+
+          helm lint deploy/charts/vesper-runner \
+            --set enrollment.existingSecret=vesper-runner-enroll
+          helm template vesper-rn deploy/charts/vesper-runner \
+            --set enrollment.existingSecret=vesper-runner-enroll >/dev/null
+
+          pkg_check_dir="$(mktemp -d)"
+          ./deploy/charts/package-charts.sh "0.0.0-ci" "${pkg_check_dir}"
+          rm -rf "${pkg_check_dir}"
+
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Load vesper control-plane image for kind E2E
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper:kind
+          cache-from: type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-arm64
+      - name: Load vesper-runner execution-plane image for kind E2E
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
+          load: true
+          set: |
+            *.platform=linux/arm64
+            agent-base.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:agent-base-arm64
+            vesper-runner.tags=vesper-runner:kind
+            vesper-runner.cache-from=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-runner-arm64
+            vesper-runner.cache-from+=type=registry,ref=${{ needs.version.outputs.cache_repo }}:vesper-arm64
+      - name: Create kind Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: vesper-e2e
+          wait: 120s
+      - name: Run kind E2E smoke test
+        run: ./deploy/charts/kind-e2e.sh vesper:kind vesper-runner:kind vesper-e2e
+
+  publish-manifests:
+    name: Publish & Cosign multi-arch manifests (${{ matrix.image }})
+    needs: [version, containers]
+    if: needs.version.outputs.run_containers == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - vesper
+          - vesper-runner
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v4.1.4
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests/${{ matrix.image }}
+          pattern: digests-${{ matrix.image }}--*
+          merge-multiple: true
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and inspect multi-arch manifest list (linux/amd64,linux/arm64)
+        id: manifest
+        env:
+          IMAGE_NAME: ghcr.io/${{ needs.version.outputs.owner_lc }}/${{ matrix.image }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          MAJOR_MINOR: ${{ needs.version.outputs.major_minor }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd "/tmp/digests/${{ matrix.image }}"
+
+          tag_args=(
+            -t "${IMAGE_NAME}:${VERSION}"
+            -t "${IMAGE_NAME}:${TAG}"
+          )
+          if [[ "${PRERELEASE}" != "true" ]]; then
+            tag_args+=(
+              -t "${IMAGE_NAME}:${MAJOR_MINOR}"
+              -t "${IMAGE_NAME}:latest"
+            )
+          fi
+
+          digest_refs=()
+          for sha_file in *; do
+            [[ -f "${sha_file}" ]] || continue
+            digest_refs+=("${IMAGE_NAME}@sha256:${sha_file}")
+          done
+          if [[ "${#digest_refs[@]}" -ne 2 ]]; then
+            echo "ERROR: expected 2 architecture digests (linux/amd64,linux/arm64), got ${#digest_refs[@]}" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${tag_args[@]}" "${digest_refs[@]}"
+
+          primary_tag="${IMAGE_NAME}:${TAG}"
+          inspect_out="$(docker buildx imagetools inspect "${primary_tag}")"
+          printf '%s\n' "${inspect_out}"
+          grep -q "linux/amd64" <<< "${inspect_out}"
+          grep -q "linux/arm64" <<< "${inspect_out}"
+
+          manifest_digest="$(awk '/^Digest:/ { print $2; exit }' <<< "${inspect_out}")"
+          if [[ ! "${manifest_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: failed to parse merged manifest digest from imagetools inspect" >&2
+            exit 1
+          fi
+          echo "digest=${manifest_digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Sign multi-arch OCI manifest keyless with Cosign
+        env:
+          IMAGE_NAME: ghcr.io/${{ needs.version.outputs.owner_lc }}/${{ matrix.image }}
+          MANIFEST_DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          cosign sign --yes "${IMAGE_NAME}@${MANIFEST_DIGEST}"
+
+  publish-charts:
+    name: Package, push & Cosign-sign OCI Helm charts
+    needs: [version, verify-charts, publish-manifests]
+    if: needs.version.outputs.run_containers == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+      - name: Install Cosign for OCI Helm chart signing
+        uses: sigstore/cosign-installer@v4.1.4
+      - name: Log in to GitHub Container Registry for Cosign
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package, push, and Cosign-sign OCI Helm charts
+        shell: bash
+        env:
+          OWNER_LC: ${{ needs.version.outputs.owner_lc }}
+          CHART_VERSION: ${{ needs.version.outputs.version }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          oci_repo="oci://ghcr.io/${OWNER_LC}/charts"
+
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io \
+            --username "${GH_ACTOR}" \
+            --password-stdin
+
+          pkg_dir="$(mktemp -d)"
+          ./deploy/charts/package-charts.sh "${CHART_VERSION}" "${pkg_dir}"
+
+          for chart in vesper-control-plane vesper-runner vesper; do
+            tgz_path="${pkg_dir}/${chart}-${CHART_VERSION}.tgz"
+            push_out="$(helm push "${tgz_path}" "${oci_repo}" 2>&1)"
+            printf '%s\n' "${push_out}"
+
+            chart_digest="$(awk '/^Digest:/ { print $2; exit }' <<< "${push_out}")"
+            if [[ ! "${chart_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: failed to parse OCI digest after helm push for ${chart}" >&2
+              exit 1
+            fi
+
+            cosign sign --yes "ghcr.io/${OWNER_LC}/charts/${chart}@${chart_digest}"
+          done
+
+  # Guest kernel (vmlinux) and agent-base.erofs are linux/arm64 Docker builds
+  # (macOS runners have no Docker). Both reuse the shared GHCR BuildKit registry
+  # cache (`kernel-arm64` and `agent-base-arm64`) tag-to-tag.
+  microvm-images:
+    name: Build microVM kernel & agent-base.erofs
+    needs: [version]
+    if: needs.version.outputs.run_microvm == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VESPER_IMAGES_DIR: ${{ github.workspace }}/.images
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Pre-load agent-base via Buildx registry cache so build-images.sh skips
+      # rebuilding deploy/agent-base cold. Only write cache-to when `containers`
+      # is not also writing `agent-base-arm64` in this run.
+      - name: Restore or build agent-base (linux/arm64) from registry cache
+        uses: docker/build-push-action@v7
+        with:
+          context: deploy/agent-base
+          file: deploy/agent-base/Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: vesper/agent-base:ci
+          cache-from: type=registry,ref=${{ needs.version.outputs.cache_repo }}:agent-base-arm64
+          cache-to: ${{ needs.version.outputs.run_containers != 'true' && format('type=registry,ref={0}:agent-base-arm64,mode=max', needs.version.outputs.cache_repo) || '' }}
+      - name: Build kernel and agent-base.erofs
+        env:
+          VESPER_AGENT_BASE_IMAGE: vesper/agent-base:ci
+          VESPER_KERNEL_CACHE_FROM: type=registry,ref=${{ needs.version.outputs.cache_repo }}:kernel-arm64
+          VESPER_KERNEL_CACHE_TO: type=registry,ref=${{ needs.version.outputs.cache_repo }}:kernel-arm64,mode=max
+        run: bash deploy/microvm/build-images.sh --kernel --rootfs
+      - name: Check the agent image fits a release asset
+        run: |
+          size=$(stat -c %s "$VESPER_IMAGES_DIR/agent-base.erofs")
+          echo "agent-base.erofs: $size bytes"
+          # GitHub release assets are limited to 2 GiB each.
+          if [ "$size" -ge 2147483648 ]; then
+            echo "::error::agent-base.erofs is $size bytes, over GitHub's 2 GiB release asset limit"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            .images/vmlinux
+            .images/vmlinux.sha256
+            .images/agent-base.erofs.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rootfs
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            .images/agent-base.erofs
+            .images/agent-base.erofs.sha256
+
+  # Builds Vesper-arm64-client.dmg (viewer), Vesper-arm64.dmg (full local stack),
+  # and vesper-tui-aarch64-apple-darwin.tar.gz in one pass so vesper-gpui,
+  # VesperClientFFI, VesperHost, and shared Rust crates compile once.
+  dmg:
+    name: Build macOS DMGs & TUI (arm64)
+    needs: [version, microvm-images]
+    if: needs.version.outputs.run_dmg == 'true'
+    # macos-26 is Apple Silicon (arm64) with Xcode 26, which macos/Package.swift (tools 6.2, macOS 26) needs.
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+          fetch-depth: 0 # build-app.sh numbers the build by commit count
+      # Reuse VesperClientFFI warmed on main by ci.yml's rust-apple-ffi job.
+      - name: Compute VesperClientFFI input stamp
+        id: ffi-stamp
+        run: echo "stamp=$(scripts/build-rust-apple.sh --print-stamp)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        with:
+          path: macos/staged/rust-ffi
+          key: vesper-rust-ffi-v2-${{ steps.ffi-stamp.outputs.stamp }}
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+      # scripts/bundle-postgres-darwin.sh takes Postgres 17 from nixpkgs.
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # The kernel and the agent image's checksum go into the local DMG; the image itself is downloaded on first launch.
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel
+          path: ~/.cache/vesper/images
+      - name: Set the app version from the tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: printf '%s\n' "$VERSION" > VERSION
+      - name: Import Developer ID signing certificate
+        id: codesign
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          VESPER_CODESIGN_IDENTITY: ${{ secrets.VESPER_CODESIGN_IDENTITY }}
+          MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$MACOS_CERT_P12_BASE64" ] || [ -z "$MACOS_CERT_PASSWORD" ] || [ -z "$VESPER_CODESIGN_IDENTITY" ]; then
+            echo "Developer ID signing secrets not configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/vesper-signing.keychain-db"
+          keychain_pw="$(openssl rand -base64 32)"
+          p12="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$p12"
+          security create-keychain -p "$keychain_pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pw" "$keychain"
+          security import "$p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain"
+          rm -f "$p12"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+          if [ -n "$MACOS_PROVISIONING_PROFILE_BASE64" ]; then
+            profile="$RUNNER_TEMP/vesper.provisionprofile"
+            printf '%s' "$MACOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$profile"
+            echo "profile=$profile" >> "$GITHUB_OUTPUT"
+          fi
+      # Builds Vesper-arm64-client.dmg first, then reuses vesper-gpui + VesperHost
+      # via --from-build to stage local resources and build Vesper-arm64.dmg.
+      - name: Build viewer and full local stack DMGs
+        env:
+          VESPER_CODESIGN_IDENTITY: ${{ secrets.VESPER_CODESIGN_IDENTITY }}
+          VESPER_PROVISIONING_PROFILE: ${{ steps.codesign.outputs.profile }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: make -C macos dmg-all
+      - name: Build vesper-tui tarball (reusing rust/target/release)
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked --release -p vesper-tui --bin vesper-tui
+          tar -czf macos/build/vesper-tui-aarch64-apple-darwin.tar.gz -C rust/target/release vesper-tui
+          (cd macos/build && shasum -a 256 vesper-tui-aarch64-apple-darwin.tar.gz > vesper-tui-aarch64-apple-darwin.tar.gz.sha256)
+      - name: Verify app bundle signatures and staged stack smoke test
+        env:
+          VESPER_STACK_IT: "1"
+        run: |
+          codesign --verify --strict --verbose=2 macos/build/Vesper.app
+          codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper
+          codesign --verify --strict macos/build/Vesper.app/Contents/Resources/bin/vesper-vz
+          for executable in Vesper VesperHost VesperConfirm VesperReader VesperRecorder VesperDictation; do
+            codesign --verify --strict "macos/build/Vesper.app/Contents/MacOS/$executable"
+          done
+          swift test --package-path macos --filter StackIntegrationTests
+      - name: Clean up signing keychain
+        if: always() && steps.codesign.outputs.keychain != ''
+        env:
+          SIGNING_KEYCHAIN: ${{ steps.codesign.outputs.keychain }}
+          SIGNING_PROFILE: ${{ steps.codesign.outputs.profile }}
+        run: |
+          security delete-keychain "$SIGNING_KEYCHAIN" 2>/dev/null || true
+          if [ -n "$SIGNING_PROFILE" ]; then rm -f "$SIGNING_PROFILE"; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-dmg
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            macos/build/Vesper-arm64.dmg
+            macos/build/Vesper-arm64.dmg.sha256
+            macos/build/Vesper-arm64-client.dmg
+            macos/build/Vesper-arm64-client.dmg.sha256
+            macos/build/vesper-tui-aarch64-apple-darwin.tar.gz
+            macos/build/vesper-tui-aarch64-apple-darwin.tar.gz.sha256
+
+  # Builds Vesper-<arch>-client.AppImage (viewer), Vesper-<arch>.AppImage
+  # (full local stack), and vesper-tui-<triple>.tar.gz per Linux arch in one job.
+  linux-desktop:
+    name: Build Linux AppImages & TUI (${{ matrix.arch }})
+    needs: [version]
+    if: needs.version.outputs.run_linux == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+            rust_target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            rust_target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Install Linux desktop, packaging, and PostgreSQL 17 packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl gnupg lsb-release \
+            cmake pkg-config libwayland-dev wayland-protocols libxkbcommon-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan-dev libx11-dev libxcb1-dev \
+            desktop-file-utils patchelf file python3
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor -o /usr/share/keyrings/postgresql-archive-keyring.gpg
+          codename="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/postgresql-archive-keyring.gpg] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-server-dev-17
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n1)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      # .cargo/config.toml links Linux targets with mold.
+      - uses: rui314/setup-mold@v1
+      - name: Cache appimagetool
+        id: appimagetool-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/vesper/tools/appimagetool-${{ matrix.arch }}.AppImage
+          key: appimagetool-1.9.1-${{ matrix.arch }}
+      - name: Download appimagetool 1.9.1
+        if: steps.appimagetool-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/vesper/tools
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage" \
+            -o ~/.cache/vesper/tools/appimagetool-${{ matrix.arch }}.AppImage
+          chmod +x ~/.cache/vesper/tools/appimagetool-${{ matrix.arch }}.AppImage
+      - name: Run client-only packaging regression test
+        run: ./linux/tests/package_client_only_test.sh
+      - name: Build release binaries once
+        run: |
+          cargo build --manifest-path rust/vesper-gpui/Cargo.toml --locked --release --bin vesper-gpui
+          cargo build --manifest-path rust/Cargo.toml --locked --release -p vesper --bin vesper -p vesper-tui --bin vesper-tui
+      - name: Package AppImages and vesper-tui tarball
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          VESPER_PG_DIR: /usr/lib/postgresql/17
+        run: |
+          tool="$HOME/.cache/vesper/tools/appimagetool-${{ matrix.arch }}.AppImage"
+          APPIMAGETOOL="$tool" ./scripts/package-linux-appimage.sh --from-build --client-only
+          APPIMAGETOOL="$tool" ./scripts/package-linux-appimage.sh --from-build
+          tar -czf ".vesper-run/vesper-tui-${{ matrix.rust_target }}.tar.gz" -C rust/target/release vesper-tui
+          cd .vesper-run
+          for artifact in \
+            "Vesper-${{ matrix.arch }}-client.AppImage" \
+            "Vesper-${{ matrix.arch }}.AppImage" \
+            "vesper-tui-${{ matrix.rust_target }}.tar.gz"; do
+            sha256sum "$artifact" > "${artifact}.sha256"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-linux-${{ matrix.arch }}
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            .vesper-run/Vesper-${{ matrix.arch }}.AppImage
+            .vesper-run/Vesper-${{ matrix.arch }}.AppImage.sha256
+            .vesper-run/Vesper-${{ matrix.arch }}-client.AppImage
+            .vesper-run/Vesper-${{ matrix.arch }}-client.AppImage.sha256
+            .vesper-run/vesper-tui-${{ matrix.rust_target }}.tar.gz
+            .vesper-run/vesper-tui-${{ matrix.rust_target }}.tar.gz.sha256
+
+  # Publishes desktop + TUI + rootfs assets once all requested desktop jobs pass.
+  # OCI containers and Helm charts publish independently in publish-manifests /
+  # publish-charts so server/K8s releases are never blocked by macOS runner queues.
+  publish-release:
+    name: Publish GitHub Release assets
+    needs: [version, microvm-images, dmg, linux-desktop]
+    if: >-
+      always() &&
+      needs.version.result == 'success' &&
+      (needs.version.outputs.run_dmg == 'true' || needs.version.outputs.run_linux == 'true') &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        if: needs.version.outputs.run_microvm == 'true'
+        with:
+          name: rootfs
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-asset-*
+          path: dist
+          merge-multiple: true
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* --verify-tag --title "Vesper $VERSION" --generate-notes "${flags[@]}"
+          fi

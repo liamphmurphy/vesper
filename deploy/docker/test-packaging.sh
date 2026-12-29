@@ -9,7 +9,10 @@ DOCKERIGNORE="${REPO_ROOT}/.dockerignore"
 VESPER_DOCKERFILE="${SCRIPT_DIR}/vesper.Dockerfile"
 RUNNER_DOCKERFILE="${SCRIPT_DIR}/vesper-runner.Dockerfile"
 ENTRYPOINT_SH="${SCRIPT_DIR}/vesper-runner-entrypoint.sh"
-WORKFLOW_YML="${REPO_ROOT}/.github/workflows/release-containers.yml"
+WORKFLOW_YML="${REPO_ROOT}/.github/workflows/release.yml"
+CI_WORKFLOW_YML="${REPO_ROOT}/.github/workflows/ci.yml"
+SMOKE_TEST_SH="${SCRIPT_DIR}/smoke-test.sh"
+KIND_E2E_SH="${REPO_ROOT}/deploy/charts/kind-e2e.sh"
 AGENT_BASE_DOCKERFILE="${REPO_ROOT}/deploy/agent-base/Dockerfile"
 BAKE_HCL="${SCRIPT_DIR}/docker-bake.hcl"
 
@@ -54,9 +57,14 @@ assert_no_grep() {
 [[ -f "${VESPER_DOCKERFILE}" ]] || fail "missing ${VESPER_DOCKERFILE}"
 [[ -f "${RUNNER_DOCKERFILE}" ]] || fail "missing ${RUNNER_DOCKERFILE}"
 [[ -x "${ENTRYPOINT_SH}" ]] || fail "${ENTRYPOINT_SH} must exist and be executable"
+[[ -x "${SMOKE_TEST_SH}" ]] || fail "${SMOKE_TEST_SH} must exist and be executable"
+[[ -x "${KIND_E2E_SH}" ]] || fail "${KIND_E2E_SH} must exist and be executable"
 [[ -f "${WORKFLOW_YML}" ]] || fail "missing ${WORKFLOW_YML}"
+[[ -f "${CI_WORKFLOW_YML}" ]] || fail "missing ${CI_WORKFLOW_YML}"
 
 bash -n "${ENTRYPOINT_SH}"
+bash -n "${SMOKE_TEST_SH}"
+bash -n "${KIND_E2E_SH}"
 bash -n "${BASH_SOURCE[0]}"
 pass "shell syntax valid (bash -n)"
 
@@ -141,22 +149,34 @@ for df in "${VESPER_DOCKERFILE}" "${RUNNER_DOCKERFILE}"; do
 done
 pass "both Dockerfiles share an identical mold-enabled builder stage and BuildKit Cargo cache mounts"
 
-# Workflow invariants
-assert_grep '"\.dockerignore"' "${WORKFLOW_YML}" "release-containers.yml triggers on .dockerignore changes"
-assert_grep 'linux/amd64' "${WORKFLOW_YML}" "release-containers.yml targets linux/amd64"
-assert_grep 'linux/arm64' "${WORKFLOW_YML}" "release-containers.yml targets linux/arm64"
-assert_grep 'cosign' "${WORKFLOW_YML}" "release-containers.yml signs published manifests with Cosign"
-assert_grep '--read-only' "${WORKFLOW_YML}" "release-containers.yml smoke-tests read-only root filesystem"
-assert_grep '/api/v1/health' "${WORKFLOW_YML}" "release-containers.yml probes /api/v1/health"
-assert_grep 'needs: \[smoke, build-digest\]' "${WORKFLOW_YML}" "release-containers.yml gates publish-manifests on both smoke and build-digest"
-assert_no_grep 'scope=oci-vesper-(amd64|arm64|\$\{\{ matrix\.arch_slug \}\})' "${WORKFLOW_YML}" "release-containers.yml uses consistent oci-*-linux-<arch> GHA cache scopes"
-assert_grep "VESPER_ALLOW_INSECURE_ENROLL" "${WORKFLOW_YML}" "release-containers.yml kind E2E opts into cleartext in-cluster enrollment"
-assert_grep "--set-string 'runner\.extraEnv\[0\]\.value=1'" "${WORKFLOW_YML}" "release-containers.yml passes VESPER_ALLOW_INSECURE_ENROLL value as string"
-assert_grep 'select\(\.state == "active" and \.connected == true\)' "${WORKFLOW_YML}" "release-containers.yml kind E2E verifies both enrolled state and live WebSocket connection"
-publish_charts_block="$(awk '/^  publish-charts:/ { p=1 } p { print }' "${WORKFLOW_YML}")"
+# Workflow invariants (release.yml handles tagged releases; ci.yml runs PR container/chart checks)
+assert_no_grep '^[[:space:]]+pull_request:' "${WORKFLOW_YML}" "release.yml is limited to tagged releases (no pull_request trigger)"
+assert_no_grep '^[[:space:]]+schedule:' "${WORKFLOW_YML}" "release.yml is limited to tagged releases (no schedule trigger)"
+assert_no_grep '^[[:space:]]+branches:' "${WORKFLOW_YML}" "release.yml is limited to tagged releases (no branch push trigger)"
+assert_grep '\.dockerignore\|deploy/docker/\*\|deploy/agent-base/\*\|deploy/charts/\*' "${CI_WORKFLOW_YML}" "ci.yml runs PR container/chart smoke tests when .dockerignore, docker, agent-base, or charts change"
+assert_grep 'linux/amd64' "${WORKFLOW_YML}" "release.yml targets linux/amd64"
+assert_grep 'linux/arm64' "${WORKFLOW_YML}" "release.yml targets linux/arm64"
+assert_grep 'cosign' "${WORKFLOW_YML}" "release.yml signs published manifests with Cosign"
+assert_grep 'smoke-test\.sh' "${WORKFLOW_YML}" "release.yml runs smoke-test.sh before pushing digests"
+assert_grep 'smoke-test\.sh' "${CI_WORKFLOW_YML}" "ci.yml runs smoke-test.sh on container/chart PRs"
+assert_grep '--read-only' "${SMOKE_TEST_SH}" "smoke-test.sh smoke-tests read-only root filesystem"
+assert_grep '/api/v1/health' "${SMOKE_TEST_SH}" "smoke-test.sh probes /api/v1/health"
+assert_grep 'needs: \[version, containers\]' "${WORKFLOW_YML}" "release.yml gates publish-manifests on containers (which runs arm64 smoke test before digest push)"
+assert_grep 'type=registry,ref=' "${WORKFLOW_YML}" "release.yml uses GHCR BuildKit registry cache across tags"
+assert_no_grep 'type=gha' "${WORKFLOW_YML}" "release.yml does not use tag-isolated GHA Docker cache"
+assert_grep 'kind-e2e\.sh' "${WORKFLOW_YML}" "release.yml runs kind-e2e.sh before publishing Helm charts"
+assert_grep 'kind-e2e\.sh' "${CI_WORKFLOW_YML}" "ci.yml runs kind-e2e.sh on container/chart PRs"
+assert_grep "VESPER_ALLOW_INSECURE_ENROLL" "${KIND_E2E_SH}" "kind-e2e.sh opts into cleartext in-cluster enrollment"
+assert_grep "--set-string 'runner\.extraEnv\[0\]\.value=1'" "${KIND_E2E_SH}" "kind-e2e.sh passes VESPER_ALLOW_INSECURE_ENROLL value as string"
+assert_grep 'select\(\.state == "active" and \.connected == true\)' "${KIND_E2E_SH}" "kind-e2e.sh verifies both enrolled state and live WebSocket connection"
+publish_charts_block="$(awk '/^  publish-charts:/ { p=1 } /^  [a-z]/ && !/^  publish-charts:/ && p { exit } p { print }' "${WORKFLOW_YML}")"
 grep -Fq 'uses: docker/login-action@v4' <<< "${publish_charts_block}" \
   || fail "publish-charts must log into ghcr.io via docker/login-action before cosign sign"
-pass "release-containers.yml CI/release invariants verified"
+for retired in mac-release.yml release-caches.yml release-containers.yml tui-release.yml; do
+  [[ ! -e "${REPO_ROOT}/.github/workflows/${retired}" ]] \
+    || fail "retired release workflow ${retired} must not coexist with release.yml"
+done
+pass "release.yml and ci.yml container/release invariants verified"
 
 # Digest artifact upload names must not collide across matrix image download patterns
 mapfile -t upload_digest_templates < <(sed -nE 's/^[[:space:]]*name:[[:space:]]*(digests-.*[^[:space:]])[[:space:]]*$/\1/p' "${WORKFLOW_YML}")
@@ -192,7 +212,7 @@ for image in vesper vesper-runner; do
   [[ "${matched[*]}" == *amd64* && "${matched[*]}" == *arm64* ]] \
     || fail "digest download pattern '${img_pattern}' for image '${image}' must match both amd64 and arm64, got: ${matched[*]}"
 done
-pass "release-containers.yml digest artifact upload names and download glob patterns do not collide across images"
+pass "release.yml digest artifact upload names and download glob patterns do not collide across images"
 
 # ---------------------------------------------------------------------------
 # 2. Entrypoint Unit Tests (isolated temp dir, mock VESPER_BIN, file:// URLs)

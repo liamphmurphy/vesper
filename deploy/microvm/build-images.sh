@@ -297,9 +297,17 @@ fi
 
 if [[ "${need_kernel}" = true ]]; then
   echo "Building Linux ${kernel_version} arm64 kernel Image (${kernel_reason}) -> ${out_dir}/vmlinux ..."
+  kernel_cache_args=()
+  if [[ -n "${VESPER_KERNEL_CACHE_FROM:-}" ]]; then
+    kernel_cache_args+=(--cache-from "${VESPER_KERNEL_CACHE_FROM}")
+  fi
+  if [[ -n "${VESPER_KERNEL_CACHE_TO:-}" ]]; then
+    kernel_cache_args+=(--cache-to "${VESPER_KERNEL_CACHE_TO}")
+  fi
   docker buildx build \
     --platform linux/arm64 \
     --build-arg "KERNEL_VERSION=${kernel_version}" \
+    "${kernel_cache_args[@]}" \
     -f "${script_dir}/kernel.Dockerfile" \
     --output "type=local,dest=${tmpdir}/kernel-out" \
     "${script_dir}"
