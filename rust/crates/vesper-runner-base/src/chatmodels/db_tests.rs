@@ -423,7 +423,6 @@ async fn catalog_plan_login_uses_plan_models() {
         })),
         // With discover set it wins (tests rely on that override).
         discover: Some(discover_fn(|h, _| Ok(vec![model(h, true, &[])]))),
-        ..Catalog::default()
     };
     let list = e.list(&cat).await;
     assert!(

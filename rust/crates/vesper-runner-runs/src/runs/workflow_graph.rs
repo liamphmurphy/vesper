@@ -756,10 +756,8 @@ pub fn validate_workflow(g: &WorkflowGraph) -> Vec<WorkflowIssue> {
                     );
                 }
                 if !c.harness_override.is_empty()
-                    && !matches!(
-                        c.harness_override.as_str(),
-                        "claude" | "codex" | "antigravity"
-                    )
+                    && vesper_harness::agentdef::HarnessKind::from_alias(&c.harness_override)
+                        .is_none()
                 {
                     issue(
                         &mut issues,

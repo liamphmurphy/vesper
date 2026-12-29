@@ -406,8 +406,14 @@ mod tests {
 
         explainer.explain_queued(&cancel).await;
         assert_eq!(explanation(&pool, id).await.0, "generating");
-        settle_tool_explanation(&pool, id, "claude-haiku", "completed", Some("Lists your files."))
-            .await;
+        settle_tool_explanation(
+            &pool,
+            id,
+            "claude-haiku",
+            "completed",
+            Some("Lists your files."),
+        )
+        .await;
         assert_eq!(explanation(&pool, id).await.0, "ready");
         let explained = approval_notifications(&pool, &mut listener).await;
         assert!(

@@ -23,9 +23,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, OPTION_NO_TOOLS, Resolved,
-};
+use vesper_harness::agentdef::{HARNESSES, HarnessKind, OPTION_NO_TOOLS, Resolved};
 use vesper_harness::core::{Turn, Usage, Workspace};
 use vesper_harness::registry::for_configured;
 
@@ -366,10 +364,8 @@ pub fn parse_model_spec(raw: &str) -> (String, String) {
     {
         let p = prefix.trim().to_ascii_lowercase();
         let rest = rest.trim().to_string();
-        match p.as_str() {
-            "claude_code" | "claude-code" => return (HARNESS_CLAUDE_CODE.to_string(), rest),
-            "codex" | "antigravity" => return (p, rest),
-            _ => {}
+        if let Some(kind) = HarnessKind::from_alias(&p) {
+            return (kind.as_str().to_string(), rest);
         }
     }
     (String::new(), s.to_string())
@@ -1421,7 +1417,7 @@ impl Runner {
         drop(conn);
 
         // Fallback check: cached harness_model_listings in Postgres (for plan logins).
-        for candidate in [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY] {
+        for candidate in HARNESSES {
             if let Ok(m) = self.default_model_for_harness(ws, candidate).await
                 && !m.is_empty()
             {

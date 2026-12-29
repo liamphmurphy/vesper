@@ -15,8 +15,8 @@ use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, Mode, Resolved, Skill,
-    features_off, is_eval_spec, mode_for, outside_space,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, Mode, Resolved, Skill, features_off,
+    is_eval_spec, mode_for, outside_space,
 };
 use vesper_harness::gocompat::go_quote;
 use vesper_harness::instructions::{

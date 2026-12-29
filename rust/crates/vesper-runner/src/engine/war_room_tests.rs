@@ -21,14 +21,8 @@ fn model_spec_parse_and_format() {
         parse_model_spec("bare-model"),
         ("".into(), "bare-model".into())
     );
-    assert_eq!(
-        format_model_spec("codex", "gpt-5"),
-        "codex:gpt-5"
-    );
-    assert_eq!(
-        format_model_spec("codex", "codex:gpt-5"),
-        "codex:gpt-5"
-    );
+    assert_eq!(format_model_spec("codex", "gpt-5"), "codex:gpt-5");
+    assert_eq!(format_model_spec("codex", "codex:gpt-5"), "codex:gpt-5");
     assert_eq!(format_model_spec("codex", "auto"), "");
 }
 

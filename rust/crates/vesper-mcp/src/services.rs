@@ -17,9 +17,7 @@ use vesper_comms::calendar::Service as CalendarService;
 use vesper_comms::connectors::Service as ConnectorsService;
 use vesper_comms::mail::service::Service as MailService;
 use vesper_comms::media::providers::gemini;
-use vesper_comms::media::{
-    MusicRunner, Registry as MediaRegistry, Service as MediaService,
-};
+use vesper_comms::media::{MusicRunner, Registry as MediaRegistry, Service as MediaService};
 use vesper_comms::msgbridge::Service as MsgBridgeService;
 use vesper_comms::pdfrender::Native as NativePdfRenderer;
 use vesper_comms::recordings::{ReminderSyncer, Service as RecordingsService};
