@@ -15,7 +15,7 @@ use uuid::Uuid;
 use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, Resolved, Skill,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, Mode, Resolved, Skill,
     features_off, is_eval_spec, mode_for, outside_space,
 };
 use vesper_harness::gocompat::go_quote;
@@ -294,10 +294,9 @@ pub struct HarnessKey {
 
 /// The API-key secret and env vars a resolved spec authenticates with. A
 /// harness with no mapping is an error: there is no fallback to another
-/// harness's key. The local harness has none.
+/// harness's key.
 pub fn harness_key(spec: &Resolved) -> Result<HarnessKey, AppError> {
     let env: &[&str] = match spec.harness.as_str() {
-        HARNESS_LOCAL => return Ok(HarnessKey::default()),
         HARNESS_CLAUDE_CODE => &["ANTHROPIC_API_KEY"],
         HARNESS_CODEX => &["CODEX_API_KEY", "OPENAI_API_KEY"],
         HARNESS_ANTIGRAVITY => &[],

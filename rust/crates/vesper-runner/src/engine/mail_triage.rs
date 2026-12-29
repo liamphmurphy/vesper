@@ -28,7 +28,7 @@ use vesper_harness::registry::for_configured;
 
 use super::backend::{ExecSpec, Process};
 use super::execution::{Ctx, cancellable};
-use super::local_turn::clip_runes;
+use super::clip_runes;
 use super::prepare::{harness_key, turn_wrapper};
 use super::runner_lifecycle::{Runner, TOKEN_ENV};
 use super::runner_start::has_secret;

@@ -11,5 +11,5 @@ pub mod runs;
 pub use vesper_core::pageview;
 pub use vesper_runner_base::{
     agents, auth_profiles, capprofile, chatmodels, doctor, execution, heartbeat, ingestguard,
-    localmodel, personas, policy, prgates, repositories, schedule, store, usage, vmdeps,
+    personas, policy, prgates, repositories, schedule, store, usage, vmdeps,
 };

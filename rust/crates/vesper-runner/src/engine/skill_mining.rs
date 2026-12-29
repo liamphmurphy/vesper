@@ -1,5 +1,5 @@
 //! Friction-based skill mining: claims queued `skill_mining_jobs`, extracts reusable `SKILL.md`
-//! playbooks via the originating chat's Fast-tier harness or local model, enforces anti-spam and
+//! playbooks via the originating chat's Fast-tier harness, enforces anti-spam and
 //! fingerprint-suppression guards, and stages proposals in `skill_proposals`.
 //!
 //! `process_skill_mining` takes `&self`, so a claimed job runs inline when
@@ -17,8 +17,7 @@ use tokio::io;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
-    EXPLORER_AGENT, HARNESS_LOCAL, HarnessOptions, OPTION_NO_TOOLS, Resolved, SUBAGENT_TIER_FAST,
-    is_eval_spec,
+    EXPLORER_AGENT, HarnessOptions, OPTION_NO_TOOLS, Resolved, SUBAGENT_TIER_FAST, is_eval_spec,
 };
 use vesper_harness::core::{Turn, TurnResult, Usage, Workspace};
 use vesper_harness::instructions::instruction_files;
@@ -28,13 +27,11 @@ use vesper_harness::session::{PolicyDecision, SessionCallbacks, SessionHarness, 
 use super::backend::{ExecSpec, Process};
 use super::chat::ChatTurnCode;
 use super::execution::{Ctx, cancellable};
-use super::local_turn::{LOCAL_COMPACT_CONTEXT_THRESHOLD, local_model_context_window};
 use super::prepare::{harness_key, turn_wrapper};
 use super::process::CONTROL_TIMEOUT;
 use super::runner_lifecycle::{RunCtx, Runner, TOKEN_ENV};
 use super::runner_start::has_secret;
 use crate::chatmodels::{Catalog, auto_effort, decode_subagent_tier_rules};
-use crate::localmodel::{self, ChatCompletionRequest, ChatMessage, KIND_APPLE_FOUNDATION};
 use crate::personas::store::get_persona;
 use crate::runs::chat_personas::{chat_request_text, chat_speaker_id};
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
@@ -46,7 +43,6 @@ use crate::store::skill_mining::{
 };
 use crate::store::{chat as qc, chat_spaces as qcs, runner as qr};
 
-const LOCAL_EXTRACT_TIMEOUT: Duration = Duration::from_secs(90);
 const CLOUD_EXTRACT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 impl Runner {
@@ -284,9 +280,7 @@ impl Runner {
         finish("proposed", String::new(), String::new(), Some(prop.id)).await;
     }
 
-    /// Routes extraction to the originating chat's harness Fast tier for
-    /// normal chats, and to the workspace's local model for `local_only` chats
-    /// (or as fallback when no cloud harness is configured).
+    /// Routes extraction to the originating chat's harness Fast tier.
     ///
     /// Returns `(raw_output, model_used, skip_reason)`.
     async fn extract_skill_for_job(
@@ -296,104 +290,14 @@ impl Runner {
         active_skills: &[ActiveSkill],
         rejected: &[Proposal],
     ) -> Result<(String, String, String), AppError> {
-        let use_local =
-            job.local_only || job.harness == HARNESS_LOCAL || job.harness.trim().is_empty();
-        if use_local {
-            match self
-                .extract_skill_local(ctx, job, active_skills, rejected)
-                .await
-            {
-                Ok((raw, model)) => return Ok((raw, model, String::new())),
-                Err(lerr) => {
-                    if job.local_only {
-                        return Ok((String::new(), String::new(), "local_only_no_model".into()));
-                    }
-                    // If harness was empty and no local model exists, skip cleanly instead of failing.
-                    if job.harness.trim().is_empty() {
-                        return Ok((String::new(), String::new(), "no_extractor_model".into()));
-                    }
-                    return Err(lerr);
-                }
-            }
+        if job.harness.trim().is_empty() {
+            return Ok((String::new(), String::new(), "no_extractor_model".into()));
         }
 
-        match self
+        let (raw, model) = self
             .extract_skill_cloud_fast(ctx, job, active_skills, rejected)
-            .await
-        {
-            Ok((raw, model)) => Ok((raw, model, String::new())),
-            Err(cerr) => {
-                // If the cloud harness key isn't configured, try local model before failing.
-                if let Ok((lraw, lmodel)) = self
-                    .extract_skill_local(ctx, job, active_skills, rejected)
-                    .await
-                {
-                    return Ok((lraw, lmodel, String::new()));
-                }
-                Err(cerr)
-            }
-        }
-    }
-
-    async fn extract_skill_local(
-        &self,
-        ctx: &Ctx,
-        job: &MiningJob,
-        active_skills: &[ActiveSkill],
-        rejected: &[Proposal],
-    ) -> Result<(String, String), AppError> {
-        let lm_svc = localmodel::Service {
-            pool: self.pool.clone(),
-            secret_box: self.secret_box.clone(),
-            http: None,
-            apple_foundation_token: None,
-        };
-        let (prov, model_name, api_key) =
-            match lm_svc.resolve_local_model(job.workspace_id, "fast").await {
-                Ok(v) => v,
-                Err(_) => {
-                    lm_svc
-                        .resolve_local_model(job.workspace_id, "default")
-                        .await?
-                }
-            };
-        let ctx_window = local_model_context_window(&prov, &model_name);
-        let compact = prov.kind == KIND_APPLE_FOUNDATION
-            || (ctx_window > 0 && ctx_window <= LOCAL_COMPACT_CONTEXT_THRESHOLD);
-        let (sys_prompt, user_prompt) =
-            build_extraction_prompt(job, active_skills, rejected, compact);
-
-        let req = ChatCompletionRequest {
-            base_url: prov.base_url,
-            api_key,
-            model: model_name.clone(),
-            messages: vec![
-                ChatMessage {
-                    role: "system".into(),
-                    content: sys_prompt,
-                    ..ChatMessage::default()
-                },
-                ChatMessage {
-                    role: "user".into(),
-                    content: user_prompt,
-                    ..ChatMessage::default()
-                },
-            ],
-            ..ChatCompletionRequest::default()
-        };
-        let tctx = ctx.child();
-        let client = localmodel::Client::new(None);
-        let res = tokio::time::timeout(
-            LOCAL_EXTRACT_TIMEOUT,
-            client.chat_completion_stream(&req, &mut |_| {}, &tctx.cancel),
-        )
-        .await
-        .map_err(|_| {
-            tctx.cancel.cancel();
-            AppError::internal("local skill extraction timed out")
-        })?
-        .map_err(AppError::internal)?;
-        Ok((res.content, format!("local:{model_name}")))
+            .await?;
+        Ok((raw, model, String::new()))
     }
 
     async fn extract_skill_cloud_fast(

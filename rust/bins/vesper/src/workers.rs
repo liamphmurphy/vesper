@@ -22,7 +22,7 @@ use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, DbSecrets, PrSyncer, Revealer};
-use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
+use vesper_harness::agentdef::{HARNESSES, Mode, Resolved};
 use vesper_node_proto::{
     NodePowerState, RepoCheckoutSpec, RunnerPolicyMode, ServerFrame, TurnJobKind, TurnJobRequest,
 };
@@ -299,16 +299,12 @@ impl AppWorkers {
         let (explain_wake_tx, explain_wake_rx) = mpsc::channel::<()>(1);
         {
             let pool = deps.pool.clone();
-            let secret_box = deps.secret_box.clone();
             let wake_rx = explain_wake_rx;
             let cancel = cancel.clone();
             tasks.push((
                 "approval-explainer",
                 tokio::spawn(async move {
-                    crate::approval_explainer::run_approval_explainer(
-                        pool, secret_box, wake_rx, cancel,
-                    )
-                    .await;
+                    crate::approval_explainer::run_approval_explainer(pool, wake_rx, cancel).await;
                 }),
             ));
         }
@@ -3153,12 +3149,9 @@ async fn enqueue_due_skill_mining_for_workspace(pool: &PgPool, workspace_id: Uui
         .recent_rejected(job.workspace_id, 12)
         .await
         .unwrap_or_default();
-    let (sys_prompt, user_prompt) =
-        build_extraction_prompt(&job, &active_skills, &rejected, job.local_only);
+    let (sys_prompt, user_prompt) = build_extraction_prompt(&job, &active_skills, &rejected, false);
 
-    let harness = if job.local_only || job.harness == HARNESS_LOCAL {
-        HARNESS_LOCAL
-    } else if job.harness.trim().is_empty() {
+    let harness = if job.harness.trim().is_empty() {
         HARNESSES[0]
     } else {
         job.harness.trim()
@@ -3785,19 +3778,9 @@ async fn promote_queued_candidates(
             continue;
         }
 
-        let mut reqs = NodeScheduleRequirements::new()
+        let reqs = NodeScheduleRequirements::new()
             .with_allowed_node_ids(allowed_for_harness)
             .merged_with_resolved_spec(&resolved_spec);
-        if harness.trim() == HARNESS_LOCAL
-            && reqs.required_capabilities.is_empty()
-            && let Some(cap) = resolved_spec
-                .get("inference_capability")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            reqs.required_capabilities.push(cap.to_owned());
-        }
 
         let Ok(Some(decision)) = peek_runner_node_for_turn(pool, run_id, &reqs).await else {
             continue;

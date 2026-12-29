@@ -758,7 +758,7 @@ pub fn validate_workflow(g: &WorkflowGraph) -> Vec<WorkflowIssue> {
                 if !c.harness_override.is_empty()
                     && !matches!(
                         c.harness_override.as_str(),
-                        "local" | "claude" | "codex" | "antigravity"
+                        "claude" | "codex" | "antigravity"
                     )
                 {
                     issue(

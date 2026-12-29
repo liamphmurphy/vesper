@@ -166,8 +166,6 @@ pub struct Service {
     pub executor: Option<Arc<dyn CaseExecutor>>,
     pub judge: Option<Arc<dyn RubricJudge>>,
     pub case_timeout: Duration,
-    pub local_model_url: String,
-    pub http_client: reqwest::Client,
 }
 
 impl Service {
@@ -177,8 +175,6 @@ impl Service {
             executor: None,
             judge: None,
             case_timeout: DEFAULT_CASE_TIMEOUT,
-            local_model_url: String::new(),
-            http_client: reqwest::Client::new(),
         }
     }
 
@@ -835,83 +831,10 @@ impl Service {
         if is_dry_run_harness(&req.harness) {
             return Ok(dry_run_execute(&req));
         }
-        if req.harness.eq_ignore_ascii_case("local") && !self.local_model_url.trim().is_empty() {
-            return self.exec_local_openai(&req).await;
-        }
         Err(format!(
             "eval harness {:?} requires a configured chat-turn executor (use \"dry-run\" to score recorded outputs)",
             req.harness
         ))
-    }
-
-    async fn exec_local_openai(&self, req: &ExecRequest) -> Result<ExecResponse, String> {
-        let mut msgs = Vec::with_capacity(2);
-        if !req.case.system_prompt.trim().is_empty() {
-            msgs.push(serde_json::json!({"role": "system", "content": req.case.system_prompt}));
-        }
-        msgs.push(serde_json::json!({"role": "user", "content": req.case.prompt}));
-        let endpoint = format!(
-            "{}/v1/chat/completions",
-            self.local_model_url.trim_end_matches('/')
-        );
-        let resp = self
-            .http_client
-            .post(&endpoint)
-            .json(&serde_json::json!({
-                "model": req.model,
-                "messages": msgs,
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        if status.as_u16() >= 300 {
-            return Err(format!(
-                "local model HTTP {}: {}",
-                status.as_u16(),
-                String::from_utf8_lossy(&bytes).trim()
-            ));
-        }
-        #[derive(Deserialize)]
-        struct RespBody {
-            #[serde(default)]
-            choices: Vec<Choice>,
-            #[serde(default)]
-            usage: Usage,
-        }
-        #[derive(Deserialize)]
-        struct Choice {
-            message: Msg,
-        }
-        #[derive(Deserialize)]
-        struct Msg {
-            #[serde(default)]
-            content: String,
-        }
-        #[derive(Default, Deserialize)]
-        struct Usage {
-            #[serde(default)]
-            prompt_tokens: i64,
-            #[serde(default)]
-            completion_tokens: i64,
-        }
-        let parsed: RespBody = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        let content = parsed
-            .choices
-            .into_iter()
-            .next()
-            .map(|c| c.message.content)
-            .unwrap_or_default();
-        Ok(ExecResponse {
-            output: content,
-            input_tokens: parsed.usage.prompt_tokens,
-            output_tokens: parsed.usage.completion_tokens,
-            cache_read_tokens: 0,
-            latency_ms: 0,
-            model: req.model.clone(),
-            tool_calls: Vec::new(),
-        })
     }
 }
 

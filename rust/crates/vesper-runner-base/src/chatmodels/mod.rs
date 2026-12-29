@@ -22,15 +22,12 @@ mod db_tests;
 mod tests;
 
 use serde::{Deserialize, Serialize};
-use vesper_harness::agentdef::{
-    EFFORTS, HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL,
-};
+use vesper_harness::agentdef::{EFFORTS, HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 use vesper_harness::gocompat::null_default;
 
 pub use auto::{MODEL_AUTO, auto_effort, auto_level, auto_model, mentions_code};
 pub use catalog::{
-    Catalog, DiscoverFn, EFFORT_DEFAULT, LocalModelsFn, PlanModelsFn, PlanQuery, SecretReader,
-    Selection, local_catalog_to_models, local_models_from_pool, local_models_refresh_from_pool,
+    Catalog, DiscoverFn, EFFORT_DEFAULT, PlanModelsFn, PlanQuery, SecretReader, Selection,
 };
 pub use discovery::discover;
 pub use local::{discover_local, discovery_argv, list_over_stdio, parse_agy_models};
@@ -72,13 +69,11 @@ pub(crate) fn label(harness: &str) -> &'static str {
         HARNESS_CLAUDE_CODE => "Claude Code",
         HARNESS_CODEX => "Codex",
         HARNESS_ANTIGRAVITY => "Antigravity",
-        HARNESS_LOCAL => "Local",
         _ => "",
     }
 }
 
-/// The cloud/CLI harnesses a chat can use, in picker order. Configured
-/// local providers are appended as `local` when present.
+/// The harnesses a chat can use, in picker order.
 pub(crate) const CHAT_HARNESSES: [&str; 3] =
     [HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_ANTIGRAVITY];
 
