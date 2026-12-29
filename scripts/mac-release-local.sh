@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Vesper-arm64.dmg on an Apple Silicon Mac and publishes it (with
 # agent-base.erofs) to a GitHub release — a local fallback when CI's macos-26
-# runner is queued or slow. Mirrors .github/workflows/mac-release.yml.
+# runner is queued or slow. Mirrors .github/workflows/release.yml.
 #
 # Examples:
 #   scripts/mac-release-local.sh v0.3.0 --from-run
@@ -18,16 +18,16 @@ usage() {
 Usage: scripts/mac-release-local.sh <tag> [options]
 
 Build Vesper-arm64.dmg locally on an Apple Silicon Mac and publish it to a
-GitHub release, matching .github/workflows/mac-release.yml.
+GitHub release, matching .github/workflows/release.yml.
 
 Arguments:
   <tag>                 Release tag, e.g. v0.3.0 or v0.3.0-rc.1 (must match
                         vMAJOR.MINOR.PATCH[-suffix] and exist as a git tag).
 
 Options:
-  --from-run [RUN_ID]   Download kernel + rootfs artifacts from a mac-release
+  --from-run [RUN_ID]   Download kernel + rootfs artifacts from a release
                         workflow run (omit RUN_ID or pass 'auto' to pick the
-                        latest mac-release run for <tag>). Avoids Docker on
+                        latest release run for <tag>). Avoids Docker on
                         macOS and guarantees the bundled checksum matches CI.
   --build-images        Run deploy/microvm/build-images.sh --kernel --rootfs
                         locally before building the DMG.
@@ -135,7 +135,7 @@ done
 
 [[ -n "$tag" ]] || { usage >&2; exit 1; }
 
-# Semver only, matching mac-release.yml and Updates.swift.
+# Semver only, matching release.yml and Updates.swift.
 if ! [[ "$tag" =~ ^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.-]{1,64})?$ ]]; then
   die "tag '$tag' isn't vMAJOR.MINOR.PATCH (optionally -suffix)"
 fi
@@ -196,14 +196,14 @@ img_dir="${VESPER_IMAGES_DIR:-${HOME}/.cache/vesper/images}"
 if [[ -n "$from_run" ]]; then
   run_id="$from_run"
   if [[ "$run_id" == "auto" ]]; then
-    log "looking up latest mac-release workflow run for ${tag}"
+    log "looking up latest release workflow run for ${tag}"
     run_id="$(gh run list "${gh_repo_args[@]}" \
-      --workflow mac-release.yml \
+      --workflow release.yml \
       --branch "$tag" \
       --limit 5 \
       --json databaseId \
       --jq '.[0].databaseId // empty')"
-    [[ -n "$run_id" ]] || die "no mac-release.yml run found for tag ${tag}; pass --from-run <run-id> explicitly"
+    [[ -n "$run_id" ]] || die "no release.yml run found for tag ${tag}; pass --from-run <run-id> explicitly"
   fi
 
   tmp_dir="$(mktemp -d)"
@@ -229,7 +229,7 @@ fi
 if [[ "$dmg_only" == "0" ]]; then
   [[ -s "${img_dir}/agent-base.erofs" ]] || die "missing ${img_dir}/agent-base.erofs (use --from-run, --build-images, or --dmg-only)"
   [[ -s "${img_dir}/agent-base.erofs.sha256" ]] || die "missing ${img_dir}/agent-base.erofs.sha256"
-  # GitHub release assets are limited to 2 GiB each (matches mac-release.yml).
+  # GitHub release assets are limited to 2 GiB each (matches release.yml).
   erofs_size="$(stat -c %s "${img_dir}/agent-base.erofs" 2>/dev/null || stat -f %z "${img_dir}/agent-base.erofs")"
   if [[ "$erofs_size" -ge 2147483648 ]]; then
     die "agent-base.erofs is ${erofs_size} bytes, over GitHub's 2 GiB release asset limit"

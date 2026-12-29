@@ -211,7 +211,7 @@ Container manifests and OCI Helm charts pushed on `v*` tags are signed keyless w
 ```bash
 cosign verify ghcr.io/liamphmurphy/vesper:v0.8.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp "https://github.com/liamphmurphy/vesper/.github/workflows/release-containers.yml@refs/tags/v.*"
+  --certificate-identity-regexp "https://github.com/liamphmurphy/vesper/.github/workflows/(release|release-containers).yml@refs/tags/v.*"
 ```
 
 ---

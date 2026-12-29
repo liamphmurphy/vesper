@@ -1090,7 +1090,7 @@ Manual click-through checklist:
   builds and signs `macos/build/Vesper.app`, and installs it to `/Applications/Vesper.app`
   (`SKIP_STAGE=1` reuses `macos/staged`; `FORCE_IMAGES=1` forces rebuilding both images; `SKIP_IMAGES=1` skips image checks).
 - `make -C macos dmg` packs the signed app into `macos/build/Vesper-arm64.dmg` (app plus an Applications link, volume "Vesper") with a `.sha256` for releases.
-- Releases: `.github/workflows/mac-release.yml` on a `vX.Y.Z` tag (see [mac-updates.md](mac-updates.md)).
+- Releases: `.github/workflows/release.yml` on a `vX.Y.Z` tag (see [mac-updates.md](mac-updates.md)).
 - Web: `npm --prefix web test`, `npm --prefix web run lint`, `npx --prefix web tsc --noEmit -p web`.
 - Server: see AGENTS.md "Running the server tests".
 
