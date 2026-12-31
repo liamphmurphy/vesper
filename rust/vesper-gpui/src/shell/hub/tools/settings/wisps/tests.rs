@@ -16,7 +16,7 @@ fn settings(
                 cx,
                 move |method, path, body| match path {
                     "/api/v1/me" | "/api/v1/personas" | "/api/v1/chat-spaces" | "/api/v1/api-secrets" => Ok(json!({})),
-                    "/api/v1/wisps" | "/api/v1/wisps?include_finished=true" => Ok(json!({"wisps":[{
+                    "/api/v1/persona-tasks" | "/api/v1/persona-tasks?include_finished=true" => Ok(json!({"tasks":[{
                         "id":"wisp-1","chat_id":"chat-1","title":"Build watch","status":"paused_user",
                         "original_prompt":"Check the build","updated_at":"2026-12-16T07:30:00Z",
                         "notify_policy":{"text":"Only on failure"},"interval_sec":21600,"max_spend_usd":2,
@@ -85,12 +85,12 @@ fn wisps_and_automatic_release_require_separate_confirmation(cx: &mut TestAppCon
         }
         Ok(saved.clone())
     });
-    click(&mut ui, "settings-pane-wisps");
+    click(&mut ui, "settings-pane-tasks");
     assert_saved(&ui, &ws, false, 0);
     assert!(ui.debug_bounds("new-wisp").is_none());
     assert!(ui.debug_bounds("hub-Resume").is_none());
     click(&mut ui, "wisps-switch");
-    assert!(ui.debug_bounds("hub-Turn on Wisps").is_some());
+    assert!(ui.debug_bounds("hub-Turn on Background tasks").is_some());
     ui.simulate_keystrokes("escape");
     ui.run_until_parked();
     ui.update(|w, cx| {
@@ -117,10 +117,10 @@ fn wisps_and_automatic_release_require_separate_confirmation(cx: &mut TestAppCon
     });
     ui.simulate_event(KeyUpEvent { keystroke: enter });
     ui.run_until_parked();
-    click(&mut ui, "hub-Turn on Wisps");
+    click(&mut ui, "hub-Turn on Background tasks");
     assert_saved(&ui, &ws, true, 1);
     click(&mut ui, "new-wisp");
-    assert!(ui.debug_bounds("hub-Draft Wisp").is_some());
+    assert!(ui.debug_bounds("hub-Draft background task").is_some());
     ui.simulate_keystrokes("escape");
     ui.run_until_parked();
     click(&mut ui, "wisps-auto-release");
@@ -134,7 +134,7 @@ fn wisps_and_automatic_release_require_separate_confirmation(cx: &mut TestAppCon
     assert_saved(&ui, &ws, true, 1);
     assert_eq!(writes.borrow().len(), 1);
     click(&mut ui, "wisps-switch");
-    click(&mut ui, "hub-Turn off Wisps");
+    click(&mut ui, "hub-Turn off Background tasks");
     assert_saved(&ui, &ws, false, 2);
     assert_eq!(writes.borrow().len(), 2);
 }
@@ -145,7 +145,7 @@ fn wisps_retry_reads_the_latest_revision_before_a_new_confirmation(cx: &mut Test
     let recorded = requests.clone();
     let mut reads = 0;
     let mut writes = 0;
-    let (ws, mut ui) = settings(cx, 760., "wisps", move |method, path, body| {
+    let (ws, mut ui) = settings(cx, 760., "tasks", move |method, path, body| {
         assert_eq!(path, SETTINGS);
         recorded.borrow_mut().push((method.clone(), body.clone()));
         match method {
@@ -177,7 +177,7 @@ fn wisps_retry_reads_the_latest_revision_before_a_new_confirmation(cx: &mut Test
     click(&mut ui, "hub-Retry");
     assert_saved(&ui, &ws, true, 5);
     click(&mut ui, "wisps-switch");
-    click(&mut ui, "hub-Turn off Wisps");
+    click(&mut ui, "hub-Turn off Background tasks");
     assert_saved(&ui, &ws, true, 5);
     click(&mut ui, "wisps-switch");
     ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
@@ -186,7 +186,7 @@ fn wisps_retry_reads_the_latest_revision_before_a_new_confirmation(cx: &mut Test
     assert_saved(&ui, &ws, true, 8);
     assert_eq!(requests.borrow().len(), 4);
     click(&mut ui, "wisps-switch");
-    click(&mut ui, "hub-Turn off Wisps");
+    click(&mut ui, "hub-Turn off Background tasks");
     assert_saved(&ui, &ws, false, 9);
     assert_eq!(requests.borrow().len(), 5);
 }
@@ -195,7 +195,7 @@ fn wisps_retry_reads_the_latest_revision_before_a_new_confirmation(cx: &mut Test
 fn wisps_resume_one_errand_without_an_immediate_paid_check(cx: &mut TestAppContext) {
     let writes = Rc::new(RefCell::new(vec![]));
     let recorded = writes.clone();
-    let (ws, mut ui) = settings(cx, 760., "wisps", move |method, path, body| {
+    let (ws, mut ui) = settings(cx, 760., "tasks", move |method, path, body| {
         if method == Method::GET && path == SETTINGS {
             return Ok(response(true, 1));
         }
@@ -229,10 +229,10 @@ fn wisps_resume_one_errand_without_an_immediate_paid_check(cx: &mut TestAppConte
 fn wisp_editor_keeps_the_draft_and_retries_the_same_revision(cx: &mut TestAppContext) {
     let writes = Rc::new(RefCell::new(Vec::new()));
     let recorded = writes.clone();
-    let (ws, mut ui) = settings(cx, 1280., "wisps", move |method, path, body| match path {
+    let (ws, mut ui) = settings(cx, 1280., "tasks", move |method, path, body| match path {
         SETTINGS => Ok(response(true, 1)),
         "/api/v1/runner-nodes" => Ok(json!({"nodes":[]})),
-        "/api/v1/wisps/wisp-1" => {
+        "/api/v1/persona-tasks/wisp-1" => {
             assert_eq!(method, Method::PUT);
             let mut requests = recorded.borrow_mut();
             requests.push(body);
@@ -251,7 +251,7 @@ fn wisp_editor_keeps_the_draft_and_retries_the_same_revision(cx: &mut TestAppCon
             s.interface_scale = 1.75;
             s.hub.appearance.contrast = true;
             s.hub.appearance.still = true;
-            let original = s.hub.data(ERRANDS)["wisps"][0].clone();
+            let original = s.hub.data(ERRANDS)["tasks"][0].clone();
             s.edit_errand(&json!({"id":"second","title":"Another check"}), w, cx);
             assert!(s.hub.tools.prefs.wisps.drafts.contains_key("wisp-1"));
             s.edit_errand(&original, w, cx);
@@ -279,9 +279,9 @@ fn wisp_undo_replaces_the_countdown_and_prevents_a_late_release(cx: &mut TestApp
     let clock = cx.executor();
     let decisions = Rc::new(RefCell::new(Vec::new()));
     let seen = decisions.clone();
-    let (ws, mut ui) = settings(cx, 760., "wisps", move |method, path, body| {
+    let (ws, mut ui) = settings(cx, 760., "tasks", move |method, path, body| {
         if method == Method::POST {
-            assert_eq!(path, "/api/v1/wisps/drafts/demo/release");
+            assert_eq!(path, "/api/v1/persona-tasks/drafts/demo/release");
             seen.borrow_mut().push(body);
         }
         Ok(response(true, 1))

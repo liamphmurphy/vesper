@@ -2,7 +2,11 @@
 use super::*;
 
 pub(super) fn is_draft(v: &Value) -> bool {
-    v["draft_contract"]["lifetime"] == "standing" || v["draft_contract"]["surface"] == "wisp"
+    v["draft_contract"]["lifetime"] == "standing"
+        || matches!(
+            v["draft_contract"]["surface"].as_str(),
+            Some("persona_task" | "wisp")
+        )
 }
 
 pub(super) fn policy(d: &Value) -> &str {
@@ -217,7 +221,7 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             }
         }
         if matched && !compatible && placement::mode(p) == "require" && !editing {
-            row("Will wait",if update {"No matching microVM. Change placement in Wisp details to authorize a host."}else{"No matching runner in this execution mode. Choose Edit Wisp to change execution or targets."}.into());
+            row("Will wait",if update {"No matching microVM. Change placement in task details to authorize a host."}else{"No matching runner in this execution mode. Choose Edit task to change execution or targets."}.into());
         }
     }
     if !compact {
@@ -233,7 +237,7 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
             row(
                 "Notify me",
                 if policy(d).is_empty() {
-                    "Edit the Wisp to add a notification rule.".into()
+                    "Edit the task to add a notification rule.".into()
                 } else {
                     policy(d).into()
                 },
@@ -250,7 +254,7 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
         }
     }
     if d["unlimited"] != true && d["max_spend_usd"].as_f64().is_some_and(|v| v <= 0.) && !editing {
-        row("Budget", "Edit the Wisp to set a positive limit.".into());
+        row("Budget", "Edit the task to set a positive limit.".into());
     }
     if expanded && !editing {
         let verifier = &d["verifier"];
@@ -320,7 +324,7 @@ pub(super) fn art_controls(
             }
             let target = target.clone();
             let description = "Describe a companion, such as a little owl with a welding mask. This uses one model call and keeps your contract edits.";
-            let sheet = hub::Sheet::new("Wisp character", description).area("Appearance", "", w, cx);
+            let sheet = hub::Sheet::new("Task character", description).area("Appearance", "", w, cx);
             ws.wisp_prompt(sheet, Some(chat.clone()), w, cx, move |s, v, _, cx| {
                 if !s.card_allowed(i, &target) {
                     s.close_sheet(cx);

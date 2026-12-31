@@ -70,7 +70,7 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Skill => "Approve skill",
             Push => "Push once",
             Goal if v["draft_contract"]["updates_goal_id"].is_string() => "Apply changes",
-            Goal if wisp::is_draft(v) => "Release Wisp",
+            Goal if wisp::is_draft(v) => "Release background task",
             Goal => "Start goal",
             Secret => "Save secret",
             Connector if v["auth_kind"] == "oauth" => "Connect with OAuth",
@@ -767,7 +767,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(rgb(style::BLUE))
-                                .child("Wisp draft"),
+                                .child("Background task draft"),
                         )
                     })
                     .child(
@@ -776,7 +776,7 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(
                                 if v["draft_contract"]["updates_goal_id"].is_string() {
-                                    "Wisp changes"
+                                    "Background task changes"
                                 } else if is_wisp {
                                     field(&v["draft_contract"], "title")
                                 } else {
@@ -1143,7 +1143,7 @@ impl Workspace {
                     .label(match (kind, expanded) {
                         (Skill, false) => "Preview SKILL.md",
                         (Skill, true) => "Hide SKILL.md",
-                        (Goal, false) if is_wisp => "Review Wisp",
+                        (Goal, false) if is_wisp => "Review task",
                         (_, true) => "Less",
                         _ => "Details",
                     })

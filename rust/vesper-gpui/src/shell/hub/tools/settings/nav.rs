@@ -27,7 +27,12 @@ fn matches(query: &str) -> Vec<Hit> {
             "deep standard fast parent model effort",
             0,
         ),
-        ("runners", "Placement", "labels defaults always-on wisp", 3),
+        (
+            "runners",
+            "Placement",
+            "labels defaults always-on background tasks",
+            3,
+        ),
         ("runners", "Host folders", "workspace checkout", 1),
         ("runners", "Environment & cache", "toolbox storage", 2),
         (
@@ -300,7 +305,7 @@ impl Workspace {
                 "Reusable prompts   ·   Type / in the composer to insert a template"
             }
             "personas" => "Workspace personas   ·   Choose defaults and review permissions",
-            "wisps" => "Background errands   ·   Your account in this workspace",
+            "tasks" => "Background tasks   ·   Your account in this workspace",
             "secrets" => "Vesper workspace   ·   Access is limited by provider, Space and host.",
             "connectors" => "Vesper workspace   ·   Review which tools a persona can use.",
             "mail" => {
@@ -339,7 +344,7 @@ impl Workspace {
         let name = PANES.iter().find(|v| v.0 == page).unwrap().1;
         let palette = p.destination.as_deref() == Some("Palette");
         let content = match page {
-            "wisps" => self.wisps_pane(width, cx),
+            "tasks" => self.wisps_pane(width, cx),
             "sign-in" => self.personal_pane(page, cx),
             "workspace" => self.workspace_settings(cx),
             "runners" => self.runner_settings(page, cx),
@@ -471,7 +476,7 @@ mod tests {
         assert_eq!(hits.len(), 3);
         assert!(hits.contains(&("appearance", "Palette", 0)));
         assert!(matches("media providers").contains(&("workspace", "Media providers", 1)));
-        assert!(matches("wisps").contains(&("wisps", "Wisps", 0)));
+        assert!(matches("tasks").contains(&("tasks", "Background Tasks", 0)));
         assert!(matches("war room").contains(&("workspace", "Features", 3)));
         assert!(matches("flashcards").contains(&("workspace", "Features", 3)));
     }

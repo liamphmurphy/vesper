@@ -46,26 +46,131 @@ impl Workspace {
             .map(|p| p.name.as_str())
     }
 
-    pub(in crate::shell) fn open_first_wisp_chat(&mut self, w: &mut Window, cx: &mut Cx) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let selected = self
-            .wisp_rows()
-            .find(|v| is_thread(v) && title(v).to_lowercase().contains(&query))
-            .map(|v| string(v, "chat_id"));
-        if let Some(chat) = selected {
-            self.hub_open(&format!("/chat/{chat}"), w, cx);
+    pub(in crate::shell) fn persona_streams_section(&self, cx: &Cx) -> Option<Div> {
+        let visible: Vec<_> = self
+            .personas
+            .iter()
+            .filter(|p| !self.hidden_personas.contains(&p.id))
+            .collect();
+        if visible.is_empty() {
+            return None;
         }
+        let current = &self.pages[self.nav.current()];
+        let mut section = stack()
+            .debug_selector(|| "persona-streams-section".into())
+            .gap(px(2.))
+            .mb_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .mt(px(8.))
+                    .mb_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(hig::SOFT))
+                    .child("Persona Streams"),
+            );
+        for (i, persona) in visible.into_iter().enumerate() {
+            let mut active = 0usize;
+            let mut attention = false;
+            for task in self.wisp_rows() {
+                if task["worker_persona_id"].as_str() == Some(persona.id.as_str())
+                    && !finished(task)
+                {
+                    active += 1;
+                    attention |= needs_you(task);
+                }
+            }
+            let selected = current.extra["is_stream"] == true
+                && current.options.persona.as_deref() == Some(persona.id.as_str());
+            let portrait = self.portraits.get(&persona.name).unwrap_or(&Value::Null);
+            let id = persona.id.clone();
+            let selector = format!("persona-stream-{id}");
+            let a11y = if active == 0 {
+                format!("{} stream", persona.name)
+            } else if attention {
+                format!("{} stream, {active} active tasks, needs you", persona.name)
+            } else {
+                format!("{} stream, {active} active tasks", persona.name)
+            };
+            section = section.child(
+                Button::new(("persona-stream", i))
+                    .ghost()
+                    .small()
+                    .debug_selector(move || selector.clone())
+                    .w_full()
+                    .h(px(30.))
+                    .px_2()
+                    .justify_start()
+                    .rounded(px(7.))
+                    .accessibility_label(a11y)
+                    .tooltip(format!("Open {} stream", persona.name))
+                    .when(selected, |b| {
+                        b.bg(rgb(hig::SELECTED))
+                            .text_color(rgb(hig::BLUE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(character::badge(&persona.name, portrait))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .child(persona.name.clone()),
+                            )
+                            .when(active > 0, |r| {
+                                r.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(rgb(if attention {
+                                            hig::SELECTED
+                                        } else {
+                                            hig::SUNKEN
+                                        }))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if attention {
+                                            hig::ORANGE
+                                        } else {
+                                            MUTED
+                                        }))
+                                        .child(if attention {
+                                            format!("{active} · needs you")
+                                        } else {
+                                            active.to_string()
+                                        }),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.open_persona_stream(id.clone(), w, cx);
+                    })),
+            );
+        }
+        Some(section)
     }
 
     pub(in crate::shell::hub) fn wisp_list_message(&self, empty: &str, cx: &Cx) -> Option<Div> {
         if self.hub.pending.contains_key(LIST) && self.hub.data(LIST).is_null() {
-            return Some(meta("Loading Wisps…"));
+            return Some(meta("Loading background tasks…"));
         }
-        if self.hub.failed.contains(&LIST) || !self.hub.data(LIST)["wisps"].is_array() {
+        if self.hub.failed.contains(&LIST) || !self.hub.data(LIST)["tasks"].is_array() {
             return Some(
                 row()
                     .flex_wrap()
-                    .child(meta("Couldn’t load Wisps.").flex_1())
+                    .child(meta("Couldn’t load background tasks.").flex_1())
                     .child(
                         button("retry-wisps", "Retry")
                             .on_click(cx.listener(|s, _, w, cx| s.refresh_wisps(w, cx))),
@@ -169,11 +274,11 @@ impl Workspace {
     }
 
     pub(in crate::shell::hub) fn new_wisp_button(&self, cx: &Cx) -> Button {
-        button("draft-new-wisp", "New Wisp")
+        button("draft-new-wisp", "New background task")
             .text_color(rgb(BLUE))
             .on_click(cx.listener(|s, _, w, cx| {
                 s.close_needs_tray();
-                s.hub_open("/wisps/new", w, cx);
+                s.hub_open("/tasks/new", w, cx);
             }))
     }
 
@@ -310,10 +415,10 @@ impl Workspace {
                             .map(|item| self.wisp_decision_row(item, cx)),
                     )
             })
-            .child(heading("Your Wisps"))
+            .child(heading("Your background tasks"))
             .children(self.wisp_list_message(
                 if self.wisp_rows().next().is_none() {
-                    "No Wisps yet."
+                    "No background tasks yet."
                 } else {
                     ""
                 },
@@ -337,7 +442,7 @@ impl Workspace {
                     ),
             )
             .when(update_items.is_empty() && summaries.is_empty(), |v| {
-                v.child(meta("No Wisp updates yet."))
+                v.child(meta("No background task updates yet."))
             })
             .children(
                 update_items
@@ -356,12 +461,12 @@ impl Workspace {
                     .border_b_1()
                     .border_color(rgb(BORDER))
                     .child(
-                        label("Mission Control / Wisps")
+                        label("Mission Control / Tasks")
                             .text_size(rems(1.125))
                             .flex_1(),
                     )
                     .when(!show_list, |v| {
-                        v.child(button("wisp-back", "Back to Wisps").on_click(cx.listener(
+                        v.child(button("wisp-back", "Back to tasks").on_click(cx.listener(
                             |s, _, w, cx| {
                                 s.hub.wisps.compact_detail = false;
                                 w.focus(&s.hub.wisps.row_focus, cx);
@@ -371,9 +476,9 @@ impl Workspace {
                     })
                     .when(self.wisp_enabled(), |v| v.child(self.new_wisp_button(cx)))
                     .child(
-                        button("wisp-settings", "Wisps settings").on_click(cx.listener(
+                        button("wisp-settings", "Background task settings").on_click(cx.listener(
                             |s, _, w, cx| {
-                                s.hub_open("/settings/wisps", w, cx);
+                                s.hub_open("/settings/tasks", w, cx);
                             },
                         )),
                     ),
@@ -451,7 +556,7 @@ impl Workspace {
                     let target = goal.clone();
                     let base = previous.clone();
                     let sheet = Sheet::new(
-                        "Wisp placement",
+                        "Background task placement",
                         "Direct host access permits files outside the sandbox on every check.",
                     );
                     let sheet = placement::controls(sheet, &previous, Some(host), w, cx).action(
@@ -463,7 +568,7 @@ impl Workspace {
                                 "previous":base, "previous_host":host,
                                 "placement":policy, "allow_host":direct
                             });
-                            let path = format!("/api/v1/wisps/{target}/placement");
+                            let path = format!("/api/v1/persona-tasks/{target}/placement");
                             s.sheet_request(Method::PUT, path, Some(body), w, cx, |s, _, w, cx| {
                                 s.close_sheet(cx);
                                 s.refresh_wisps(w, cx);
@@ -676,7 +781,7 @@ impl Workspace {
                             .child(contract)
                             .when(!enabled && !finished(item), |v| {
                                 v.child(meta(
-                                    "Enable Wisps in Settings to wake or steer this errand.",
+                                    "Enable Background tasks in Settings to wake or steer this task.",
                                 ))
                             })
                             .when_some(spend.zip(budget), |v, (spend, limit)| {

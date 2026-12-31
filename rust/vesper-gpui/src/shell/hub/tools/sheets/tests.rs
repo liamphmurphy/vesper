@@ -154,7 +154,7 @@ fn wisp_retries_keep_text_and_reuse_the_key_only_for_uncertain_delivery(cx: &mut
                 cx,
                 move |method, path, body| {
                     if method == Method::POST {
-                        assert_eq!(path, "/api/v1/wisps/draft");
+                        assert_eq!(path, "/api/v1/persona-tasks/draft");
                         log.borrow_mut().push(body);
                         return match log.borrow().len() {
                             1 => Err("Lost response"),
@@ -162,7 +162,7 @@ fn wisp_retries_keep_text_and_reuse_the_key_only_for_uncertain_delivery(cx: &mut
                             _ => Ok(json!({"id":"draft-1","status":"pending"})),
                         };
                     }
-                    if path == "/api/v1/wisps/drafts/draft-1" {
+                    if path == "/api/v1/persona-tasks/drafts/draft-1" {
                         return Ok(json!({"status":"ready","character_svg":"owl"}));
                     }
                     Ok(json!({}))

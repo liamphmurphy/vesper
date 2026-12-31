@@ -786,7 +786,7 @@ impl Workspace {
                         .min_h(px(48.))
                         .child(pref_status(format!("{active} active"), GREEN))
                         .child(meta(
-                            "All remote MCPs run server-side (always available to Wisps)",
+                            "All remote MCPs run server-side (always available to background tasks)",
                         )),
                 ),
             );
@@ -993,7 +993,9 @@ impl Workspace {
                 Glyph::Sparkles,
             ))
             .child(div().flex_1())
-            .child(meta("Suggested Wisps pair straight onto each connector"));
+            .child(meta(
+                "Suggested background tasks pair straight onto each connector",
+            ));
 
         let mut chips = row().flex_wrap().gap_2();
         for (idx, title) in [
@@ -1064,7 +1066,7 @@ impl Workspace {
                     pref_button(btn)
                 }
             };
-            let wisp = preset.get("suggested_wisp").filter(|w| w.is_object());
+            let wisp = preset.get("suggested_task").filter(|w| w.is_object());
             let wisp_row = wisp.map(|w| {
                 let wisp_title = string(w, "title");
                 let wisp_prompt = string(w, "prompt");
@@ -1075,7 +1077,7 @@ impl Workspace {
                     .border_t_1()
                     .border_color(rgb(BORDER))
                     .child(hig::icon(Glyph::Sparkles, BLUE, 13.))
-                    .child(meta(format!("Wisp: {wisp_title}")).flex_1().min_w_0())
+                    .child(meta(format!("Task: {wisp_title}")).flex_1().min_w_0())
                     .when(is_connected && !wisp_prompt.is_empty(), |r| {
                         r.child(
                             Button::new(("catalog-wisp", i))

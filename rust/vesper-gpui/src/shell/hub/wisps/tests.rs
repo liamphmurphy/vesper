@@ -71,6 +71,9 @@ fn schedule_prefers_the_list_and_falls_back_to_enabled_sources() {
     wisp["status"] = json!("paused_user");
     assert_eq!(next_wake(&wisp, &detail), None);
     assert!(is_thread(
+        &json!({"chat_id":"errand","surface":"persona_task","lifetime":"bounded"})
+    ));
+    assert!(is_thread(
         &json!({"chat_id":"errand","surface":"wisp","lifetime":"bounded"})
     ));
     assert!(!is_thread(
@@ -93,9 +96,18 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
             let mut ws = Workspace::new(w, cx);
             ws.reference(true, w, cx);
             ws.hub.appearance.still = true;
+            ws.update_personas(
+                &json!({"personas":[
+                    {"id":"persona-1","name":"Judy","is_default":true,"in_chat_list":true},
+                    {"id":"persona-hidden","name":"Hidden","in_chat_list":false}
+                ]}),
+                w,
+                cx,
+            );
             let mut wisp = json!({
                 "id": "watch", "chat_id": "watch-thread",
-                "surface": "wisp", "lifetime": "standing",
+                "worker_persona_id": "persona-1",
+                "surface": "persona_task", "lifetime": "standing",
                 "title": "Build watch", "status": "waiting_wake",
                 "original_prompt": "Watch the builds.",
                 "last_summary": "Build passed.", "last_verdict": "quiet"
@@ -103,11 +115,17 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
             ws.client = Some(crate::live::documents_fixture(
                 cx,
                 move |method, path, body| match (method, path) {
-                    (Method::GET, "/api/v1/wisps/settings") => json!({"enabled": true}),
-                    (Method::GET, "/api/v1/wisps?include_finished=true") => {
-                        json!({"wisps": [wisp]})
+                    (Method::GET, "/api/v1/persona-tasks/settings") => json!({"enabled": true}),
+                    (Method::GET, "/api/v1/persona-tasks?include_finished=true") => {
+                        json!({"tasks": [wisp]})
                     }
                     (Method::GET, "/api/v1/chats/watch-thread/goal") => json!({"goal": wisp}),
+                    (Method::POST, "/api/v1/personas/persona-1/stream") => {
+                        json!({"id": "stream-chat-1", "is_stream": true})
+                    }
+                    (Method::GET, "/api/v1/chats/stream-chat-1") => {
+                        json!({"id": "stream-chat-1", "title": "Judy", "is_stream": true})
+                    }
                     (Method::POST, "/api/v1/goals/watch/sleep") => {
                         wisp["status"] = json!("paused_user");
                         wisp.clone()
@@ -144,7 +162,7 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
         ui.run_until_parked();
     };
     click(&mut ui, "hub-");
-    click(&mut ui, "hub-Wisps");
+    click(&mut ui, "hub-Tasks");
     click(&mut ui, "wisp-row-watch");
     ui.read(|cx| {
         assert_eq!(ws.read(cx).route(), Some(Route::Mission));
@@ -177,16 +195,15 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
     });
     assert_eq!(attempts.get(), 2);
     click(&mut ui, "section-Chats");
-    click(&mut ui, "hub-Wisps");
-    assert!(ui.debug_bounds("wisp-row-watch").is_some());
-    click(&mut ui, "hub-All chats");
-    ui.read(|cx| assert!(!ws.read(cx).wisp_chat_filter()));
-    // The filter spans the sidebar as one segmented control with equal halves.
-    let sidebar = ui.debug_bounds("area-sidebar").unwrap();
-    let filter = ui.debug_bounds("chat-wisps-filter").unwrap();
-    let all = ui.debug_bounds("hub-All chats").unwrap();
-    let wisps = ui.debug_bounds("hub-Wisps").unwrap();
-    assert!(filter.size.width >= sidebar.size.width - px(32.));
-    assert!((all.size.width - wisps.size.width).abs() <= px(1.));
-    assert!(wisps.right() >= filter.right() - px(6.));
+    assert!(ui.debug_bounds("persona-streams-section").is_some());
+    assert!(ui.debug_bounds("persona-stream-persona-1").is_some());
+    assert!(ui.debug_bounds("persona-stream-persona-hidden").is_none());
+    click(&mut ui, "persona-stream-persona-1");
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert_eq!(
+            s.pages[s.nav.current()].existing.as_deref(),
+            Some("stream-chat-1")
+        );
+    });
 }

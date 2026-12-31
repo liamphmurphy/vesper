@@ -383,7 +383,7 @@ impl Ticket {
                 let goal = v["draft_contract"]["updates_goal_id"].as_str()?;
                 uuid::Uuid::parse_str(goal).ok()?;
                 (
-                    format!("wisps/{goal}/contract"),
+                    format!("persona-tasks/{goal}/contract"),
                     Some(json!({"proposal_id":id})),
                 )
             }

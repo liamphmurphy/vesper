@@ -18,10 +18,10 @@ impl Workspace {
         let mut owners = vec![("default".to_owned(), "Default persona".to_owned())];
         owners.extend(self.personas.iter().map(|p| (p.id.clone(), p.name.clone())));
         let sheet = Sheet::new(
-            "New Wisp",
+            "New background task",
             "Describe when to check and what deserves a ping. You can describe a character, too. Drafting uses one model call. Review the draft or undo an eligible automatic release.",
         )
-            .area("Errand and optional character", initial, w, cx)
+            .area("Task and optional character", initial, w, cx)
             .choices("Who should handle it?", owners,vec!["default".into()],false)
             .choices("Duration",vec![("standing".into(),"Keep watching".into()),("bounded".into(),"Once".into())],vec!["standing".into()],false);
         self.wisp_prompt(sheet, None, w, cx, |s, v, w, cx| {
@@ -46,7 +46,7 @@ impl Workspace {
         let label = if chat.is_some() {
             "Generate character"
         } else {
-            "Draft Wisp"
+            "Draft background task"
         };
         let standalone = chat.is_none();
         let ready: Ready = Rc::new(ready);
@@ -89,7 +89,7 @@ impl Workspace {
             let (ready, last) = (ready.clone(), last.clone());
             s.sheet_request(
                 Method::POST,
-                "/api/v1/wisps/draft".into(),
+                "/api/v1/persona-tasks/draft".into(),
                 Some(body),
                 w,
                 cx,
@@ -112,7 +112,7 @@ impl Workspace {
                     manual=manual.line("Check every (minutes, minimum 5)","60",w,cx);
                 }
                 manual = placement::controls(manual, &Value::Null, Some(false), w, cx);
-                s.show_sheet(manual.action("Release Wisp",move|s,values,w,cx|{
+                s.show_sheet(manual.action("Release background task",move|s,values,w,cx|{
                     if epoch!=s.account.epoch{return Err("Account changed. Reopen this form.".into());}
                     let prompt=values[0].trim();
                     let policy=values[1].trim();
@@ -126,9 +126,9 @@ impl Workspace {
                     let host=values[i+2]=="host";
                     goal["placement"]=placement::policy(&values[i],&values[i+1],host)?;
                     goal["allow_host"]=json!(host);
-                    s.sheet_request(Method::POST,"/api/v1/wisps".into(),Some(json!({"goal":goal,"persona_id":owner})),w,cx,|s,_,w,cx|{
+                    s.sheet_request(Method::POST,"/api/v1/persona-tasks".into(),Some(json!({"goal":goal,"persona_id":owner})),w,cx,|s,_,w,cx|{
                         s.close_sheet(cx);
-                        s.hub_open("/wisps",w,cx);
+                        s.hub_open("/tasks",w,cx);
                     });
                     Ok(())
                 }),w,cx);
@@ -146,7 +146,10 @@ impl Workspace {
             return;
         }
         let epoch = self.account.epoch;
-        let path = format!("/api/v1/wisps/drafts/{}/release", field(&draft, "id"));
+        let path = format!(
+            "/api/v1/persona-tasks/drafts/{}/release",
+            field(&draft, "id")
+        );
         let cancel_path = path.clone();
         let review = ready.clone();
         let sheet = Sheet::new(
@@ -208,7 +211,7 @@ impl Workspace {
                 // The decision is in flight. Never expose an Undo that can no longer win.
                 s.show_sheet(
                     Sheet::new(
-                        "Releasing Wisp",
+                        "Releasing background task",
                         "Checking permissions and the reviewed contract…",
                     ),
                     w,
@@ -275,7 +278,7 @@ impl Workspace {
                         sh.busy = false;
                         s.sheet_request(
                             Method::GET,
-                            format!("/api/v1/wisps/drafts/{id}"),
+                            format!("/api/v1/persona-tasks/drafts/{id}"),
                             None,
                             w,
                             cx,

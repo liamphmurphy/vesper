@@ -598,14 +598,14 @@ impl Workspace {
         } else if t.kind == Kind::Goal && a == Decision::Approve && wisp::is_draft(t.data()) {
             (
                 if t.data()["draft_contract"]["updates_goal_id"].is_string() {
-                    "Apply these Wisp changes?".into()
+                    "Apply these background task changes?".into()
                 } else {
-                    "Release this Wisp and queue the first check now?".into()
+                    "Release this background task and queue the first check now?".into()
                 },
                 if t.data()["draft_contract"]["updates_goal_id"].is_string() {
                     "Apply changes"
                 } else {
-                    "Release Wisp"
+                    "Release background task"
                 },
             )
         } else {
@@ -724,7 +724,7 @@ impl Workspace {
             if let Some(receipt) = connector::receipt_from_response(t.data(), &v, scope) {
                 if draft_after && !had_auth_url {
                     open_wisp_prompt = receipt
-                        .suggested_wisp
+                        .suggested_task
                         .as_ref()
                         .map(|(_, prompt)| prompt.clone());
                 }

@@ -6,13 +6,12 @@ use vesper_client_chat::chat::wisps::{
 mod tests;
 mod view;
 
-const SETTINGS: &str = "Wisp settings";
-pub(super) const LIST: &str = "Wisp list";
+const SETTINGS: &str = "Background task settings";
+pub(super) const LIST: &str = "Background task list";
 
 pub(super) struct Wisps {
     pub(super) feed: bool,
     compact_detail: bool,
-    chats: bool,
     selected: Option<String>,
     detail: Value,
     detail_failed: bool,
@@ -34,7 +33,6 @@ impl Wisps {
         Self {
             feed: false,
             compact_detail: false,
-            chats: false,
             selected: None,
             detail: Value::Null,
             detail_failed: false,
@@ -54,14 +52,14 @@ impl Wisps {
 }
 
 fn is_thread(wisp: &Value) -> bool {
-    matches!(field(wisp, "surface"), "" | "wisp") && valid(field(wisp, "chat_id"))
+    matches!(field(wisp, "surface"), "" | "wisp" | "persona_task") && valid(field(wisp, "chat_id"))
 }
 
 pub(super) fn title(wisp: &Value) -> &str {
     wisp["title"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Wisp")
+        .unwrap_or("Background task")
 }
 
 pub(super) fn needs_you(wisp: &Value) -> bool {
@@ -154,77 +152,39 @@ impl Workspace {
         self.client.is_some() && self.hub.data(SETTINGS)["enabled"] == true
     }
 
-    pub(in crate::shell) fn wisp_chat_filter(&self) -> bool {
-        self.hub.wisps.chats
-    }
-
     pub(in crate::shell) fn is_wisp_chat(&self, chat: &str) -> bool {
         self.wisp_rows()
             .any(|item| is_thread(item) && item["chat_id"] == chat)
     }
 
-    pub(in crate::shell) fn wisp_chat_filter_control(&self, cx: &Cx) -> Div {
-        // A segmented control spanning the sidebar, like Settings' segments,
-        // so the two filters read as one choice instead of stray buttons.
-        row()
-            .debug_selector(|| "chat-wisps-filter".into())
-            .w_full()
-            .gap_1()
-            .p(px(3.))
-            .rounded_lg()
-            .bg(rgb(hig::SUNKEN))
-            .border_1()
-            .border_color(rgb(hig::LINE))
-            .children(
-                [(false, "All chats"), (true, "Wisps")].map(|(selected, caption)| {
-                    button(("chat-wisps", selected as usize), caption)
-                        .flex_1()
-                        .justify_center()
-                        .when(selected == self.wisp_chat_filter(), |b| {
-                            b.bg(rgb(hig::SELECTED))
-                                .text_color(rgb(hig::BLUE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .accessibility_label(if selected == self.wisp_chat_filter() {
-                            format!("{caption}, selected")
-                        } else {
-                            caption.to_owned()
-                        })
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.hub.wisps.chats = selected;
-                            if selected {
-                                s.refresh_wisps(w, cx);
-                            }
-                            cx.notify();
-                        }))
-                }),
-            )
-    }
-
-    pub(in crate::shell) fn wisp_chats(&self, cx: &Cx) -> Div {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let rows = self
-            .wisp_rows()
-            .filter(|v| is_thread(v) && title(v).to_lowercase().contains(&query));
-        let mut rows = rows.peekable();
-        stack()
-            .gap_1()
-            .children(self.wisp_list_message(
-                if rows.peek().is_some() {
-                    ""
-                } else if query.is_empty() {
-                    "No Wisp chats yet."
-                } else {
-                    "No matches."
-                },
-                cx,
-            ))
-            .children(rows.map(|v| self.wisp_row(v, true, false, cx)))
+    pub(in crate::shell) fn open_persona_stream(
+        &mut self,
+        persona_id: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !valid(&persona_id) {
+            return;
+        }
+        self.request(
+            Method::POST,
+            format!("/api/v1/personas/{persona_id}/stream"),
+            None,
+            w,
+            cx,
+            |s, result, w, cx| {
+                if let Ok(stream) = result
+                    && let Some(chat_id) = stream["id"].as_str().filter(|id| valid(id))
+                {
+                    s.hub_open(&format!("/chat/{chat_id}"), w, cx);
+                }
+            },
+        );
     }
 
     pub(super) fn wisp_rows(&self) -> impl Iterator<Item = &Value> {
         self.hub
-            .rows(LIST, "wisps")
+            .rows(LIST, "tasks")
             .iter()
             .filter(|v| valid(field(v, "id")))
     }
@@ -239,18 +199,18 @@ impl Workspace {
 
     pub(in crate::shell) fn refresh_wisp_settings(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.client.is_some() && !self.hub.pending.contains_key(SETTINGS) {
-            self.fetch_hub(SETTINGS, "wisps/settings".into(), w, cx);
+            self.fetch_hub(SETTINGS, "persona-tasks/settings".into(), w, cx);
         }
     }
 
     pub(super) fn refresh_wisps(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.client.is_some() && !self.hub.pending.contains_key(LIST) {
-            self.fetch_hub(LIST, "wisps?include_finished=true".into(), w, cx);
+            self.fetch_hub(LIST, "persona-tasks?include_finished=true".into(), w, cx);
         }
     }
 
     pub(in crate::shell) fn refresh_visible_wisps(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.wisp_enabled() || self.hub.wisps.feed || self.hub.wisps.chats {
+        if self.wisp_enabled() || self.hub.wisps.feed {
             self.hub.wisps.list_dirty |= self.hub.pending.contains_key(LIST);
             self.refresh_wisps(w, cx);
         }
@@ -295,7 +255,7 @@ impl Workspace {
         let from = self.nav.current();
         self.request(
             Method::GET,
-            "/api/v1/wisps/settings".into(),
+            "/api/v1/persona-tasks/settings".into(),
             None,
             w,
             cx,
@@ -306,7 +266,7 @@ impl Workspace {
                 if result.is_ok_and(|settings| settings["enabled"] == true) {
                     s.new_wisp(w, cx);
                 } else {
-                    s.hub_open("/settings/wisps", w, cx);
+                    s.hub_open("/settings/tasks", w, cx);
                 }
             },
         );
@@ -410,7 +370,7 @@ impl Workspace {
                         .hub
                         .data
                         .get_mut(LIST)
-                        .and_then(|v| v["wisps"].as_array_mut())
+                        .and_then(|v| v["tasks"].as_array_mut())
                         && let Some(row) = rows.iter_mut().find(|row| row["id"] == id)
                     {
                         for key in ["status", "pending_steer_note", "pause_summary"] {
@@ -434,8 +394,10 @@ impl Workspace {
                 }
                 Err(reason) => s.hub.wisps.error = Some((id, reason)),
                 _ => {
-                    s.hub.wisps.error =
-                        Some((id, "Unexpected Wisp response. Refresh and try again."))
+                    s.hub.wisps.error = Some((
+                        id,
+                        "Unexpected background task response. Refresh and try again.",
+                    ))
                 }
             }
             s.refresh_visible_wisps(w, cx);

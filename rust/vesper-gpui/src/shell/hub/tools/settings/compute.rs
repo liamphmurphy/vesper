@@ -40,7 +40,7 @@ impl Workspace {
         let mut defaults = pref_group();
         for (key, title) in [
             ("chat", "Interactive chats"),
-            ("wisp", "Wisps"),
+            ("wisp", "Background Tasks"),
             ("workflow", "Workflows and schedules"),
             ("trigger", "Event triggers"),
             ("coding", "Coding agents"),

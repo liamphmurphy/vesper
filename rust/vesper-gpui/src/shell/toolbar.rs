@@ -215,7 +215,7 @@ pub(in crate::shell) fn menus(features: &super::features::Features) -> Vec<Menu>
             MenuItem::action("Close Split Pane", Unsplit),
             MenuItem::action("Reload", Reload),
             MenuItem::action("Mission Control", Mission),
-            MenuItem::action("New Wisp…", NewWisp),
+            MenuItem::action("Delegate Background Task…", NewWisp),
             MenuItem::action("Workflows", Workflows),
             MenuItem::action("PR Workbench", Reviews),
             MenuItem::action("War Room", War),
@@ -515,7 +515,7 @@ impl Workspace {
             Reviews => return self.show_route(Route::Reviews, w, cx),
             War => return self.show_route(Route::War, w, cx),
             Mission => return self.hub_open("/mission", w, cx),
-            NewWisp => return self.hub_open("/wisps/new", w, cx),
+            NewWisp => return self.hub_open("/tasks/new", w, cx),
             Destination(r) => return self.show_route(r, w, cx),
             Split(vertical) => return self.split_pane(vertical, w, cx),
             Focus(vertical, second) => {
