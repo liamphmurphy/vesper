@@ -180,6 +180,16 @@ sign_macho() {
   run_codesign "${flags[@]}" "$@"
 }
 sign_bundle() {
+  local bundle="$1"
+  # SwiftPM's native (llbuild) backend (Xcode 26 / macos-26 CI) emits flat
+  # resource .bundle directories without an Info.plist, which codesign rejects
+  # ("bundle format unrecognized, invalid, or unsuitable"). Those files are
+  # sealed into Vesper.app's CodeResources when signing the app bundle itself.
+  # SwiftPM's swiftbuild backend emits standard Info.plist bundles, which we
+  # sign inside-out here.
+  if [[ ! -f "${bundle}/Contents/Info.plist" && ! -f "${bundle}/Info.plist" ]]; then
+    return 0
+  fi
   run_codesign "${sign_flags[@]}" "$@"
 }
 

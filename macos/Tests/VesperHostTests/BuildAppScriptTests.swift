@@ -13,7 +13,7 @@ struct BuildAppScriptTests {
             .deletingLastPathComponent()
     }
 
-    @Test("signs client-only and local-stack bundles cleanly under macOS /bin/bash 3.2")
+    @Test("signs client-only and local-stack bundles with flat and Info.plist resource bundles under macOS /bin/bash 3.2")
     func signsClientOnlyAndLocalStackUnderSystemBash() throws {
         let script = Self.repoRoot.appendingPathComponent("macos/scripts/build_app_test.sh")
 
