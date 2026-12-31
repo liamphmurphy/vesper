@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -19,7 +20,7 @@ use crate::store::chat::{
     self as qc, AppendChatMessageParams, list_bookmarked_chat_messages, list_recent_chat_messages,
 };
 use crate::store::models::ChatSession;
-use crate::store::{code_review, runner, runs as q};
+use crate::store::{code_review, goals as qg, runner, runs as q};
 
 /// The longest focus note a compaction takes, in characters.
 const MAX_COMPACT_FOCUS_CHARS: usize = 500;
@@ -36,6 +37,35 @@ pub const DEFAULT_CHAT_AUTO_ROLLOVER_TOKENS: i64 = 160_000;
 /// The rows and the per-row clip of a handoff's history .
 pub(super) const HANDOFF_ROWS: i32 = 40;
 pub(super) const HANDOFF_FETCH_CHARS: i32 = 200_000;
+
+/// Inactivity threshold (4 hours) before a continuous Persona Stream rolls
+/// onto a fresh harness context window.
+pub const DEFAULT_STREAM_IDLE_ROLLOVER_SECS: i64 = 4 * 3600;
+/// Recent messages carried into a Persona Stream rollover brief (tighter than
+/// a full 40-message coding handoff; older history stays searchable via tools).
+pub(super) const STREAM_ROLLOVER_ROWS: i32 = 8;
+
+/// Returns the rollover reason when a continuous Persona Stream should start a
+/// fresh harness context window (`day_boundary` or `idle_timeout`).
+pub fn stream_needs_session_rollover(
+    chat: &ChatSession,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    if !chat.is_stream {
+        return None;
+    }
+    let last = chat.last_message_at?;
+    if now <= last {
+        return None;
+    }
+    if now.date_naive() > last.date_naive() {
+        return Some("day_boundary");
+    }
+    if (now - last).num_seconds() >= DEFAULT_STREAM_IDLE_ROLLOVER_SECS {
+        return Some("idle_timeout");
+    }
+    None
+}
 
 /// The workspace default (0 disables), else the server's
 /// `ROLLOVER_CONTEXT_TOKENS` when set, else
@@ -333,6 +363,109 @@ impl Service {
                 lead: lead.to_owned(),
                 focus: focus.to_owned(),
                 git_brief,
+                pinned_messages,
+                footer: footer.to_owned(),
+            },
+            body,
+        ))
+    }
+
+    /// Compact handoff prompt for an endless Persona Stream rolling onto a
+    /// fresh harness context window: carries only the most recent few turns,
+    /// pinned bookmarks, and active background task summaries, keeping the
+    /// prompt slim and delegating older history to `search_chats` and
+    /// `search_memory`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn build_stream_rollover_prompt(
+        &self,
+        conn: &mut PgConnection,
+        chat: &ChatSession,
+        total: i64,
+        budget: usize,
+        lead: &str,
+        focus: &str,
+        footer: &str,
+        body: &str,
+    ) -> Result<String, AppError> {
+        let rows = list_recent_chat_messages(
+            &mut *conn,
+            HANDOFF_FETCH_CHARS,
+            chat.id,
+            STREAM_ROLLOVER_ROWS,
+        )
+        .await
+        .map_err(AppError::internal)?;
+        let hist: Vec<HandoffMessage> = rows
+            .iter()
+            .map(|r| {
+                handoff_message(
+                    r.seq,
+                    &r.role,
+                    r.harness.as_deref(),
+                    r.model.as_deref(),
+                    &r.persona_name,
+                    &r.body_md,
+                    &r.checklist_state,
+                )
+            })
+            .collect();
+        let hc = self.load_handoff_context(conn, chat.id).await?;
+        let pinned = list_bookmarked_chat_messages(&mut *conn, chat.id, MAX_PINNED_COMPACT_ROWS)
+            .await
+            .map_err(AppError::internal)?;
+        let pinned_messages = pinned
+            .iter()
+            .map(|r| {
+                handoff_message(
+                    r.seq,
+                    &r.role,
+                    r.harness.as_deref(),
+                    r.model.as_deref(),
+                    &r.persona_name,
+                    &r.body_md,
+                    &r.checklist_state,
+                )
+            })
+            .collect();
+        let active_tasks =
+            qg::list_stream_goal_runs(&mut *conn, chat.workspace_id, chat.id, false, 20)
+                .await
+                .map_err(AppError::internal)?;
+        let mut stream_brief = String::new();
+        if !active_tasks.is_empty() {
+            stream_brief.push_str("Active background tasks owned by this persona:\n");
+            for t in &active_tasks {
+                let _ = writeln!(
+                    stream_brief,
+                    "- {} [{}] (quiet wakes held back: {}{})",
+                    t.title,
+                    t.status,
+                    t.quiet_wakes,
+                    if t.pause_summary.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; {}", t.pause_summary)
+                    }
+                );
+            }
+        }
+        stream_brief.push_str(
+            "Older stream history is intentionally omitted on rollover; use search_chats or search_memory if you need earlier details.",
+        );
+        let merged_focus = if focus.trim().is_empty() {
+            stream_brief
+        } else {
+            format!("{focus}\n\n{stream_brief}")
+        };
+        Ok(render_handoff_with(
+            &hist,
+            usize::try_from(total).unwrap_or(0),
+            budget,
+            &hc,
+            &HandoffOptions {
+                lead: lead.to_owned(),
+                focus: merged_focus,
+                git_brief: String::new(),
                 pinned_messages,
                 footer: footer.to_owned(),
             },

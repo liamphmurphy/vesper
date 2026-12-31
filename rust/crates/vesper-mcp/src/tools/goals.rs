@@ -1,6 +1,6 @@
 //! Goal mode MCP tools (`propose_goal`, `get_goal`, `report_progress`,
 //! `declare_blocked`, `submit_goal_verdict`) and the Wisp tools
-//! (`list_wisps`, `sleep_wisp`, `wake_wisp`, `update_wisp_contract`) for standing goals.
+//! (`list_persona_tasks`, `sleep_persona_task`, `wake_persona_task`, `update_persona_task`) for standing goals.
 //!
 //! Exposed uniformly across every harness (Claude Code, Codex, Antigravity, and
 //! local Ollama/MLX models).
@@ -45,7 +45,7 @@ pub fn register(reg: &mut ToolRegistry) {
     });
     reg.register(ToolDef::new(
         "propose_goal",
-        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. For bounded goals, use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For an explicit request for an ongoing errand, use lifetime='standing' only after list_wisps returns enabled=true. Include instructions for each check, wake_sources and a notify_policy. Never starts the run on its own.",
+        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. For bounded goals, use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For an explicit request for an ongoing background errand or watch, use lifetime='standing' only after list_persona_tasks returns enabled=true. Include instructions for each check, wake_sources and a notify_policy. Never starts the run on its own.",
         json!({
             "type": "object",
             "properties": {
@@ -98,11 +98,11 @@ pub fn register(reg: &mut ToolRegistry) {
                     "type": "boolean",
                     "description": "Set true when the person explicitly asked for a Goal run or said 'keep going until done'"
                 },
-                "one_shot_wisp":{"type":"boolean","description":"For one check with no recurring sources. Requires enabled Wisps, notify_policy and owner review. Defaults to $1 total."},
+                "one_shot_task":{"type":"boolean","description":"For one background check with no recurring sources. Requires Background Tasks enabled, notify_policy and owner review. Defaults to $1 total."},
                 "lifetime": {
                     "type": "string",
                     "enum": ["bounded", "standing"],
-                    "description": "'standing' for an ongoing errand (a Wisp), available when list_wisps returns enabled=true. Defaults to 'bounded'."
+                    "description": "'standing' for an ongoing Persona background task, available when list_persona_tasks returns enabled=true. Defaults to 'bounded'."
                 },
                 "character_svg": {
                     "type":"string", "description":"Optional standing errand character. Use the vesper-persona-character skill for a safe animated 64×64 SVG. Omit for the flame."
@@ -274,41 +274,41 @@ pub fn register(reg: &mut ToolRegistry) {
     ));
 
     reg.register(ToolDef::new(
-        "list_wisps",
-        "Check whether Wisps are enabled and list the person's existing Wisps (standing goals), even when disabled. Each entry includes status, ping policy, budget and spend this period, quiet wakes held back, and last wake.",
+        "list_persona_tasks",
+        "Check whether Background Tasks are enabled and list the person's existing Persona background tasks (standing and one-shot goals), even when disabled. Each entry includes status, ping policy, budget and spend this period, quiet wakes held back, and last wake.",
         json!({
             "type": "object",
             "properties": {
-                "include_finished": { "type": "boolean", "description": "Also list stopped and done Wisps" }
+                "include_finished": { "type": "boolean", "description": "Also list stopped and done background tasks" }
             },
             "additionalProperties": false
         }),
         true,
-        list_wisps_tool,
+        list_persona_tasks_tool,
     ));
 
     reg.register(ToolDef::new(
-        "sleep_wisp",
-        "Put one of the person's Wisps to sleep when they ask: its wakes are skipped until it is woken. Nothing is lost; it keeps its contract.",
+        "sleep_persona_task",
+        "Put one of the person's Persona background tasks to sleep when they ask: its wakes are skipped until it is woken. Nothing is lost; it keeps its contract.",
         json!({
             "type": "object",
             "properties": {
-                "goal_id": { "type": "string", "description": "The Wisp's goal id from list_wisps" }
+                "goal_id": { "type": "string", "description": "The task's goal id from list_persona_tasks" }
             },
             "required": ["goal_id"],
             "additionalProperties": false
         }),
         false,
-        sleep_wisp_tool,
+        sleep_persona_task_tool,
     ));
 
     reg.register(ToolDef::new(
-        "update_wisp_contract",
-        "Draft a contract edit when the person explicitly asks to change an existing Wisp's thresholds, check instructions, wake sources, or ping policy. Call list_wisps first and use its goal ID. The owner reviews the pending proposal in chat before it takes effect.",
+        "update_persona_task",
+        "Draft a contract edit when the person explicitly asks to change an existing background task's thresholds, check instructions, wake sources, or ping policy. Call list_persona_tasks first and use its goal ID. The owner reviews the pending proposal in their Persona Stream before it takes effect.",
         json!({
             "type": "object",
             "properties": {
-                "goal_id": { "type": "string", "description": "The Wisp goal ID from list_wisps" },
+                "goal_id": { "type": "string", "description": "The task goal ID from list_persona_tasks" },
                 "instructions": { "type": "string", "description": "Complete replacement check instructions, including thresholds, scope and exclusions" },
                 "wake_sources": wake_sources,
                 "placement": placement_schema(),
@@ -329,16 +329,16 @@ pub fn register(reg: &mut ToolRegistry) {
             "additionalProperties": false
         }),
         false,
-        update_wisp_contract_tool,
+        update_persona_task_tool,
     ));
 
     reg.register(ToolDef::new(
-        "wake_wisp",
-        "When the person asks and list_wisps returns enabled=true, wake one of their sleeping or paused Wisps back into its wake loop. With run_now or a note, it also runs a wake straight away carrying that note.",
+        "wake_persona_task",
+        "When the person asks and list_persona_tasks returns enabled=true, wake one of their sleeping or paused background tasks back into its wake loop. With run_now or a note, it also runs a wake straight away carrying that note.",
         json!({
             "type": "object",
             "properties": {
-                "goal_id": { "type": "string", "description": "The Wisp's goal id from list_wisps" },
+                "goal_id": { "type": "string", "description": "The task's goal id from list_persona_tasks" },
                 "run_now": { "type": "boolean" },
                 "note": { "type": "string", "description": "A steering note for the wake, in the person's words" }
             },
@@ -346,7 +346,7 @@ pub fn register(reg: &mut ToolRegistry) {
             "additionalProperties": false
         }),
         false,
-        wake_wisp_tool,
+        wake_persona_task_tool,
     ));
 }
 
@@ -357,7 +357,7 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, McpError> 
 async fn require_wisps_enabled(ctx: &ToolContext, user_id: Uuid) -> Result<(), McpError> {
     if !wisps_enabled(&ctx.deps.pool, ctx.caller.agent.workspace_id, user_id).await? {
         return Err(McpError::forbidden(
-            "wisps_disabled: Enable Wisps in Settings → Personal → Wisps.",
+            "wisps_disabled: Enable Background Tasks in Settings → Personal → Background Tasks.",
         ));
     }
     Ok(())
@@ -391,8 +391,8 @@ struct ProposeGoalArgs {
     explicit_user_request: bool,
     #[serde(default)]
     lifetime: Option<String>,
-    #[serde(default)]
-    one_shot_wisp: bool,
+    #[serde(default, alias = "one_shot_wisp")]
+    one_shot_task: bool,
     #[serde(default)]
     placement: vesper_runner::store::placement::Placement,
     #[serde(default)]
@@ -427,7 +427,7 @@ struct ProposeCriterionArg {
 async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ProposeGoalArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
-    if input.one_shot_wisp
+    if input.one_shot_task
         || input
             .lifetime
             .as_deref()
@@ -478,8 +478,8 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                     placement: input.placement,
                     allow_host: false,
                     character_svg: input.character_svg,
-                    surface: input.one_shot_wisp.then(|| "wisp".to_owned()),
-                    lifetime: if input.one_shot_wisp {
+                    surface: input.one_shot_task.then(|| "persona_task".to_owned()),
+                    lifetime: if input.one_shot_task {
                         Some("bounded".into())
                     } else {
                         input.lifetime
@@ -501,8 +501,13 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         Some(p) => Ok(json!({
             "staged": true,
             "proposal": p,
-            "note": if p.draft_contract["lifetime"] == GOAL_LIFETIME_STANDING || p.draft_contract["surface"]=="wisp" {
-                "Wisp draft posted for review. Nothing is running. Only the person can release it."
+            "note": if p.draft_contract["lifetime"] == GOAL_LIFETIME_STANDING
+                || matches!(
+                    p.draft_contract["surface"].as_str(),
+                    Some("persona_task" | "wisp")
+                )
+            {
+                "Background task draft posted for review. Nothing is running. Only the person can release it."
             } else {
                 "Goal card posted for the person. Wait for them to edit or press Start goal."
             }
@@ -657,21 +662,21 @@ struct ListWispsArgs {
     include_finished: bool,
 }
 
-async fn list_wisps_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+async fn list_persona_tasks_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ListWispsArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
     let workspace_id = ctx.caller.agent.workspace_id;
     let enabled = wisps_enabled(&ctx.deps.pool, workspace_id, scope.user_id).await?;
-    let mut wisps = ctx
+    let mut tasks = ctx
         .deps
         .runs
         .list_standing_goals(workspace_id, scope.user_id, input.include_finished)
         .await?;
     // Keep artwork out of model context.
-    for goal in &mut wisps {
+    for goal in &mut tasks {
         goal.character_svg = None;
     }
-    Ok(json!({ "enabled": enabled, "wisps": wisps }))
+    Ok(json!({ "enabled": enabled, "tasks": tasks }))
 }
 
 #[derive(Deserialize)]
@@ -683,7 +688,7 @@ struct WispArgs {
     note: Option<String>,
 }
 
-/// A Wisp the chat's person owns; anyone else's is "not found".
+/// A background task the chat's person owns; anyone else's is "not found".
 async fn owned_wisp(ctx: &ToolContext, args: Value) -> Result<(WispArgs, Uuid), McpError> {
     let input: WispArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
@@ -696,21 +701,21 @@ async fn owned_wisp(ctx: &ToolContext, args: Value) -> Result<(WispArgs, Uuid), 
         .iter()
         .any(|g| g.id == input.goal_id);
     if !owned {
-        return Err(McpError::not_found("no such Wisp"));
+        return Err(McpError::not_found("no such background task"));
     }
     Ok((input, scope.user_id))
 }
 
-async fn sleep_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+async fn sleep_persona_task_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let (input, _) = owned_wisp(&ctx, args).await?;
     let ws = ctx.caller.agent.workspace_id;
     let goal = ctx.deps.runs.sleep_goal(ws, input.goal_id).await?;
     serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
 }
 
-async fn update_wisp_contract_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+async fn update_persona_task_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     if !args.is_object() {
-        return Err(McpError::invalid("expected a Wisp contract edit object"));
+        return Err(McpError::invalid("expected a task contract edit object"));
     }
     let input: WispContractUpdateInput = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
@@ -729,7 +734,7 @@ async fn update_wisp_contract_tool(ctx: ToolContext, args: Value) -> Result<Valu
     Ok(json!({ "staged": true, "proposal": proposal }))
 }
 
-async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+async fn wake_persona_task_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let (input, user_id) = owned_wisp(&ctx, args).await?;
     require_wisps_enabled(&ctx, user_id).await?;
     let ws = ctx.caller.agent.workspace_id;
@@ -743,7 +748,7 @@ async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
 
 fn placement_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["mode"],
-    "description":"For Wisps, call list_runners for IDs, OS, labels and isolation. Automatic inherits defaults. Prefer allows any eligible fallback. Require waits for a match. Placement never authorizes host access. The owner must explicitly select host during review.",
+    "description":"For Persona background tasks, call list_runners for IDs, OS, labels and isolation. Automatic inherits defaults. Prefer allows any eligible fallback. Require waits for a match. Placement never authorizes host access. The owner must explicitly select host during review.",
     "properties":{"mode":{"type":"string","enum":["automatic","prefer","require"]},
     "targets":{"type":"array","maxItems":16,"items":{"type":"string"},"description":"Ordered node:<id> or label:<label> alternatives, e.g. label:always-on or label:os=linux. Omit for automatic."}}})
 }
@@ -763,10 +768,10 @@ mod tests {
             "report_progress",
             "declare_blocked",
             "submit_goal_verdict",
-            "list_wisps",
-            "sleep_wisp",
-            "wake_wisp",
-            "update_wisp_contract",
+            "list_persona_tasks",
+            "sleep_persona_task",
+            "wake_persona_task",
+            "update_persona_task",
         ] {
             assert!(reg.get(name).is_some(), "missing MCP tool {name}");
             assert!(
@@ -777,10 +782,10 @@ mod tests {
         assert!(reg.get("get_goal").unwrap().read_only);
         assert!(!reg.get("propose_goal").unwrap().read_only);
         assert!(!reg.get("submit_goal_verdict").unwrap().read_only);
-        assert!(reg.get("list_wisps").unwrap().read_only);
-        assert!(!reg.get("sleep_wisp").unwrap().read_only);
-        assert!(!reg.get("wake_wisp").unwrap().read_only);
-        assert!(!reg.get("update_wisp_contract").unwrap().read_only);
-        assert!(!crate::tools::ASIDE_TOOLS.contains(&"update_wisp_contract"));
+        assert!(reg.get("list_persona_tasks").unwrap().read_only);
+        assert!(!reg.get("sleep_persona_task").unwrap().read_only);
+        assert!(!reg.get("wake_persona_task").unwrap().read_only);
+        assert!(!reg.get("update_persona_task").unwrap().read_only);
+        assert!(!crate::tools::ASIDE_TOOLS.contains(&"update_persona_task"));
     }
 }

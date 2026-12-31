@@ -282,7 +282,6 @@ impl Workspace {
         let results = self.results(cx);
         let spaces = self.area == Area::Spaces && !self.searching;
         let history = self.area == Area::Chats && !self.searching;
-        let wisps = history && self.client.is_some() && self.wisp_chat_filter();
         let chats = history || spaces;
         let mut entries = Vec::new();
         let now = jiff::Zoned::now();
@@ -424,12 +423,7 @@ impl Workspace {
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                         match e.keystroke.key.as_str() {
                             "enter" => {
-                                if !this.searching
-                                    && this.area == Area::Chats
-                                    && this.wisp_chat_filter()
-                                {
-                                    this.open_first_wisp_chat(w, cx);
-                                } else if let Some(index) = this.results(cx).first() {
+                                if let Some(index) = this.results(cx).first() {
                                     this.searching = false;
                                     this.navigate_to(
                                         *index,
@@ -468,21 +462,23 @@ impl Workspace {
                             }),
                     ),
             )
-            .when(history && self.client.is_some(), |v| {
-                v.child(self.wisp_chat_filter_control(cx))
-            })
             .child(
                 div()
                     .id("sidebar")
                     .tab_group()
                     .flex_1()
                     .overflow_y_scroll()
-                    .when(wisps, |v| v.child(self.wisp_chats(cx)))
                     .when(
-                        !wisps && (self.searching || self.area == Area::Chats),
-                        |v| v.child(self.message_search(cx)),
+                        history
+                            && !self.archive_view
+                            && self.client.is_some()
+                            && !self.personas.is_empty(),
+                        |v| v.children(self.persona_streams_section(cx)),
                     )
-                    .when(!wisps && self.history_failed && chats, |v| {
+                    .when(self.searching || self.area == Area::Chats, |v| {
+                        v.child(self.message_search(cx))
+                    })
+                    .when(self.history_failed && chats, |v| {
                         v.child(
                             div()
                                 .text_xs()
@@ -588,7 +584,7 @@ impl Workspace {
                         }))
                         .child(section("Recent chats"))
                     })
-                    .when(!wisps && results.is_empty(), |v| {
+                    .when(results.is_empty(), |v| {
                         v.child(
                             div()
                                 .mt_3()
@@ -605,8 +601,8 @@ impl Workspace {
                                 ),
                         )
                     })
-                    .when(!wisps, |v| v.children(entries))
-                    .when(!wisps && history && self.client.is_some(), |v| {
+                    .children(entries)
+                    .when(history && self.client.is_some(), |v| {
                         v.child(
                             Button::new("toggle-archive")
                                 .small()
@@ -630,10 +626,7 @@ impl Workspace {
                         )
                     })
                     .when(
-                        !wisps
-                            && self.archive_view
-                            && self.area == Area::Chats
-                            && self.archive_offset > 0,
+                        self.archive_view && self.area == Area::Chats && self.archive_offset > 0,
                         |v| {
                             v.child(
                                 Button::new("older-archive")
@@ -667,8 +660,7 @@ impl Workspace {
                         },
                     )
                     .when(
-                        !wisps
-                            && chats
+                        chats
                             && !self.archive_view
                             && self.offset > 0
                             && !(spaces

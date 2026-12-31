@@ -10,8 +10,8 @@ fn wisp_status(item: &Value) -> String {
 mod draft;
 mod editor;
 
-const SETTINGS: &str = "/api/v1/wisps/settings";
-pub(super) const ERRANDS: &str = "Standing errands";
+const SETTINGS: &str = "/api/v1/persona-tasks/settings";
+pub(super) const ERRANDS: &str = "Background tasks";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 struct Saved {
@@ -66,7 +66,7 @@ impl Workspace {
                 state.status = if state.saved.is_some() {
                     Status::Idle
                 } else {
-                    Status::Failed("Couldn’t load Wisps settings.")
+                    Status::Failed("Couldn’t load Background tasks settings.")
                 };
                 let enabled = state.saved.is_some_and(|v| v.enabled);
                 s.sync_wisp_permission(enabled);
@@ -87,24 +87,24 @@ impl Workspace {
         let epoch = self.account.epoch;
         let (title, action, details) = if saved.enabled {
             let count = match self.standing_errands().map(<[Value]>::len) {
-                Some(0) => "You have no standing errands in the current list.".into(),
-                Some(1) => "You have 1 standing errand in the current list.".into(),
-                Some(n @ 100..) => format!("You have at least {n} standing errands."),
-                Some(n) => format!("You have {n} standing errands in the current list."),
-                None => "The standing errand count is unavailable.".into(),
+                Some(0) => "You have no background tasks in the current list.".into(),
+                Some(1) => "You have 1 background task in the current list.".into(),
+                Some(n @ 100..) => format!("You have at least {n} background tasks."),
+                Some(n) => format!("You have {n} background tasks in the current list."),
+                None => "The background task count is unavailable.".into(),
             };
             (
-                "Turn off Wisps?",
-                "Turn off Wisps",
+                "Turn off Background tasks?",
+                "Turn off Background tasks",
                 format!(
-                    "{count} Turning off Wisps parks errands, drops queued checks and requests cancellation of running work. Work already running may still cost money while it stops. Drafts, history and unresolved decisions stay saved. Resume each errand individually after turning Wisps back on."
+                    "{count} Turning off Background tasks parks tasks, drops queued checks and requests cancellation of running work. Work already running may still cost money while it stops. Drafts, history and unresolved decisions stay saved. Resume each task individually after turning Background tasks back on."
                 ),
             )
         } else {
             (
-                "Turn on Wisps?",
-                "Turn on Wisps",
-                "This lets you draft and release background errands for your account in this workspace. Released errands can use a model and spend against their budget. Existing errands stay asleep until you resume them.".into(),
+                "Turn on Background tasks?",
+                "Turn on Background tasks",
+                "This lets you draft and release background tasks for your account in this workspace. Released tasks can use a model and spend against their budget. Existing tasks stay asleep until you resume them.".into(),
             )
         };
         self.show_sheet(
@@ -118,7 +118,7 @@ impl Workspace {
                         || state.saved != Some(saved)
                     {
                         return Err(
-                            "Wisps settings changed. Cancel and review the current setting.".into(),
+                            "Background tasks settings changed. Cancel and review the current setting.".into(),
                         );
                     }
                     s.close_sheet(cx);
@@ -141,9 +141,9 @@ impl Workspace {
         let epoch = self.account.epoch;
         let (title, action, detail) = if saved.auto_release {
             (
-                "Review every Wisp?",
+                "Review every background task?",
                 "Turn off auto-release",
-                "Pending automatic releases will be cancelled. Released Wisps will keep running.",
+                "Pending automatic releases will be cancelled. Released background tasks will keep running.",
             )
         } else {
             (
@@ -159,7 +159,7 @@ impl Workspace {
                     || state.saved != Some(saved)
                     || state.status != Status::Idle
                 {
-                    return Err("Settings changed. Reopen Wisps.".into());
+                    return Err("Settings changed. Reopen Background Tasks.".into());
                 }
                 s.close_sheet(cx);
                 s.save_wisp_settings(saved, true, w, cx);
@@ -199,8 +199,8 @@ impl Workspace {
                         state.status = Status::Idle;
                         s.sync_wisp_permission(saved.enabled);
                         s.refresh_visible_wisps(w, cx);
-                        if s.route() == Some(Route::Settings) && s.hub.tools.prefs.page == "wisps" {
-                            s.fetch_hub(ERRANDS, "wisps".into(), w, cx);
+                        if s.route() == Some(Route::Settings) && s.hub.tools.prefs.page == "tasks" {
+                            s.fetch_hub(ERRANDS, "persona-tasks".into(), w, cx);
                         }
                     }
                     Err(reason) => {
@@ -219,7 +219,7 @@ impl Workspace {
         {
             return None;
         }
-        self.hub.data(ERRANDS)["wisps"]
+        self.hub.data(ERRANDS)["tasks"]
             .as_array()
             .map(Vec::as_slice)
     }
@@ -229,14 +229,14 @@ impl Workspace {
         let Some(errands) = self.standing_errands() else {
             return group.child(pref_row().child(meta(
                 if self.hub.pending.contains_key(ERRANDS) {
-                    "Loading standing errands…"
+                    "Loading background tasks…"
                 } else {
-                    "Standing errands are unavailable."
+                    "Background tasks are unavailable."
                 },
             )));
         };
         if errands.is_empty() {
-            return group.child(pref_row().child(meta("No standing errands.")));
+            return group.child(pref_row().child(meta("No background tasks.")));
         }
         for (i, item) in errands.iter().enumerate() {
             let (id, chat) = (string(item, "id"), string(item, "chat_id"));
@@ -338,7 +338,7 @@ impl Workspace {
             cx,
         );
         self.hub.data.insert("Placement",json!({"nodes":[{"id":"studio","name":"Mac mini","os":"macOS","labels":["always-on"],"isolation":"microvm"}]}));
-        self.hub.data.insert(ERRANDS,json!({"wisps":[source,{"id":"build","title":"Build monitor","status":"waiting_wake"},{"id":"digest","title":"Friday digest","status":"paused_user"}]}));
+        self.hub.data.insert(ERRANDS,json!({"tasks":[source,{"id":"build","title":"Build monitor","status":"waiting_wake"},{"id":"digest","title":"Friday digest","status":"paused_user"}]}));
         self.hub.tools.prefs.wisps.editor = Some(editor::Editor::new(source, w, cx));
         if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
             self.ask(
@@ -359,7 +359,7 @@ impl Workspace {
             && let Some(editor) = &state.editor
         {
             let view = editor.view(self, cx);
-            let errands = array(self.hub.data(ERRANDS), "wisps");
+            let errands = array(self.hub.data(ERRANDS), "tasks");
             if width < 860. * self.interface_scale || errands.len() < 2 {
                 return view;
             }
@@ -367,7 +367,7 @@ impl Workspace {
                 .w(rems(12.))
                 .flex_none()
                 .gap_2()
-                .child(pref_header("My Wisps"));
+                .child(pref_header("My background tasks"));
             for (index, item) in errands.iter().enumerate() {
                 let id = field(item, "id");
                 if !valid(id) {
@@ -418,20 +418,20 @@ impl Workspace {
             (_, _, Some(_)) => "Off",
             _ => "Unavailable",
         };
-        let toggle = pref_switch("wisps-enabled", "Enable Wisps", enabled)
+        let toggle = pref_switch("wisps-enabled", "Enable Background tasks", enabled)
             .debug_selector(|| "wisps-switch".into())
             .when_some(state.switch_focus.as_ref(), |b, focus| b.track_focus(focus))
-            .accessibility_label(format!("Enable Wisps · {status}"))
+            .accessibility_label(format!("Enable Background tasks · {status}"))
             .disabled(!can_toggle)
             .on_click(cx.listener(|s, _, w, cx| s.confirm_wisp_toggle(w, cx)));
         let mut master = pref_group().child(
             pref_row()
-                .child(setting("Enable Wisps", if enabled {
-                    "Released errands run in the background and can spend against their budgets."
+                .child(setting("Enable Background tasks", if enabled {
+                    "Released tasks run in the background and can spend against their budgets."
                 } else if saved.is_some() {
-                    "Wisps can’t draft, start or wake. Ordinary Chat goals and automations still work. Turning Wisps on leaves existing errands asleep."
+                    "Background tasks can’t draft, start or wake. Ordinary Chat goals and automations still work. Turning Background tasks on leaves existing tasks asleep."
                 } else {
-                    "Wisps start off by default. Connect to Vesper to check the saved setting."
+                    "Background tasks start off by default. Connect to Vesper to check the saved setting."
                 }))
                 .child(row().gap_2().child(label(status)).child(toggle)),
         );
@@ -439,11 +439,11 @@ impl Workspace {
             master = master.child(rule()).child(
                 pref_row()
                     .child(setting(
-                        "Draft an errand",
+                        "Draft a background task",
                         "Choose a persona, duration and companion.",
                     ))
                     .child(
-                        link("new-wisp", "New Wisp…", cx, Self::new_wisp)
+                        link("new-wisp", "New background task…", cx, Self::new_wisp)
                             .disabled(!can_toggle)
                             .debug_selector(|| "new-wisp".into()),
                     ),
@@ -454,7 +454,7 @@ impl Workspace {
                 pref_row()
                     .child(setting(
                         if saved.is_some() {
-                            "Couldn’t save Wisps settings"
+                            "Couldn’t save Background tasks settings"
                         } else {
                             reason
                         },
@@ -472,20 +472,20 @@ impl Workspace {
         pref_body()
             .child(master)
             .child(
-                stack().gap_2().child(pref_header("My Wisps")).child(self.wisp_errands(enabled && can_toggle, cx)),
+                stack().gap_2().child(pref_header("My background tasks")).child(self.wisp_errands(enabled && can_toggle, cx)),
             )
             .child(stack().gap_2().child(pref_header("Release")).child(
                 pref_group().child(
                     pref_row()
-                        .child(setting("Auto-release low-risk Wisps", "Read-only desktop drafts can start after 10 seconds. Undo keeps the draft for review."))
+                        .child(setting("Auto-release low-risk background tasks", "Read-only desktop drafts can start after 10 seconds. Undo keeps the draft for review."))
                         .child(row().gap_2().child(label(release_status)).child(
-                            pref_switch("wisps-auto-release", "Auto-release low-risk Wisps", auto_release)
+                            pref_switch("wisps-auto-release", "Auto-release low-risk background tasks", auto_release)
                                 .debug_selector(|| "wisps-auto-release".into())
                                 .disabled(!enabled || !can_toggle).on_click(cx.listener(|s,_,w,cx|s.confirm_auto(w,cx))),
                         )),
                 ),
             ))
-            .child(stack().gap_2().child(pref_header("Defaults for new Wisps")).child(
+            .child(stack().gap_2().child(pref_header("Defaults for new background tasks")).child(
                 pref_group()
                     .child(pref_row().child(setting("Spending limit", "$1 once or $2 per week. Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit. With eligible plan sign-ins you can choose Unlimited during review or in Edit.")))
             ))

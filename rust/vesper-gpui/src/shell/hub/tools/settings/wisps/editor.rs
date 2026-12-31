@@ -252,7 +252,11 @@ impl Editor {
                         field(v, "status"),
                         44.,
                     ))
-                    .child(field_input("Wisp name", &self.title).flex_1().min_w_0())
+                    .child(
+                        field_input("Background task name", &self.title)
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .when(valid(&chat), |v| {
                         v.child(
                             link("errand-chat", "Open chat", cx, move |s, w, cx| {
@@ -310,7 +314,7 @@ impl Editor {
         page = page.child(limits);
         if self.values["budget"] == "plan" {
             page = page.child(meta(
-                "No Wisp spending cap. Plan limits still apply. Checks pause if plan sign-in expires."
+                "No background task spending cap. Plan limits still apply. Checks pause if plan sign-in expires."
             ));
         } else if v["plan_eligible"] != true {
             page = page.child(meta(
@@ -416,7 +420,7 @@ impl Editor {
                         .disabled(self.saving)
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.hub.tools.prefs.wisps.editor = None;
-                            s.fetch_hub(ERRANDS, "wisps".into(), w, cx);
+                            s.fetch_hub(ERRANDS, "persona-tasks".into(), w, cx);
                             cx.notify()
                         })),
                 )
@@ -465,7 +469,7 @@ impl Workspace {
         e.error = None;
         self.request(
             Method::PUT,
-            format!("/api/v1/wisps/{id}"),
+            format!("/api/v1/persona-tasks/{id}"),
             Some(body),
             w,
             cx,
@@ -477,12 +481,12 @@ impl Workspace {
                 match result {
                     Ok(value) if value["id"] == id => {
                         state.editor = None;
-                        s.fetch_hub(ERRANDS, "wisps".into(), w, cx);
+                        s.fetch_hub(ERRANDS, "persona-tasks".into(), w, cx);
                         s.refresh_visible_wisps(w, cx);
                     }
                     _ => {
                         e.saving = false;
-                        e.error = Some("Couldn’t save. Check your choices or discard and reopen the latest Wisp.");
+                        e.error = Some("Couldn’t save. Check your choices or discard and reopen the latest background task.");
                     }
                 }
                 cx.notify()

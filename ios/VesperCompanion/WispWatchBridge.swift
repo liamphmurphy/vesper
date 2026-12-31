@@ -65,8 +65,8 @@ final class WispWatchBridge: NSObject, WCSessionDelegate {
                 guard router.wispDraftRequest == nil else {
                     return WispWatchReply(error: "Finish the open draft on iPhone first.")
                 }
-                let input = try API.DraftWispBody.make(prompt: text, personaID: nil,
-                                                     timezone: TimeZone.current.identifier, retry: nil)
+                let input = try API.DraftPersonaTaskBody.make(prompt: text, personaID: nil,
+                                                              timezone: TimeZone.current.identifier, retry: nil)
                 router.openWisps()
                 router.wispDraftRequest = WispDraftRequest(prompt: input.prompt)
                 return WispWatchReply(draftOpened: true)
@@ -99,7 +99,7 @@ final class WispWatchBridge: NSObject, WCSessionDelegate {
         async let inbox = NeedsYouStore.fetchInbox(client)
         let (response, result) = try await (feed, inbox)
         guard CompanionServices.connection.apiClient === client else { throw WispError.disconnected }
-        let items = WispsStore.wispDecisions(try result.get(), wisps: response.wisps)
+        let items = WispsStore.wispDecisions(try result.get(), wisps: response.tasks)
         let decisions = items.compactMap { item -> WispWatchDecision? in
             guard CompanionNeedsYouLogic.canDecide(item),
                   let summary = item.summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -107,7 +107,7 @@ final class WispWatchBridge: NSObject, WCSessionDelegate {
             return WispWatchDecision(id: item.id, title: item.title, summary: summary,
                                      requestedBy: item.agent?.handle, createdAt: item.createdAt)
         }
-        let snapshot = WispsStore.status(wisps: response.wisps, decisions: items)
+        let snapshot = WispsStore.status(wisps: response.tasks, decisions: items)
         publish(snapshot)
         return WispWatchReply(decisions: decisions, status: snapshot)
     }

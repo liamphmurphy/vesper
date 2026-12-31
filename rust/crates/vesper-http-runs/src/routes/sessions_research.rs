@@ -675,6 +675,10 @@ struct ChatSessionDto {
     updated_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_message_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_stream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_session_rolled_at: Option<DateTime<Utc>>,
 }
 
 fn to_agent_ref(a: &agent_store::Agent) -> AgentRefDto {
@@ -1004,6 +1008,8 @@ async fn to_chat(
         created_at: c.created_at,
         updated_at: c.updated_at,
         last_message_at: c.last_message_at,
+        is_stream: c.is_stream.then_some(true),
+        stream_session_rolled_at: c.stream_session_rolled_at,
     })
 }
 

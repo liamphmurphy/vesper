@@ -911,8 +911,12 @@ impl Workspace {
                 cx.notify()
             }
             ("spaces", Some("new")) => self.create_space(w, cx),
-            ("wisps", Some("new")) if path == "/wisps/new" => self.open_new_wisp(w, cx),
-            ("wisps", None) if path == "/wisps" => self.open_wisp_feed(None, w, cx),
+            ("tasks" | "wisps", Some("new")) if matches!(path, "/tasks/new" | "/wisps/new") => {
+                self.open_new_wisp(w, cx)
+            }
+            ("tasks" | "wisps", None) if matches!(path, "/tasks" | "/wisps") => {
+                self.open_wisp_feed(None, w, cx)
+            }
             ("print", Some(kind @ ("knowledge" | "artifacts"))) => {
                 if let Some(id) = parts.next().filter(|id| valid(id)) {
                     self.print_remote(kind, id, w, cx)
@@ -1219,7 +1223,7 @@ impl Workspace {
                 _ => button("confirm-hub", "Decline push").danger(),
             }
         } else if c.path.starts_with("goals/") && c.path.ends_with("/stop") {
-            button("confirm-hub", "Stop Wisp").danger()
+            button("confirm-hub", "Stop background task").danger()
         } else if delete_workflow {
             button("confirm-hub", "Delete workflow").danger()
         } else if c.path == "library/bulk-delete" {

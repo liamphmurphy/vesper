@@ -36,7 +36,8 @@ mod preparation;
 
 use super::chat_checklists;
 use super::chat_compact::{
-    HANDOFF_FETCH_CHARS, HANDOFF_ROWS, effective_chat_auto_rollover_with_workspace, handoff_message,
+    HANDOFF_FETCH_CHARS, HANDOFF_ROWS, effective_chat_auto_rollover_with_workspace,
+    handoff_message, stream_needs_session_rollover,
 };
 use super::chat_interrupt::{
     LAST_USER_SEQ, interrupt_note, replaced_turn_note, stop_chat_turn, unanswered_note,
@@ -713,6 +714,8 @@ pub struct ChatInput {
     /// Puts the chat in one of the creator's spaces, whose defaults fill in
     /// the persona and connectors not given here.
     pub space_id: Option<Uuid>,
+    /// Marks the chat as a Persona's continuous, endless personal Stream.
+    pub is_stream: bool,
     pub message: Option<ChatMessageInput>,
 }
 
@@ -954,6 +957,57 @@ impl Service {
         Ok(out)
     }
 
+    /// Returns the user's active continuous Stream for a Persona, creating a
+    /// slim personal Stream if none exists yet.
+    pub async fn get_or_create_persona_stream(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        persona_id: Uuid,
+    ) -> Result<ChatSession, AppError> {
+        if let Some(existing) = qc::get_persona_stream_session(&self.pool, ws, user, persona_id)
+            .await
+            .map_err(db)?
+        {
+            return Ok(existing);
+        }
+        let persona = get_persona(&self.pool, ws, user, persona_id)
+            .await
+            .map_err(db)?
+            .ok_or(AppError::NotFound)?;
+        let created = self
+            .start_chat(
+                ws,
+                user,
+                ChatInput {
+                    title: persona.name.clone(),
+                    persona_id: Some(persona.id),
+                    no_repo: true,
+                    is_stream: true,
+                    ..ChatInput::default()
+                },
+            )
+            .await;
+        match created {
+            Ok(chat) => Ok(chat),
+            Err(_) => qc::get_persona_stream_session(&self.pool, ws, user, persona_id)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| AppError::internal("failed to create persona stream")),
+        }
+    }
+
+    /// Lists every active Persona Stream belonging to the user.
+    pub async fn list_persona_streams(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+    ) -> Result<Vec<ChatSession>, AppError> {
+        qc::list_persona_stream_sessions(&self.pool, ws, user)
+            .await
+            .map_err(db)
+    }
+
     /// Creates a hidden `purpose = 'chat'` session and queues a single Eval Lab
     /// turn atomically with optional persona, harness/model/effort and
     /// system-prompt overrides.
@@ -1041,6 +1095,7 @@ impl Service {
                 hidden: true,
                 space_id: None,
                 temporary: false,
+                is_stream: false,
             },
         )
         .await)?;
@@ -1219,6 +1274,7 @@ impl Service {
                 hidden: input.hidden,
                 space_id: space,
                 temporary: input.temporary,
+                is_stream: input.is_stream && space.is_none() && !input.hidden && !input.temporary,
             },
         )
         .await)?;
@@ -1844,6 +1900,44 @@ impl Service {
                 }
                 let mut needs_compact = chat.compact_pending;
                 let compact_focus = chat.compact_focus.clone();
+                if !needs_compact
+                    && run.harness_session_id.is_some()
+                    && let Some(stream_reason) = stream_needs_session_rollover(&chat, Utc::now())
+                {
+                    let now = Utc::now();
+                    runner::set_run_session(&mut *conn, run.id, None)
+                        .await
+                        .map_err(db)?;
+                    runner::set_run_context_tokens(&mut *conn, run.id, 0)
+                        .await
+                        .map_err(db)?;
+                    run.harness_session_id = None;
+                    run.context_tokens = 0;
+                    chat =
+                        one(qc::set_chat_stream_session_rolled_at(&mut *conn, chat.id, now).await)?;
+                    event(
+                        conn,
+                        run.id,
+                        "lifecycle",
+                        json!({
+                            "state": "stream_session_rolled",
+                            "reason": stream_reason,
+                        }),
+                    )
+                    .await
+                    .map_err(db)?;
+                    let note = if stream_reason == "day_boundary" {
+                        "Fresh context window started (daily rollover) — timeline continues seamlessly."
+                    } else {
+                        "Fresh context window started (idle rollover) — timeline continues seamlessly."
+                    };
+                    one(qc::append_chat_message(
+                        &mut *conn,
+                        &message_params(&chat, "system", note, Some(run.id), json!([])),
+                    )
+                    .await)?;
+                    needs_compact = true;
+                }
                 let mut ws_default = None;
                 if !needs_compact
                     && chat.auto_rollover_tokens.is_none()
@@ -1904,8 +1998,8 @@ impl Service {
                     let total = one(qc::count_chat_history(&mut *conn, chat.id).await)?;
                     if total > 0 {
                         let footer = if relay { RELAY_FOOTER } else { HANDOFF_FOOTER };
-                        prompt = self
-                            .build_compact_or_fork_prompt(
+                        prompt = if chat.is_stream {
+                            self.build_stream_rollover_prompt(
                                 conn,
                                 &chat,
                                 total,
@@ -1915,7 +2009,20 @@ impl Service {
                                 footer,
                                 &prompt,
                             )
-                            .await?;
+                            .await?
+                        } else {
+                            self.build_compact_or_fork_prompt(
+                                conn,
+                                &chat,
+                                total,
+                                handoff_chars,
+                                COMPACT_LEAD,
+                                &compact_focus,
+                                footer,
+                                &prompt,
+                            )
+                            .await?
+                        };
                     }
                     if chat.compact_pending || !chat.compact_focus.is_empty() {
                         chat = one(

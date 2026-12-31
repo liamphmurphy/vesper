@@ -9,9 +9,9 @@ pub const AUTH_MODE_DCR: &str = "dcr";
 pub const AUTH_MODE_TOKEN: &str = "token";
 pub const AUTH_MODE_CUSTOM_OAUTH: &str = "custom_oauth";
 
-/// Suggested Wisp paired with an official connector template.
+/// Suggested background task paired with an official connector template.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SuggestedWisp {
+pub struct SuggestedTask {
     pub title: String,
     pub schedule: String,
     pub prompt: String,
@@ -32,11 +32,11 @@ pub struct Preset {
     pub alt_readonly_url: String,
     pub oauth_client_required: bool,
     pub default_scopes: Vec<String>,
-    pub suggested_wisp: Option<SuggestedWisp>,
+    pub suggested_task: Option<SuggestedTask>,
 }
 
-fn wisp(title: &str, schedule: &str, prompt: &str) -> Option<SuggestedWisp> {
-    Some(SuggestedWisp {
+fn task(title: &str, schedule: &str, prompt: &str) -> Option<SuggestedTask> {
+    Some(SuggestedTask {
         title: title.to_string(),
         schedule: schedule.to_string(),
         prompt: prompt.to_string(),
@@ -59,7 +59,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Watch failing PR checks on active branches",
                 "Every 30 min · active PRs",
                 "Check my open GitHub pull requests and notify me only when a CI check fails or a review requests changes.",
@@ -78,7 +78,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Daily digest of updated project specs",
                 "Weekdays 9:00 AM",
                 "Summarize Notion project specs updated in the last 24 hours and highlight open questions or decisions assigned to me.",
@@ -97,7 +97,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: "https://mcp.linear.app/mcp/readonly".to_string(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Morning Linear triage",
                 "Weekdays 8:30 AM",
                 "Check Linear for urgent unowned bugs or blockers in the current cycle and notify me only when something needs triage.",
@@ -116,7 +116,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Surface blockers waiting on your review",
                 "Weekdays 9:00 AM",
                 "Look for Jira issues or Confluence pages waiting on my review or marked blocked, and summarize only actionable items.",
@@ -135,7 +135,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Prod error spikes",
                 "Every 30 min",
                 "Watch Sentry for new high-volume production errors or regressions since the last check. Stay quiet on low-volume noise.",
@@ -154,7 +154,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Flag failed charges and refund spikes",
                 "Daily 8:00 AM",
                 "Check Stripe for failed charges, disputes, or unusual refund volume over the last 24 hours and notify me only if action is needed.",
@@ -173,7 +173,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Watch database errors and advisor warnings",
                 "Daily 9:00 AM",
                 "Inspect Supabase logs and security/performance advisors for new high-severity issues since the previous check.",
@@ -192,7 +192,7 @@ fn built_in_presets() -> Vec<Preset> {
             alt_readonly_url: String::new(),
             oauth_client_required: false,
             default_scopes: Vec::new(),
-            suggested_wisp: wisp(
+            suggested_task: task(
                 "Alert on Worker error spikes and deploy failures",
                 "Every 1 h",
                 "Check Cloudflare Workers and recent deployments for elevated error rates or failed rollouts and alert only on anomalies.",
@@ -214,7 +214,7 @@ fn built_in_presets() -> Vec<Preset> {
                 "https://www.googleapis.com/auth/drive.readonly".to_string(),
                 "https://www.googleapis.com/auth/drive.file".to_string(),
             ],
-            suggested_wisp: None,
+            suggested_task: None,
         },
     ]
 }

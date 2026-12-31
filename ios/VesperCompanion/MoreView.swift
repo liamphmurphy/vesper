@@ -1,9 +1,9 @@
 import SwiftUI
 import VesperCore
 
-/// Everything that doesn't earn a tab, opened from Home's avatar button: Wisps, Learn (unless the
-/// workspace turned it off), Capture and the server connection. The router owns the sheet's stack
-/// so links (Wisps) can deep-open it.
+/// Everything that doesn't earn a tab, opened from Home's avatar button: Background Tasks, Learn
+/// (unless the workspace turned it off), Capture and the server connection. The router owns the
+/// sheet's stack so links (Tasks) can deep-open it.
 struct MoreView: View {
     let connection: CompanionConnectionManager
     @Binding var path: [MoreRoute]
@@ -22,7 +22,7 @@ struct MoreView: View {
             List {
                 Section {
                     NavigationLink(value: MoreRoute.wisps) {
-                        Label("Wisps", systemImage: "flame")
+                        Label("Background Tasks", systemImage: "sparkles")
                     }
                     if CompanionFeatures.isOn(.learning, in: features) {
                         NavigationLink(value: MoreRoute.learn) {

@@ -367,13 +367,13 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             .await
             .unwrap();
 
-        let listed = h.call("list_wisps", json!({})).await.unwrap();
+        let listed = h.call("list_persona_tasks", json!({})).await.unwrap();
         assert_eq!(listed["enabled"], false, "{harness}");
-        assert_eq!(listed["wisps"][0]["id"], json!(wisp_id), "{harness}");
+        assert_eq!(listed["tasks"][0]["id"], json!(wisp_id), "{harness}");
 
         let update_err = h
             .call(
-                "update_wisp_contract",
+                "update_persona_task",
                 json!({
                     "goal_id": wisp_id, "instructions": "Check twice."
                 }),
@@ -399,29 +399,35 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             .unwrap();
         assert_eq!(bounded["staged"], true, "{harness}");
 
-        let slept = h.call("sleep_wisp", wisp_args.clone()).await.unwrap();
+        let slept = h
+            .call("sleep_persona_task", wisp_args.clone())
+            .await
+            .unwrap();
         assert_eq!(slept["status"], "paused_user", "{harness}");
         for args in [
             wisp_args.clone(),
             json!({"goal_id": wisp_id, "run_now": true, "note": "Check it now"}),
         ] {
-            let err = h.call("wake_wisp", args).await.unwrap_err();
+            let err = h.call("wake_persona_task", args).await.unwrap_err();
             assert!(
                 matches!(err, McpError::Forbidden(message) if message.contains("wisps_disabled")),
                 "{harness}"
             );
         }
-        let listed = h.call("list_wisps", json!({})).await.unwrap();
-        assert_eq!(listed["wisps"][0]["status"], "paused_user", "{harness}");
+        let listed = h.call("list_persona_tasks", json!({})).await.unwrap();
+        assert_eq!(listed["tasks"][0]["status"], "paused_user", "{harness}");
 
         let enabled_revision = change_wisp_settings(&h.pool, h.ws, h.user, true, revision)
             .await
             .unwrap()
             .unwrap();
-        let listed = h.call("list_wisps", json!({})).await.unwrap();
+        let listed = h.call("list_persona_tasks", json!({})).await.unwrap();
         assert_eq!(listed["enabled"], true, "{harness}");
-        let once=h.call("propose_goal",json!({"mode":"contract","title":"Check CI","one_shot_wisp":true,"notify_policy":"Report failures"})).await.unwrap();
-        assert_eq!(once["proposal"]["draft_contract"]["surface"], "wisp");
+        let once=h.call("propose_goal",json!({"mode":"contract","title":"Check CI","one_shot_task":true,"notify_policy":"Report failures"})).await.unwrap();
+        assert_eq!(
+            once["proposal"]["draft_contract"]["surface"],
+            "persona_task"
+        );
         assert_eq!(once["proposal"]["draft_contract"]["lifetime"], "bounded");
         assert_eq!(once["proposal"]["draft_contract"]["max_spend_usd"], 1.);
         let drafted = h.call("propose_goal", standing.clone()).await.unwrap();
@@ -454,7 +460,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             let caller = h.caller_for(Some(h.run_id));
             let deps = &h.deps;
             async move {
-                vesper_mcp::transport::dispatch_tool(deps, &caller, "update_wisp_contract", args)
+                vesper_mcp::transport::dispatch_tool(deps, &caller, "update_persona_task", args)
                     .await
             }
         };
@@ -645,7 +651,10 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         );
         let after = runs.get_goal_state_for_chat(h.ws, wisp_chat).await.unwrap();
         assert_eq!(after.wake_sources[0].id, source_id, "{harness}");
-        let woken = h.call("wake_wisp", wisp_args.clone()).await.unwrap();
+        let woken = h
+            .call("wake_persona_task", wisp_args.clone())
+            .await
+            .unwrap();
         assert_eq!(woken["status"], "waiting_wake", "{harness}");
 
         revision = change_wisp_settings(&h.pool, h.ws, h.user, false, enabled_revision)
@@ -656,7 +665,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
     let stopped = h.deps.runs.stop_goal_run(h.ws, wisp_id).await.unwrap();
     assert_eq!(stopped.status, "stopped");
     let listed = h
-        .call("list_wisps", json!({"include_finished": true}))
+        .call("list_persona_tasks", json!({"include_finished": true}))
         .await
         .unwrap();
     assert_eq!(listed["enabled"], false);

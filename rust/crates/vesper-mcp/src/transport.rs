@@ -246,8 +246,8 @@ fn restricted_wisp_cannot_execute_actions_or_delegate() {
         "run_subagent",
         "run_subagents",
         "mail_propose_draft",
-        "wake_wisp",
-        "update_wisp_contract",
+        "wake_persona_task",
+        "update_persona_task",
         "browser_act",
     ] {
         assert!(!wisp_read_tool(name, true));
@@ -277,7 +277,7 @@ async fn invoke(
         .await?
     {
         return Err(McpError::conflict(
-            "This Wisp check is read-only. Ask the owner to review a separate action.",
+            "This background check is read-only. Ask the owner to review a separate action.",
         ));
     }
     let normalized_args = if args.is_null() { json!({}) } else { args };

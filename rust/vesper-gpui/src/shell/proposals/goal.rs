@@ -95,7 +95,7 @@ impl Editor {
             })
             .map(|&(key, label, default)| {
                 let label = if standing && key == "title" {
-                    "Wisp title"
+                    "Background task title"
                 } else {
                     label
                 };

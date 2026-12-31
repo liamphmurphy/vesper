@@ -48,7 +48,10 @@ impl Workspace {
                 self.tool_fixture(r, count, cx);
                 if r == Route::Settings && count > 0 {
                     self.settings_examples(w, cx);
-                    if std::env::var("VESPER_GPUI_PANE").as_deref() == Ok("wisps") {
+                    if matches!(
+                        std::env::var("VESPER_GPUI_PANE").as_deref(),
+                        Ok("tasks" | "wisps")
+                    ) {
                         self.wisp_editor_sample(w, cx)
                     }
                 }

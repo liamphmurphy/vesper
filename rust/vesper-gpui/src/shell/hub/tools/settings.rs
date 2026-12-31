@@ -56,7 +56,7 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("memory", "Memory", ""),
     ("prompt-templates", "Prompt Templates", ""),
     ("personas", "Personas", ""),
-    ("wisps", "Wisps", ""),
+    ("tasks", "Background Tasks", ""),
     ("secrets", "Credentials & API Secrets", "Integrations"),
     ("connectors", "Connectors & Plugins", ""),
     ("mail", "Mail Butler", ""),
@@ -142,7 +142,7 @@ impl Prefs {
     pub(super) fn keys(&self) -> Keys {
         let paths: &[(&str, &str)] = match self.page {
             "you" => &[("Profile", "me")],
-            "wisps" => &[(wisps::ERRANDS, "wisps")],
+            "tasks" => &[(wisps::ERRANDS, "persona-tasks")],
             "memory" => &[
                 ("Memory", "memories?limit=100"),
                 ("Recall sources", "search/source-settings"),
@@ -226,7 +226,7 @@ fn pane_icon(page: &str) -> Glyph {
         "memory" => Glyph::Brain,
         "prompt-templates" => Glyph::FileText,
         "personas" => Glyph::Users,
-        "wisps" => Glyph::Sparkles,
+        "tasks" => Glyph::Sparkles,
         "secrets" => Glyph::KeyRound,
         "connectors" => Glyph::Plug,
         "mail" => Glyph::Mail,
@@ -343,6 +343,7 @@ impl Workspace {
         };
         let page = match href.split(['?', '#']).next() {
             Some("/settings/server") => "general",
+            Some("/settings/wisps") => "tasks",
             Some(p) if p.starts_with("/settings/") && target.pane == "you" => {
                 p.trim_start_matches("/settings/")
             }
@@ -442,8 +443,8 @@ pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
             {"name":"save_document","description":"Write documents","write":true,"policy":"ask"}
         ]}],
         "presets":[
-            {"id":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth_kind":"token","auth_mode":"token","category":"dev","description":"Repositories, PRs, CI failures, issues, and code search.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Watch failing PR checks","schedule":"Every 30 min","prompt":"Watch open PR checks"}},
-            {"id":"linear","name":"Linear","url":"https://mcp.linear.app/mcp","alt_readonly_url":"https://mcp.linear.app/mcp/readonly","auth_kind":"oauth","auth_mode":"dcr","category":"planning","description":"Triage issues, inspect cycles, and draft status updates.","oauth_client_required":false,"default_scopes":[],"suggested_wisp":{"title":"Morning Linear triage","schedule":"Weekdays 8:30 AM","prompt":"Check urgent unowned Linear bugs"}}
+            {"id":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth_kind":"token","auth_mode":"token","category":"dev","description":"Repositories, PRs, CI failures, issues, and code search.","oauth_client_required":false,"default_scopes":[],"suggested_task":{"title":"Watch failing PR checks","schedule":"Every 30 min","prompt":"Watch open PR checks"}},
+            {"id":"linear","name":"Linear","url":"https://mcp.linear.app/mcp","alt_readonly_url":"https://mcp.linear.app/mcp/readonly","auth_kind":"oauth","auth_mode":"dcr","category":"planning","description":"Triage issues, inspect cycles, and draft status updates.","oauth_client_required":false,"default_scopes":[],"suggested_task":{"title":"Morning Linear triage","schedule":"Weekdays 8:30 AM","prompt":"Check urgent unowned Linear bugs"}}
         ]
     }));
     data.insert("Recall sources",json!({"sources":[

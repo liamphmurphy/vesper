@@ -4,7 +4,7 @@ import VesperCore
 @testable import VesperHost
 
 @MainActor
-@Suite("Wisp tray")
+@Suite("Background tasks tray")
 struct WispTrayTests {
     @Test("Settings and list failures recover on a later refresh")
     func loadsStatus() async {
@@ -18,19 +18,19 @@ struct WispTrayTests {
         #expect(await WispTray.load(recovered) == .enabled([]))
     }
 
-    @Test("The quick composer opens the Wisp URL and falls back to Wisps Settings")
+    @Test("The quick composer opens the tasks URL and falls back to Background Tasks Settings")
     func opensComposer() {
         var attempts: [URL] = []
         var settingsPaths: [String] = []
         WispTray.openComposer(openURL: { attempts.append($0); return true }, openSettings: { settingsPaths.append($0) })
-        #expect(attempts.map(\.absoluteString) == ["vesper://wisps/new"])
+        #expect(attempts.map(\.absoluteString) == ["vesper://tasks/new"])
         #expect(settingsPaths.isEmpty)
         WispTray.openComposer(openURL: { attempts.append($0); return false }, openSettings: { settingsPaths.append($0) })
-        #expect(attempts.map(\.absoluteString) == ["vesper://wisps/new", "vesper://wisps/new"])
-        #expect(settingsPaths == ["/settings/wisps"])
+        #expect(attempts.map(\.absoluteString) == ["vesper://tasks/new", "vesper://tasks/new"])
+        #expect(settingsPaths == ["/settings/tasks"])
     }
 
-    @Test("The existing shortcut keeps its key and the Wisp menu remains usable after a collision")
+    @Test("The existing shortcut keeps its key and the Background Tasks menu remains usable after a collision")
     func detectsShortcutCollisionAndRecovers() {
         let shortcuts = GlobalShortcuts()
         shortcuts.enabledBySystem = false
@@ -44,7 +44,7 @@ struct WispTrayTests {
         #expect(shortcuts.wispError?.contains("Quick Capture") == true)
         let items = WispTray.enabled([]).items(limit: 5, shortcutError: shortcuts.wispError)
         #expect(items.contains {
-            if case .item("Draft a Wisp…", .openHref, true, nil) = $0 { return true }
+            if case .item("Delegate a Task…", .openHref, true, nil) = $0 { return true }
             return false
         })
         shortcuts.setWispEnabled(false, settings: settings)
@@ -62,13 +62,13 @@ struct WispTrayTests {
             let status: Int
             let body: String
             switch url.path {
-            case "/api/v1/wisps/settings":
+            case "/api/v1/persona-tasks/settings":
                 status = enabled == nil ? 503 : 200
                 body = enabled.map { #"{"enabled":\#($0),"auto_release":false,"revision":1}"# } ?? "{}"
-            case "/api/v1/wisps":
+            case "/api/v1/persona-tasks":
                 #expect(enabled == true)
                 status = listStatus
-                body = #"{"wisps":[]}"#
+                body = #"{"tasks":[]}"#
             default:
                 Issue.record("Unexpected request: \(url.path)")
                 status = 404

@@ -257,7 +257,7 @@ impl Workspace {
             }))
             .child(sidebar_group("Activity").mt_2())
             .child(
-                side_item("mission-wisps", "Wisps", self.hub.wisps.feed)
+                side_item("mission-wisps", "Tasks", self.hub.wisps.feed)
                     .on_click(cx.listener(|s, _, w, cx| s.open_wisp_feed(None, w, cx))),
             )
             .child(

@@ -21,6 +21,7 @@ use crate::{AppState, acting_user};
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
 pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chats/{id}/goal"),
+    ("GET", "/chats/{id}/tasks"),
     ("POST", "/chats/{id}/goals"),
     ("POST", "/chats/{id}/goals/draft"),
     ("PUT", "/chats/{id}/goal-settings"),
@@ -32,16 +33,16 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/steer"),
     ("POST", "/goals/{goal_id}/resolve-pause"),
     ("POST", "/goals/{goal_id}/rewind"),
-    ("GET", "/wisps"),
-    ("POST", "/wisps"),
-    ("PUT", "/wisps/{id}"),
-    ("PUT", "/wisps/{id}/placement"),
-    ("POST", "/wisps/{id}/contract"),
-    ("POST", "/wisps/drafts/{id}/release"),
-    ("POST", "/wisps/draft"),
-    ("GET", "/wisps/drafts/{id}"),
-    ("GET", "/wisps/settings"),
-    ("PUT", "/wisps/settings"),
+    ("GET", "/persona-tasks"),
+    ("POST", "/persona-tasks"),
+    ("PUT", "/persona-tasks/{id}"),
+    ("PUT", "/persona-tasks/{id}/placement"),
+    ("POST", "/persona-tasks/{id}/contract"),
+    ("POST", "/persona-tasks/drafts/{id}/release"),
+    ("POST", "/persona-tasks/draft"),
+    ("GET", "/persona-tasks/drafts/{id}"),
+    ("GET", "/persona-tasks/settings"),
+    ("PUT", "/persona-tasks/settings"),
     ("POST", "/goals/{goal_id}/sleep"),
     ("POST", "/goals/{goal_id}/wake"),
     ("POST", "/goal-proposals/{proposal_id}/dismiss"),
@@ -54,6 +55,7 @@ type Handled = Result<Response, ApiError>;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/chats/{id}/goal", get(get_chat_goal_state))
+        .route("/api/v1/chats/{id}/tasks", get(list_stream_tasks))
         .route("/api/v1/chats/{id}/goals", post(create_chat_goal))
         .route("/api/v1/chats/{id}/goals/draft", post(draft_chat_goal))
         .route(
@@ -74,18 +76,27 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
-        .route("/api/v1/wisps/{id}", put(edit_wisp))
+        .route("/api/v1/persona-tasks/{id}", put(edit_wisp))
         .route(
-            "/api/v1/wisps/{id}/placement",
+            "/api/v1/persona-tasks/{id}/placement",
             axum::routing::put(edit_placement),
         )
-        .route("/api/v1/wisps/{id}/contract", post(approve_contract))
-        .route("/api/v1/wisps/drafts/{id}/release", post(decide_release))
-        .route("/api/v1/wisps/draft", post(draft_wisp))
-        .route("/api/v1/wisps/drafts/{id}", get(get_wisp_draft))
-        .route("/api/v1/wisps", get(list_wisps).post(create_wisp))
         .route(
-            "/api/v1/wisps/settings",
+            "/api/v1/persona-tasks/{id}/contract",
+            post(approve_contract),
+        )
+        .route(
+            "/api/v1/persona-tasks/drafts/{id}/release",
+            post(decide_release),
+        )
+        .route("/api/v1/persona-tasks/draft", post(draft_wisp))
+        .route("/api/v1/persona-tasks/drafts/{id}", get(get_wisp_draft))
+        .route(
+            "/api/v1/persona-tasks",
+            get(list_persona_tasks).post(create_wisp),
+        )
+        .route(
+            "/api/v1/persona-tasks/settings",
             get(get_wisp_settings).put(update_wisp_settings),
         )
         .route("/api/v1/goals/{goal_id}/sleep", post(sleep_goal))
@@ -206,7 +217,10 @@ async fn create_chat_goal(
         .lifetime
         .as_deref()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("standing"))
-        || input.standing.surface.as_deref() == Some("wisp")
+        || matches!(
+            input.standing.surface.as_deref(),
+            Some("persona_task" | "wisp")
+        )
     {
         let owned: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id=$1 AND workspace_id=$2 AND created_by=$3)",
@@ -429,17 +443,32 @@ struct ListWispsQuery {
     include_finished: bool,
 }
 
-async fn list_wisps(
+async fn list_persona_tasks(
     State(state): State<AppState>,
     ext: Extensions,
     Query(q): Query<ListWispsQuery>,
 ) -> Handled {
     let u = acting_user(&ext)?;
-    let wisps = state
+    let tasks = state
         .runs
         .list_standing_goals(u.workspace_id, u.id, q.include_finished)
         .await?;
-    Ok(json_response(StatusCode::OK, &json!({ "wisps": wisps })))
+    Ok(json_response(StatusCode::OK, &json!({ "tasks": tasks })))
+}
+
+async fn list_stream_tasks(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    Query(q): Query<ListWispsQuery>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let stream_id = parse_uuid(&id, "id")?;
+    let tasks = state
+        .runs
+        .list_stream_tasks(u.workspace_id, u.id, stream_id, q.include_finished)
+        .await?;
+    Ok(json_response(StatusCode::OK, &json!({ "tasks": tasks })))
 }
 
 async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
@@ -637,7 +666,7 @@ mod tests {
     use vesper_core::{auth, blob};
     use vesper_realtime::hub::Hub;
 
-    const SETTINGS_PATH: &str = "/api/v1/wisps/settings";
+    const SETTINGS_PATH: &str = "/api/v1/persona-tasks/settings";
 
     fn settings_app(pool: sqlx::PgPool, blob_dir: &std::path::Path) -> Router {
         let blobs = Arc::new(blob::Store::with_dir(blob_dir, Vec::new()));
@@ -656,10 +685,10 @@ mod tests {
         for (method, path) in [
             ("GET", SETTINGS_PATH),
             ("PUT", SETTINGS_PATH),
-            ("POST", "/api/v1/wisps/draft"),
+            ("POST", "/api/v1/persona-tasks/draft"),
             (
                 "GET",
-                "/api/v1/wisps/drafts/00000000-0000-0000-0000-000000000000",
+                "/api/v1/persona-tasks/drafts/00000000-0000-0000-0000-000000000000",
             ),
         ] {
             let req = Request::builder()

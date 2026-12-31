@@ -113,7 +113,8 @@ pub struct WispCreateInput {
 }
 
 pub fn is_standing(goal: &GoalRun) -> bool {
-    goal.lifetime == GOAL_LIFETIME_STANDING || goal.surface == "wisp"
+    goal.lifetime == GOAL_LIFETIME_STANDING
+        || matches!(goal.surface.as_str(), "persona_task" | "wisp")
 }
 
 /// Worker effort for a standing goal: Fast speed runs at low effort.
@@ -1106,8 +1107,9 @@ impl Service {
         Ok(GoalRunView::from(goal))
     }
 
-    /// Creates a Wisp: a hidden chat and a standing goal on it, which runs
-    /// its first wake straight away.
+    /// Creates a Persona background task: a standing/one-shot goal running in
+    /// its own isolated hidden worker chat, linked to the owner Persona's
+    /// continuous Stream so `notify` / `needs_you` / `done` updates land there.
     pub async fn create_wisp(
         &self,
         workspace_id: Uuid,
@@ -1124,7 +1126,7 @@ impl Service {
         standing
             .lifetime
             .get_or_insert_with(|| GOAL_LIFETIME_STANDING.to_owned());
-        standing.surface = Some("wisp".to_owned());
+        standing.surface = Some("persona_task".to_owned());
         super::goals::standing_shape(standing)?;
         if standing.worker_speed.is_none() {
             standing.worker_speed = Some("fast".to_owned());
@@ -1143,7 +1145,7 @@ impl Service {
                 workspace_id,
                 user_id,
                 ChatInput {
-                    title: clip(&format!("Wisp: {title}"), 120),
+                    title: clip(&format!("Task: {title}"), 120),
                     harness: input.harness.trim().to_owned(),
                     model: input.model.trim().to_owned(),
                     persona_id: input.persona_id,
@@ -1155,8 +1157,54 @@ impl Service {
                 },
             )
             .await?;
+        if input.goal.standing.parent_stream_chat_id.is_none()
+            && input.space_id.is_none()
+            && let Some(pid) = chat.persona_id
+            && let Ok(stream) = self
+                .get_or_create_persona_stream(workspace_id, user_id, pid)
+                .await
+        {
+            input.goal.standing.parent_stream_chat_id = Some(stream.id);
+        }
         self.create_and_start_goal_run(workspace_id, chat.id, input.goal)
             .await
+    }
+
+    /// Lists active (and optionally finished) background tasks owned by a
+    /// Persona Stream.
+    pub async fn list_stream_tasks(
+        &self,
+        workspace_id: Uuid,
+        user_id: Uuid,
+        stream_chat_id: Uuid,
+        include_finished: bool,
+    ) -> Result<Vec<GoalRunView>, AppError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let stream = qc::get_chat_session(&mut *conn, stream_chat_id, workspace_id)
+            .await
+            .map_err(db)?
+            .filter(|c| c.created_by == user_id)
+            .ok_or(AppError::NotFound)?;
+        let mut views: Vec<_> =
+            qg::list_stream_goal_runs(&mut *conn, workspace_id, stream.id, include_finished, 100)
+                .await
+                .map_err(db)?
+                .into_iter()
+                .map(GoalRunView::from)
+                .collect();
+        super::goals::attach_characters(&mut conn, &mut views).await?;
+        let mut plans = std::collections::HashMap::new();
+        for v in &mut views {
+            v.plan_eligible = self
+                .wisp_plan(
+                    workspace_id,
+                    &v.worker_harness,
+                    &v.verifier_harness,
+                    &mut plans,
+                )
+                .await;
+        }
+        Ok(views)
     }
 
     /// The person's standing goals (their Wisps), newest first.

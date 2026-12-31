@@ -1,18 +1,22 @@
 import Foundation
 import VesperClient
 
-// The iPhone companion's Wisps, on the generated API records. How a Wisp reads (status,
-// lifetime, verdict) and the errand prompt rule come from the Rust client core
-// (`chat::wisps`), the same rules the Mac's Wisps screen, Settings pane and menu bar use.
+// The iPhone companion's Background Tasks, on the generated API records. How a task reads
+// (status, lifetime, verdict) and the prompt rule come from the Rust client core (`chat::wisps`),
+// the same rules the Mac's Background Tasks screen, Settings pane and menu bar use.
 
-/// A Wisp in the feed: the goal record `GET /wisps` returns.
+/// A Persona background task in the feed: the goal record `GET /persona-tasks` returns.
+public typealias PersonaTask = API.GoalRun
+/// Legacy alias for `PersonaTask`.
 public typealias Wisp = API.GoalRun
 
 extension API.GoalRun: Identifiable {}
 
 public extension API.GoalRun {
-    /// The chat the Wisp works in, or `nil` when the server sent something that isn't a chat id.
+    /// The worker chat the task runs in, or `nil` when the server sent something that isn't a chat id.
     var chatID: UUID? { UUID(uuidString: chatId) }
+    /// The owning Persona Stream chat when linked, falling back to the worker chat.
+    var streamOrChatID: UUID? { (parentStreamChatId?.value).flatMap(UUID.init) ?? chatID }
     var statusLabel: String { wpStatusLabel(status: status, lastVerdict: lastVerdict?.value) }
     var lifetimeLabel: String { wpLifetimeLabel(lifetime: lifetime.rawValue) }
     var isChecking: Bool { wpIsChecking(status: status) }
@@ -26,8 +30,8 @@ public enum WispVerdict {
     }
 }
 
-public extension API.DraftWispBody {
-    /// The errand to send. A retry of the same errand keeps `retry`'s request key, so the server
+public extension API.DraftPersonaTaskBody {
+    /// The task to send. A retry of the same task keeps `retry`'s request key, so the server
     /// returns the draft it already started instead of drafting another.
     static func make(prompt: String, personaID: UUID?, timezone: String, retry: Self?, oneShot: Bool = false) throws -> Self {
         guard let prompt = wpNormalizedPrompt(prompt: prompt) else { throw WispError.invalidPrompt }
@@ -60,7 +64,7 @@ public extension API.GoalProposal {
         let standing = text("lifetime") == "standing"
         guard status == "pending", !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               draftContract["updates_goal_id"] == nil,
-              standing || (isOneShot && text("surface") == "wisp" && values("wake_sources").isEmpty && text("budget_period") == "total"),
+              standing || (isOneShot && (text("surface") == "persona_task" || text("surface") == "wisp") && values("wake_sources").isEmpty && text("budget_period") == "total"),
               !policy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               (draftContract["max_spend_usd"]?.doubleValue ?? 0) > 0
         else { throw WispError.invalidProposal }
@@ -99,11 +103,11 @@ public enum WispError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidPrompt: "Enter an errand of 1 to 4,000 characters."
+        case .invalidPrompt: "Enter a task of 1 to 4,000 characters."
         case .invalidProposal: "This contract changed or is incomplete. Review the latest version in Vesper on desktop."
-        case .draftFailed: "The server couldn’t finish this draft. Check the persona’s model or edit the errand and retry."
+        case .draftFailed: "The server couldn’t finish this draft. Check the persona’s model or edit the task and retry."
         case .draftPending: "The draft is still pending. Retry to check its status."
-        case .disconnected: "Connect to your Vesper server to update Wisps."
+        case .disconnected: "Connect to your Vesper server to update Background Tasks."
         case .decisionChanged: "This decision changed or was resolved. Refresh and review the latest request."
         case .watchMessage: "This request couldn’t be read. Open Vesper on your iPhone and try again."
         }
@@ -111,16 +115,16 @@ public enum WispError: LocalizedError {
 }
 
 public enum WispAPI {
-    /// Every Wisp, finished ones included, so the phone can list them under Finished.
-    public static let list = API.listWisps(includeFinished: true)
-    public static let settings = API.getWispSettings()
+    /// Every background task, finished ones included, so the phone can list them under Finished.
+    public static let list = API.listPersonaTasks(includeFinished: true)
+    public static let settings = API.getPersonaTaskSettings()
 
-    public static func draft(_ input: API.DraftWispBody) -> APIRequest<API.WispDraft> {
-        API.draftWisp(body: input)
+    public static func draft(_ input: API.DraftPersonaTaskBody) -> APIRequest<API.PersonaTaskDraft> {
+        API.draftPersonaTask(body: input)
     }
 
-    public static func draftStatus(_ id: String) -> APIRequest<API.WispDraft> {
-        API.getWispDraft(id: id)
+    public static func draftStatus(_ id: String) -> APIRequest<API.PersonaTaskDraft> {
+        API.getPersonaTaskDraft(id: id)
     }
 
     public static func chatGoal(_ chatID: String) -> APIRequest<API.GoalStateBundle> {

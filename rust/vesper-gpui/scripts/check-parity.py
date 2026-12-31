@@ -53,7 +53,7 @@ expected = [
 ]
 # Panes added after the cutover. Listing each one keeps an addition deliberate,
 # while the Swift panes must still all be present and in their original order.
-gpui_only = {"Wisps"}
+gpui_only = {"Background Tasks"}
 gpui = (root / "src/shell/hub/tools/settings.rs").read_text()
 panes = gpui.split("const PANES:", 1)[1].split("];", 1)[0]
 actual = re.findall(r'\("[^"]+",\s*"([^"]+)"', panes)

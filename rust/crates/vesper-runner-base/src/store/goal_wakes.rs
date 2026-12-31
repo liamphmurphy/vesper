@@ -19,6 +19,7 @@ pub const GOAL_STATUS_WAITING_WAKE: &str = "waiting_wake";
 pub const GOAL_LIFETIME_BOUNDED: &str = "bounded";
 pub const GOAL_LIFETIME_STANDING: &str = "standing";
 
+pub const GOAL_SURFACE_PERSONA_TASK: &str = "persona_task";
 pub const GOAL_SURFACE_WISP: &str = "wisp";
 
 pub const WAKE_SOURCE_SCHEDULE: &str = "schedule";
@@ -388,7 +389,7 @@ pub async fn roll_goal_budget_period<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(period_started_at)
@@ -417,12 +418,12 @@ pub async fn list_standing_goal_runs<'e>(
             g.started_at, g.completed_at, g.created_at, g.updated_at, g.surface, g.lifetime,
             g.budget_period, g.period_spend_usd, g.period_started_at, g.notify_policy_json,
             g.worker_harness, g.worker_model, g.worker_speed, g.source, g.quiet_wakes,
-            g.last_wake_at
+            g.last_wake_at, g.parent_stream_chat_id
          FROM goal_runs g
          JOIN chat_sessions c ON c.id = g.chat_id
          WHERE g.workspace_id = $1
            AND c.created_by = $2
-           AND (g.lifetime = 'standing' OR g.surface='wisp')
+           AND (g.lifetime = 'standing' OR g.surface IN ('persona_task', 'wisp'))
            AND ($3 OR g.status NOT IN ('done', 'stopped'))
          ORDER BY g.created_at DESC
          LIMIT $4",
@@ -516,7 +517,7 @@ pub async fn lock_owner_wisps<'e>(
 ) -> Result<Vec<(Uuid, Uuid)>> {
     sqlx::query_as(
         "SELECT g.id,g.chat_id FROM goal_runs g JOIN chat_sessions c ON c.id=g.chat_id
-         WHERE g.workspace_id=$1 AND c.created_by=$2 AND (g.lifetime='standing' OR g.surface='wisp')
+         WHERE g.workspace_id=$1 AND c.created_by=$2 AND (g.lifetime='standing' OR g.surface IN ('persona_task','wisp'))
            AND g.status NOT IN ('done','stopped')
          ORDER BY g.id FOR UPDATE OF g",
     )
@@ -587,7 +588,7 @@ pub async fn bind_wisp_grant<'e>(
 /// single order even when compilation took longer than a settings change.
 pub async fn turn_permitted(conn: &mut sqlx::PgConnection, turn: Uuid) -> Result<bool> {
     let row: Option<(bool, Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT g.lifetime='standing' OR g.surface='wisp',g.chat_id,i.wisp_grant
+        "SELECT g.lifetime='standing' OR g.surface IN ('persona_task','wisp'),g.chat_id,i.wisp_grant
          FROM goal_iterations i JOIN goal_runs g ON g.id=i.goal_run_id
          WHERE i.worker_turn_id=$1 OR i.verifier_turn_id=$1",
     )
@@ -634,7 +635,7 @@ pub async fn wisp_turn<'e>(
         "SELECT g.worker_persona_id, nullif(r.effort,'') AS effort, g.max_spend_usd=0 AS plan_only
          FROM goal_runs g JOIN goal_iterations i ON i.goal_run_id=g.id
          LEFT JOIN wisp_runtime_settings r ON r.goal_id=g.id
-         WHERE g.chat_id=$1 AND (g.surface='wisp' OR g.lifetime='standing')
+         WHERE g.chat_id=$1 AND (g.surface IN ('persona_task','wisp') OR g.lifetime='standing')
            AND $2 IN (i.worker_turn_id,i.verifier_turn_id)",
     )
     .bind(chat)
@@ -654,6 +655,6 @@ pub async fn restricted_wisp_turn<'e>(
         JOIN goal_runs g ON g.id=i.goal_run_id
         WHERE (t.id=$1 OR (t.run_id=$2 AND t.status<>'done'))
         AND (EXISTS (SELECT 1 FROM wisp_runtime_settings r WHERE r.goal_id=g.id AND r.read_only)
-          OR g.surface='wisp' AND (g.source='automatic' OR i.wake_source='release' AND g.lifetime='standing' OR i.verifier_turn_id=t.id)))")
+          OR g.surface IN ('persona_task','wisp') AND (g.source='automatic' OR i.wake_source='release' AND g.lifetime='standing' OR i.verifier_turn_id=t.id)))")
         .bind(turn).bind(run).fetch_one(db).await
 }

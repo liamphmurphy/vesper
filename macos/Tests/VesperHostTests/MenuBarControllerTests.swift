@@ -47,7 +47,7 @@ struct MenuBarControllerTests {
         #expect(controller.showsAttentionDotForTesting)
     }
 
-    @Test("Wisps section preserves Needs you and opens the composer or an errand’s chat")
+    @Test("Background Tasks section preserves Needs you and opens the composer or a task’s chat")
     func wispMenuActions() throws {
         _ = NSApplication.shared
         var opened: [String] = []
@@ -64,25 +64,25 @@ struct MenuBarControllerTests {
             .init(title: "Check Calendar", status: "paused_user", chatID: UUID()),
         ]))
         controller.menuNeedsUpdate(menu)
-        let header = try #require(menu.items.firstIndex { $0.title == "Wisps" })
+        let header = try #require(menu.items.firstIndex { $0.title == "Background Tasks" })
         #expect(menu.items[..<header].contains { $0.title == "Nothing needs you" })
         let row = try #require(menu.items.firstIndex { $0.title == "Watch CI · Watching" })
         #expect(menu.items.allSatisfy { !$0.title.contains("Check Calendar") })
         menu.performActionForItem(at: row)
-        let draft = try #require(menu.items.firstIndex { $0.title == "Draft a Wisp…" })
+        let draft = try #require(menu.items.firstIndex { $0.title == "Delegate a Task…" })
         #expect(menu.items[draft].keyEquivalent == "w")
         #expect(menu.items[draft].keyEquivalentModifierMask == [.command, .option, .shift])
         menu.performActionForItem(at: draft)
-        #expect(opened == ["/chat/889d0f68-9263-4e42-a59e-3d82dc1db650", "vesper://wisps/new"])
+        #expect(opened == ["/chat/889d0f68-9263-4e42-a59e-3d82dc1db650", "vesper://tasks/new"])
 
         controller.render(input, count: 0, showBadge: true, wisps: .off)
         controller.menuNeedsUpdate(menu)
-        #expect(menu.items.contains { $0.title == "Wisps are off" })
-        #expect(menu.items.contains { $0.title == "Wisps Settings…" && $0.isEnabled })
-        #expect(menu.items.allSatisfy { $0.title != "Draft a Wisp…" })
+        #expect(menu.items.contains { $0.title == "Background tasks are off" })
+        #expect(menu.items.contains { $0.title == "Background Tasks Settings…" && $0.isEnabled })
+        #expect(menu.items.allSatisfy { $0.title != "Delegate a Task…" })
     }
 
-    @Test("The Wisp flame is a template and stack errors keep their own icon and attention dot")
+    @Test("The Background Tasks icon is a template and stack errors keep their own icon and attention dot")
     func wispTemplateRespectsStackStatus() throws {
         let controller = MenuBarController { _ in }
         controller.ensure()
@@ -94,16 +94,16 @@ struct MenuBarControllerTests {
         controller.render(running, count: 0, showBadge: true, wisps: .off)
         let prism = try #require(button.image)
         controller.render(running, count: 1, showBadge: true, wisps: .enabled([]))
-        let flame = try #require(button.image)
-        #expect(flame !== prism)
-        #expect(flame.isTemplate)
+        let taskIcon = try #require(button.image)
+        #expect(taskIcon !== prism)
+        #expect(taskIcon.isTemplate)
         #expect(controller.showsAttentionDotForTesting)
-        #expect(button.toolTip?.contains("No errands") == true)
+        #expect(button.toolTip?.contains("No active tasks") == true)
         controller.render(error, count: 0, showBadge: false, wisps: .enabled([]))
-        #expect(button.image !== flame)
+        #expect(button.image !== taskIcon)
         #expect(controller.showsAttentionDotForTesting)
         controller.render(running, count: 0, showBadge: true, wisps: .unavailable)
         #expect(button.image === prism)
-        #expect(button.toolTip?.contains("Wisps status unavailable") == true)
+        #expect(button.toolTip?.contains("Background tasks status unavailable") == true)
     }
 }

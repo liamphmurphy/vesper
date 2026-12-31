@@ -2387,6 +2387,7 @@ mod hydration_tests {
                 space_id: None,
                 temporary: false,
                 hidden: false,
+                is_stream: false,
             },
         )
         .await

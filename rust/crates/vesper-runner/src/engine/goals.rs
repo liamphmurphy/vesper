@@ -15,6 +15,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 use vesper_core::error::AppError;
 use vesper_harness::core::TurnResult;
+use vesper_runner_base::store::chat as qc;
 use vesper_runner_base::store::code_review as qcr;
 use vesper_runner_base::store::goal_wakes::{
     GOAL_STATUS_WAITING_WAKE, STANDING_VERDICT_BLOCKED, STANDING_VERDICT_DONE,
@@ -793,6 +794,56 @@ async fn settle_standing_verdict(
     )
     .await
     .map_err(db)?;
+
+    // Project non-quiet settlements into the owning Persona's continuous Stream.
+    // Quiet wakes and non-blocking baseline wakes remain out of the Stream so
+    // background checks never turn the conversation into noise.
+    let is_baseline_nonblocking = goal.lifetime == "standing"
+        && iter.wake_source == "release"
+        && !matches!(
+            verdict,
+            STANDING_VERDICT_NEEDS_YOU | STANDING_VERDICT_BLOCKED
+        )
+        && !unapproved_blocker;
+    if let Some(stream_chat_id) = goal.parent_stream_chat_id
+        && verdict != STANDING_VERDICT_QUIET
+        && !is_baseline_nonblocking
+    {
+        let label = match verdict {
+            STANDING_VERDICT_NEEDS_YOU => "Needs your decision",
+            STANDING_VERDICT_BLOCKED => "Blocked",
+            STANDING_VERDICT_DONE => "Task completed",
+            _ if unapproved_blocker => "Protected path requires approval",
+            _ => "Background update",
+        };
+        let body = format!("**{} — {}**\n\n{}", label, goal.title, summary);
+        let refs = json!([{
+            "kind": "persona_task",
+            "goal_run_id": goal.id,
+            "task_chat_id": goal.chat_id,
+            "verdict": verdict,
+            "status": status,
+            "title": goal.title,
+        }]);
+        let _ = qc::append_chat_message(
+            &mut *conn,
+            &qc::AppendChatMessageParams {
+                session_id: stream_chat_id,
+                role: "assistant".to_owned(),
+                body_md: body,
+                harness: None,
+                model: None,
+                run_id: None,
+                run_turn_id: None,
+                context_refs: refs,
+                citations: json!([]),
+                usage: None,
+                persona_id: goal.worker_persona_id,
+            },
+        )
+        .await;
+    }
+
     Ok(GoalSettlementOutcome {
         queued_followup: false,
         suppress_pr_remediation: status != GOAL_STATUS_WAITING_WAKE,
@@ -855,7 +906,7 @@ mod tests {
         let chat: ChatSession = sqlx::query_as(
             "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
              VALUES ($1, 'Goal Engine Chat', $2, $3, 'claude-code', 'opus')
-             RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode",
+             RETURNING id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode, is_stream, stream_session_rolled_at",
         )
         .bind(ws_id)
         .bind(user_id)

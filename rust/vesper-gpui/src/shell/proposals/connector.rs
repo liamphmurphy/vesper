@@ -13,7 +13,7 @@ pub(super) struct Receipt {
     pub allow_count: usize,
     pub ask_count: usize,
     pub space_label: String,
-    pub suggested_wisp: Option<(String, String)>,
+    pub suggested_task: Option<(String, String)>,
 }
 
 fn safe_https_url(raw: &str) -> Option<String> {
@@ -57,7 +57,7 @@ pub(super) fn receipt_from_response(
     let tools = array(conn, "tools");
     let allow_count = tools.iter().filter(|t| t["policy"] == "allow").count();
     let ask_count = tools.iter().filter(|t| t["policy"] == "ask").count();
-    let wisp = proposal["template"]["suggested_wisp"]
+    let task = proposal["template"]["suggested_task"]
         .as_object()
         .and_then(|w| {
             let title = w.get("title")?.as_str()?.trim().to_owned();
@@ -81,7 +81,7 @@ pub(super) fn receipt_from_response(
         allow_count,
         ask_count,
         space_label,
-        suggested_wisp: wisp,
+        suggested_task: task,
     })
 }
 
@@ -391,9 +391,9 @@ impl Workspace {
             panel = panel.child(pills);
         }
 
-        if let Some(wisp) = tpl.get("suggested_wisp").filter(|w| w.is_object()) {
-            let wtitle = field(wisp, "title");
-            let wsched = field(wisp, "schedule");
+        if let Some(task) = tpl.get("suggested_task").filter(|w| w.is_object()) {
+            let wtitle = field(task, "title");
+            let wsched = field(task, "schedule");
             let draft_after = p.connector_wisp_after.contains(&id);
             let id_w = id.clone();
             panel = panel.child(
@@ -417,7 +417,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Suggested Wisp: {wtitle}")),
+                                    .child(format!("Suggested task: {wtitle}")),
                             )
                             .child(
                                 div()
@@ -753,13 +753,13 @@ impl Workspace {
                         ws.hub_open("/settings?section=connectors", w, cx);
                     })),
             );
-        if let Some((title, prompt)) = &receipt.suggested_wisp {
+        if let Some((title, prompt)) = &receipt.suggested_task {
             let prompt = prompt.clone();
             bar = bar.child(
                 Button::new(format!("{key}-wisp"))
                     .small()
                     .primary()
-                    .label(format!("✦ Create Wisp: “{title}”"))
+                    .label(format!("✦ Create background task: “{title}”"))
                     .on_click(cx.listener(move |ws, _, w, cx| {
                         ws.new_wisp_with_prompt(prompt.clone(), w, cx);
                     })),
@@ -819,13 +819,13 @@ mod tests {
     }
 
     #[test]
-    fn receipt_summarizes_tool_policies_and_suggested_wisp() {
+    fn receipt_summarizes_tool_policies_and_suggested_task() {
         let proposal = json!({
             "id": "prop-1",
             "name": "Sentry",
             "template": {
                 "id": "sentry",
-                "suggested_wisp": {
+                "suggested_task": {
                     "title": "Prod error spikes",
                     "prompt": "Watch Sentry for new high-volume errors"
                 }
@@ -847,7 +847,7 @@ mod tests {
         assert_eq!(r.allow_count, 1);
         assert_eq!(r.ask_count, 1);
         assert_eq!(
-            r.suggested_wisp.as_ref().map(|(t, _)| t.as_str()),
+            r.suggested_task.as_ref().map(|(t, _)| t.as_str()),
             Some("Prod error spikes")
         );
     }

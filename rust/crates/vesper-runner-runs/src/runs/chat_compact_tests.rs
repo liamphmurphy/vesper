@@ -350,3 +350,98 @@ async fn git_brief_skips_empty_reviews_and_caps_files() {
     assert_eq!(brief.matches(": f").count(), MAX_GIT_BRIEF_FILES);
     assert!(brief.ends_with("- (+5 more files)"), "{brief}");
 }
+
+#[test]
+fn stream_rollover_triggers_on_idle_and_day_boundary_only_for_streams() {
+    use chrono::TimeZone;
+
+    let base_time = Utc.with_ymd_and_hms(2026, 12, 31, 10, 0, 0).unwrap();
+    let mut chat = ChatSession {
+        id: Uuid::new_v4(),
+        workspace_id: Uuid::new_v4(),
+        title: "Iris".into(),
+        created_by: Uuid::new_v4(),
+        agent_id: Uuid::new_v4(),
+        harness: "claude-code".into(),
+        model: "sonnet".into(),
+        current_run_id: None,
+        state: "idle".into(),
+        archived: false,
+        revision: 1,
+        created_at: base_time,
+        updated_at: base_time,
+        last_message_at: Some(base_time),
+        persona_id: Some(Uuid::new_v4()),
+        repo_url: None,
+        effort: "medium".into(),
+        speaker_persona_id: None,
+        queued_persona_ids: Vec::new(),
+        relay_turns: 0,
+        relay_limit: 0,
+        interrupt_message_id: None,
+        last_read_seq: 0,
+        hidden: false,
+        connector_ids: None,
+        space_id: None,
+        work_branches: Vec::new(),
+        commit_email: None,
+        secret_ids: None,
+        temporary: false,
+        pending_repo_url: None,
+        parent_chat_id: None,
+        auto_model: false,
+        anchor_message_id: None,
+        second_opinion: false,
+        last_assistant_seq: 0,
+        compact_pending: false,
+        compact_focus: String::new(),
+        auto_rollover_tokens: None,
+        forked_from_chat_id: None,
+        forked_from_message_id: None,
+        parent_coordinator_chat_id: None,
+        coordinator_state: None,
+        coordinator_brief: None,
+        coordinator_tier: None,
+        coordinator_resolution_note: None,
+        coordinator_digest: None,
+        token_budget_cap: None,
+        budget_paused_reason: None,
+        backend_override: None,
+        host_node_id: None,
+        host_approval_mode: None,
+        host_tool_allows: json!({}),
+        preparation_expires_at: None,
+        plan_mode: false,
+        is_stream: false,
+        stream_session_rolled_at: None,
+    };
+
+    // Regular chats never use stream idle/day-boundary rollover.
+    assert_eq!(
+        stream_needs_session_rollover(&chat, base_time + chrono::Duration::hours(6)),
+        None
+    );
+
+    chat.is_stream = true;
+    // Within 4h same day: keep the active harness session.
+    assert_eq!(
+        stream_needs_session_rollover(&chat, base_time + chrono::Duration::hours(3)),
+        None
+    );
+    // At or past 4h idle on the same day: idle rollover.
+    assert_eq!(
+        stream_needs_session_rollover(
+            &chat,
+            base_time + chrono::Duration::seconds(DEFAULT_STREAM_IDLE_ROLLOVER_SECS)
+        ),
+        Some("idle_timeout")
+    );
+    // Crossing midnight even under 4h idle: day boundary rollover.
+    let late_night = Utc.with_ymd_and_hms(2026, 12, 31, 23, 30, 0).unwrap();
+    chat.last_message_at = Some(late_night);
+    let next_morning = Utc.with_ymd_and_hms(2027, 1, 1, 0, 15, 0).unwrap();
+    assert_eq!(
+        stream_needs_session_rollover(&chat, next_morning),
+        Some("day_boundary")
+    );
+}

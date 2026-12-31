@@ -48,7 +48,7 @@ final class WispsStore {
         do {
             let response = try await feed
             guard refreshID == id, !Task.isCancelled, connection.apiClient === client else { return }
-            wisps = response.wisps
+            wisps = response.tasks
             loaded = true
             feedError = nil
         } catch {

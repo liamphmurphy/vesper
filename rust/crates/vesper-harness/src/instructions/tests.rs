@@ -344,7 +344,7 @@ fn chats_outside_spaces_leave_space_work_out_on_every_harness() {
             "## Chat and Spaces",
             "propose_chat_move",
             "list_spaces",
-            "## Wisps",
+            "## Background tasks",
             "A Wisp started here runs with this chat's tools.",
             "## Memory",
             "Do not delegate work.",
@@ -628,7 +628,7 @@ fn web_guide_routes_unconfigured_cloud_harnesses_to_native_search() {
 // offered that nothing points at.
 #[test]
 fn chat_core_points_at_exactly_the_reference_skills_offered() {
-    const REFERENCES: [&str; 3] = ["vesper-subagents", "vesper-goals", "vesper-wisps"];
+    const REFERENCES: [&str; 3] = ["vesper-subagents", "vesper-goals", "vesper-persona-tasks"];
     for harness in crate::agentdef::HARNESSES {
         for (opts, scopes) in [
             (&[][..], &[][..]),

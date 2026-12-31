@@ -14,7 +14,7 @@ struct VesperWatchApp: App {
                             if status.needsYou > 0 {
                                 Label("\(status.needsYou) need review", systemImage: "hand.raised")
                             } else if status.checking > 0 {
-                                Label("\(status.checking) checking", systemImage: "flame")
+                                Label("\(status.checking) checking", systemImage: "sparkles")
                             } else {
                                 Label("All caught up", systemImage: "checkmark")
                             }
@@ -37,13 +37,13 @@ struct VesperWatchApp: App {
                             Text(decision.title)
                         }
                     }
-                    NavigationLink("New Wisp") {
+                    NavigationLink("New Task") {
                         WispWatchDraft(connection: connection)
                     }
                     Button("Refresh", systemImage: "arrow.clockwise") { connection.refresh() }
                         .disabled(connection.busy)
                 }
-                .navigationTitle("Wisps")
+                .navigationTitle("Tasks")
             }
             .task { connection.activate() }
             .onChange(of: scenePhase) { _, phase in
@@ -58,7 +58,7 @@ private struct WispWatchDraft: View {
 
     var body: some View {
         List {
-            TextField("Describe an errand", text: $connection.prompt)
+            TextField("Describe a task", text: $connection.prompt)
                 .disabled(connection.busy)
             if connection.draftOpened && connection.prompt.isEmpty {
                 Text("Continue in Vesper on iPhone to review and release.")
@@ -69,7 +69,7 @@ private struct WispWatchDraft: View {
                 if let error = connection.error { Text(error).font(.footnote) }
             }
         }
-        .navigationTitle("New Wisp")
+        .navigationTitle("New Task")
     }
 }
 

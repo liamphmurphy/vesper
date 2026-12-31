@@ -17,9 +17,9 @@ struct WispDraftView: View {
     @State private var personaID: UUID?
     @State private var personas: [PersonaEntity]
     @State private var personaError: String?
-    @State private var input: API.DraftWispBody?
+    @State private var input: API.DraftPersonaTaskBody?
     @State private var proposal: API.GoalProposal?
-    @State private var draft: API.WispDraft?
+    @State private var draft: API.PersonaTaskDraft?
     @State private var busy = false
     @State private var error: String?
     @State private var showRelease = false
@@ -35,8 +35,8 @@ struct WispDraftView: View {
         let prompt: String
         let personaID: UUID?
         let oneShot: Bool
-        let input: API.DraftWispBody?
-        let draft: API.WispDraft?
+        let input: API.DraftPersonaTaskBody?
+        let draft: API.PersonaTaskDraft?
     }
 
     init(connection: CompanionConnectionManager, request: WispDraftRequest) {
@@ -54,7 +54,7 @@ struct WispDraftView: View {
                     review(proposal)
                 } else {
                     Section {
-                        TextField("Errand and optional character", text: $prompt, axis: .vertical)
+                        TextField("Task instructions", text: $prompt, axis: .vertical)
                             .lineLimit(3...8)
                         Picker("Duration", selection: $oneShot) {
                             Text("Keep watching").tag(false)
@@ -76,7 +76,7 @@ struct WispDraftView: View {
                         Text("Drafting uses one model call. Release starts the first check.")
                     }
                     .disabled(busy)
-                    Button(error == nil ? "Draft Wisp" : "Retry Draft") { Task { await generate() } }
+                    Button(error == nil ? "Draft Task" : "Retry Draft") { Task { await generate() } }
                         .disabled(busy || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if !released, !prompt.isEmpty {
@@ -87,7 +87,7 @@ struct WispDraftView: View {
                 if let error { Text(error).foregroundStyle(.secondary) }
             }
             .duskScreen()
-            .navigationTitle(proposal == nil ? "New Wisp" : "Review Contract")
+            .navigationTitle(proposal == nil ? "Delegate a Task" : "Review Contract")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -98,8 +98,8 @@ struct WispDraftView: View {
                     .disabled(busy || (!canSaveProgress && !released && !prompt.isEmpty))
                 }
             }
-            .confirmationDialog("Release this Wisp?", isPresented: $showRelease, titleVisibility: .visible) {
-                Button("Release Wisp") { Task { await release() } }
+            .confirmationDialog("Release this task?", isPresented: $showRelease, titleVisibility: .visible) {
+                Button("Release Task") { Task { await release() } }
             } message: {
                 Text("The first check starts immediately. External changes still need separate approval.")
             }
@@ -129,7 +129,7 @@ struct WispDraftView: View {
     @ViewBuilder
     private func review(_ proposal: API.GoalProposal) -> some View {
         Section {
-            Label(proposal.title, systemImage: "flame").font(.headline)
+            Label(proposal.title, systemImage: "sparkles").font(.headline)
             Text(released ? "Released" : "Preview · \(proposal.isOneShot ? "One-shot" : "Standing")")
                 .foregroundStyle(.secondary)
             if let persona = personas.first(where: { UUID(uuidString: $0.id) == personaID }) {
@@ -167,9 +167,9 @@ struct WispDraftView: View {
             if !verifier.isEmpty { LabeledContent("Verifier", value: verifier.joined(separator: " · ")) }
         }
         if !released {
-            Button("Release Wisp") { showRelease = true }
+            Button("Release Task") { showRelease = true }
                 .disabled(busy || (try? proposal.releaseBody()) == nil)
-            Button("Edit Errand") {
+            Button("Edit Task") {
                 self.proposal = nil
                 input = nil
                 draft = nil
@@ -281,8 +281,8 @@ struct WispDraftView: View {
 
         do {
             try checkPairing()
-            let next = try API.DraftWispBody.make(prompt: prompt, personaID: personaID,
-                                               timezone: TimeZone.current.identifier, retry: input, oneShot: oneShot)
+            let next = try API.DraftPersonaTaskBody.make(prompt: prompt, personaID: personaID,
+                                                         timezone: TimeZone.current.identifier, retry: input, oneShot: oneShot)
             if next != input { draft = nil }
             input = next
             saveProgress()

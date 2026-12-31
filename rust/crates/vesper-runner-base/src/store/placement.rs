@@ -105,7 +105,7 @@ pub async fn for_turn(
          LEFT JOIN LATERAL (SELECT id FROM run_turns WHERE run_id=r.id
             AND (id=$2 OR ($2 IS NULL AND status='pending')) ORDER BY seq LIMIT 1) t ON true
          LEFT JOIN goal_iterations i ON t.id=i.worker_turn_id OR t.id=i.verifier_turn_id
-         LEFT JOIN goal_runs g ON g.id=i.goal_run_id AND (g.surface='wisp' OR g.lifetime='standing')
+         LEFT JOIN goal_runs g ON g.id=i.goal_run_id AND (g.surface IN ('persona_task','wisp') OR g.lifetime='standing')
          LEFT JOIN wisp_placements w ON w.goal_id=g.id
          LEFT JOIN runner_placement_defaults d ON d.workspace_id=r.workspace_id AND d.workload=CASE
             WHEN g.id IS NOT NULL THEN 'wisp'

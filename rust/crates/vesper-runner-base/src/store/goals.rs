@@ -68,6 +68,7 @@ pub struct GoalRunShape<'a> {
     pub worker_model: &'a str,
     pub worker_speed: &'a str,
     pub source: &'a str,
+    pub parent_stream_chat_id: Option<Uuid>,
 }
 
 impl Default for GoalRunShape<'_> {
@@ -81,6 +82,7 @@ impl Default for GoalRunShape<'_> {
             worker_model: "",
             worker_speed: "standard",
             source: "chat",
+            parent_stream_chat_id: None,
         }
     }
 }
@@ -96,14 +98,15 @@ pub async fn create_goal_run<'e>(
             verifier_effort, criteria_json, protected_paths, max_iterations, max_tokens,
             max_spend_usd, max_wall_clock_sec, stall_threshold, auto_continue_sec,
             start_commit_sha, started_at, surface, lifetime, budget_period,
-            notify_policy_json, worker_harness, worker_model, worker_speed, source
+            notify_policy_json, worker_harness, worker_model, worker_speed, source,
+            parent_stream_chat_id
          ) VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9,
             $10, $11, $12, $13, $14,
             $15, $16, $17, $18,
             $19, CASE WHEN $3 = 'running_worker' THEN now() ELSE NULL END,
-            $20, $21, $22, $23, $24, $25, $26, $27
+            $20, $21, $22, $23, $24, $25, $26, $27, $28
          ) RETURNING id, workspace_id, chat_id, status, title, original_prompt,
             worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
             verifier_effort, criteria_json, protected_paths, approved_protected_exceptions,
@@ -114,7 +117,7 @@ pub async fn create_goal_run<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(arg.workspace_id)
     .bind(arg.chat_id)
@@ -143,6 +146,7 @@ pub async fn create_goal_run<'e>(
     .bind(arg.shape.worker_model)
     .bind(arg.shape.worker_speed)
     .bind(arg.shape.source)
+    .bind(arg.shape.parent_stream_chat_id)
     .fetch_one(db)
     .await
 }
@@ -163,7 +167,7 @@ pub async fn get_goal_run<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
          FROM goal_runs WHERE id = $1 AND workspace_id = $2",
     )
     .bind(id)
@@ -188,7 +192,7 @@ pub async fn lock_goal_run<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
          FROM goal_runs WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
@@ -212,7 +216,7 @@ pub async fn get_active_goal_run_for_chat<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
          FROM goal_runs
          WHERE chat_id = $1
            AND status IN ('running_worker', 'verifying', 'countdown_next', 'waiting_wake', 'paused_needs_you', 'paused_user')
@@ -238,7 +242,7 @@ pub async fn get_latest_goal_run_for_chat<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
          FROM goal_runs
          WHERE chat_id = $1
          ORDER BY created_at DESC LIMIT 1",
@@ -263,7 +267,7 @@ pub async fn list_due_countdown_goal_runs<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
          FROM goal_runs
          WHERE status = 'countdown_next'
            AND countdown_until IS NOT NULL
@@ -319,7 +323,7 @@ pub async fn start_goal_iteration_on_run<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(next_iteration)
@@ -367,7 +371,7 @@ pub async fn record_worker_turn_settled<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(arg.id)
     .bind(arg.next_status)
@@ -432,7 +436,7 @@ pub async fn record_verdict_applied<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(arg.id)
     .bind(arg.next_status)
@@ -475,7 +479,7 @@ pub async fn increment_verifier_retry<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(add_verifier_tokens)
@@ -512,7 +516,7 @@ pub async fn transition_goal_run_status<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(status)
@@ -546,7 +550,7 @@ pub async fn set_goal_steer_note<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(steer_note)
@@ -577,7 +581,7 @@ pub async fn append_approved_protected_exception<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(path)
@@ -612,7 +616,7 @@ pub async fn extend_goal_budget<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(add_iterations)
@@ -644,7 +648,7 @@ pub async fn update_goal_criteria<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(criteria_json)
@@ -961,7 +965,7 @@ pub async fn set_goal_run_current_iteration<'e>(
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
             created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
             period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
-            source, quiet_wakes, last_wake_at",
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id",
     )
     .bind(id)
     .bind(iteration_num)
@@ -1132,6 +1136,57 @@ pub async fn set_goal_chat_suppress_suggestions<'e>(
     .bind(suppress)
     .fetch_one(db)
     .await
+}
+
+/// Lists background tasks linked to a Persona Stream, newest first.
+pub async fn list_stream_goal_runs<'e>(
+    db: impl PgExecutor<'e>,
+    workspace_id: Uuid,
+    parent_stream_chat_id: Uuid,
+    include_finished: bool,
+    limit: i64,
+) -> Result<Vec<GoalRun>> {
+    sqlx::query_as(
+        "SELECT id, workspace_id, chat_id, status, title, original_prompt,
+            worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
+            verifier_effort, criteria_json, protected_paths, approved_protected_exceptions,
+            max_iterations, max_tokens, max_spend_usd, max_wall_clock_sec, stall_threshold,
+            auto_continue_sec, current_iteration, consecutive_no_progress, last_brief_hash,
+            start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
+            spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
+            pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at, parent_stream_chat_id
+         FROM goal_runs
+         WHERE workspace_id = $1
+           AND parent_stream_chat_id = $2
+           AND ($3 OR status NOT IN ('done', 'stopped'))
+         ORDER BY created_at DESC
+         LIMIT $4",
+    )
+    .bind(workspace_id)
+    .bind(parent_stream_chat_id)
+    .bind(include_finished)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Links an existing background task to its owning Persona Stream.
+pub async fn set_goal_parent_stream_chat_id<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    parent_stream_chat_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE goal_runs SET parent_stream_chat_id = $2, updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(parent_stream_chat_id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

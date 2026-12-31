@@ -25,19 +25,7 @@ impl Workspace {
                 String::new()
             },
         )
-        .when(enabled, |b| {
-            b.child(crate::shell::character::wisp(
-                0,
-                None,
-                if decisions > 0 {
-                    "paused_needs_you"
-                } else {
-                    "idle"
-                },
-                23.,
-            ))
-        })
-        .when(!enabled, |b| b.icon(Icon::new(Glyph::Inbox)))
+        .icon(Icon::new(Glyph::Inbox))
         .h(px(30.))
         .rounded_full()
         .border_1()
@@ -94,7 +82,7 @@ impl Workspace {
             0
         };
         let tabs = row().flex_wrap().gap_1().children(
-            ["Needs you", "Wisps", "Updates"]
+            ["Needs you", "Tasks", "Updates"]
                 .into_iter()
                 .enumerate()
                 .filter(|(i, _)| *i != 1 || enabled)
@@ -123,7 +111,7 @@ impl Workspace {
             body = body
                 .children(self.wisp_list_message(
                     if rows.peek().is_none() {
-                        "No Wisps yet."
+                        "No background tasks yet."
                     } else {
                         ""
                     },
@@ -169,7 +157,7 @@ impl Workspace {
             }
             if !related.is_empty() || !paused.is_empty() {
                 body = body
-                    .child(label("Wisp requests"))
+                    .child(label("Background task requests"))
                     .children(
                         related
                             .into_iter()
@@ -201,7 +189,7 @@ impl Workspace {
                 button(
                     "see-queue",
                     if tab == 1 {
-                        "Open Wisps feed"
+                        "Open tasks feed"
                     } else {
                         "Open Mission Control →"
                     },
@@ -210,7 +198,7 @@ impl Workspace {
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.close_needs_tray();
                     if tab == 1 {
-                        s.hub_open("/wisps", w, cx);
+                        s.hub_open("/tasks", w, cx);
                     } else {
                         s.hub_open("/mission", w, cx);
                         s.choose_lane(0, Some(tab == 0), w, cx);
@@ -385,7 +373,7 @@ fn inbox_bubble_switches_tabs_and_closes(cx: &mut TestAppContext) {
             ws.client = Some(
                 crate::live::review_fixture_with(cx, |path| match path {
                     "/api/v1/inbox" => json!({"items":[]}),
-                    "/api/v1/wisps/settings" => json!({"enabled":false}),
+                    "/api/v1/persona-tasks/settings" => json!({"enabled":false}),
                     _ => panic!("Unexpected fixture request {path}"),
                 })
                 .0,

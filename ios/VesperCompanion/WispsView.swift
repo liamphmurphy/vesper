@@ -16,8 +16,8 @@ struct WispsView: View {
             }
             if store.settingsEnabled == false {
                 Section {
-                    Label("Wisps are off", systemImage: "moon.zzz")
-                    Text("To draft or release a Wisp, turn on Wisps in Vesper on desktop (Settings → Personal → Wisps).")
+                    Label("Background tasks are off", systemImage: "moon.zzz")
+                    Text("To delegate or release a background task, turn on Background Tasks in Vesper on desktop (Settings → Personal → Background Tasks).")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -45,8 +45,8 @@ struct WispsView: View {
             if store.loaded {
                 let active = store.wisps.filter { !$0.isFinished }
                 if active.isEmpty {
-                    ContentUnavailableView("No Active Wisps", systemImage: "flame",
-                                           description: Text("Draft an errand to review here."))
+                    ContentUnavailableView("No Active Tasks", systemImage: "sparkles",
+                                           description: Text("Delegate a task to review here."))
                 } else {
                     Section("Active") { rows(active) }
                 }
@@ -57,14 +57,14 @@ struct WispsView: View {
                     }
                 }
             } else if store.feedError == nil {
-                ProgressView("Loading Wisps…")
+                ProgressView("Loading Tasks…")
             }
         }
         .duskScreen()
-        .navigationTitle("Wisps")
+        .navigationTitle("Background Tasks")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("New Wisp", systemImage: "plus") {
+                Button("New Task", systemImage: "plus") {
                     AppRouter.shared.wispDraftRequest = WispDraftRequest()
                 }
                 .disabled(store.settingsEnabled != true || !connection.state.isConnected)
@@ -82,7 +82,7 @@ struct WispsView: View {
                 WispStatusView(initialWisp: wisp, store: store)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(wisp.title, systemImage: "flame")
+                    Label(wisp.title, systemImage: "sparkles")
                         .font(.headline)
                     Text("\(wisp.statusLabel) · \(wisp.lifetimeLabel)")
                         .font(.subheadline)
@@ -132,8 +132,10 @@ private struct WispStatusView: View {
                 Text(error).foregroundStyle(.secondary)
                 Button("Retry") { Task { await loadDetails() } }
             }
-            Button("Open Chat", systemImage: "bubble.left.and.bubble.right") {
-                AppRouter.shared.openChat(id: wisp.chatId.lowercased(), title: wisp.title)
+            let targetChatID = (wisp.streamOrChatID?.uuidString ?? wisp.chatId).lowercased()
+            let openLabel = wisp.parentStreamChatId?.value != nil ? "Open Stream" : "Open Chat"
+            Button(openLabel, systemImage: "bubble.left.and.bubble.right") {
+                AppRouter.shared.openChat(id: targetChatID, title: wisp.title)
             }
         }
         .duskScreen()

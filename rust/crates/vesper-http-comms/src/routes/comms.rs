@@ -1950,8 +1950,8 @@ fn preset_to_json(p: &connectors::Preset) -> Value {
         if !p.alt_readonly_url.is_empty() {
             map.insert("alt_readonly_url".to_owned(), json!(p.alt_readonly_url));
         }
-        if let Some(ref w) = p.suggested_wisp {
-            map.insert("suggested_wisp".to_owned(), json!(w));
+        if let Some(ref t) = p.suggested_task {
+            map.insert("suggested_task".to_owned(), json!(t));
         }
     }
     item

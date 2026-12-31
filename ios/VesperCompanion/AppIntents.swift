@@ -144,20 +144,20 @@ struct OpenChatIntent: AppIntent {
 }
 
 struct DraftWispIntent: AppIntent {
-    static let title: LocalizedStringResource = "Draft a Wisp"
+    static let title: LocalizedStringResource = "Delegate a Task"
     static let description: IntentDescription? = IntentDescription(
-        "Drafts an errand for review in Vesper.", categoryName: "Wisps"
+        "Drafts a background task for review in Vesper.", categoryName: "Background Tasks"
     )
     static let supportedModes: IntentModes = .foreground
 
-    @Parameter(title: "Errand", requestValueDialog: "What should your Wisp check?")
+    @Parameter(title: "Task", requestValueDialog: "What should your persona work on?")
     var prompt: String
 
     @Parameter(title: "Persona")
     var persona: PersonaEntity?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Draft a Wisp to \(\.$prompt)") { \.$persona }
+        Summary("Delegate a task to \(\.$prompt)") { \.$persona }
     }
 
     @MainActor
@@ -165,7 +165,7 @@ struct DraftWispIntent: AppIntent {
         guard CompanionServices.connection.state != .unpaired else { throw CompanionIntentError.notPaired }
         let router = AppRouter.shared
         guard router.wispDraftRequest == nil else {
-            throw CompanionIntentError.failed("Finish reviewing your open Wisp draft in Vesper first.")
+            throw CompanionIntentError.failed("Finish reviewing your open task draft in Vesper first.")
         }
         router.openWisps()
         router.wispDraftRequest = WispDraftRequest(prompt: prompt, persona: persona, submitOnOpen: true)
@@ -174,9 +174,9 @@ struct DraftWispIntent: AppIntent {
 }
 
 struct OpenWispsIntent: AppIntent {
-    static let title: LocalizedStringResource = "Open Wisps"
+    static let title: LocalizedStringResource = "Open Tasks"
     static let description: IntentDescription? = IntentDescription(
-        "Shows Wisp status and decisions waiting for review.", categoryName: "Wisps"
+        "Shows background task status and decisions waiting for review.", categoryName: "Background Tasks"
     )
     static let supportedModes: IntentModes = .foreground
 
@@ -231,15 +231,15 @@ struct VesperAppShortcuts: AppShortcutsProvider {
         )
         AppShortcut(
             intent: DraftWispIntent(),
-            phrases: ["Draft a Wisp in \(.applicationName)"],
-            shortTitle: "Draft Wisp",
-            systemImageName: "flame"
+            phrases: ["Delegate a Task in \(.applicationName)"],
+            shortTitle: "Delegate Task",
+            systemImageName: "sparkles"
         )
         AppShortcut(
             intent: OpenWispsIntent(),
-            phrases: ["Open Wisps in \(.applicationName)"],
-            shortTitle: "Wisps",
-            systemImageName: "flame"
+            phrases: ["Open Tasks in \(.applicationName)"],
+            shortTitle: "Tasks",
+            systemImageName: "sparkles"
         )
         AppShortcut(
             intent: OpenChatIntent(),

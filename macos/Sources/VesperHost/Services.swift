@@ -175,7 +175,7 @@ final class Services {
         }
         inboxMonitor.start(client: client)
         runMonitor.start(client: client)
-        // Settings changes need a poll because some supported servers don't publish a Wisp event.
+        // Settings changes need a poll because some supported servers don't publish a background-task event.
         wispTrayTask = Task { [weak self] in
             while !Task.isCancelled {
                 let snapshot = await WispTray.load(client)

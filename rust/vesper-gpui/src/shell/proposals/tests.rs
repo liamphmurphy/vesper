@@ -1100,7 +1100,7 @@ fn wisp_review_does_not_require_an_end_state() {
         posted["notify_policy"]["text"],
         "Only when a build fails twice"
     );
-    assert_eq!(ui::label(&t, Approve), "Release Wisp");
+    assert_eq!(ui::label(&t, Approve), "Release background task");
     let contract = &mut t.rows[0]["draft_contract"];
     contract["max_spend_usd"] = json!(0);
     assert!(t.post("c", Approve, "").is_none());
@@ -1112,7 +1112,7 @@ fn wisp_review_does_not_require_an_end_state() {
     let goal = uuid::Uuid::new_v4();
     t.rows[0]["draft_contract"] = json!({"updates_goal_id":goal,"lifetime":"standing","title":"Build watch","notify_policy":"Only failed builds"});
     let (path, body) = t.post("c", Approve, "").unwrap();
-    assert!(path.ends_with(&format!("wisps/{goal}/contract")));
+    assert!(path.ends_with(&format!("persona-tasks/{goal}/contract")));
     assert_eq!(body.unwrap(), json!({"proposal_id":"watch"}));
     assert_eq!(ui::label(&t, Approve), "Apply changes");
 }
@@ -1162,7 +1162,7 @@ fn wisp_review_requires_confirmation_before_the_first_wake(cx: &mut TestAppConte
     ui.run_until_parked();
     assert!(requests.is_empty());
     click(&mut ui, "Goal-Approve");
-    ui.simulate_prompt_answer("Release Wisp");
+    ui.simulate_prompt_answer("Release background task");
     ui.run_until_parked();
     let (path, posted) = requests.try_recv().unwrap();
     assert_eq!(path, "/api/v1/chats/c/goals");

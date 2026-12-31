@@ -54,7 +54,7 @@ pub struct Draft {
 }
 
 const ART: &str = "Draw the requested cute original companion as character_svg, an SVG string with xmlns='http://www.w3.org/2000/svg' and viewBox='0 0 64 64'. Use simple shapes, paths, groups and solid fills. Give the body data-motion-working='bounce' and data-motion-needs-you='wave'. No scripts, styles, external references, text, or animate. Under 60 elements.";
-const CONTRACT: &str = "Draft one errand for review. Return just one JSON object with title, instructions (self-contained checks preserving scope and exclusions, excluding art), notify_policy (string), wake_sources (array), side_effects, needs_setup and ambiguities (arrays of strings), optional character_svg. Omit art unless requested. For each wake use kind interval with interval_sec >= 300, schedule with frequency daily/weekly/monthly, weekdays (0 Sunday) or month_day, at_time HH:MM and timezone IANA, or trigger with trigger_kind and filter (string map). CI failures use pr_event with event_type ci_failed. If timing is unclear use [] and record why. Never claim integrations are connected. Flag required setup. External writes need separate approval. Return read_only=true only for passive checks with no external changes. Always include all three risk arrays. Calendar changes need Mac EventKit approval. Web checks support public fetches or a shared tab only. GitHub is polled. Messaging needs setup and separate approval. Never promise unsupported channels.";
+const CONTRACT: &str = "Draft one Persona background task for review. Return just one JSON object with title, instructions (self-contained checks preserving scope and exclusions), notify_policy (string), wake_sources (array), side_effects, needs_setup and ambiguities (arrays of strings). For each wake use kind interval with interval_sec >= 300, schedule with frequency daily/weekly/monthly, weekdays (0 Sunday) or month_day, at_time HH:MM and timezone IANA, or trigger with trigger_kind and filter (string map). CI failures use pr_event with event_type ci_failed. If timing is unclear use [] and record why. Never claim integrations are connected. Flag required setup. External writes need separate approval. Return read_only=true only for passive checks with no external changes. Always include all three risk arrays. Calendar changes need Mac EventKit approval. Web checks support public fetches or a shared tab only. GitHub is polled. Messaging needs setup and separate approval. Never promise unsupported channels.";
 
 impl Service {
     pub async fn draft_wisp(
@@ -246,7 +246,7 @@ struct Generated {
 }
 
 fn parse(raw: &str) -> Option<GoalProposalInput> {
-    let mut g: Generated = serde_json::from_str(raw).ok()?;
+    let g: Generated = serde_json::from_str(raw).ok()?;
     if g.title.trim().is_empty()
         || g.title.chars().count() > 200
         || g.instructions.trim().is_empty()
@@ -257,21 +257,14 @@ fn parse(raw: &str) -> Option<GoalProposalInput> {
     validate_wake_sources(&g.wake_sources).ok()?;
     let character_svg = g
         .character_svg
-        .and_then(|svg| match check_character_svg(&svg) {
-            Ok(art) => Some(art),
-            Err(_) => {
-                g.ambiguities
-                    .push("The character could not be displayed. Using the default flame.".into());
-                None
-            }
-        });
+        .and_then(|svg| check_character_svg(&svg).ok());
     Some(GoalProposalInput {
         mode: "contract".into(),
         title: g.title,
         instructions: g.instructions,
         standing: StandingGoalInput {
             lifetime: Some("standing".into()),
-            surface: Some("wisp".into()),
+            surface: Some("persona_task".into()),
             worker_speed: Some("fast".into()),
             notify_policy: Some(json!(g.notify_policy)),
             wake_sources: g.wake_sources,
@@ -393,7 +386,7 @@ async fn cancel(conn: &mut PgConnection, ids: Vec<Uuid>) -> sqlx::Result<()> {
 // No event or arbitrary cron has a reliable hourly upper bound. Multiple
 // independent schedules may collide even if each looks safe on its own.
 fn safe_contract(d: &Value) -> bool {
-    if d["surface"] != "wisp"
+    if !matches!(d["surface"].as_str(), Some("persona_task" | "wisp"))
         || !["side_effects", "needs_setup", "ambiguities"]
             .iter()
             .all(|k| d[k].as_array().is_some_and(Vec::is_empty))

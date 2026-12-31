@@ -3,7 +3,7 @@ import Testing
 import VesperCore
 
 struct WispDecisionTests {
-    @Test("The Watch and phone only show open decisions from Wisp chats")
+    @Test("The Watch and phone only show open decisions from Background Task chats")
     func routesOnlyWispChatDecisions() {
         let chat = UUID()
         func decision(_ href: String, resolved: Bool = false) -> InboxItem {

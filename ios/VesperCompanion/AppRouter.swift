@@ -87,7 +87,7 @@ final class AppRouter {
             pendingPairingURI = raw
             return true
         }
-        if url.scheme == "vesper", url.host == "wisps",
+        if url.scheme == "vesper", (url.host == "tasks" || url.host == "wisps"),
            (url.path.isEmpty || url.path == "/"), url.user == nil, url.password == nil,
            url.port == nil, url.query == nil, url.fragment == nil {
             openWisps()

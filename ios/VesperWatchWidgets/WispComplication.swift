@@ -7,8 +7,8 @@ struct WispComplication: Widget {
         StaticConfiguration(kind: WispWatchSnapshot.widgetKind, provider: WispTimeline()) { entry in
             WispComplicationView(entry: entry)
         }
-        .configurationDisplayName("Wisps")
-        .description("Shows Wisp checks and decisions to review.")
+        .configurationDisplayName("Tasks")
+        .description("Shows background task checks and decisions to review.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
@@ -23,7 +23,7 @@ private struct WispEntry: TimelineEntry {
     }
 
     var label: String {
-        guard let status = currentStatus else { return "Open Wisps" }
+        guard let status = currentStatus else { return "Open Tasks" }
         if status.needsYou > 0 { return "\(status.needsYou) need review" }
         if status.checking > 0 { return "\(status.checking) checking" }
         return "All caught up"
@@ -63,7 +63,7 @@ private struct WispComplicationView: View {
                             Image(systemName: "hand.raised.fill")
                             Text(status.needsYou.formatted()).font(.caption2)
                         } else if status.checking > 0 {
-                            Image(systemName: "flame.fill")
+                            Image(systemName: "sparkles")
                             Text(status.checking.formatted()).font(.caption2)
                         } else {
                             Image(systemName: "checkmark")
@@ -76,12 +76,12 @@ private struct WispComplicationView: View {
                 .accessibilityLabel(entry.label)
             case .accessoryRectangular:
                 VStack(alignment: .leading) {
-                    Label("Wisps", systemImage: "flame.fill").font(.headline)
+                    Label("Tasks", systemImage: "sparkles").font(.headline)
                     Text(entry.label).font(.caption)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             default:
-                Label(entry.label, systemImage: "flame.fill")
+                Label(entry.label, systemImage: "sparkles")
             }
         }
         .containerBackground(.clear, for: .widget)

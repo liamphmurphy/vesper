@@ -659,13 +659,13 @@ WITH items AS (
    AND (sp.chat_id IS NULL OR cs.created_by=$2)
  UNION ALL
  SELECT 'goal_paused:'||g.id, 'goal_paused', g.title,
- coalesce(nullif(g.pause_summary,''),'Open the Wisp to review the decision.'),
- '/chat/'||g.chat_id,'','',i.created_at,false,cs.agent_id,NULL::uuid,NULL::uuid,cs.id,cs.space_id
+ coalesce(nullif(g.pause_summary,''),'Open the Persona Stream to review the decision.'),
+ '/chat/'||coalesce(g.parent_stream_chat_id, g.chat_id),'','',i.created_at,false,cs.agent_id,NULL::uuid,NULL::uuid,coalesce(g.parent_stream_chat_id, cs.id),cs.space_id
  FROM goal_runs g JOIN chat_sessions cs ON cs.id=g.chat_id
  JOIN goal_iterations i ON i.goal_run_id=g.id AND i.iteration_num=g.current_iteration
  JOIN wisp_settings s ON s.workspace_id=g.workspace_id AND s.user_id=cs.created_by AND s.grant_id=i.wisp_grant
  WHERE g.workspace_id=$1 AND cs.created_by=$2 AND s.enabled AND g.status='paused_needs_you'
-   AND (g.lifetime='standing' OR g.surface='wisp') AND i.verdict IN ('needs_you','blocked')
+   AND (g.lifetime='standing' OR g.surface IN ('persona_task','wisp')) AND i.verdict IN ('needs_you','blocked')
    AND (g.lifetime='bounded' OR i.wake_source<>'release')
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.ticket_key, items.created_at, items.resolved,

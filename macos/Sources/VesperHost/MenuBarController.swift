@@ -1,7 +1,7 @@
 import AppKit
 import VesperCore
 
-/// The menu bar extra uses a template icon for stack and Wisp status, with an attention dot
+/// The menu bar extra uses a template icon for stack and Background Tasks status, with an attention dot
 /// when something needs you or the stack errors.
 ///
 /// The status item keeps one menu for its whole life, refilled just before it opens. The monitors
@@ -100,12 +100,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func wispIcon() -> NSImage? {
-        if let cached = icons["flame.fill"] { return cached }
+        if let cached = icons["sparkles"] { return cached }
         let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        guard let image = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: "Wisps")?
+        guard let image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Background Tasks")?
             .withSymbolConfiguration(config) else { return nil }
         image.isTemplate = true
-        icons["flame.fill"] = image
+        icons["sparkles"] = image
         return image
     }
 
