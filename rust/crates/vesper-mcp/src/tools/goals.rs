@@ -478,9 +478,7 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                     placement: input.placement,
                     allow_host: false,
                     character_svg: input.character_svg,
-                    surface: input
-                        .one_shot_task
-                        .then(|| "persona_task".to_owned()),
+                    surface: input.one_shot_task.then(|| "persona_task".to_owned()),
                     lifetime: if input.one_shot_task {
                         Some("bounded".into())
                     } else {

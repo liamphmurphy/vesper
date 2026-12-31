@@ -81,7 +81,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/persona-tasks/{id}/placement",
             axum::routing::put(edit_placement),
         )
-        .route("/api/v1/persona-tasks/{id}/contract", post(approve_contract))
+        .route(
+            "/api/v1/persona-tasks/{id}/contract",
+            post(approve_contract),
+        )
         .route(
             "/api/v1/persona-tasks/drafts/{id}/release",
             post(decide_release),

@@ -1185,18 +1185,13 @@ impl Service {
             .map_err(db)?
             .filter(|c| c.created_by == user_id)
             .ok_or(AppError::NotFound)?;
-        let mut views: Vec<_> = qg::list_stream_goal_runs(
-            &mut *conn,
-            workspace_id,
-            stream.id,
-            include_finished,
-            100,
-        )
-        .await
-        .map_err(db)?
-        .into_iter()
-        .map(GoalRunView::from)
-        .collect();
+        let mut views: Vec<_> =
+            qg::list_stream_goal_runs(&mut *conn, workspace_id, stream.id, include_finished, 100)
+                .await
+                .map_err(db)?
+                .into_iter()
+                .map(GoalRunView::from)
+                .collect();
         super::goals::attach_characters(&mut conn, &mut views).await?;
         let mut plans = std::collections::HashMap::new();
         for v in &mut views {

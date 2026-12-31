@@ -1913,7 +1913,8 @@ impl Service {
                         .map_err(db)?;
                     run.harness_session_id = None;
                     run.context_tokens = 0;
-                    chat = one(qc::set_chat_stream_session_rolled_at(&mut *conn, chat.id, now).await)?;
+                    chat =
+                        one(qc::set_chat_stream_session_rolled_at(&mut *conn, chat.id, now).await)?;
                     event(
                         conn,
                         run.id,

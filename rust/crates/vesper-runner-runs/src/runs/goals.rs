@@ -1621,15 +1621,11 @@ impl Service {
             if chat.is_stream {
                 shape.parent_stream_chat_id = Some(chat.id);
             } else if let Some(pid) = chat_speaker_id(&chat) {
-                shape.parent_stream_chat_id = qc::get_persona_stream_session(
-                    &mut *tx,
-                    workspace_id,
-                    chat.created_by,
-                    pid,
-                )
-                .await
-                .map_err(db)?
-                .map(|s| s.id);
+                shape.parent_stream_chat_id =
+                    qc::get_persona_stream_session(&mut *tx, workspace_id, chat.created_by, pid)
+                        .await
+                        .map_err(db)?
+                        .map(|s| s.id);
             }
         }
         if standing {

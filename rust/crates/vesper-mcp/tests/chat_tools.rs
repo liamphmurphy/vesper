@@ -399,7 +399,10 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
             .unwrap();
         assert_eq!(bounded["staged"], true, "{harness}");
 
-        let slept = h.call("sleep_persona_task", wisp_args.clone()).await.unwrap();
+        let slept = h
+            .call("sleep_persona_task", wisp_args.clone())
+            .await
+            .unwrap();
         assert_eq!(slept["status"], "paused_user", "{harness}");
         for args in [
             wisp_args.clone(),
@@ -421,7 +424,10 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         let listed = h.call("list_persona_tasks", json!({})).await.unwrap();
         assert_eq!(listed["enabled"], true, "{harness}");
         let once=h.call("propose_goal",json!({"mode":"contract","title":"Check CI","one_shot_task":true,"notify_policy":"Report failures"})).await.unwrap();
-        assert_eq!(once["proposal"]["draft_contract"]["surface"], "persona_task");
+        assert_eq!(
+            once["proposal"]["draft_contract"]["surface"],
+            "persona_task"
+        );
         assert_eq!(once["proposal"]["draft_contract"]["lifetime"], "bounded");
         assert_eq!(once["proposal"]["draft_contract"]["max_spend_usd"], 1.);
         let drafted = h.call("propose_goal", standing.clone()).await.unwrap();
@@ -645,7 +651,10 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         );
         let after = runs.get_goal_state_for_chat(h.ws, wisp_chat).await.unwrap();
         assert_eq!(after.wake_sources[0].id, source_id, "{harness}");
-        let woken = h.call("wake_persona_task", wisp_args.clone()).await.unwrap();
+        let woken = h
+            .call("wake_persona_task", wisp_args.clone())
+            .await
+            .unwrap();
         assert_eq!(woken["status"], "waiting_wake", "{harness}");
 
         revision = change_wisp_settings(&h.pool, h.ws, h.user, false, enabled_revision)
