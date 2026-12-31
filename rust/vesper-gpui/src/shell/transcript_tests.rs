@@ -323,3 +323,371 @@ fn personal_reply_reveals_completed_work_on_demand_and_keeps_failures_visible(
     assert!(ui.debug_bounds("step-error-2").is_some());
     assert!(ui.debug_bounds("turn-details-panel-1").is_none());
 }
+
+#[test]
+fn runner_chip_prefers_pinned_host_node_and_builds_host_choices() {
+    // Switching a host chat to another node updates the chip label immediately,
+    // even while assigned_node still points at the previous idle segment.
+    let switched = json!({
+        "backend": "host",
+        "current_backend": "host",
+        "locked": false,
+        "show_runner_chip": true,
+        "host_node": { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true },
+        "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "sandbox_kind": "seatbelt", "online": true },
+        "alternatives": [
+            { "id": "vesper-runner-0", "name": "vesper-runner-0", "sandbox_kind": "none", "online": true }
+        ],
+        "host_nodes": [
+            { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+            { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true },
+            { "id": "mac-mini", "name": "Mac mini", "online": false }
+        ]
+    });
+    let (label, tip) = actions::runner_chip_info(&switched).expect("chip visible");
+    assert_eq!(label, "vesper-runner-0");
+    assert!(tip.contains("vesper-runner-0"), "{tip}");
+    assert!(tip.contains("next turn"), "{tip}");
+    assert!(
+        !tip.contains("seatbelt"),
+        "should not reuse old assigned node sandbox_kind: {tip}"
+    );
+    assert_eq!(
+        actions::runner_host_choices(&switched),
+        vec![
+            actions::HostRunnerChoice {
+                id: String::new(),
+                label: "Any online host".into(),
+                selected: false,
+            },
+            actions::HostRunnerChoice {
+                id: "mac-mbp".into(),
+                label: "Liam’s MacBook Pro · Online · Current".into(),
+                selected: false,
+            },
+            actions::HostRunnerChoice {
+                id: "vesper-runner-0".into(),
+                label: "vesper-runner-0 · Online".into(),
+                selected: true,
+            },
+            actions::HostRunnerChoice {
+                id: "mac-mini".into(),
+                label: "Mac mini · Offline".into(),
+                selected: false,
+            },
+        ]
+    );
+
+    // Unpinned host or contained chat selects "Any online host" and marks the active runner.
+    let unpinned = json!({
+        "backend": "contained",
+        "locked": false,
+        "show_runner_chip": true,
+        "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "sandbox_kind": "seatbelt", "online": true },
+        "host_nodes": [
+            { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+            { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true }
+        ]
+    });
+    let (label, tip) = actions::runner_chip_info(&unpinned).expect("chip visible");
+    assert_eq!(label, "Liam’s MacBook Pro");
+    assert!(tip.contains("seatbelt"), "{tip}");
+    assert!(!tip.contains("next turn"), "{tip}");
+    let choices = actions::runner_host_choices(&unpinned);
+    assert!(choices[0].selected);
+    assert_eq!(choices[1].label, "Liam’s MacBook Pro · Online · Current");
+    assert!(!choices[1].selected);
+
+    // microVM chats keep assigned_node over any leftover host_node and offer no host menu.
+    let microvm = json!({
+        "backend": "microvm",
+        "locked": false,
+        "show_runner_chip": true,
+        "host_node": { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true },
+        "assigned_node": { "id": "mac-m5", "name": "Mac M5", "sandbox_kind": "vm", "online": true },
+        "host_nodes": [
+            { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true }
+        ]
+    });
+    let (label, _) = actions::runner_chip_info(&microvm).expect("chip visible");
+    assert_eq!(label, "Mac M5");
+    assert!(actions::runner_host_choices(&microvm).is_empty());
+
+    // Locked chats or chats without host_nodes expose no choices.
+    let locked = json!({
+        "backend": "host",
+        "locked": true,
+        "show_runner_chip": true,
+        "host_nodes": [{ "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true }]
+    });
+    assert!(actions::runner_host_choices(&locked).is_empty());
+    let empty = json!({
+        "backend": "host",
+        "locked": false,
+        "show_runner_chip": true,
+        "host_nodes": []
+    });
+    assert!(actions::runner_host_choices(&empty).is_empty());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn runner_chip_switches_host_runner_and_recovers_from_errors(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    use vesper_transport::Method;
+
+    cx.update(gpui_component::init);
+    for (width, contrast, scale) in [(1280., false, 1.0), (760., true, 1.75)] {
+        let initial = json!({
+            "backend": "host",
+            "current_backend": "host",
+            "locked": false,
+            "show_runner_chip": true,
+            "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "sandbox_kind": "none", "online": true },
+            "alternatives": [
+                { "id": "vesper-runner-0", "name": "vesper-runner-0", "sandbox_kind": "none", "online": true }
+            ],
+            "host_nodes": [
+                { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+                { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true },
+                { "id": "mac-mini", "name": "Mac mini", "online": false }
+            ]
+        });
+        let server = Rc::new(RefCell::new(initial.clone()));
+        let puts = Rc::new(RefCell::new(Vec::<Value>::new()));
+        let fail_first = Rc::new(RefCell::new(true));
+        let mut view = None;
+        let handle = cx.open_window(size(px(width), px(900.)), |w, cx| {
+            let server_state = server.clone();
+            let put_log = puts.clone();
+            let fail = fail_first.clone();
+            let client = crate::live::documents_fixture_result(
+                cx,
+                move |method, path, body| {
+                    if path == "/api/v1/chats/c1/execution" {
+                        if method == Method::PUT {
+                            put_log.borrow_mut().push(body.clone());
+                            if std::mem::take(&mut *fail.borrow_mut()) {
+                                return Err("offline");
+                            }
+                            let mut next = server_state.borrow().clone();
+                            let id = body["host_node_id"].as_str().unwrap_or_default();
+                            if id.is_empty() {
+                                next["host_node"] = Value::Null;
+                            } else {
+                                let picked = next["host_nodes"]
+                                    .as_array()
+                                    .and_then(|arr| {
+                                        arr.iter().find(|n| n["id"].as_str() == Some(id))
+                                    })
+                                    .cloned()
+                                    .unwrap_or(Value::Null);
+                                next["host_node"] = picked;
+                            }
+                            *server_state.borrow_mut() = next.clone();
+                            return Ok(next);
+                        }
+                        return Ok(server_state.borrow().clone());
+                    }
+                    Ok(json!({}))
+                },
+                |_| vec![],
+            );
+            let v = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.client = Some(client);
+                ws.hub.appearance.still = true;
+                ws.hub.appearance.contrast = contrast;
+                ws.hub.appearance.reading_scale = scale;
+                ws.pages[0].existing = Some("c1".into());
+                ws.pages[0].execution = initial.clone();
+                ws
+            });
+            view = Some(v.clone());
+            gpui_component::Root::new(v, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+
+        // 1. Open dropdown and click vesper-runner-0: first PUT fails, notice shown, label unchanged.
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("runner-choice-any").is_some());
+        let target = ui
+            .debug_bounds("runner-choice-vesper-runner-0")
+            .expect("vesper-runner-0 menu item");
+        ui.simulate_click(target.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            assert!(!d.mutating);
+            assert_eq!(d.notice.as_deref(), Some("offline"));
+            assert_eq!(
+                actions::runner_chip_info(&d.execution).unwrap().0,
+                "Liam’s MacBook Pro"
+            );
+        });
+
+        // 2. Retry switching to vesper-runner-0: succeeds and label updates immediately despite
+        // assigned_node still pointing at the idle mac-mbp segment.
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        let target = ui
+            .debug_bounds("runner-choice-vesper-runner-0")
+            .expect("vesper-runner-0 menu item");
+        ui.simulate_click(target.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            assert!(!d.mutating);
+            assert_eq!(d.execution["host_node"]["id"], "vesper-runner-0");
+            assert_eq!(d.execution["assigned_node"]["id"], "mac-mbp");
+            assert_eq!(
+                actions::runner_chip_info(&d.execution).unwrap().0,
+                "vesper-runner-0"
+            );
+        });
+
+        // 3. Reset to "Any online host" sends empty host_node_id and clears the pin.
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        let any_item = ui
+            .debug_bounds("runner-choice-any")
+            .expect("any online host item");
+        ui.simulate_click(any_item.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            assert!(d.execution["host_node"].is_null());
+            assert_eq!(
+                actions::runner_chip_info(&d.execution).unwrap().0,
+                "Liam’s MacBook Pro"
+            );
+        });
+
+        // 4. Clicking the already-selected option does not send a redundant PUT.
+        let count_before = puts.borrow().len();
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        let any_item = ui
+            .debug_bounds("runner-choice-any")
+            .expect("any online host item");
+        ui.simulate_click(any_item.center(), Default::default());
+        ui.run_until_parked();
+        assert_eq!(puts.borrow().len(), count_before);
+
+        // 5. Escape dismisses the open menu cleanly.
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("runner-choice-any").is_some());
+        ui.simulate_keystrokes("escape");
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("runner-choice-any").is_none());
+
+        assert_eq!(
+            *puts.borrow(),
+            vec![
+                json!({ "host_node_id": "vesper-runner-0" }),
+                json!({ "host_node_id": "vesper-runner-0" }),
+                json!({ "host_node_id": "" }),
+            ]
+        );
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn runner_chip_stays_read_only_when_not_switchable(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let host_nodes = json!([
+        { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+        { "id": "vesper-runner-0", "name": "vesper-runner-0", "online": true }
+    ]);
+    for (existing, archived, execution) in [
+        // microVM chat
+        (
+            Some("c1"),
+            false,
+            json!({
+                "backend": "microvm",
+                "show_runner_chip": true,
+                "assigned_node": { "id": "mac-m5", "name": "Mac M5", "online": true },
+                "host_nodes": host_nodes,
+            }),
+        ),
+        // Locked host chat
+        (
+            Some("c1"),
+            false,
+            json!({
+                "backend": "host",
+                "locked": true,
+                "show_runner_chip": true,
+                "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+                "host_nodes": host_nodes,
+            }),
+        ),
+        // Archived host chat
+        (
+            Some("c1"),
+            true,
+            json!({
+                "backend": "host",
+                "locked": false,
+                "show_runner_chip": true,
+                "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+                "host_nodes": host_nodes,
+            }),
+        ),
+        // Unsaved draft (no existing chat id)
+        (
+            None,
+            false,
+            json!({
+                "backend": "host",
+                "locked": false,
+                "show_runner_chip": true,
+                "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+                "host_nodes": host_nodes,
+            }),
+        ),
+        // No selectable host_nodes
+        (
+            Some("c1"),
+            false,
+            json!({
+                "backend": "host",
+                "locked": false,
+                "show_runner_chip": true,
+                "assigned_node": { "id": "mac-mbp", "name": "Liam’s MacBook Pro", "online": true },
+                "host_nodes": [],
+            }),
+        ),
+    ] {
+        let handle = cx.open_window(size(px(1080.), px(900.)), |w, cx| {
+            let v = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.hub.appearance.still = true;
+                ws.pages[0].existing = existing.map(str::to_owned);
+                ws.pages[0].archived = archived;
+                ws.pages[0].execution = execution;
+                ws
+            });
+            gpui_component::Root::new(v, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let chip = ui.debug_bounds("runner-chip").expect("runner-chip");
+        ui.simulate_click(chip.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("runner-choice-any").is_none());
+    }
+}

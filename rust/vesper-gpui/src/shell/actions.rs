@@ -465,20 +465,24 @@ pub(super) fn unplaced_reason_label(reason: Option<&str>) -> Option<&'static str
     }
 }
 
-/// Label and tooltip for the read-only header runner chip.
+/// Label and tooltip for the header runner chip.
 /// Returns `None` unless the server sets `show_runner_chip: true`.
 pub(super) fn runner_chip_info(execution: &Value) -> Option<(String, String)> {
     if execution["show_runner_chip"] != true {
         return None;
     }
+    let is_host_class = matches!(execution["backend"].as_str(), Some("host" | "contained"));
+    let pinned_host = is_host_class
+        .then(|| &execution["host_node"])
+        .filter(|n| n["name"].as_str().is_some_and(|s| !s.trim().is_empty()));
     let assigned = &execution["assigned_node"];
     let alt_count = execution["alternatives"]
         .as_array()
         .map(|items| items.iter().filter(|item| item["online"] == true).count())
         .unwrap_or(0);
-    let name = assigned["name"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
+    let name = pinned_host
+        .and_then(|n| n["name"].as_str())
+        .or_else(|| assigned["name"].as_str().filter(|s| !s.trim().is_empty()))
         .or_else(|| {
             execution["host_node"]["name"]
                 .as_str()
@@ -493,18 +497,107 @@ pub(super) fn runner_chip_info(execution: &Value) -> Option<(String, String)> {
         })
         .unwrap_or("Runner")
         .to_owned();
-    let kind = assigned["sandbox_kind"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && *s != "unknown");
+    let pinned_differs_from_assigned = pinned_host.is_some_and(|p| {
+        let pid = p["id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let aid = assigned["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        pid.is_some() && aid.is_some() && pid != aid
+    });
+    let kind = if pinned_differs_from_assigned {
+        pinned_host
+            .and_then(|p| p["id"].as_str())
+            .and_then(|pid| {
+                execution["alternatives"]
+                    .as_array()
+                    .and_then(|items| items.iter().find(|n| n["id"].as_str() == Some(pid)))
+            })
+            .and_then(|n| n["sandbox_kind"].as_str())
+    } else {
+        assigned["sandbox_kind"].as_str()
+    }
+    .filter(|s| !s.trim().is_empty() && *s != "unknown");
     let mut tooltip = match kind {
         Some(k) => format!("Runner: {name} ({k})"),
         None => format!("Runner: {name}"),
     };
+    if pinned_differs_from_assigned {
+        tooltip.push_str(" · next turn");
+    }
     if alt_count > 0 {
         let noun = if alt_count == 1 { "runner" } else { "runners" };
         tooltip.push_str(&format!(" · {alt_count} other {noun} online"));
     }
     Some((name, tooltip))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HostRunnerChoice {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// Host-runner choices for the header `runner-chip` menu.
+/// Empty unless the chat is on an unlocked host-class backend (`host` or `contained`)
+/// with at least one enrolled host node.
+pub(super) fn runner_host_choices(execution: &Value) -> Vec<HostRunnerChoice> {
+    if !matches!(execution["backend"].as_str(), Some("host" | "contained"))
+        || execution["locked"] == true
+    {
+        return Vec::new();
+    }
+    let Some(nodes) = execution["host_nodes"].as_array() else {
+        return Vec::new();
+    };
+    let valid_nodes: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["id"].as_str().is_some_and(|id| !id.trim().is_empty()))
+        .collect();
+    if valid_nodes.is_empty() {
+        return Vec::new();
+    }
+    let pinned_id = execution["host_node"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let assigned_id = execution["assigned_node"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut choices = Vec::with_capacity(valid_nodes.len() + 1);
+    choices.push(HostRunnerChoice {
+        id: String::new(),
+        label: "Any online host".to_owned(),
+        selected: pinned_id.is_none(),
+    });
+    for node in valid_nodes {
+        let id = node["id"].as_str().unwrap_or_default().trim().to_owned();
+        let name = node["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id);
+        let status = if node["online"] == true {
+            "Online"
+        } else {
+            "Offline"
+        };
+        let selected = pinned_id == Some(id.as_str());
+        let current = if assigned_id == Some(id.as_str()) && !selected {
+            " · Current"
+        } else {
+            ""
+        };
+        let label = format!("{name} · {status}{current}");
+        choices.push(HostRunnerChoice {
+            id,
+            label,
+            selected,
+        });
+    }
+    choices
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,20 +651,76 @@ pub(super) fn runner_wait_notice(execution: &Value) -> Option<RunnerWaitNotice> 
 }
 
 impl Workspace {
-    pub(super) fn runner_chip(
-        &self,
-        i: usize,
-        _cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let (label, tooltip) = runner_chip_info(&self.pages[i].execution)?;
+    pub(super) fn runner_chip(&self, i: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        let doc = &self.pages[i];
+        let (label, tooltip) = runner_chip_info(&doc.execution)?;
+        let choices = if !doc.archived && doc.existing.is_some() {
+            runner_host_choices(&doc.execution)
+        } else {
+            Vec::new()
+        };
+        let button = Button::new("runner-chip")
+            .small()
+            .ghost()
+            .rounded(px(12.))
+            .label(label.clone())
+            .tooltip(tooltip)
+            .debug_selector(|| "runner-chip".into());
+        let Some(chat_id) = doc.existing.clone().filter(|_| !choices.is_empty()) else {
+            return Some(button.into_any_element());
+        };
+        let weak = cx.weak_entity();
+        let mutating = doc.mutating;
         Some(
-            Button::new("runner-chip")
-                .small()
-                .ghost()
-                .rounded(px(12.))
-                .label(label)
-                .tooltip(tooltip)
-                .debug_selector(|| "runner-chip".into()),
+            button
+                .dropdown_caret(true)
+                .accessibility_label(format!("Host runner: {label}"))
+                .disabled(mutating)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                    for (idx, choice) in choices.iter().enumerate() {
+                        if idx == 1 {
+                            menu = menu.separator();
+                        }
+                        let view = weak.clone();
+                        let chat = chat_id.clone();
+                        let node_id = choice.id.clone();
+                        let selected = choice.selected;
+                        let item_label = choice.label.clone();
+                        let selector = if choice.id.is_empty() {
+                            "runner-choice-any".to_owned()
+                        } else {
+                            format!("runner-choice-{}", choice.id)
+                        };
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                let selector = selector.clone();
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .debug_selector(move || selector.clone())
+                                    .child(item_label.clone())
+                            })
+                            .accessibility_label(choice.label.clone())
+                            .checked(selected)
+                            .disabled(mutating)
+                            .on_click(move |_, w, cx| {
+                                if selected {
+                                    return;
+                                }
+                                let _ = view.update(cx, |this, cx| {
+                                    this.update_execution_host_node(i, &chat, &node_id, w, cx);
+                                });
+                            }),
+                        );
+                    }
+                    menu.separator()
+                        .label("Applies from the next turn")
+                        .scrollable(true)
+                })
+                .into_any_element(),
         )
     }
 
@@ -646,7 +795,15 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .pages
+            .get(i)
+            .is_none_or(|d| d.mutating || d.deleted || d.existing.as_deref() != Some(chat))
+        {
+            return;
+        }
         self.pages[i].mutating = true;
+        cx.notify();
         self.request(
             Method::PUT,
             format!("/api/v1/chats/{chat}/execution"),

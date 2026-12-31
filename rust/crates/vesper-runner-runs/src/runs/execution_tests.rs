@@ -2841,3 +2841,380 @@ async fn plan_mode_shell_runs_only_where_the_node_holds_writes() {
         .unwrap();
     assert_eq!(decide("Bash", build()).await.decision, "deny");
 }
+
+#[tokio::test]
+async fn proposing_another_host_node_stages_a_proposal_instead_of_returning_unchanged() {
+    let Some(e) = env().await else { return };
+    e.enroll("node-a", &["host"]).await;
+    e.enroll("node-b", &["host"]).await;
+    e.enroll("vm-node", &["microvm"]).await;
+
+    // 1. Unpinned host chat -> proposing a specific host node stages a pending proposal.
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "run linux checks").await;
+    let run1 = e.running(chat.id).await;
+
+    let prop = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run1,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "need Linux x86_64 host".into(),
+                host_node_id: Some("node-b".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prop.state, "pending");
+    let prop_id = prop.proposal_id.expect("proposal id");
+    assert!(
+        prop.tell_the_person.contains("node-b name"),
+        "{}",
+        prop.tell_the_person
+    );
+    let props = e
+        .svc
+        .list_execution_backend_proposals(e.ws, e.user, chat.id)
+        .await
+        .unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props[0].backend, "host");
+    assert_eq!(props[0].host_node.as_ref().unwrap().id, "node-b");
+
+    // Approving pins the chat to node-b and rotates the segment.
+    e.release(chat.id).await;
+    e.svc
+        .decide_execution_backend_proposal(e.ws, e.user, chat.id, prop_id, true, None)
+        .await
+        .unwrap();
+    let (run2, spec2) = e.current_spec(chat.id).await;
+    assert_ne!(run2, run1);
+    assert_eq!(run_isolation(&spec2), BACKEND_HOST);
+    assert_eq!(run_host_node(&spec2), Some("node-b"));
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · node-b name · approved by you"
+    );
+
+    // 2. Host chat pinned to node-b -> proposing the same node returns unchanged.
+    let run2 = e.running(chat.id).await;
+    let same = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run2,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "stay on node-b".into(),
+                host_node_id: Some("node-b".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(same.state, "unchanged");
+    assert!(same.proposal_id.is_none());
+
+    // Omitting host_node_id while already on host also returns unchanged.
+    let same_omitted = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run2,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "stay on host".into(),
+                host_node_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_omitted.state, "unchanged");
+    assert!(same_omitted.proposal_id.is_none());
+
+    // An invalid (non-host) node id is rejected even when backend matches.
+    let err = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run2,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "wrong node".into(),
+                host_node_id: Some("vm-node".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid { field, .. } if field == "host_node_id"),
+        "{err:?}"
+    );
+
+    // 3. Host chat pinned to node-b -> proposing host on node-a stages a pending proposal.
+    let to_a = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run2,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "host".into(),
+                reason: "need macOS keychain".into(),
+                host_node_id: Some("node-a".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(to_a.state, "pending");
+    assert!(to_a.proposal_id.is_some());
+    assert!(
+        to_a.tell_the_person.contains("node-a name"),
+        "{}",
+        to_a.tell_the_person
+    );
+
+    // 4. Host chat pinned to node-b -> proposing contained on node-a stages a pending
+    // proposal instead of silently downgrading on node-b.
+    let drop_other = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run2,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "need sandboxed macOS toolchain".into(),
+                host_node_id: Some("node-a".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(drop_other.state, "pending");
+    let drop_other_id = drop_other.proposal_id.expect("proposal id");
+    assert!(
+        drop_other
+            .tell_the_person
+            .contains("in a sandbox on node-a name"),
+        "{}",
+        drop_other.tell_the_person
+    );
+    // Chat stays on host / node-b until approved.
+    let still_b = e.get(chat.id).await;
+    assert_eq!(still_b.backend_override.as_deref(), Some("host"));
+    assert_eq!(still_b.host_node_id.as_deref(), Some("node-b"));
+
+    // Approving switches to contained on node-a and rotates the segment.
+    e.release(chat.id).await;
+    e.svc
+        .decide_execution_backend_proposal(e.ws, e.user, chat.id, drop_other_id, true, None)
+        .await
+        .unwrap();
+    let (run3, spec3) = e.current_spec(chat.id).await;
+    assert_ne!(run3, run2);
+    assert_eq!(run_isolation(&spec3), BACKEND_CONTAINED);
+    assert_eq!(run_host_node(&spec3), Some("node-a"));
+
+    // 5. Contained chat pinned to node-a -> proposing contained on node-b stages a proposal,
+    // while proposing contained on node-a returns unchanged.
+    let run3 = e.running(chat.id).await;
+    let same_contained = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run3,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "same sandbox".into(),
+                host_node_id: Some("node-a".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_contained.state, "unchanged");
+
+    let contained_to_b = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            run3,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "need Linux sandbox".into(),
+                host_node_id: Some("node-b".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(contained_to_b.state, "pending");
+    assert!(contained_to_b.proposal_id.is_some());
+
+    // 6. Host chat pinned to node-a -> proposing contained on the same node-a still
+    // auto-applies without approval.
+    let pinned_sp = e.space("host", false, Some("node-a")).await;
+    let pinned_chat = e.chat(Some(pinned_sp.id), "drop privilege").await;
+    let prun = e.running(pinned_chat.id).await;
+    let same_node_drop = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            prun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: String::new(),
+                host_node_id: Some("node-a".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_node_drop.state, "applied");
+    assert!(same_node_drop.proposal_id.is_none());
+    assert_eq!(
+        e.get(pinned_chat.id).await.backend_override.as_deref(),
+        Some("contained")
+    );
+
+    // 7. Unpinned host chat -> proposing contained on a specific node stages a proposal
+    // rather than auto-applying without pinning.
+    let unpinned_chat = e.chat(Some(sp.id), "sandbox on node-b").await;
+    let urun = e.running(unpinned_chat.id).await;
+    let unpinned_drop = e
+        .svc
+        .propose_execution_backend(
+            e.ws,
+            urun,
+            None,
+            ProposeExecutionBackendInput {
+                backend: "contained".into(),
+                reason: "need sandbox on node-b".into(),
+                host_node_id: Some("node-b".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(unpinned_drop.state, "pending");
+    assert!(unpinned_drop.proposal_id.is_some());
+}
+
+#[tokio::test]
+async fn switching_host_node_via_update_chat_execution_records_marker_and_rotates_segment() {
+    let Some(e) = env().await else { return };
+    e.enroll("node-a", &["host"]).await;
+    e.enroll("node-b", &["host"]).await;
+    let sp = e.space("host", false, None).await;
+    let chat = e.chat(Some(sp.id), "start on host").await;
+    let (run1, spec1) = e.current_spec(chat.id).await;
+    assert_eq!(run_isolation(&spec1), BACKEND_HOST);
+    assert_eq!(run_host_node(&spec1), None);
+    sqlx::query("UPDATE runs SET assigned_node_id = 'node-a' WHERE id = $1")
+        .bind(run1)
+        .execute(e.pool())
+        .await
+        .unwrap();
+
+    // Switching host node while staying on host updates host_node and appends a marker.
+    let v = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                host_node_id: Some("node-b".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(v.backend, "host");
+    assert_eq!(v.host_node.as_ref().unwrap().id, "node-b");
+    assert_eq!(v.assigned_node.as_ref().unwrap().id, "node-a");
+    assert!(v.show_runner_chip);
+    assert_eq!(v.host_nodes.len(), 2);
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · node-b name"
+    );
+
+    // Selecting the same node again does not append a duplicate marker.
+    let count_before = e.system_messages(chat.id).await.len();
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                host_node_id: Some("node-b".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(e.system_messages(chat.id).await.len(), count_before);
+
+    // The next person turn rotates onto node-b.
+    e.release(chat.id).await;
+    e.post(chat.id, "continue on node-b", true).await;
+    let (run2, spec2) = e.current_spec(chat.id).await;
+    assert_ne!(run2, run1);
+    assert_eq!(run_isolation(&spec2), BACKEND_HOST);
+    assert_eq!(run_host_node(&spec2), Some("node-b"));
+
+    // Resetting to any online host clears host_node and appends a marker.
+    let v = e
+        .svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                host_node_id: Some(String::new()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(v.host_node.is_none());
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to host · any online host"
+    );
+
+    // On contained, switching host node appends the sandboxed marker.
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                backend: Some("contained".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.svc
+        .update_chat_execution(
+            e.ws,
+            e.user,
+            chat.id,
+            ChatExecutionUpdate {
+                host_node_id: Some("node-a".into()),
+                ..ChatExecutionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        e.system_messages(chat.id).await.last().unwrap(),
+        "Switched to sandboxed host · node-a name"
+    );
+}
