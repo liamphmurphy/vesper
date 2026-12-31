@@ -284,6 +284,38 @@ async fn personas_crud_and_avatar_round_trip() {
     assert!(dock["space_chats"].is_array());
     assert_eq!(dock["harnesses"].as_array().unwrap().len(), 3);
 
+    // Persona stream: create + idempotent reuse + list
+    let (st, stream1) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/personas/{id}/stream"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{stream1}");
+    assert_eq!(stream1["is_stream"], true);
+    let stream_id = stream1["id"].as_str().unwrap().to_owned();
+
+    let (st, stream2) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/personas/{id}/stream"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{stream2}");
+    assert_eq!(stream2["id"], stream_id);
+
+    let (st, streams) = req_json(&app, Method::GET, "/api/v1/personas/streams", None).await;
+    assert_eq!(st, StatusCode::OK, "{streams}");
+    assert!(
+        streams["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == stream_id)
+    );
+
     // Delete persona
     let (st, _) = req_json(
         &app,

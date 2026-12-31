@@ -434,3 +434,42 @@ async fn persona_character_proposals() {
         .await;
     assert!(matches!(r, Err(AppError::Conflict { .. })), "{r:?}");
 }
+
+#[tokio::test]
+async fn get_or_create_persona_stream_creates_and_reuses_stream() {
+    let Some(e) = env().await else {
+        return;
+    };
+    let judy = e.persona("Judy", false, false).await;
+    assert_ne!(judy.id, e.ws);
+    assert_ne!(judy.id, e.user);
+
+    let first = e
+        .svc
+        .get_or_create_persona_stream(e.ws, e.user, judy.id)
+        .await
+        .expect("creates stream for owned persona");
+    assert!(first.is_stream);
+    assert_eq!(first.persona_id, Some(judy.id));
+    assert_eq!(first.title, "Judy");
+
+    let second = e
+        .svc
+        .get_or_create_persona_stream(e.ws, e.user, judy.id)
+        .await
+        .expect("reuses existing stream for persona");
+    assert_eq!(second.id, first.id);
+
+    let streams = e
+        .svc
+        .list_persona_streams(e.ws, e.user)
+        .await
+        .expect("lists active persona streams");
+    assert!(streams.iter().any(|s| s.id == first.id));
+
+    let missing = e
+        .svc
+        .get_or_create_persona_stream(e.ws, e.user, Uuid::now_v7())
+        .await;
+    assert!(matches!(missing, Err(AppError::NotFound)), "{missing:?}");
+}
