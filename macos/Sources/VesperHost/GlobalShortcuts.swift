@@ -13,7 +13,7 @@ final class GlobalShortcuts {
             case .quickCapture: return "Quick Capture"
             case .screenshot: return "Screenshot to Chat"
             case .showHide: return "Show/Hide Vesper"
-            case .newWisp: return "Draft a Wisp"
+            case .newWisp: return "Delegate a Task"
             }
         }
         var hotKeyID: UInt32 {

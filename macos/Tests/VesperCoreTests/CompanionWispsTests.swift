@@ -16,58 +16,66 @@ final class CompanionWispsTests: XCTestCase {
     private let personaID = UUID(uuidString: "1E2D3C4B-5A69-4788-9A6B-5C4D3E2F1A0B")!
 
     func testFeedDecodesAndReadsLikeTheMac() throws {
-        XCTAssertEqual(WispAPI.list.path, "/api/v1/wisps")
+        XCTAssertEqual(WispAPI.list.path, "/api/v1/persona-tasks")
         XCTAssertEqual(WispAPI.list.query, [.init(name: "include_finished", value: "true")])
-        let rows = try WispAPI.list.decoding.decode(try fixture("feed.json")).wisps
+        let rows = try WispAPI.list.decoding.decode(try fixture("feed.json")).tasks
         XCTAssertEqual(rows.count, 2)
 
         XCTAssertEqual(rows[0].statusLabel, "Watching")
         XCTAssertEqual(rows[0].lifetimeLabel, "Standing")
         XCTAssertEqual(rows[0].lastSummary?.value, "Passed")
         XCTAssertEqual(rows[0].nextWakeAt?.value, "2026-12-20T13:00:00Z")
-        XCTAssertEqual(rows[0].chatID, UUID(uuidString: "5d2e8f10-3a4b-4c6d-8e9f-0a1b2c3d4e5f"))
+        let chatID = UUID(uuidString: "5d2e8f10-3a4b-4c6d-8e9f-0a1b2c3d4e5f")
+        XCTAssertEqual(rows[0].chatID, chatID)
+        XCTAssertEqual(rows[0].streamOrChatID, chatID)
         XCTAssertFalse(rows[0].isFinished)
+
+        var linked = rows[0]
+        let streamID = UUID(uuidString: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")!
+        linked.parentStreamChatId = .value(streamID.uuidString)
+        XCTAssertEqual(linked.streamOrChatID, streamID)
 
         XCTAssertTrue(rows[1].isFinished)
         XCTAssertEqual(rows[1].lifetimeLabel, "One-shot")
+        XCTAssertEqual(wpLifetimeLabel(lifetime: "unknown"), "Task")
         XCTAssertNil(rows[1].lastSummary?.value)
     }
 
     /// The labels are the Rust core's, so a status only the Mac used to name now reads the same
     /// on the phone rather than "Status unavailable" or a raw word.
     func testStatusesTheOldPhoneCopyMissed() throws {
-        var wisp = try WispAPI.list.decoding.decode(try fixture("feed.json")).wisps[0]
-        wisp.status = "failed"
-        XCTAssertEqual(wisp.statusLabel, "Failed")
-        XCTAssertTrue(wisp.isFinished)
-        wisp.status = "paused_needs_you"
-        wisp.lastVerdict = .value("blocked")
-        XCTAssertEqual(wisp.statusLabel, "Blocked")
-        wisp.status = "running_worker"
-        XCTAssertTrue(wisp.isChecking)
+        var task: PersonaTask = try WispAPI.list.decoding.decode(try fixture("feed.json")).tasks[0]
+        task.status = "failed"
+        XCTAssertEqual(task.statusLabel, "Failed")
+        XCTAssertTrue(task.isFinished)
+        task.status = "paused_needs_you"
+        task.lastVerdict = .value("blocked")
+        XCTAssertEqual(task.statusLabel, "Blocked")
+        task.status = "running_worker"
+        XCTAssertTrue(task.isChecking)
         XCTAssertEqual(WispVerdict.label("notify"), "Update")
         XCTAssertEqual(WispVerdict.label("brand_new"), "Brand New")
     }
 
     func testDraftRequestReusesItsKeyOnlyForTheSameErrand() throws {
-        let original = try API.DraftWispBody.make(prompt: " Check CI\n", personaID: personaID,
-                                                  timezone: "Europe/Dublin", retry: nil)
-        let retry = try API.DraftWispBody.make(prompt: "Check CI", personaID: personaID,
-                                               timezone: "America/New_York", retry: original)
+        let original = try API.DraftPersonaTaskBody.make(prompt: " Check CI\n", personaID: personaID,
+                                                         timezone: "Europe/Dublin", retry: nil)
+        let retry = try API.DraftPersonaTaskBody.make(prompt: "Check CI", personaID: personaID,
+                                                      timezone: "America/New_York", retry: original)
         XCTAssertEqual(original, retry)
-        let once = try API.DraftWispBody.make(prompt: "Check CI", personaID: personaID,
-                                              timezone: "UTC", retry: original, oneShot: true)
+        let once = try API.DraftPersonaTaskBody.make(prompt: "Check CI", personaID: personaID,
+                                                     timezone: "UTC", retry: original, oneShot: true)
         XCTAssertNotEqual(once.requestKey, original.requestKey)
-        let edited = try API.DraftWispBody.make(prompt: "Check tests", personaID: personaID,
-                                                timezone: "Europe/Dublin", retry: original)
-        let otherPersona = try API.DraftWispBody.make(prompt: "Check CI", personaID: nil,
-                                                      timezone: "Europe/Dublin", retry: original)
+        let edited = try API.DraftPersonaTaskBody.make(prompt: "Check tests", personaID: personaID,
+                                                       timezone: "Europe/Dublin", retry: original)
+        let otherPersona = try API.DraftPersonaTaskBody.make(prompt: "Check CI", personaID: nil,
+                                                             timezone: "Europe/Dublin", retry: original)
         XCTAssertNotEqual(edited.requestKey, original.requestKey)
         XCTAssertNotEqual(otherPersona.requestKey, original.requestKey)
 
         let request = WispAPI.draft(original)
         XCTAssertEqual(request.method, "POST")
-        XCTAssertEqual(request.path, "/api/v1/wisps/draft")
+        XCTAssertEqual(request.path, "/api/v1/persona-tasks/draft")
         let (data, _) = try XCTUnwrap(request.body).encode()
         let body = try JSONDecoder().decode([String: JSONValue].self, from: data)
         XCTAssertEqual(Set(body.keys), ["prompt", "persona_id", "request_key", "timezone", "one_shot"])
@@ -75,10 +83,12 @@ final class CompanionWispsTests: XCTestCase {
         XCTAssertEqual(body["persona_id"], .string(personaID.uuidString))
         XCTAssertEqual(body["prompt"], .string("Check CI"))
 
-        XCTAssertThrowsError(try API.DraftWispBody.make(prompt: "\n", personaID: nil, timezone: "UTC", retry: nil))
-        XCTAssertThrowsError(try API.DraftWispBody.make(prompt: String(repeating: "x", count: 4001),
-                                                        personaID: nil, timezone: "UTC", retry: nil))
-        XCTAssertEqual(WispAPI.draftStatus(original.requestKey).method, "GET")
+        XCTAssertThrowsError(try API.DraftPersonaTaskBody.make(prompt: "\n", personaID: nil, timezone: "UTC", retry: nil))
+        XCTAssertThrowsError(try API.DraftPersonaTaskBody.make(prompt: String(repeating: "x", count: 4001),
+                                                               personaID: nil, timezone: "UTC", retry: nil))
+        let statusReq = WispAPI.draftStatus(original.requestKey)
+        XCTAssertEqual(statusReq.method, "GET")
+        XCTAssertEqual(statusReq.path, "/api/v1/persona-tasks/drafts/\(original.requestKey)")
     }
 
     func testReviewAndRelease() throws {
@@ -108,6 +118,13 @@ final class CompanionWispsTests: XCTestCase {
         var after = bundle
         after.proposals = [accepted]
         XCTAssertTrue(after.hasAccepted(reviewed))
+
+        var oneShotPersonaTask = reviewed
+        oneShotPersonaTask.draftContract["lifetime"] = .string("bounded")
+        oneShotPersonaTask.draftContract["surface"] = .string("persona_task")
+        oneShotPersonaTask.draftContract["wake_sources"] = .array([])
+        oneShotPersonaTask.draftContract["budget_period"] = .string("total")
+        XCTAssertNoThrow(try WispAPI.release(oneShotPersonaTask))
 
         var incomplete = reviewed
         incomplete.draftContract["notify_policy"] = .string("")

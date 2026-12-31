@@ -56,7 +56,7 @@ final class WispWatchConnection: NSObject, WCSessionDelegate {
                         self.prompt = ""
                         self.draftOpened = true
                     } else if reply.error == nil {
-                        self.error = "Update Vesper on iPhone to send an errand."
+                        self.error = "Update Vesper on iPhone to send a task."
                     }
                     return
                 }

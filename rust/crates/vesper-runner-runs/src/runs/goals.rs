@@ -2965,10 +2965,10 @@ mod tests {
         }
 
         #[derive(Serialize, Deserialize)]
-        struct WispFeed {
-            wisps: Vec<GoalRunView>,
+        struct PersonaTaskFeed {
+            tasks: Vec<GoalRunView>,
         }
-        round_trip::<WispFeed>("feed.json");
+        round_trip::<PersonaTaskFeed>("feed.json");
         round_trip::<GoalStateBundle>("chat-goal.json");
     }
 

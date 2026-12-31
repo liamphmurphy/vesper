@@ -31,7 +31,7 @@ struct ActivityView: View {
     var body: some View {
         Group {
             List {
-                Button("Wisps", systemImage: "flame") { AppRouter.shared.openWisps() }
+                Button("Background Tasks", systemImage: "sparkles") { AppRouter.shared.openWisps() }
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.callout)

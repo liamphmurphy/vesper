@@ -6,7 +6,7 @@ struct WispLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WispActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 5) {
-                Label("Wisps", systemImage: "flame.fill").font(.headline)
+                Label("Background Tasks", systemImage: "sparkles").font(.headline)
                 Text(context.isStale ? "Open Vesper to refresh" : context.state.label)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -18,10 +18,10 @@ struct WispLiveActivityWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
                     Label(context.isStale ? "Open Vesper to refresh" : context.state.label,
-                          systemImage: "flame.fill")
+                          systemImage: "sparkles")
                 }
             } compactLeading: {
-                Image(systemName: "flame.fill").accessibilityLabel("Wisps")
+                Image(systemName: "sparkles").accessibilityLabel("Background Tasks")
             } compactTrailing: {
                 if context.isStale {
                     Image(systemName: "arrow.clockwise").accessibilityLabel("Status needs refresh")
@@ -31,7 +31,7 @@ struct WispLiveActivityWidget: Widget {
                     Image(systemName: "ellipsis").accessibilityLabel(context.state.label)
                 }
             } minimal: {
-                Image(systemName: "flame.fill").accessibilityLabel(context.isStale ? "Wisps" : context.state.label)
+                Image(systemName: "sparkles").accessibilityLabel(context.isStale ? "Background Tasks" : context.state.label)
             }
             .widgetURL(WispActivityAttributes.url)
         }

@@ -11,18 +11,18 @@ Native SwiftUI companion app for a Vesper server, sharing `VesperCore` directly 
   - **Needs You:** Pending approvals and questions waiting on you, with a badge count.
   - **Knowledge:** Search and browse pages by folder, open today's daily note, read pages with tappable `[[wikilinks]]` and backlinks, edit in plain Markdown (a stale save is refused instead of overwriting the server's newer version; review-first pages turn the edit into a suggestion), and file Inbox captures into a folder.
   - **Activity:** Runs and work in progress.
-  - **Wisps:** Open from Activity or More to see check status and Wisp decisions in Needs You. With Wisps enabled on the server, draft an errand with a persona, review its contract, then explicitly release it to start the first check.
+  - **Background Tasks:** Open from Activity or More to see check status and background task decisions in Needs You. With Background Tasks enabled on the server, delegate a task to a persona, review its contract, then explicitly release it to start the first check.
   - **More:** Spaces, **Learn** (review due flashcards by deck: reveal, then rate Again/Hard/Good/Easy), **Library** (images, files, videos and saved links, with previews, share and read/unread for links), Quick Capture, and Server Connection (address, active route and sign-out).
 - **Share extension:** "Vesper" in any app's share sheet takes a link, text or up to five images and lets you **Save Link** or **Capture Note** (both filed in your Knowledge Inbox), **Upload to Library** (images, resized to at most 2048 px), or **Send to Chat** (a recent chat, or a new chat with a persona; images go along as attachments). It uses the app's sign-in and the same server trust, so sign in to the app first. It can't queue offline: when the server is unreachable it says so and offers a retry.
 - **Shortcuts, Siri and the Action button:** the app's App Shortcuts appear in Shortcuts and Spotlight with no setup:
   - **Capture to Vesper** (text): saves to your Knowledge Inbox in the background; if the server is unreachable it opens the capture sheet with the text so it can be queued.
   - **Ask a Persona** (persona, prompt): starts a chat with that persona and opens it.
-  - **Draft a Wisp** (errand, optional persona) opens the draft for review. **Open Wisps** shows status and decisions.
+  - **Delegate a Task** (task, optional persona) opens the draft for review. **Open Tasks** shows status and decisions.
   - **Open Needs You** and **Open Chat** (one of your recent chats).
 
   To put one on the Action button: **Settings → Action Button → Shortcut**, then pick the Vesper shortcut.
 - **Links the app opens:**
-  - `vesper://chat/<uuid>`, `vesper://page/<uuid>` (a Knowledge page), `vesper://run/<uuid>`, `vesper://wisps`, `vesper://inbox` (Needs You), `vesper://mission` (Activity), `vesper://capture` (the capture sheet). Tickets and epics open Activity.
+  - `vesper://chat/<uuid>`, `vesper://page/<uuid>` (a Knowledge page), `vesper://run/<uuid>`, `vesper://tasks` (legacy `vesper://wisps` also supported), `vesper://inbox` (Needs You), `vesper://mission` (Activity), `vesper://capture` (the capture sheet). Tickets and epics open Activity.
   - `vesper-pair://v1?data=…`: the pairing link in a Vesper pairing QR code; scanning it with the Camera app opens Vesper ready to pair.
 
 ## Building & running on your iPhone
@@ -36,14 +36,14 @@ On a standalone `vesper serve`, phone access is on by default; set `COMPANION_EN
 
 Pairings made before the share extension existed carry over: the first launch moves the saved server details into the shared Keychain.
 
-## Wisps on Apple Watch and the Lock Screen
-- The iPhone starts a Wisp Live Activity for checks in progress or decisions waiting for review. It updates through the paired connection while Vesper is active. Tap it to open the feed.
+## Background Tasks on Apple Watch and the Lock Screen
+- The iPhone starts a Background Tasks Live Activity for checks in progress or decisions waiting for review. It updates through the paired connection while Vesper is active. Tap it to open the feed.
 - The iPhone scheme embeds **VesperWatch** and **VesperWatchWidgets**. Sign both with the same team as the iPhone app and provision their shared App Group, `group.com.liamphmurphy.vesper.companion.watch`. Keep the Watch app’s companion bundle identifier set to the iPhone app’s bundle identifier.
-- Choose **New Wisp** on Watch to dictate or type an errand. **Send to iPhone** opens the composer with your words. Choose duration and persona on iPhone before drafting and releasing.
-- Open Vesper on the paired Watch to read Wisp status and review specific run approvals. Decisions go through the authenticated iPhone connection using their original Needs You IDs. Other decisions can be reviewed in Needs You on iPhone.
-- Add the Wisps complication from the Watch face editor. It shows aggregate counts from the last update and opens the Watch app. Decision details are fetched when you open Vesper on Watch.
+- Choose **New Task** on Watch to dictate or type a task. **Send to iPhone** opens the composer with your words. Choose duration and persona on iPhone before drafting and releasing.
+- Open Vesper on the paired Watch to read background task status and review specific run approvals. Decisions go through the authenticated iPhone connection using their original Needs You IDs. Other decisions can be reviewed in Needs You on iPhone.
+- Add the Tasks complication from the Watch face editor. It shows aggregate counts from the last update and opens the Watch app. Decision details are fetched when you open Vesper on Watch.
 
-The Watch message tests run on macOS with `ios/Tests/test-wisps.sh`; the Wisp feed, draft and release rules are tested in `macos/Tests/VesperCoreTests/CompanionWispsTests.swift`.
+The Watch message tests run on macOS with `ios/Tests/test-wisps.sh`; the background task feed, draft and release rules are tested in `macos/Tests/VesperCoreTests/CompanionWispsTests.swift`.
 
 ## Direct APNs Push Notifications & Live Activities (paid Apple Developer Program)
 With a paid Apple Developer Program account, the Vesper server signs HTTP/2 requests directly with your `.p8` APNs Auth Key (encrypted at rest via `SECRETS_KEY`, with no third-party push relay):

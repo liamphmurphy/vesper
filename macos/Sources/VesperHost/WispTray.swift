@@ -8,7 +8,7 @@ enum WispTray: Equatable {
         var lastVerdict: String? = nil
         let chatID: UUID
 
-        /// The name the Wisps screen and the iPhone give this status (Rust `chat::wisps`).
+        /// The name the Background Tasks screen and the iPhone give this status (Rust `chat::wisps`).
         var statusLabel: String { wpStatusLabel(status: status, lastVerdict: lastVerdict) }
     }
 
@@ -16,15 +16,15 @@ enum WispTray: Equatable {
     case enabled([Errand]?)
     case unavailable
 
-    static let composerURL = URL(string: "vesper://wisps/new")!
-    static let settingsPath = "/settings/wisps"
+    static let composerURL = URL(string: "vesper://tasks/new")!
+    static let settingsPath = "/settings/tasks"
 
     static func load(_ client: APIClient) async -> Self {
-        guard let settings = try? await client.send(API.getWispSettings()) else { return .unavailable }
+        guard let settings = try? await client.send(API.getPersonaTaskSettings()) else { return .unavailable }
         guard settings.enabled else { return .off }
-        guard let list = try? await client.send(API.listWisps()) else { return .enabled(nil) }
-        return .enabled(list.wisps.compactMap { goal in
-            guard let chatID = UUID(uuidString: goal.chatId) else { return nil }
+        guard let list = try? await client.send(API.listPersonaTasks()) else { return .enabled(nil) }
+        return .enabled(list.tasks.compactMap { goal in
+            guard let chatID = goal.streamOrChatID else { return nil }
             return Errand(title: goal.title, status: goal.status, lastVerdict: goal.lastVerdict?.value, chatID: chatID)
         })
     }
@@ -36,15 +36,15 @@ enum WispTray: Equatable {
 
     var statusLabel: String {
         switch self {
-        case .off: "Wisps are off"
-        case .unavailable: "Wisps status unavailable"
-        case .enabled(nil): "Couldn’t load errands"
-        case .enabled(let errands?): errands.isEmpty ? "No errands" : "Wisps are on"
+        case .off: "Background tasks are off"
+        case .unavailable: "Background tasks status unavailable"
+        case .enabled(nil): "Couldn’t load background tasks"
+        case .enabled(let errands?): errands.isEmpty ? "No active tasks" : "Background tasks are on"
         }
     }
 
     func items(limit: Int, shortcutError: String?) -> [TrayMenuItem] {
-        var items: [TrayMenuItem] = [.separator, .header(label: "Wisps")]
+        var items: [TrayMenuItem] = [.separator, .header(label: "Background Tasks")]
         if case .enabled(let errands?) = self, !errands.isEmpty {
             for errand in errands.prefix(max(0, limit)) {
                 let title = TrayModel.clipLabel(errand.title)
@@ -56,11 +56,11 @@ enum WispTray: Equatable {
             items.append(.header(label: statusLabel))
         }
         if isEnabled {
-            items.append(.item(label: "Draft a Wisp…", action: .openHref(href: Self.composerURL.absoluteString),
+            items.append(.item(label: "Delegate a Task…", action: .openHref(href: Self.composerURL.absoluteString),
                                enabled: true, accelerator: shortcutError == nil ? GlobalShortcuts.wispAccelerator : nil))
             if shortcutError != nil { items.append(.header(label: "⌥⇧⌘W unavailable")) }
         }
-        items.append(.item(label: "Wisps Settings…", action: .openHref(href: Self.settingsPath),
+        items.append(.item(label: "Background Tasks Settings…", action: .openHref(href: Self.settingsPath),
                            enabled: true, accelerator: nil))
         return items
     }

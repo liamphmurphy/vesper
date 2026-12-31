@@ -23,7 +23,7 @@ enum WispLiveActivity {
             do {
                 _ = try Activity.request(attributes: WispActivityAttributes(), content: content, pushType: nil)
             } catch {
-                logger.debug("Could not start Wisp status activity: \(error.localizedDescription, privacy: .public)")
+                logger.debug("Could not start background task status activity: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

@@ -1,12 +1,12 @@
 import Foundation
 
-/// The Watch's message protocol. The Wisp feed, draft and release rules are tested in
+/// The Watch's message protocol. The Background Tasks feed, draft and release rules are tested in
 /// VesperCoreTests (`CompanionWispsTests`), against the server's own fixtures.
 @main
 enum WispTests {
     static func main() throws {
         try watchReviewAndExpiry()
-        print("Passed Wisp Watch protocol tests.")
+        print("Passed Background Tasks Watch protocol tests.")
     }
 
     static func watchReviewAndExpiry() throws {
