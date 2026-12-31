@@ -1,7 +1,7 @@
-//! How a Wisp reads in every shell: its status and lifetime labels, which states count as
-//! checking, finished or waiting on the person, the latest verdict's label, and the errand
-//! prompt rule. The Mac's Wisps hub and Settings pane and the iPhone companion all call these,
-//! so a status the server adds is named once rather than once per screen.
+//! How a Persona background task reads in every shell: its status and lifetime labels,
+//! which states count as checking, finished or waiting on the person, the latest verdict's
+//! label, and the task prompt rule. The Mac app and iPhone companion all call these, so a
+//! status the server adds is named once rather than once per screen.
 
 /// Longest errand prompt the server accepts, counted in Unicode scalars.
 pub const WP_PROMPT_MAX_SCALARS: usize = 4000;
@@ -28,13 +28,13 @@ pub fn wp_status_label(status: String, last_verdict: Option<String>) -> String {
     .to_string()
 }
 
-/// "One-shot" for a bounded Wisp, "Standing" for one that keeps watching.
+/// "One-shot" for a bounded task, "Standing" for one that keeps watching.
 #[uniffi::export]
 pub fn wp_lifetime_label(lifetime: String) -> String {
     match lifetime.as_str() {
         "bounded" => "One-shot",
         "standing" => "Standing",
-        _ => "Wisp",
+        _ => "Task",
     }
     .to_string()
 }
@@ -140,7 +140,7 @@ mod tests {
     fn lifetime_and_verdict_labels() {
         assert_eq!(wp_lifetime_label(s("bounded")), "One-shot");
         assert_eq!(wp_lifetime_label(s("standing")), "Standing");
-        assert_eq!(wp_lifetime_label(s("")), "Wisp");
+        assert_eq!(wp_lifetime_label(s("")), "Task");
         assert_eq!(wp_verdict_label(s("notify")).as_deref(), Some("Update"));
         assert_eq!(wp_verdict_label(s("unknown")), None);
     }
