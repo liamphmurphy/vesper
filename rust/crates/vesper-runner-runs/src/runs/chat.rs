@@ -971,7 +971,7 @@ impl Service {
         {
             return Ok(existing);
         }
-        let persona = get_persona(&self.pool, ws, user, persona_id)
+        let persona = get_persona(&self.pool, persona_id, ws, user)
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
