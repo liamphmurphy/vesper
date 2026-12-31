@@ -6877,11 +6877,62 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
-  /wisps:
+  /personas/streams:
     get:
-      operationId: listWisps
-      summary: List recurring and one-shot Wisps, newest first
-      description: Wisps can run once or watch for recurring wakes. Finished (done or stopped) Wisps are omitted unless include_finished is true.
+      operationId: listPersonaStreams
+      summary: List the signed-in person's active continuous Persona Streams
+      tags: [chats]
+      responses:
+        "200":
+          description: Active Persona Streams
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [streams]
+                properties:
+                  streams: { type: array, items: { $ref: "#/components/schemas/ChatSession" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /personas/{id}/stream:
+    post:
+      operationId: getOrCreatePersonaStream
+      summary: Get or create the continuous Persona Stream for a Persona
+      tags: [chats]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Active Persona Stream session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatSession" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/tasks:
+    get:
+      operationId: listStreamTasks
+      summary: List background tasks owned by a Persona Stream
+      tags: [chats]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: include_finished
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Stream background tasks
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PersonaTaskList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /persona-tasks:
+    get:
+      operationId: listPersonaTasks
+      summary: List recurring and one-shot Persona background tasks, newest first
+      description: Persona background tasks can run once or watch for recurring wakes. Finished (done or stopped) tasks are omitted unless include_finished is true.
       tags: [chats]
       parameters:
         - name: include_finished
@@ -6890,33 +6941,33 @@ paths:
           schema: { type: boolean, default: false }
       responses:
         "200":
-          description: Standing goals
+          description: Persona background tasks
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispList" }
+              schema: { $ref: "#/components/schemas/PersonaTaskList" }
         default: { $ref: "#/components/responses/Error" }
     post:
-      operationId: createWisp
-      summary: Create a Wisp in a hidden chat and run its first check
+      operationId: createPersonaTask
+      summary: Create a Persona background task in an isolated worker chat and run its first check
       tags: [chats]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/WispCreateInput" }
+            schema: { $ref: "#/components/schemas/PersonaTaskCreateInput" }
       responses:
         "201":
-          description: Created Wisp state bundle, including its wake sources
+          description: Created Persona task state bundle, including its wake sources
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GoalStateBundle" }
         "400": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
-  /wisps/draft:
+  /persona-tasks/draft:
     post:
-      operationId: draftWisp
-      summary: Draft a recurring or one-shot errand or redraw a character without starting any checks
+      operationId: draftPersonaTask
+      summary: Draft a recurring or one-shot Persona background task without starting any checks
       tags: [chats]
       requestBody:
         required: true
@@ -6935,31 +6986,31 @@ paths:
                 model: { type: string }
                 one_shot: { type: boolean, default: false, description: Check once on release with a total budget }
                 undo_supported: { type: boolean, default: false, description: Foreground client can display Undo for ten seconds }
-                character_for_chat_id: { type: string, format: uuid, nullable: true, description: Return only artwork using this owned chat's model }
+                character_for_chat_id: { type: string, format: uuid, nullable: true }
       responses:
         "202":
           description: Draft queued or existing request returned
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispDraft" }
+              schema: { $ref: "#/components/schemas/PersonaTaskDraft" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/drafts/{id}:
+  /persona-tasks/drafts/{id}:
     get:
-      operationId: getWispDraft
+      operationId: getPersonaTaskDraft
       summary: Check the status of a draft for the current person and consent period
       tags: [chats]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: A ready draft has a proposal in the indicated chat or replacement artwork
+          description: A ready draft has a proposal in the indicated chat
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispDraft" }
+              schema: { $ref: "#/components/schemas/PersonaTaskDraft" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/drafts/{id}/release:
+  /persona-tasks/drafts/{id}/release:
     post:
-      operationId: decideAutomaticWispRelease
+      operationId: decideAutomaticPersonaTaskRelease
       tags: [chats]
       summary: Cancel automatic release or confirm after displaying Undo for ten seconds
       parameters:
@@ -6979,13 +7030,13 @@ paths:
           description: Current draft state
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispDraft" }
+              schema: { $ref: "#/components/schemas/PersonaTaskDraft" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/{id}:
+  /persona-tasks/{id}:
     put:
-      operationId: editWisp
+      operationId: editPersonaTask
       tags: [chats]
-      summary: Update an idle standing Wisp as its owner
+      summary: Update an idle standing Persona background task as its owner
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -7014,16 +7065,16 @@ paths:
                 allow_host: { type: boolean }
       responses:
         "200":
-          description: Updated Wisp
+          description: Updated Persona task
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GoalRun" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/{id}/placement:
+  /persona-tasks/{id}/placement:
     put:
-      operationId: editWispPlacement
+      operationId: editPersonaTaskPlacement
       tags: [chats]
-      summary: Change an idle Wisp's execution policy as its owner
+      summary: Change an idle Persona background task's execution policy as its owner
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -7040,14 +7091,14 @@ paths:
                 allow_host: { type: boolean }
       responses:
         "200":
-          description: Updated errand
+          description: Updated task
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GoalRun" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/{id}/contract:
+  /persona-tasks/{id}/contract:
     post:
-      operationId: approveWispContract
+      operationId: approvePersonaTaskContract
       tags: [chats]
       summary: Apply an immutable pending contract edit after owner review
       parameters:
@@ -7064,40 +7115,40 @@ paths:
                 proposal_id: { type: string, format: uuid }
       responses:
         "200":
-          description: Updated errand
+          description: Updated task
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GoalRun" }
         default: { $ref: "#/components/responses/Error" }
-  /wisps/settings:
+  /persona-tasks/settings:
     get:
-      operationId: getWispSettings
-      summary: Get the signed-in person's Wisp settings for the workspace
+      operationId: getPersonaTaskSettings
+      summary: Get the signed-in person's Background Tasks settings for the workspace
       tags: [chats]
       responses:
         "200":
-          description: Current Wisp settings and revision
+          description: Current Background Tasks settings and revision
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispSettings" }
+              schema: { $ref: "#/components/schemas/PersonaTaskSettings" }
         "401": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
     put:
-      operationId: updateWispSettings
-      summary: Set whether Wisps are enabled for the signed-in person
+      operationId: updatePersonaTaskSettings
+      summary: Set whether Persona Background Tasks are enabled for the signed-in person
       description: Send the revision from the latest settings response. Read the current settings again if the revision is stale.
       tags: [chats]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/WispSettingsUpdateRequest" }
+            schema: { $ref: "#/components/schemas/PersonaTaskSettingsUpdateRequest" }
       responses:
         "200":
-          description: Updated Wisp settings and revision
+          description: Updated Background Tasks settings and revision
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WispSettings" }
+              schema: { $ref: "#/components/schemas/PersonaTaskSettings" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
@@ -10019,6 +10070,8 @@ components:
         archived: { type: boolean }
         temporary: { type: boolean, description: "A temporary chat: it doesn't use the person's memory or past chats, stays out of search, and is deleted after a day without messages" }
         plan_mode: { type: boolean, description: "Present (true) while the chat is in Plan mode: its turns only read and plan. Set with NewChatMessage.plan." }
+        is_stream: { type: boolean, description: "True when this chat is a Persona's continuous, endless personal Stream." }
+        stream_session_rolled_at: { type: string, format: date-time, nullable: true, description: "Last time this Persona Stream rolled over onto a fresh harness context window." }
         parent_chat_id: { type: string, format: uuid, description: "Set on an aside: the chat whose running reply it answers a question about" }
         anchor_message_id: { type: string, format: uuid, description: "Set on a thread (an aside anchored to a message): the parent chat's message it is about" }
         second_opinion: { type: boolean, description: "Set on a second-opinion aside: a read-only critique on a chosen harness/model with the conversation and branch diff snapshot" }
@@ -11392,7 +11445,7 @@ components:
         description: { type: string }
         write: { type: boolean, description: "False only when the server marks the tool read-only" }
         policy: { type: string, enum: [allow, ask, off] }
-    SuggestedWisp:
+    SuggestedTask:
       type: object
       required: [title, schedule, prompt]
       properties:
@@ -11415,7 +11468,7 @@ components:
         alt_readonly_url: { type: string }
         oauth_client_required: { type: boolean, description: "True when the server's OAuth provider does not support dynamic client registration (RFC 7591) and needs a pre-registered OAuth client ID" }
         default_scopes: { type: array, items: { type: string } }
-        suggested_wisp: { $ref: "#/components/schemas/SuggestedWisp" }
+        suggested_task: { $ref: "#/components/schemas/SuggestedTask" }
     ConnectorKind:
       type: string
       enum: [remote_http, server_stdio, desktop_stdio]
@@ -13178,6 +13231,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         chat_id: { type: string, format: uuid }
+        parent_stream_chat_id: { type: string, format: uuid, nullable: true, description: "Owning Persona Stream chat where non-quiet updates project" }
         status:
           type: string
           description: Goal status. waiting_wake means a standing goal is asleep until its next wake.
@@ -13214,7 +13268,7 @@ components:
         completed_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-        surface: { type: string, enum: [chat, wisp], description: A Wisp can be recurring or one-shot }
+        surface: { type: string, enum: [chat, persona_task, wisp], description: A Persona background task can be recurring or one-shot }
         lifetime: { type: string, enum: [bounded, standing] }
         budget_period: { type: string, enum: [total, day, week, month], description: For standing goals max_spend_usd applies per period }
         period_spend_usd: { type: number }
@@ -13377,7 +13431,7 @@ components:
           enum: [recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated]
           description: For kind trigger
         filter: { type: object, additionalProperties: { type: string }, description: The same filter keys a workflow trigger of that kind takes }
-    WispDraft:
+    PersonaTaskDraft:
       type: object
       required: [id, chat_id, status]
       properties:
@@ -13388,30 +13442,30 @@ components:
         title: { type: string, nullable: true }
         proposal_id: { type: string, format: uuid, nullable: true }
         character_svg: { type: string, nullable: true }
-    WispCreateInput:
+    PersonaTaskCreateInput:
       type: object
       required: [goal]
-      description: Creates a hidden Wisp. Defaults to standing. Pass bounded for one check without wake sources.
+      description: Creates a Persona background task in an isolated hidden worker chat. Defaults to standing. Pass bounded for one check without wake sources.
       properties:
         harness: { type: string, description: Empty uses the workspace default }
         model: { type: string }
         persona_id: { type: string, format: uuid, nullable: true }
-        repo_url: { type: string, description: Empty keeps the Wisp out of every repository }
+        repo_url: { type: string, description: Empty keeps the task out of every repository }
         space_id: { type: string, format: uuid, nullable: true }
         goal: { $ref: "#/components/schemas/GoalRunCreateRequest" }
-    WispList:
+    PersonaTaskList:
       type: object
-      required: [wisps]
+      required: [tasks]
       properties:
-        wisps: { type: array, items: { $ref: "#/components/schemas/GoalRun" } }
-    WispSettings:
+        tasks: { type: array, items: { $ref: "#/components/schemas/GoalRun" } }
+    PersonaTaskSettings:
       type: object
       required: [enabled, auto_release, revision]
       properties:
         enabled: { type: boolean }
         auto_release: { type: boolean }
         revision: { type: integer, format: int64 }
-    WispSettingsUpdateRequest:
+    PersonaTaskSettingsUpdateRequest:
       type: object
       additionalProperties: false
       required: [enabled, revision]
@@ -13465,8 +13519,9 @@ components:
         auto_continue_sec: { type: integer, nullable: true }
         character_svg: { type: string, nullable: true, description: Optional validated 64×64 Wisp artwork }
         proposal_id: { type: string, format: uuid, nullable: true }
-        lifetime: { type: string, enum: [bounded, standing], nullable: true, description: Defaults to bounded in Chat and standing in Create Wisp }
-        surface: { type: string, enum: [chat, wisp], nullable: true, description: A Wisp can be recurring or one-shot }
+        lifetime: { type: string, enum: [bounded, standing], nullable: true, description: Defaults to bounded in Chat and standing in Create Persona Task }
+        surface: { type: string, enum: [chat, persona_task, wisp], nullable: true, description: A Persona background task can be recurring or one-shot }
+        parent_stream_chat_id: { type: string, format: uuid, nullable: true, description: Optional owning Persona Stream chat where non-quiet updates project }
         budget_period: { type: string, enum: [total, day, week, month], nullable: true, description: When not total, max_spend_usd applies per period }
         notify_policy:
           description: 'The "ping me when" policy. A string becomes {"text": ...}'

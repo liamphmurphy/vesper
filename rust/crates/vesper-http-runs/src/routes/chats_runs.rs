@@ -129,6 +129,8 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chat-search"),
     ("POST", "/chat-attachments"),
     ("GET", "/chat-attachments/{attachmentId}/content"),
+    ("GET", "/personas/streams"),
+    ("POST", "/personas/{id}/stream"),
     ("GET", "/chats"),
     ("POST", "/chats"),
     ("POST", "/chats/prepare"),
@@ -190,6 +192,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/chat-spaces/{id}/result-pins",
             get(results::list).put(results::set),
+        )
+        .route("/api/v1/personas/streams", get(list_persona_streams))
+        .route(
+            "/api/v1/personas/{id}/stream",
+            post(get_or_create_persona_stream),
         )
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route(
@@ -555,6 +562,10 @@ pub struct ChatSessionDto {
     updated_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_message_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_stream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_session_rolled_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
@@ -1785,6 +1796,8 @@ pub async fn to_chats(
             created_at: c.created_at,
             updated_at: c.updated_at,
             last_message_at: c.last_message_at,
+            is_stream: c.is_stream.then_some(true),
+            stream_session_rolled_at: c.stream_session_rolled_at,
         });
     }
     Ok(out)
@@ -2805,6 +2818,7 @@ async fn create_chat(State(state): State<AppState>, ext: Extensions, body: Bytes
         hidden: b.hidden.unwrap_or(false),
         temporary: b.temporary.unwrap_or(false),
         space_id: b.space_id,
+        is_stream: false,
         commit_email: b.commit_email.unwrap_or_default(),
         connector_ids: None,
         // The person's own first message: its turn may run on host.
@@ -2839,6 +2853,36 @@ async fn get_chat(
     let id = parse_uuid(&id, "id")?;
     let c = own_chat(&state.pool, u, id).await?;
     let out = to_chat(&state, u, &c).await?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn list_persona_streams(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let u = acting_user(&ext)?;
+    let rows = state
+        .runs
+        .list_persona_streams(u.workspace_id, u.id)
+        .await
+        .map_err(ApiError::from)?;
+    let streams = to_chats(&state, u, &rows).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "streams": streams }),
+    ))
+}
+
+async fn get_or_create_persona_stream(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let persona_id = parse_uuid(&id, "id")?;
+    let chat = state
+        .runs
+        .get_or_create_persona_stream(u.workspace_id, u.id, persona_id)
+        .await
+        .map_err(ApiError::from)?;
+    let out = to_chat(&state, u, &chat).await?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
