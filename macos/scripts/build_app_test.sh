@@ -56,10 +56,29 @@ swift_bin_dir="${work}/swift-release"
 mkdir -p "${swift_bin_dir}"
 cp "${stub_bin}" "${swift_bin_dir}/VesperHost"
 chmod 0755 "${swift_bin_dir}/VesperHost"
-for bundle_name in Vesper_VesperCore Vesper_SwiftMath; do
-  bundle_dir="${swift_bin_dir}/${bundle_name}.bundle"
-  mkdir -p "${bundle_dir}/Contents/Resources"
-  cat > "${bundle_dir}/Contents/Info.plist" <<EOF
+
+populate_resource_bundles() {
+  local layout="$1"
+  rm -rf \
+    "${swift_bin_dir}/Vesper_VesperCore.bundle" \
+    "${swift_bin_dir}/Vesper_SwiftMath.bundle"
+
+  if [[ "${layout}" == "flat" ]]; then
+    # SwiftPM native (llbuild) backend (Xcode 26 / macos-26 CI): flat resource
+    # directories without Contents/Info.plist.
+    mkdir -p \
+      "${swift_bin_dir}/Vesper_VesperCore.bundle/designs" \
+      "${swift_bin_dir}/Vesper_SwiftMath.bundle/mathFonts.bundle"
+    printf '{}\n' > "${swift_bin_dir}/Vesper_VesperCore.bundle/designs/inter-metrics.json"
+    printf 'font\n' > "${swift_bin_dir}/Vesper_SwiftMath.bundle/mathFonts.bundle/latinmodern-math.otf"
+    return
+  fi
+
+  # SwiftPM swiftbuild backend (Xcode 27+): structured macOS bundles with Contents/Info.plist.
+  for bundle_name in Vesper_VesperCore Vesper_SwiftMath; do
+    bundle_dir="${swift_bin_dir}/${bundle_name}.bundle"
+    mkdir -p "${bundle_dir}/Contents/Resources"
+    cat > "${bundle_dir}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -75,8 +94,13 @@ for bundle_name in Vesper_VesperCore Vesper_SwiftMath; do
 </dict>
 </plist>
 EOF
-  printf '%s-resource\n' "${bundle_name}" > "${bundle_dir}/Contents/Resources/resource.txt"
-done
+  done
+  mkdir -p \
+    "${swift_bin_dir}/Vesper_VesperCore.bundle/Contents/Resources/designs" \
+    "${swift_bin_dir}/Vesper_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
+  printf '{}\n' > "${swift_bin_dir}/Vesper_VesperCore.bundle/Contents/Resources/designs/inter-metrics.json"
+  printf 'font\n' > "${swift_bin_dir}/Vesper_SwiftMath.bundle/Contents/Resources/mathFonts.bundle/latinmodern-math.otf"
+}
 
 # Stub compile-helpers.sh to install real Mach-O helper binaries quickly.
 cat > "${fixture}/rust/vesper-gpui/scripts/compile-helpers.sh" <<EOF
@@ -138,24 +162,33 @@ run_build() {
   fi
 }
 
-# 1. Viewer-only (--client-only --from-build) ad-hoc signing under Bash 3.2.
-run_build "client-only build" \
+# 1. Viewer-only (--client-only --from-build) ad-hoc signing with flat SwiftPM
+#    native resource bundles (no Contents/Info.plist, matching macos-26 CI).
+populate_resource_bundles "flat"
+run_build "client-only build (flat SwiftPM bundles)" \
   env -i PATH="${test_path}" HOME="${HOME}" TMPDIR="${work}" \
   "${fixture}/macos/scripts/build-app.sh" --client-only --from-build
 codesign --verify --strict --verbose=2 "${app}"
+codesign --verify --deep --strict "${app}"
 for executable in Vesper VesperHost VesperConfirm VesperReader VesperRecorder VesperDictation; do
   codesign --verify --strict "${app}/Contents/MacOS/${executable}"
 done
+grep -q "Resources/Vesper_VesperCore.bundle/designs/inter-metrics.json" \
+  "${app}/Contents/_CodeSignature/CodeResources"
+grep -q "Resources/Vesper_SwiftMath.bundle/mathFonts.bundle/latinmodern-math.otf" \
+  "${app}/Contents/_CodeSignature/CodeResources"
 if [[ -e "${app}/Contents/Resources/bin" || -e "${app}/Contents/Resources/postgres" ]]; then
   echo "client-only Vesper.app unexpectedly contains local stack resources" >&2
   exit 1
 fi
 
-# 2. Full local stack (--from-build, SKIP_STAGE=1) ad-hoc signing under Bash 3.2.
-run_build "local-stack build" \
+# 2. Full local stack (--from-build, SKIP_STAGE=1) ad-hoc signing with flat
+#    SwiftPM native resource bundles under Bash 3.2.
+run_build "local-stack build (flat SwiftPM bundles)" \
   env -i PATH="${test_path}" HOME="${HOME}" TMPDIR="${work}" SKIP_STAGE=1 \
   "${fixture}/macos/scripts/build-app.sh" --from-build
 codesign --verify --strict --verbose=2 "${app}"
+codesign --verify --deep --strict "${app}"
 codesign --verify --strict "${app}/Contents/Resources/bin/vesper"
 codesign --verify --strict "${app}/Contents/Resources/bin/vesper-vz"
 codesign --verify --strict "${app}/Contents/Resources/postgres/bin/postgres"
@@ -167,7 +200,19 @@ codesign -d --entitlements :- "${app}/Contents/Resources/bin/vesper" 2>&1 \
 codesign -d --entitlements :- "${app}/Contents/Resources/bin/vesper-vz" 2>&1 \
   | grep -q "com.apple.security.virtualization"
 
-# 3. Real codesign failures must fail build-app.sh instead of being swallowed.
+# 3. Structured SwiftPM swiftbuild resource bundles (Contents/Info.plist) are
+#    signed inside-out and pass strict + deep verification.
+populate_resource_bundles "plist"
+run_build "client-only build (Info.plist SwiftPM bundles)" \
+  env -i PATH="${test_path}" HOME="${HOME}" TMPDIR="${work}" \
+  "${fixture}/macos/scripts/build-app.sh" --client-only --from-build
+codesign --verify --strict "${app}/Contents/Resources/Vesper_VesperCore.bundle"
+codesign --verify --strict "${app}/Contents/Resources/Vesper_SwiftMath.bundle"
+codesign --verify --strict --verbose=2 "${app}"
+codesign --verify --deep --strict "${app}"
+
+# 4. Real codesign failures must fail build-app.sh instead of being swallowed.
+populate_resource_bundles "flat"
 set +e
 bad_out="$(
   env -i PATH="${test_path}" HOME="${HOME}" TMPDIR="${work}" \
