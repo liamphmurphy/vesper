@@ -201,9 +201,12 @@ pub struct StandingGoalInput {
     /// bounded (default) | standing.
     #[serde(default)]
     pub lifetime: Option<String>,
-    /// chat (default) | wisp.
+    /// chat (default) | persona_task | wisp.
     #[serde(default)]
     pub surface: Option<String>,
+    /// Owning Persona Stream chat where non-quiet updates project.
+    #[serde(default)]
+    pub parent_stream_chat_id: Option<Uuid>,
     /// total (default) | day | week | month; `max_spend_usd` is then per period.
     #[serde(default)]
     pub budget_period: Option<String>,
@@ -404,6 +407,8 @@ pub struct GoalRunView {
     pub character_svg: Option<String>,
     pub id: Uuid,
     pub chat_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_stream_chat_id: Option<Uuid>,
     pub status: String,
     pub title: String,
     pub original_prompt: String,
@@ -544,7 +549,9 @@ impl From<GoalRun> for GoalRunView {
             next_wake_at: None,
             worker_effort: String::new(),
             read_only: r.source == "automatic",
-            unlimited: (r.surface == "wisp" || r.lifetime == "standing") && r.max_spend_usd == 0.,
+            unlimited: (matches!(r.surface.as_str(), "persona_task" | "wisp")
+                || r.lifetime == "standing")
+                && r.max_spend_usd == 0.,
             plan_eligible: false,
             interval_sec: None,
             placement: Placement::default(),
@@ -555,6 +562,7 @@ impl From<GoalRun> for GoalRunView {
             last_summary: None,
             last_verdict: None,
             chat_id: r.chat_id,
+            parent_stream_chat_id: r.parent_stream_chat_id,
             status: r.status,
             title: r.title,
             original_prompt: r.original_prompt,
@@ -1320,7 +1328,10 @@ impl Service {
         let pending_wisp = |p: &GoalProposalView| {
             p.status == "pending"
                 && (p.draft_contract["lifetime"] == "standing"
-                    || p.draft_contract["surface"] == "wisp")
+                    || matches!(
+                        p.draft_contract["surface"].as_str(),
+                        Some("persona_task" | "wisp")
+                    ))
         };
         let default_verifier = self.default_verifier_for_chat(&mut conn, &chat).await?;
         if proposals.iter().any(pending_wisp) {
@@ -1433,7 +1444,8 @@ impl Service {
         }
 
         let shape = standing_shape(&input.standing)?;
-        let standing = shape.lifetime == GOAL_LIFETIME_STANDING || shape.surface == "wisp";
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING
+            || matches!(shape.surface, "persona_task" | "wisp");
         let once = standing && shape.lifetime == GOAL_LIFETIME_BOUNDED;
         if standing {
             super::wisp_settings::require_permission(tx, chat.id).await?;
@@ -1598,12 +1610,28 @@ impl Service {
         if automatic {
             shape.source = "automatic";
         }
-        let standing = shape.lifetime == GOAL_LIFETIME_STANDING || shape.surface == "wisp";
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING
+            || matches!(shape.surface, "persona_task" | "wisp");
         let once = standing && shape.lifetime == GOAL_LIFETIME_BOUNDED;
         let chat = qc::lock_chat_session(&mut *tx, chat_id, workspace_id)
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        if standing && shape.parent_stream_chat_id.is_none() && chat.space_id.is_none() {
+            if chat.is_stream {
+                shape.parent_stream_chat_id = Some(chat.id);
+            } else if let Some(pid) = chat_speaker_id(&chat) {
+                shape.parent_stream_chat_id = qc::get_persona_stream_session(
+                    &mut *tx,
+                    workspace_id,
+                    chat.created_by,
+                    pid,
+                )
+                .await
+                .map_err(db)?
+                .map(|s| s.id);
+            }
+        }
         if standing {
             super::wisp_settings::require_permission(&mut tx, chat.id).await?;
         }
@@ -1743,8 +1771,11 @@ impl Service {
             // request for another chat must not consume the pending proposal.
             let proposed_standing =
                 proposal.draft_contract_json["lifetime"] == GOAL_LIFETIME_STANDING;
-            let proposed_wisp =
-                proposed_standing || proposal.draft_contract_json["surface"] == "wisp";
+            let proposed_wisp = proposed_standing
+                || matches!(
+                    proposal.draft_contract_json["surface"].as_str(),
+                    Some("persona_task" | "wisp")
+                );
             if proposal.chat_id != chat.id
                 || proposed_wisp != standing
                 || proposed_standing != (standing && !once)
@@ -1827,14 +1858,6 @@ impl Service {
                 standing_in.allow_host,
             )
             .await?;
-            if let Some(art) = character(&standing_in)? {
-                sqlx::query("INSERT INTO wisp_characters (goal_id, character_svg) VALUES ($1, $2)")
-                    .bind(goal.id)
-                    .bind(art)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db)?;
-            }
             super::wisp_edits::save_runtime(
                 &mut tx,
                 goal.id,
@@ -2046,7 +2069,7 @@ impl Service {
                 )
             })?;
             let v = if goal.lifetime == GOAL_LIFETIME_STANDING
-                && goal.surface == "wisp"
+                && matches!(goal.surface.as_str(), "persona_task" | "wisp")
                 && iter.wake_source == WAKE_KIND_RELEASE
                 && matches!(v, STANDING_VERDICT_NOTIFY | STANDING_VERDICT_DONE)
             {
@@ -2719,7 +2742,10 @@ pub(super) async fn attach_characters(
 ) -> Result<(), AppError> {
     let ids: Vec<_> = goals
         .iter()
-        .filter(|g| g.lifetime == GOAL_LIFETIME_STANDING || g.surface == "wisp")
+        .filter(|g| {
+            g.lifetime == GOAL_LIFETIME_STANDING
+                || matches!(g.surface.as_str(), "persona_task" | "wisp")
+        })
         .map(|g| g.id)
         .collect();
     if ids.is_empty() {
@@ -2746,7 +2772,7 @@ pub(super) async fn attach_characters(
         "SELECT coalesce(r.effort,'') AS worker_effort, (g.source='automatic' OR coalesce(r.read_only,false)) AS read_only,
             coalesce(nullif(g.worker_harness,''),chat.harness) AS harness,
             (SELECT CASE WHEN count(*)=1 AND min(kind)='interval' THEN min(interval_sec) END FROM goal_wake_sources WHERE goal_run_id=g.id AND enabled) AS interval_sec,
-            g.id,c.character_svg,p.placement,coalesce(p.placement,d.placement) AS effective,
+            g.id,per.character_svg,p.placement,coalesce(p.placement,d.placement) AS effective,
             h.goal_id IS NOT NULL AS host,
             EXISTS (SELECT 1 FROM goal_iterations j JOIN run_turns t ON t.id IN(j.worker_turn_id,j.verifier_turn_id)
                     WHERE j.goal_run_id=g.id AND t.status='pending') AS waiting,
@@ -2760,7 +2786,7 @@ pub(super) async fn attach_characters(
             i.verdict_json->>'summary' AS last_summary,i.verdict AS last_verdict
          FROM goal_runs g JOIN chat_sessions chat ON chat.id=g.chat_id
          LEFT JOIN wisp_runtime_settings r ON r.goal_id=g.id
-         LEFT JOIN wisp_characters c ON c.goal_id=g.id
+         LEFT JOIN personas per ON per.id=coalesce(g.worker_persona_id, chat.persona_id)
          LEFT JOIN wisp_placements p ON p.goal_id=g.id
          LEFT JOIN wisp_host_grants h ON h.goal_id=g.id
          LEFT JOIN runner_placement_defaults d ON d.workspace_id=g.workspace_id AND d.workload='wisp'
@@ -2834,7 +2860,7 @@ pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'
                 "only a standing goal has wake sources",
             ));
         }
-        if input.surface.as_deref() != Some("wisp") {
+        if !matches!(input.surface.as_deref(), Some("persona_task" | "wisp")) {
             return Ok(GoalRunShape::default());
         }
         if input
@@ -2844,7 +2870,7 @@ pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'
         {
             return Err(AppError::invalid(
                 "budget_period",
-                "a one-shot Wisp uses a total budget",
+                "a one-shot task uses a total budget",
             ));
         }
     }
@@ -2876,7 +2902,12 @@ pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'
         _ => "other",
     };
     Ok(GoalRunShape {
-        surface: pick(&input.surface, &["chat", "wisp"], "chat", "surface")?,
+        surface: pick(
+            &input.surface,
+            &["chat", "persona_task", "wisp"],
+            "chat",
+            "surface",
+        )?,
         lifetime,
         budget_period: pick(
             &input.budget_period,
@@ -2894,6 +2925,7 @@ pub(super) fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'
             "worker_speed",
         )?,
         source,
+        parent_stream_chat_id: input.parent_stream_chat_id,
     })
 }
 

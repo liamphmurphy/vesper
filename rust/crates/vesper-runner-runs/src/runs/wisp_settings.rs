@@ -14,7 +14,9 @@ pub struct WispSettings {
 }
 
 pub(super) fn disabled() -> AppError {
-    AppError::conflict("wisps_disabled: Enable Wisps in Settings → Personal → Wisps.")
+    AppError::conflict(
+        "wisps_disabled: Enable Background Tasks in Settings → Personal → Background Tasks.",
+    )
 }
 
 pub(super) async fn require_permission(

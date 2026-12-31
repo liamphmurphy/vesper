@@ -233,7 +233,7 @@ async fn a_wisp_starts_on_release_and_queues_wakes_while_busy() {
             view.surface.as_str(),
             view.status.as_str()
         ),
-        ("standing", "wisp", "running_worker")
+        ("standing", "persona_task", "running_worker")
     );
     assert_eq!(view.worker_speed, "fast");
     assert_eq!(view.budget_period, "week");
@@ -878,7 +878,7 @@ async fn wisp_drafting_is_owner_scoped_idempotent_and_never_releases() {
     assert_eq!(Some(p.id), ready.proposal_id);
     assert_eq!(p.draft_contract["character_svg"], art);
     assert_eq!(p.draft_contract["max_spend_usd"], 2.);
-    assert_eq!(p.draft_contract["surface"], "wisp");
+    assert_eq!(p.draft_contract["surface"], "persona_task");
     let mut redraw = draft_input(Uuid::now_v7());
     redraw.character_for_chat_id = Some(draft.chat_id);
     let redo = e.svc.draft_wisp(e.ws, e.user, redraw).await.unwrap();

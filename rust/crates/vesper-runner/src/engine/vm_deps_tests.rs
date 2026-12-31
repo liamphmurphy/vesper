@@ -350,6 +350,7 @@ async fn vm_deps_tick_installs_approved_packages_and_capability() {
             hidden: false,
             space_id: None,
             temporary: false,
+            is_stream: false,
         },
     )
     .await
@@ -748,6 +749,7 @@ async fn chat_test_environment_script_includes_space_packages_without_repo() {
             hidden: false,
             space_id: Some(space.id),
             temporary: false,
+            is_stream: false,
         },
     )
     .await
@@ -837,6 +839,7 @@ async fn ensure_chat_nix_packages_reconciles_missing_live_profile_packages() {
             hidden: false,
             space_id: Some(space.id),
             temporary: false,
+            is_stream: false,
         },
     )
     .await
