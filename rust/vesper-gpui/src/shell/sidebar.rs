@@ -170,7 +170,8 @@ impl Workspace {
                 relevant
                     && (self.searching
                         || self.area != Area::Chats
-                        || page.existing.as_deref().is_none_or(|id| !self.is_wisp_chat(id)))
+                        || ((self.archive_view || page.extra["is_stream"] != true)
+                            && page.existing.as_deref().is_none_or(|id| !self.is_wisp_chat(id))))
                     && (page.route.is_none() || self.searching || self.area == Area::Saved)
                     && !(self.client.is_some()
                         && page.route.is_none()

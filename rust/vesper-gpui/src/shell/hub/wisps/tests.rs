@@ -99,6 +99,7 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
             ws.update_personas(
                 &json!({"personas":[
                     {"id":"persona-1","name":"Judy","is_default":true,"in_chat_list":true},
+                    {"id":"persona-fail","name":"Offline","in_chat_list":true},
                     {"id":"persona-hidden","name":"Hidden","in_chat_list":false}
                 ]}),
                 w,
@@ -121,11 +122,9 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
                     }
                     (Method::GET, "/api/v1/chats/watch-thread/goal") => json!({"goal": wisp}),
                     (Method::POST, "/api/v1/personas/persona-1/stream") => {
-                        json!({"id": "stream-chat-1", "is_stream": true})
-                    }
-                    (Method::GET, "/api/v1/chats/stream-chat-1") => {
                         json!({"id": "stream-chat-1", "title": "Judy", "is_stream": true})
                     }
+                    (Method::POST, "/api/v1/personas/persona-fail/stream") => Value::Null,
                     (Method::POST, "/api/v1/goals/watch/sleep") => {
                         wisp["status"] = json!("paused_user");
                         wisp.clone()
@@ -201,9 +200,22 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
     click(&mut ui, "persona-stream-persona-1");
     ui.read(|cx| {
         let s = ws.read(cx);
+        let cur = &s.pages[s.nav.current()];
+        assert_eq!(cur.existing.as_deref(), Some("stream-chat-1"));
+        assert_eq!(cur.extra["is_stream"], true);
+        assert_eq!(cur.options.persona.as_deref(), Some("persona-1"));
+        assert_eq!(s.hub.notice, None);
+    });
+    click(&mut ui, "persona-stream-persona-fail");
+    ui.read(|cx| {
+        let s = ws.read(cx);
         assert_eq!(
             s.pages[s.nav.current()].existing.as_deref(),
             Some("stream-chat-1")
+        );
+        assert_eq!(
+            s.hub.notice.as_deref(),
+            Some("Could not open this persona stream.")
         );
     });
 }

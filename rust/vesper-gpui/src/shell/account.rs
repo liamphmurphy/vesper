@@ -530,6 +530,7 @@ impl Workspace {
             .iter()
             .find_map(|k| row[*k].as_str()?.parse::<jiff::Timestamp>().ok());
         let temporary = row["temporary"] == true;
+        let is_stream = row["is_stream"] == true;
         let running = row["state"] == "running";
         let unread = row["unread"].as_i64().is_some_and(|n| n > 0);
         if let Some(chat) = parse_chat_summary(row) {
@@ -541,6 +542,12 @@ impl Workspace {
                 d.space_id = space_id;
             }
             d.options.temporary |= temporary;
+            if is_stream {
+                if !d.extra.is_object() {
+                    d.extra = serde_json::json!({});
+                }
+                d.extra["is_stream"] = serde_json::json!(true);
+            }
             // A send here stamps the chat before the server's row catches up.
             d.last_activity = d.last_activity.max(time);
             d.archived = archived;

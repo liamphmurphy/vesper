@@ -166,17 +166,30 @@ impl Workspace {
         if !valid(&persona_id) {
             return;
         }
+        let new_tab = self.wants_tab(w, cx);
+        let pid = persona_id.clone();
         self.request(
             Method::POST,
             format!("/api/v1/personas/{persona_id}/stream"),
             None,
             w,
             cx,
-            |s, result, w, cx| {
-                if let Ok(stream) = result
-                    && let Some(chat_id) = stream["id"].as_str().filter(|id| valid(id))
+            move |s, result, w, cx| {
+                let Ok(stream) = result else {
+                    s.hub.notice = Some("Could not open this persona stream.".into());
+                    return;
+                };
+                if let Some(chat) = vesper_app_core::api::parse_chat_summary(stream.clone())
+                    && valid(&chat.id)
                 {
-                    s.hub_open(&format!("/chat/{chat_id}"), w, cx);
+                    let i = s.register_chat(chat, w, cx);
+                    s.pages[i].extra = stream;
+                    if s.pages[i].options.persona.is_none() {
+                        s.pages[i].options.persona = Some(pid);
+                    }
+                    s.navigate_to(i, new_tab, w, cx);
+                } else {
+                    s.hub.notice = Some("Could not open this persona stream.".into());
                 }
             },
         );
