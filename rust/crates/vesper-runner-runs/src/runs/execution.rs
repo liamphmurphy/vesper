@@ -758,6 +758,18 @@ impl Service {
                 MARKER_SWITCHED_TO_MICROVM.to_owned()
             };
             append_marker(&mut tx, chat.id, marker).await?;
+        } else if is_host_class(after.backend) && after.host_node_id != before.host_node_id {
+            let nodes = qe::list_host_nodes(&mut *tx, ws).await.map_err(db)?;
+            let label = match after.host_node_id.as_deref() {
+                Some(id) => host_label(Some(id), &nodes, Utc::now()),
+                None => "any online host".to_owned(),
+            };
+            let marker = if after.backend == BACKEND_CONTAINED {
+                marker_switched_to_contained(&label)
+            } else {
+                marker_switched_to_host(&label)
+            };
+            append_marker(&mut tx, chat.id, marker).await?;
         }
         // A running host or contained turn picks up a new approval mode at
         // its next tool call.
@@ -946,7 +958,15 @@ impl Service {
                 "This chat's Space never allows host; keep working in the microVM",
             ));
         }
-        if resolved.backend == backend {
+        let host_node_id = match input.host_node_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => {
+                Some(require_host_node(&mut tx, ws, "host_node_id", id).await?.id)
+            }
+            _ => None,
+        };
+        let node_changes =
+            host_node_id.is_some() && host_node_id.as_deref() != resolved.host_node_id.as_deref();
+        if resolved.backend == backend && !node_changes {
             let place = if backend == BACKEND_CONTAINED {
                 "in a sandbox on the person's machine"
             } else {
@@ -960,8 +980,8 @@ impl Service {
                 ),
             });
         }
-        if resolved.backend == BACKEND_HOST && backend == BACKEND_CONTAINED {
-            // Host -> contained only takes access away: no approval needed.
+        if resolved.backend == BACKEND_HOST && backend == BACKEND_CONTAINED && !node_changes {
+            // Host -> contained on the same machine only takes access away: no approval needed.
             qe::set_chat_execution(
                 &mut *tx,
                 chat.id,
@@ -991,12 +1011,6 @@ impl Service {
                 format!("say why in 1–{MAX_EXECUTION_PROPOSAL_REASON_LEN} characters"),
             ));
         }
-        let host_node_id = match input.host_node_id.as_deref().map(str::trim) {
-            Some(id) if !id.is_empty() => {
-                Some(require_host_node(&mut tx, ws, "host_node_id", id).await?.id)
-            }
-            _ => None,
-        };
         let nodes = qe::list_host_nodes(&mut *tx, ws).await.map_err(db)?;
         if nodes.is_empty() {
             return Err(AppError::conflict(
