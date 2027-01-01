@@ -1,11 +1,38 @@
 //! `harness.For` / `harness.ForConfigured`: the adapter for a resolved
 //! harness name.
 
+use std::path::{Path, PathBuf};
+
 use crate::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
-use crate::antigravity::Antigravity;
+use crate::antigravity::{self, Antigravity};
 use crate::claude::ClaudeCode;
 use crate::codex::Codex;
 use crate::core::{Harness, HarnessError, PriceTable, Usage};
+
+/// Collects generated images from a harness's own home directory for harnesses
+/// whose [`ImageDelivery`](crate::agentdef::ImageDelivery) is `Collected`.
+/// Returns an empty list for harnesses that write directly to the outbox.
+pub fn collect_generated_images(
+    harness: &str,
+    home: &Path,
+    extra_tmp_dirs: &[PathBuf],
+    session_id: &str,
+    reported_paths: &[String],
+    max_files: usize,
+    max_file_bytes: usize,
+) -> Vec<(String, Vec<u8>)> {
+    match harness {
+        HARNESS_ANTIGRAVITY => antigravity::collect_generated_images(
+            home,
+            extra_tmp_dirs,
+            session_id,
+            reported_paths,
+            max_files,
+            max_file_bytes,
+        ),
+        _ => Vec::new(),
+    }
+}
 
 /// The adapter for `name` with no price overrides and no session baseline.
 pub fn for_name(name: &str) -> Result<Box<dyn Harness>, HarnessError> {

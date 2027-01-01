@@ -231,15 +231,22 @@ done
 /// are named `agy-<conversation>-<name>` so two jobs' `image.png` don't
 /// collide.
 pub fn collect_antigravity_script() -> String {
-    fill(
+    collect_antigravity_script_with_limits(OutboxLimits::default())
+}
+
+pub fn collect_antigravity_script_with_limits(limits: OutboxLimits) -> String {
+    fill_with_limits(
         r#"conv=$1; shift
 case "$conv" in ""|.*|*/*) exit 2 ;; esac
 root=${HOME:-/nonexistent}/.gemini
-if [ -L "$root" ] || [ ! -d "$root" ]; then exit 0; fi
+root_ok=0
+if [ ! -L "$root" ] && [ -d "$root" ]; then root_ok=1; fi
 if [ -L .vesper-run ] || [ -L @DIR@ ]; then exit 0; fi
 mkdir -p @DIR@ || exit 1
 n=0
 tag=$(printf '%s' "$conv" | cut -c1-8)
+tmp_base=${TMPDIR:-}
+tmp_base=${tmp_base%/}
 take() {
   f=$1
   [ -f "$f" ] && [ ! -L "$f" ] || return 0
@@ -253,18 +260,44 @@ take() {
   cp -- "$f" "$dest" || return 1
   n=$((n + 1))
 }
-for f in "$@"; do
-  case "$f" in "$root"/*) ;; *) continue ;; esac
-  case "/$f/" in *"/../"*|*"/./"*) continue ;; esac
-  take "$f" || exit 1
+for src in "$@"; do
+  case "/$src/" in *"/../"*|*"/./"*) continue ;; esac
+  case "$src" in
+    "$root"/*)
+      [ "$root_ok" -eq 1 ] && { take "$src" || exit 1; }
+      ;;
+    */vesper-agy-home-*/.gemini/*)
+      rest=${src#*/vesper-agy-home-}
+      tag_part=${rest%%/.gemini/*}
+      case "$tag_part" in ""|*/*) continue ;; esac
+      rel=${rest#*/.gemini/}
+      before=$n
+      if [ "$root_ok" -eq 1 ]; then
+        take "$root/$rel" || exit 1
+      fi
+      if [ "$n" -eq "$before" ]; then
+        iso_dir=${src%%/.gemini/*}
+        iso_parent=${iso_dir%/*}
+        iso_ok=0
+        case "$iso_parent" in
+          /tmp|/var/tmp|/usr/tmp|/private/tmp|/private/var/tmp) iso_ok=1 ;;
+          "$tmp_base"|"/private$tmp_base"|"${tmp_base#/private}") [ -n "$tmp_base" ] && iso_ok=1 ;;
+        esac
+        if [ "$iso_ok" -eq 1 ] && [ -d "$iso_dir" ] && [ ! -L "$iso_dir" ]; then
+          take "$src" || exit 1
+        fi
+      fi
+      ;;
+  esac
 done
-if [ "$n" -eq 0 ]; then
+if [ "$n" -eq 0 ] && [ "$root_ok" -eq 1 ]; then
   for d in $(find "$root" -maxdepth 6 -type d -name "$conv" 2>/dev/null | head -n 4); do
     [ -L "$d" ] && continue
     for f in "$d"/* "$d"/*/*; do take "$f" || exit 1; done
   done
 fi
 "#,
+        limits,
     )
 }
 
@@ -305,6 +338,27 @@ pub async fn collect_antigravity_images(
     conversation: &str,
     paths: &[String],
 ) -> io::Result<()> {
+    collect_antigravity_images_with_limits(
+        ctx,
+        b,
+        run_id,
+        conversation,
+        paths,
+        OutboxLimits::default(),
+    )
+    .await
+}
+
+/// Runs [`collect_antigravity_script_with_limits`] in the run's workspace using
+/// explicit server-clamped limits.
+pub async fn collect_antigravity_images_with_limits(
+    ctx: &CancellationToken,
+    b: &dyn Backend,
+    run_id: &str,
+    conversation: &str,
+    paths: &[String],
+    limits: OutboxLimits,
+) -> io::Result<()> {
     if !valid_generated_image_id(conversation) {
         return Err(io::Error::other(format!(
             "runner: bad Antigravity conversation id {conversation:?}"
@@ -313,14 +367,16 @@ pub async fn collect_antigravity_images(
     let mut argv: Vec<String> = [
         "sh",
         "-c",
-        &collect_antigravity_script(),
+        &collect_antigravity_script_with_limits(limits),
         "sh",
         conversation,
     ]
     .map(String::from)
     .to_vec();
     argv.extend(paths.iter().cloned());
-    outbox_exec(ctx, b, run_id, argv).await.map(|_| ())
+    outbox_exec_with_limit(ctx, b, run_id, argv, limits)
+        .await
+        .map(|_| ())
 }
 
 fn tar_err() -> io::Error {
@@ -945,5 +1001,92 @@ mod tests {
             .expect("direct 20");
         assert_eq!(direct_files.len(), 20);
         assert!(direct_skipped.is_empty(), "{direct_skipped:?}");
+    }
+
+    #[tokio::test]
+    async fn collect_antigravity_images_handles_isolated_home_and_fallback() {
+        let home = tempfile::tempdir().expect("home");
+        let tmp_base = tempfile::tempdir().expect("tmp_base");
+        let ws_tmp = tempfile::tempdir().expect("ws_tmp");
+        let mut l = Fake::new(ws_tmp.path());
+        let env_home = format!("HOME={}", home.path().display());
+        let env_tmp = format!("TMPDIR={}", tmp_base.path().display());
+        l.env = Some(Arc::new(move || vec![env_home.clone(), env_tmp.clone()]));
+        let ctx = CancellationToken::new();
+        l.ensure_workspace(&ctx, "run").await.expect("ensure");
+
+        let parent_conv = "11111111-2222-3333-4444-555555555555";
+        let sub_conv = "99999999-8888-7777-6666-555555555555";
+        let iso = tmp_base.path().join("vesper-agy-home-abc12345");
+
+        // Subagent image persisted under real $HOME/.gemini/.../brain/<sub_conv>,
+        // reported via the isolated home path.
+        let real_brain = home
+            .path()
+            .join(".gemini/state/brain")
+            .join(sub_conv)
+            .join("tower.png");
+        write_file(&real_brain, "BRAIN");
+        let reported_brain = iso
+            .join(".gemini/state/brain")
+            .join(sub_conv)
+            .join("tower.png");
+
+        // Artifact saved only inside the isolated home.
+        let iso_artifact = iso
+            .join(".gemini/state/artifacts")
+            .join(parent_conv)
+            .join("map.png");
+        write_file(&iso_artifact, "ISO");
+
+        // Untrusted path outside $HOME/.gemini and outside TMPDIR must be ignored.
+        let outside = tempfile::tempdir().expect("outside");
+        let secret = outside
+            .path()
+            .join("vesper-agy-home-evil/.gemini/state/artifacts/c/secret.png");
+        write_file(&secret, "SECRET");
+
+        collect_antigravity_images_with_limits(
+            &ctx,
+            &l,
+            "run",
+            parent_conv,
+            &[
+                reported_brain.to_string_lossy().into_owned(),
+                iso_artifact.to_string_lossy().into_owned(),
+                secret.to_string_lossy().into_owned(),
+            ],
+            OutboxLimits::default(),
+        )
+        .await
+        .expect("collect reported");
+        let (files, _) = l.read_outbox(&ctx, "run").await.expect("read");
+        assert_eq!(
+            names(&files),
+            "agy-11111111-map.png=ISO,agy-11111111-tower.png=BRAIN"
+        );
+
+        // Fallback find by conversation directory when no paths were reported.
+        l.remove_outbox(
+            &ctx,
+            "run",
+            &[
+                "agy-11111111-map.png".into(),
+                "agy-11111111-tower.png".into(),
+            ],
+        )
+        .await
+        .expect("clear");
+        let fallback_img = home
+            .path()
+            .join(".gemini/state/brain")
+            .join(parent_conv)
+            .join("fallback.png");
+        write_file(&fallback_img, "FALLBACK");
+        collect_antigravity_images(&ctx, &l, "run", parent_conv, &[])
+            .await
+            .expect("collect fallback");
+        let (files, _) = l.read_outbox(&ctx, "run").await.expect("read fallback");
+        assert_eq!(names(&files), "agy-11111111-fallback.png=FALLBACK");
     }
 }

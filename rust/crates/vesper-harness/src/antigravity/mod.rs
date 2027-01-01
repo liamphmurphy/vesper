@@ -24,11 +24,13 @@
 //! scripts are written as before.
 
 mod hook;
+mod images;
 mod launch;
 mod parser;
 mod session;
 
 pub use hook::{AGY_STOP_WAIT_DEFAULT_SECS, AgyHookEnv, agy_policy};
+pub use images::collect_generated_images;
 pub use launch::{LaunchError, agy_launch_main, prepare_launch};
 pub use parser::AgyParser;
 pub use session::AgyControl;
