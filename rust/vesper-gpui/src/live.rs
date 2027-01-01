@@ -399,6 +399,20 @@ pub(crate) fn documents_fixture_result(
                 | Work::LibraryBytes(id, reply) => {
                     let _ = reply.try_send(Ok(bytes(&id)));
                 }
+                Work::WorkflowImageBytes {
+                    image_id, reply, ..
+                } => {
+                    let data = bytes(&image_id);
+                    let data = if data.is_empty() {
+                        resvg::tiny_skia::Pixmap::new(40, 60)
+                            .unwrap()
+                            .encode_png()
+                            .unwrap()
+                    } else {
+                        data
+                    };
+                    let _ = reply.try_send(Ok(data));
+                }
                 Work::Artwork(_, _, reply) => {
                     let _ = reply.try_send(Ok(Artwork::new()));
                 }
@@ -541,6 +555,19 @@ impl Client {
     pub fn attachment_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::AttachmentBytes(id, tx));
+        rx
+    }
+    pub fn workflow_image_bytes(
+        &self,
+        run_id: String,
+        image_id: String,
+    ) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::WorkflowImageBytes {
+            run_id,
+            image_id,
+            reply: tx,
+        });
         rx
     }
     pub fn library_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
