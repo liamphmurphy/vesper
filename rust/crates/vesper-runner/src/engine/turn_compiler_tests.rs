@@ -1246,3 +1246,87 @@ async fn an_aside_turn_names_its_parents_live_run_workspace() {
 
     e.finish().await;
 }
+
+#[tokio::test]
+async fn live_selection_reuses_run_grant_across_effort_and_model_changes() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+
+    for harness in vesper_harness::agentdef::HARNESSES {
+        let caps = vesper_harness::registry::for_name(harness)
+            .unwrap()
+            .capabilities();
+        if !caps.persistent_sessions || !caps.live_selection {
+            continue;
+        }
+        let (c, turn1, chat) = running_chat(&e, harness).await;
+        let run_id = c.run.id;
+        sqlx::query(
+            "UPDATE runs SET harness_session_id = 'sess-warm', assigned_node_id = 'node-a' WHERE id = $1",
+        )
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        let saved_run = qruns::get_run(&e.pool, run_id, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let compiler = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+            .with_instant_chat(true);
+
+        let mut in1 = CompileTurnInput::from_run_and_turn(&saved_run, &turn1, Some(chat));
+        in1.model = Some("model-a".into());
+        in1.effort = Some("high".into());
+        let spec1 = compiler.compile(in1).await.unwrap();
+        assert!(
+            spec1.instant_chat,
+            "{harness}: turn 1 should be instant_chat"
+        );
+        let tok1 = spec1.mcp_token.clone().expect("turn 1 mcp_token");
+
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn1.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let turn2 = qruns::start_turn(&e.pool, run_id, "comment", "follow up", Some("low"))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut in2 = CompileTurnInput::from_run_and_turn(&saved_run, &turn2, Some(chat));
+        in2.model = Some("model-b".into());
+        in2.effort = Some("low".into());
+        let spec2 = compiler.compile(in2).await.unwrap();
+        assert_eq!(
+            spec2.mcp_token.as_deref(),
+            Some(tok1.as_str()),
+            "{harness}: live_selection effort/model change must reuse run_grant token"
+        );
+
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn2.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let turn3 = qruns::start_turn(&e.pool, run_id, "comment", "default effort", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut in3 = CompileTurnInput::from_run_and_turn(&saved_run, &turn3, Some(chat));
+        in3.model = Some("model-b".into());
+        in3.effort = None;
+        let spec3 = compiler.compile(in3).await.unwrap();
+        assert_ne!(
+            spec3.mcp_token.as_deref(),
+            Some(tok1.as_str()),
+            "{harness}: switching from set effort to unset must mint a new token"
+        );
+    }
+
+    e.finish().await;
+}

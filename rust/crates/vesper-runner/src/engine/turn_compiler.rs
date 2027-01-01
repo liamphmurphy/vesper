@@ -617,6 +617,53 @@ pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
     (iso.to_owned(), wait)
 }
 
+/// Cache key for [`TurnCompiler::run_grant`]. Mirrors `SessionPool::fingerprint`
+/// for `model` and `effort`: when the harness supports `live_selection`, only
+/// presence (`""` vs `"set"`) is hashed so auto-effort or live model switches
+/// keep the same MCP bearer and warm CLI session.
+fn run_grant_scope(
+    spec: &PreparedTurnSpec,
+    run: &Run,
+    agent: Uuid,
+    user: Option<Uuid>,
+    assigned_node_id: Option<&str>,
+) -> Result<[u8; 32], AppError> {
+    use sha2::{Digest as _, Sha256};
+
+    let live_selection = vesper_harness::registry::for_name(&spec.backend)
+        .is_ok_and(|a| a.capabilities().live_selection);
+    let model = spec.model.as_deref().unwrap_or_default();
+    let effort = spec.effort.as_deref().unwrap_or_default();
+    let presence = |v: &str| if v.is_empty() { "" } else { "set" };
+    let (scope_model, scope_effort) = if live_selection {
+        (presence(model), presence(effort))
+    } else {
+        (model, effort)
+    };
+    let bytes = zeroize::Zeroizing::new(
+        serde_json::to_vec(&(
+            agent,
+            user,
+            assigned_node_id,
+            &run.resolved_spec,
+            &run.chat_tool_names,
+            &spec.workspace_id,
+            &spec.chat_id,
+            &spec.backend,
+            scope_model,
+            scope_effort,
+            &spec.scopes,
+            &spec.isolation,
+            &spec.policy_mode,
+            &spec.credentials,
+            &spec.mcp_servers,
+            &spec.mcp_url,
+        ))
+        .map_err(AppError::internal)?,
+    );
+    Ok(<[u8; 32]>::from(Sha256::digest(&*bytes)))
+}
+
 /// Compact one-line summary of workspace runner nodes appended to
 /// `## Where you run` only when any isolation class has ≥2 enrolled non-pinned
 /// nodes.
@@ -1479,35 +1526,11 @@ impl TurnCompiler {
         user: Option<Uuid>,
         preparing: bool,
     ) -> Result<String, TurnCompileError> {
-        use sha2::{Digest as _, Sha256};
         use tokio::time::{Duration, Instant};
         let mut conn = self.pool.acquire().await.map_err(db)?;
-        let scope = if let Some(run) = assignment {
-            let bytes = zeroize::Zeroizing::new(
-                serde_json::to_vec(&(
-                    agent,
-                    user,
-                    &run.assigned_node_id,
-                    &run.resolved_spec,
-                    &run.chat_tool_names,
-                    &spec.workspace_id,
-                    &spec.chat_id,
-                    &spec.backend,
-                    &spec.model,
-                    &spec.effort,
-                    &spec.scopes,
-                    &spec.isolation,
-                    &spec.policy_mode,
-                    &spec.credentials,
-                    &spec.mcp_servers,
-                    &spec.mcp_url,
-                ))
-                .map_err(AppError::internal)?,
-            );
-            Some(<[u8; 32]>::from(Sha256::digest(&*bytes)))
-        } else {
-            None
-        };
+        let scope = assignment
+            .map(|run| run_grant_scope(spec, run, agent, user, run.assigned_node_id.as_deref()))
+            .transpose()?;
         use crate::agents::tokens::{TOKEN_KIND_PREPARATION, resolve_discovery_token};
         if preparing
             && (scope.is_none()
@@ -2624,5 +2647,158 @@ mod execution_tests {
         assert!(states_line.contains(
             "gke-2 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, cordoned)"
         ));
+    }
+
+    #[test]
+    fn run_grant_scope_aligns_with_live_selection_across_harnesses() {
+        use super::{AssembleTurnParams, assemble_turn_spec, run_grant_scope};
+        use chrono::Utc;
+        use std::collections::BTreeMap;
+        use uuid::Uuid;
+        use vesper_node_proto::{PreparedCredentialBundle, RunnerPolicyMode};
+        use vesper_runner_base::store::models::Run;
+
+        let ws = Uuid::now_v7();
+        let run_id = Uuid::now_v7();
+        let chat_id = Uuid::now_v7();
+        let agent_id = Uuid::now_v7();
+        let user_id = Some(Uuid::now_v7());
+        let now = Utc::now();
+        let run = Run {
+            id: run_id,
+            workspace_id: ws,
+            agent_id,
+            mode: "managed".into(),
+            state: "running".into(),
+            wait_reason: None,
+            resolved_spec: json!({}),
+            definition_version_id: None,
+            harness: "claude-code".into(),
+            model: "claude-sonnet-4-6".into(),
+            harness_session_id: Some("sess-1".into()),
+            outcome: None,
+            tool_calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd_micros: 0,
+            cost_source: None,
+            started_at: now,
+            ended_at: None,
+            created_at: now,
+            updated_at: now,
+            dispatched_by_user_id: user_id,
+            runner_id: Some("node-a".into()),
+            workspace_volume: None,
+            idle_turns: 0,
+            purpose: "chat".into(),
+            setup_ms: Some(0),
+            harness_ms: Some(0),
+            hold_until: None,
+            hold_started_at: None,
+            hold_attempts: 0,
+            hold_reset_known: false,
+            checkpoint_branch: None,
+            checkpoint_at: None,
+            checkpoint_error: None,
+            workspace_host_path: None,
+            execution_token: None,
+            execution_expires_at: None,
+            context_tokens: 0,
+            report: None,
+            rollover_requested: false,
+            chat_tool_names: Some(vec!["whoami".into()]),
+            assigned_node_id: Some("node-a".into()),
+        };
+        let make_spec = |backend: &str, model: Option<&str>, effort: Option<&str>| {
+            assemble_turn_spec(AssembleTurnParams {
+                run_id,
+                turn_id: Uuid::now_v7(),
+                workspace_id: ws,
+                chat_id: Some(chat_id),
+                seq: 2,
+                harness: backend.into(),
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                prompt: "hi".into(),
+                instructions_markdown: String::new(),
+                system_append: None,
+                resume_session_id: Some("sess-1".into()),
+                checkpoint_branch: None,
+                public_url: "https://cp.vesper.dev".into(),
+                mcp_token: String::new(),
+                scopes: vec!["chat".into()],
+                repo_checkouts: Vec::new(),
+                attachment_digests: Vec::new(),
+                credentials: PreparedCredentialBundle::default(),
+                env: BTreeMap::new(),
+                policy_mode: RunnerPolicyMode::VmAuto,
+                timeout_secs: None,
+            })
+        };
+
+        for harness in vesper_harness::agentdef::HARNESSES {
+            let live = vesper_harness::registry::for_name(harness)
+                .unwrap()
+                .capabilities()
+                .live_selection;
+            let high = make_spec(harness, Some("model-a"), Some("high"));
+            let low = make_spec(harness, Some("model-a"), Some("low"));
+            let other_model = make_spec(harness, Some("model-b"), Some("low"));
+            let unset_effort = make_spec(harness, Some("model-a"), None);
+            let unset_model = make_spec(harness, None, Some("high"));
+
+            let s_high = run_grant_scope(&high, &run, agent_id, user_id, Some("node-a")).unwrap();
+            let s_low = run_grant_scope(&low, &run, agent_id, user_id, Some("node-a")).unwrap();
+            let s_other_model =
+                run_grant_scope(&other_model, &run, agent_id, user_id, Some("node-a")).unwrap();
+            let s_unset_effort =
+                run_grant_scope(&unset_effort, &run, agent_id, user_id, Some("node-a")).unwrap();
+            let s_unset_model =
+                run_grant_scope(&unset_model, &run, agent_id, user_id, Some("node-a")).unwrap();
+            let s_other_node =
+                run_grant_scope(&high, &run, agent_id, user_id, Some("node-b")).unwrap();
+
+            assert_eq!(
+                s_high == s_low,
+                live,
+                "{harness} (live_selection={live}): effort change scope match"
+            );
+            assert_eq!(
+                s_low == s_other_model,
+                live,
+                "{harness} (live_selection={live}): model change scope match"
+            );
+            assert_ne!(
+                s_high, s_unset_effort,
+                "{harness}: set vs unset effort must differ"
+            );
+            assert_ne!(
+                s_high, s_unset_model,
+                "{harness}: set vs unset model must differ"
+            );
+            assert_ne!(
+                s_high, s_other_node,
+                "{harness}: different target node must never share a grant"
+            );
+        }
+
+        // A non-live-selection backend keeps exact model/effort hashing.
+        let s1 = run_grant_scope(
+            &make_spec("unknown-harness", Some("m1"), Some("high")),
+            &run,
+            agent_id,
+            user_id,
+            Some("node-a"),
+        )
+        .unwrap();
+        let s2 = run_grant_scope(
+            &make_spec("unknown-harness", Some("m1"), Some("low")),
+            &run,
+            agent_id,
+            user_id,
+            Some("node-a"),
+        )
+        .unwrap();
+        assert_ne!(s1, s2);
     }
 }
