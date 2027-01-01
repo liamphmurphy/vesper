@@ -942,8 +942,9 @@ impl Workspace {
                         .text_size(px(13.))
                         .border_b_1()
                         .border_color(rgb(BORDER))
+                        .bg(rgb(hig::CHROME))
                         .child(hig::icon(r.icon(), BLUE, 16.))
-                        .child(label(r.name()))
+                        .child(self.flow_breadcrumb(cx))
                         .child(div().flex_1())
                         .child(self.tool_actions(r, cx)),
                 )

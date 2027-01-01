@@ -1,6 +1,7 @@
 use super::*;
 use crate::shell::style as hig;
 use std::cell::Cell;
+
 #[derive(Clone)]
 struct MoveNode {
     workflow: String,
@@ -10,9 +11,26 @@ struct MoveNode {
 }
 impl Render for MoveNode {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card().w(px(176.)).child(label(self.title.clone()))
+        card().w(px(192.)).child(label(self.title.clone()))
     }
 }
+
+pub(super) fn node_visual(node: &Value) -> (u32, &'static str, Glyph) {
+    let cfg = &node["config"];
+    match field(node, "type") {
+        "trigger" => (hig::SOFT, "TRIGGER", Glyph::Zap),
+        "agent" if cfg["images"] == true => (BLUE, "AGENT · IMAGE", Glyph::Image),
+        "agent" | "enrich" => (hig::VIOLET, "AGENT", Glyph::Sparkles),
+        "gate" => (GOLD, "APPROVAL GATE", Glyph::ShieldCheck),
+        "branch" => (hig::VIOLET, "BRANCH", Glyph::GitBranch),
+        "action" => (BLUE, "ACTION", Glyph::Zap),
+        "library" => (GREEN, "LIBRARY", Glyph::BookOpen),
+        "chat" => (GREEN, "CHAT", Glyph::MessageSquare),
+        "wiki" => (GREEN, "KNOWLEDGE", Glyph::BookOpen),
+        _ => (BLUE, "STEP", Glyph::Workflow),
+    }
+}
+
 // Keep sibling order stable while laying out each dependency layer.
 fn auto_layout(mut g: Value) -> Result<Value, String> {
     let mut depths = HashMap::<String, usize>::new();
@@ -59,6 +77,7 @@ impl Workspace {
         graph: &Value,
         run: Option<&Value>,
         editable: bool,
+        fill_height: bool,
         cx: &Cx,
     ) -> Div {
         let selected = self.hub.tools.flow.node.clone();
@@ -86,14 +105,16 @@ impl Workspace {
             .iter()
             .map(|n| n.frame.min_y())
             .fold(120., f64::min);
-        let mut width = 460f32;
-        let mut height = 160f32;
+        let node_w = 192f32;
+        let node_h = 76f32;
+        let mut width = 520f32;
+        let mut height = 240f32;
         let mut points = HashMap::new();
         for node in &document.nodes {
-            let x = (node.frame.min_x() - minx).clamp(0., 100_000.) as f32 + 16.;
-            let y = (node.frame.min_y() - miny).clamp(0., 100_000.) as f32 + 32.;
-            width = width.max(x + 204.);
-            height = height.max(y + 124.);
+            let x = (node.frame.min_x() - minx).clamp(0., 100_000.) as f32 + 24.;
+            let y = (node.frame.min_y() - miny).clamp(0., 100_000.) as f32 + 40.;
+            width = width.max(x + node_w + 40.);
+            height = height.max(y + node_h + 64.);
             points.insert(node.id.clone(), (x, y));
         }
         let flow = &self.hub.tools.flow;
@@ -106,69 +127,80 @@ impl Workspace {
             selected
         };
         let unit = self.interface_scale.max(1.);
+        let available_w = if fill_height {
+            (self.pane_width - 390.).max(320.)
+        } else {
+            (self.pane_width - 72.).max(240.)
+        };
+        let available_h = if fill_height { 480. } else { 340. };
         let zoom = flow.zoom.unwrap_or_else(|| {
-            ((self.pane_width - 72.).max(220.) / width)
-                .min(350. / height)
-                .clamp(0.3, 1.)
+            (available_w / width)
+                .min(available_h / height)
+                .clamp(0.45, 1.)
         });
         let scale = zoom * unit;
-        let mut navigator = row().flex_wrap();
+        let zoom_pct = format!("{}%", (zoom * 100.).round() as i32);
+
+        // Floating canvas zoom & step navigation pill.
+        let mut nav_pill = row()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(10.))
+            .bg(rgb(hig::RAISED))
+            .border_1()
+            .border_color(rgb(BORDER));
         for (id, name, factor) in [
             ("fit-flow", "Fit", 0.),
             ("smaller-flow", "−", 0.8),
-            ("reset-flow", "100%", 1.),
+            ("reset-flow", zoom_pct.as_str(), 1.),
             ("larger-flow", "+", 1.25),
         ] {
-            navigator = navigator.child(link(id, name, cx, move |s, _, cx| {
+            nav_pill = nav_pill.child(link(id, name.to_owned(), cx, move |s, _, cx| {
                 let f = &mut s.hub.tools.flow;
                 let viewport = f.graph_scroll.bounds().size;
                 let z = if factor == 0. {
-                    (f32::from(viewport.width) / (width * unit))
-                        .min(350. / (height * unit))
-                        .min(1.)
+                    let vw = f32::from(viewport.width).max(240.);
+                    let vh = f32::from(viewport.height).max(240.);
+                    (vw / (width * unit)).min(vh / (height * unit)).min(1.)
                 } else if factor == 1. {
                     1.
                 } else {
                     zoom * factor
                 };
-                f.zoom = Some(z.clamp(0.05, 2.));
+                f.zoom = Some(z.clamp(0.2, 2.));
                 f.graph_scroll.set_offset(Point::default());
                 cx.notify();
             }));
         }
-        if let Some(&(x, y)) = points.get(&selected) {
-            navigator = navigator.child(link("focus-node", "Zoom to step", cx, move |s, _, _| {
-                let f = &mut s.hub.tools.flow;
-                let size = f.graph_scroll.bounds().size;
-                f.zoom = Some(1.25);
-                f.graph_scroll.set_offset(point(
-                    size.width * 0.5 - px((x + 88.) * 1.25 * unit),
-                    size.height * 0.5 - px((y + 36.) * 1.25 * unit),
+        if editable {
+            let original = graph.clone();
+            let id = self.hub.tools.flow.workflow.clone().unwrap_or_default();
+            nav_pill = nav_pill
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(BORDER)))
+                .child(link(
+                    "auto-layout",
+                    "Auto-layout",
+                    cx,
+                    move |s, w, cx| match auto_layout(original.clone())
+                        .and_then(|next| s.save_graph(&id, &original, next, w, cx))
+                    {
+                        Ok(()) => {
+                            s.hub.tools.flow.zoom = None;
+                            s.hub.tools.flow.graph_scroll.set_offset(Point::default());
+                        }
+                        Err(msg) => s.hub.notice = Some(msg),
+                    },
                 ));
-            }));
         }
-        if run.is_some() {
-            navigator = navigator.child(link(
-                "follow-flow",
-                if flow.follow {
-                    "Following live"
-                } else {
-                    "Follow live"
-                },
-                cx,
-                |s, _, _| {
-                    let f = &mut s.hub.tools.flow;
-                    f.follow = !f.follow;
-                },
-            ))
-        }
-
         if editable && !document.nodes.is_empty() {
             let index = document.nodes.iter().position(|n| n.id == selected);
-            navigator = navigator.child(muted(match index {
-                Some(i) => format!("Step {} of {}", i + 1, document.nodes.len()),
-                None => format!("{} steps", document.nodes.len()),
-            }));
+            nav_pill = nav_pill
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(BORDER)))
+                .child(muted(match index {
+                    Some(i) => format!("{}/{}", i + 1, document.nodes.len()),
+                    None => format!("{} steps", document.nodes.len()),
+                }));
             for (name, icon, at) in [
                 (
                     "Previous step",
@@ -184,7 +216,7 @@ impl Workspace {
                 let target = at
                     .and_then(|i| document.nodes.get(i))
                     .map(|n| (n.id.clone(), points[&n.id]));
-                navigator = navigator.child(
+                nav_pill = nav_pill.child(
                     tool(name, hig::icon(icon, MUTED, 15.))
                         .debug_selector(move || name.to_owned())
                         .disabled(target.is_none())
@@ -194,8 +226,8 @@ impl Workspace {
                                 flow.node = id.clone();
                                 let size = flow.graph_scroll.bounds().size;
                                 flow.graph_scroll.set_offset(point(
-                                    size.width * 0.5 - px((*x + 88.) * scale),
-                                    size.height * 0.5 - px((*y + 36.) * scale),
+                                    size.width * 0.5 - px((*x + node_w * 0.5) * scale),
+                                    size.height * 0.5 - px((*y + node_h * 0.5) * scale),
                                 ));
                                 cx.notify();
                             }
@@ -203,44 +235,129 @@ impl Workspace {
                 );
             }
         }
-        if editable {
-            let original = graph.clone();
-            let id = self.hub.tools.flow.workflow.clone().unwrap_or_default();
-            navigator = navigator.child(link("auto-layout", "Auto-layout", cx, move |s, w, cx| {
-                match auto_layout(original.clone())
-                    .and_then(|next| s.save_graph(&id, &original, next, w, cx))
-                {
-                    Ok(()) => {
-                        s.hub.tools.flow.zoom = None;
-                        s.hub.tools.flow.graph_scroll.set_offset(Point::default());
-                    }
-                    Err(msg) => s.hub.notice = Some(msg),
-                }
+        if let Some(&(x, y)) = points.get(&selected) {
+            nav_pill = nav_pill.child(link("focus-node", "Center", cx, move |s, _, _| {
+                let f = &mut s.hub.tools.flow;
+                let size = f.graph_scroll.bounds().size;
+                f.zoom = Some(1.0);
+                f.graph_scroll.set_offset(point(
+                    size.width * 0.5 - px((x + node_w * 0.5) * unit),
+                    size.height * 0.5 - px((y + node_h * 0.5) * unit),
+                ));
             }));
         }
+        if run.is_some() {
+            nav_pill = nav_pill.child(link(
+                "follow-flow",
+                if flow.follow {
+                    "Following live"
+                } else {
+                    "Follow live"
+                },
+                cx,
+                |s, _, _| {
+                    let f = &mut s.hub.tools.flow;
+                    f.follow = !f.follow;
+                },
+            ));
+        }
+
+        // Quick-add step palette pill (shown in editable builder mode).
+        let key = self.hub.tools.flow.workflow.clone().unwrap_or_default();
+        let add_pill = editable.then(|| {
+            let mut bar = row()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded(px(10.))
+                .bg(rgb(hig::RAISED))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .px_1()
+                        .child("ADD"),
+                );
+            for (i, step) in ng_workflow_palette()
+                .into_iter()
+                .flat_map(|g| g.items)
+                .enumerate()
+            {
+                let key = key.clone();
+                let accent = match step.node_type.as_str() {
+                    "gate" => GOLD,
+                    "library" | "chat" | "wiki" => GREEN,
+                    "branch" | "agent" | "enrich" => hig::VIOLET,
+                    _ => BLUE,
+                };
+                bar = bar.child(
+                    link(
+                        ("add-step", i),
+                        format!("+ {}", step.label),
+                        cx,
+                        move |s, w, cx| {
+                            if let Some(v) = s
+                                .hub
+                                .rows("Automation", "workflows")
+                                .iter()
+                                .find(|a| a["id"] == key)
+                                .cloned()
+                            {
+                                let nodes = array(&v["draft"], "nodes");
+                                let id = ng_workflow_new_node_id(
+                                    nodes.iter().map(|n| string(n, "id")).collect(),
+                                    step.node_type.clone(),
+                                );
+                                s.edit_node(
+                                    &v,
+                                    json!({
+                                        "id": id,
+                                        "title": step.label,
+                                        "type": step.node_type,
+                                        "x": 40 + nodes.len() * 260,
+                                        "y": 160,
+                                        "config": {}
+                                    }),
+                                    true,
+                                    w,
+                                    cx,
+                                )
+                            }
+                        },
+                    )
+                    .bg(rgb(SURFACE))
+                    .text_color(rgb(accent)),
+                );
+            }
+            bar
+        });
+
         let mut paths = vec![];
+        let mut retry_paths = vec![];
         let mut labels = vec![];
         let mut routes = row().flex_wrap().gap_1();
+        let mut has_routes = false;
         let mut lane = 0;
         for edge in document.edges {
             if let (Some(&(x, y)), Some(&(u, v))) = (points.get(&edge.from), points.get(&edge.to)) {
-                // Jump over intermediate steps in the gutter, including joins
-                // where a branch skips a human gate. Keep route names outside
-                // the zoomed content so they remain legible at Fit.
-                let bypass = u <= x + 176.
+                let bypass = u <= x + node_w
                     || points.values().any(|&(a, b)| {
-                        a > x && a < u && b + 72. >= y.min(v) && b <= y.max(v) + 72.
+                        a > x && a < u && b + node_h >= y.min(v) && b <= y.max(v) + node_h
                     });
                 let track = bypass.then(|| {
-                    let level = 8. + (lane % 4) as f32 * 6.;
+                    let level = 12. + (lane % 4) as f32 * 8.;
                     lane += 1;
                     level
                 });
                 paths.push((
-                    x + 176.,
-                    y + 36.,
+                    x + node_w,
+                    y + node_h * 0.5,
                     u,
-                    v + 36.,
+                    v + node_h * 0.5,
                     selected == edge.from || selected == edge.to,
                     track,
                 ));
@@ -259,6 +376,7 @@ impl Workspace {
                     } else {
                         format!("{name} → {}", step_name(graph, &edge.to))
                     };
+                    has_routes = true;
                     routes = routes.child(
                         tab(("route-label", paths.len()), caption, selected == id).on_click(
                             cx.listener(move |s, _, _, cx| {
@@ -272,9 +390,9 @@ impl Workspace {
                         labels.push(
                             muted(name)
                                 .absolute()
-                                .left(px((x + 181.) * scale))
-                                .top(px((y + v) * 0.5 * scale + 7.))
-                                .w(px((u - x - 186.) * scale))
+                                .left(px((x + node_w + 6.) * scale))
+                                .top(px((y + v) * 0.5 * scale + 10.))
+                                .w(px((u - x - node_w - 12.) * scale))
                                 .truncate()
                                 .bg(rgb(hig::SUNKEN)),
                         );
@@ -282,25 +400,63 @@ impl Workspace {
                 }
             }
         }
+        // Visualize human-gate retry loops (`config.retry_from`) as distinct amber return paths.
+        for raw_node in array(graph, "nodes") {
+            if field(raw_node, "type") != "gate" {
+                continue;
+            }
+            let from_id = field(raw_node, "id");
+            let retry_to = field(&raw_node["config"], "retry_from");
+            if !retry_to.is_empty()
+                && let (Some(&(gx, gy)), Some(&(tx, ty))) =
+                    (points.get(from_id), points.get(retry_to))
+            {
+                let bottom = gy.max(ty) + node_h + 26.;
+                height = height.max(bottom + 24.);
+                retry_paths.push((
+                    gx + node_w * 0.5,
+                    gy + node_h,
+                    tx + node_w * 0.5,
+                    ty + node_h,
+                    bottom,
+                ));
+            }
+        }
+
         let origin = Rc::new(Cell::new(Point::default()));
         let bounds = origin.clone();
         let plot = canvas(
             move |a, _, _| bounds.set(a.origin),
             move |a, _, w, _| {
+                // Subtle dot-grid background across the diagram surface.
+                let spacing = 24.0f32;
+                let cols = (f32::from(a.size.width) / spacing).ceil() as i32;
+                let rows = (f32::from(a.size.height) / spacing).ceil() as i32;
+                let dot_color = rgb(hig::LINE).opacity(0.65);
+                for r in 0..rows.min(120) {
+                    for c in 0..cols.min(160) {
+                        let pt = a.origin
+                            + point(px(c as f32 * spacing + 8.), px(r as f32 * spacing + 8.));
+                        w.paint_quad(gpui::fill(
+                            Bounds::new(pt, size(px(1.5), px(1.5))),
+                            dot_color,
+                        ));
+                    }
+                }
                 for (x, y, u, v, highlight, track) in paths {
-                    let mut path = PathBuilder::stroke(px(1.6));
+                    let mut path = PathBuilder::stroke(px(if highlight { 2.0 } else { 1.6 }));
                     let pt = |x: f32, y: f32| a.origin + point(px(x * scale), px(y * scale));
-                    let bend = ((u - x).abs() * 0.45).max(25.);
+                    let bend = ((u - x).abs() * 0.45).max(28.);
                     path.move_to(pt(x, y));
                     if let Some(level) = track {
-                        for (a, b) in [
+                        for (px_x, px_y) in [
                             (x + 16., y),
                             (x + 16., level),
                             (u - 16., level),
                             (u - 16., v),
                             (u, v),
                         ] {
-                            path.line_to(pt(a, b));
+                            path.line_to(pt(px_x, px_y));
                         }
                     } else {
                         path.cubic_bezier_to(pt(u, v), pt(x + bend, y), pt(u - bend, v));
@@ -312,81 +468,94 @@ impl Workspace {
                         w.paint_path(p, rgb(if highlight { BLUE } else { hig::SOFT }));
                     }
                 }
+                // Paint amber retry return paths beneath the nodes.
+                for (gx, gy, tx, ty, bottom) in retry_paths {
+                    let mut path = PathBuilder::stroke(px(1.6));
+                    let pt = |x: f32, y: f32| a.origin + point(px(x * scale), px(y * scale));
+                    path.move_to(pt(gx, gy));
+                    path.line_to(pt(gx, bottom));
+                    path.line_to(pt(tx, bottom));
+                    path.line_to(pt(tx, ty + 2.));
+                    path.move_to(pt(tx - 5., ty + 9.));
+                    path.line_to(pt(tx, ty + 2.));
+                    path.line_to(pt(tx + 5., ty + 9.));
+                    if let Ok(p) = path.build() {
+                        w.paint_path(p, rgb(GOLD).opacity(0.85));
+                    }
+                }
             },
         )
         .absolute()
         .size_full();
-        let key = self.hub.tools.flow.workflow.clone().unwrap_or_default();
+
         let mut diagram = div()
             .relative()
             .w(px(width * scale))
             .h(px(height * scale))
+            .min_w_full()
+            .min_h_full()
             .flex_shrink_0()
             .child(plot)
             .children(labels);
-        let mut description = None;
+
         for (i, node) in document.nodes.into_iter().enumerate() {
             let (x, y) = points[&node.id];
             let active = node.id == selected;
+            let raw_node = array(graph, "nodes")
+                .iter()
+                .find(|v| v["id"] == node.id)
+                .unwrap_or(&Value::Null);
+            let (type_accent, type_eyebrow, _) = node_visual(raw_node);
             let state = states.iter().rev().find(|v| v["node_id"] == node.id);
-            let tint = match state.map(|v| field(v, "state")) {
+            let accent = match state.map(|v| field(v, "state")) {
                 Some("done") => GREEN,
-                Some("failed") => RED,
+                Some("failed" | "error") => RED,
                 Some("waiting") => GOLD,
-                _ => BLUE,
+                Some("running") => BLUE,
+                _ => type_accent,
             };
             let id = node.id.clone();
             let eyebrow = state
                 .map(|s| string(s, "state").to_uppercase())
-                .or(node.eyebrow)
-                .unwrap_or_default();
+                .unwrap_or_else(|| type_eyebrow.to_owned());
             let detail = format!("{} · {}", node.title, node.subtitle);
-            if active {
-                let mut summary = stack().child(label(detail.clone()).text_size(rems(1.)));
-                for edge in array(graph, "edges")
-                    .iter()
-                    .filter(|e| e["from"] == node.id)
-                {
-                    let rule = ["condition", "label"]
-                        .into_iter()
-                        .map(|k| field(edge, k))
-                        .find(|v| !v.is_empty())
-                        .unwrap_or("Next");
-                    summary = summary.child(
-                        muted(format!("{rule} → {}", step_name(graph, field(edge, "to"))))
-                            .text_size(rems(0.875)),
-                    );
-                }
-                description = Some(summary);
-            }
             let content = stack()
                 .absolute()
                 .left(px(x * scale))
                 .top(px(y * scale))
-                .w(px(176. * scale))
-                .h(px(72. * scale))
+                .w(px(node_w * scale))
+                .h(px(node_h * scale))
                 .overflow_hidden()
                 .justify_center()
-                .px(px(10. * scale))
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(if active { BLUE } else { BORDER }))
+                .pl(px(14. * scale))
+                .pr(px(10. * scale))
+                .rounded(px(10.))
+                .when(active, |d| d.border_2().border_color(rgb(BLUE)))
+                .when(!active, |d| d.border_1().border_color(rgb(BORDER)))
                 .bg(rgb(if active { hig::SELECTED } else { SURFACE }))
-                .when(scale >= 0.84, |v| {
+                // Left vertical type accent bar
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8. * scale))
+                        .bottom(px(8. * scale))
+                        .w(px(3.5))
+                        .rounded_full()
+                        .bg(rgb(accent)),
+                )
+                .when(scale >= 0.78, |v| {
                     v.child(
                         muted(eyebrow)
-                            .text_size(px(12. * scale))
-                            .text_color(rgb(tint))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(accent))
                             .truncate(),
                     )
                 })
-                .child(
-                    label(node.title.clone())
-                        .text_size(px((14. * scale).max(10.)))
-                        .truncate(),
-                )
-                .when(scale >= 0.9, |v| {
-                    v.child(muted(node.subtitle).text_size(px(12. * scale)).truncate())
+                .child(label(node.title.clone()).text_size(px(14.)).truncate())
+                .when(scale >= 0.84, |v| {
+                    v.child(muted(node.subtitle).text_size(px(12.)).truncate())
                 })
                 .id(("node", i))
                 .debug_selector(move || format!("workflow-step-{i}"))
@@ -401,6 +570,7 @@ impl Workspace {
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.hub.tools.flow.follow = false;
                     s.hub.tools.flow.node = id.clone();
+                    s.hub.tools.flow.connect_open = false;
                     cx.notify()
                 }))
                 .when(editable, |b| {
@@ -419,16 +589,18 @@ impl Workspace {
                         },
                     )
                 });
-            diagram = diagram.child(content)
+            diagram = diagram.child(content);
         }
+
         let frame = div()
             .id("flow-graph")
-            .h(px((height * scale).clamp(150., 350.)))
             .w_full()
-            .flex_shrink_0()
+            .when(fill_height, |d| d.flex_1().min_h(px(360.)))
+            .when(!fill_height, |d| {
+                d.h(px((height * scale).clamp(200., 380.))).flex_shrink_0()
+            })
             .overflow_scroll()
-            .rounded_lg()
-            .bg(rgb(hig::SUNKEN))
+            .bg(rgb(BG))
             .child(diagram)
             .track_scroll(&self.hub.tools.flow.graph_scroll)
             .on_scroll(cx.listener(|ws, _, _, cx| {
@@ -457,8 +629,8 @@ impl Workspace {
                         .and_then(|nodes| nodes.iter_mut().find(|v| v["id"] == drag.id))
                     {
                         let p = w.mouse_position() - origin.get() - drag.offset;
-                        node["x"] = json!((f64::from(p.x) / f64::from(scale) - 16. + minx).max(0.));
-                        node["y"] = json!((f64::from(p.y) / f64::from(scale) - 32. + miny).max(0.));
+                        node["x"] = json!((f64::from(p.x) / f64::from(scale) - 24. + minx).max(0.));
+                        node["y"] = json!((f64::from(p.y) / f64::from(scale) - 40. + miny).max(0.));
                         s.hub.tools.flow.node = drag.id.clone();
                         if let Err(e) = s.save_graph(&key, &original, g, w, cx) {
                             s.hub.notice = Some(e)
@@ -466,16 +638,41 @@ impl Workspace {
                     }
                 }))
             });
+
+        let bottom_bar = row()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(rgb(hig::CHROME))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .child(nav_pill)
+            .children(add_pill);
+
         stack()
-            .flex_shrink_0()
-            .gap_1()
-            .child(navigator)
-            .children(description)
-            .child(frame)
-            .child(routes)
-            .when(editable, |d| {
-                d.child(muted("Select a step to edit. Drag to reposition."))
+            .when(fill_height, |s| s.flex_1().min_h_0())
+            .when(!fill_height, |s| {
+                s.flex_shrink_0()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .overflow_hidden()
             })
+            .child(frame)
+            .when(has_routes, |s| {
+                s.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(hig::SUNKEN))
+                        .border_t_1()
+                        .border_color(rgb(hig::LINE))
+                        .child(routes),
+                )
+            })
+            .child(bottom_bar)
     }
 }
 
