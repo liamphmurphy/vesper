@@ -47,16 +47,29 @@ def link_except(src_dir, dst_dir, excluded):
             os.symlink(src, dst)
 
 
+CONVERSATION_STATE_DIRS = ("conversations", "brain", "implicit", "annotations")
+CONVERSATION_STATE_FILES = (
+    "conversation_summaries.db",
+    "conversation_summaries.db-wal",
+    "conversation_summaries.db-shm",
+)
+
+
 def isolate_home(real_home):
     iso_home = tempfile.mkdtemp(prefix="vesper-agy-home-")
     os.chmod(iso_home, 0o700)
     link_except(real_home, iso_home, {".gemini"})
     link_except(os.path.join(real_home, ".gemini"), os.path.join(iso_home, ".gemini"), {"antigravity-cli", "config"})
-    link_except(
-        os.path.join(real_home, ".gemini", "antigravity-cli"),
-        os.path.join(iso_home, ".gemini", "antigravity-cli"),
-        {"settings.json"},
-    )
+    real_cli = os.path.join(real_home, ".gemini", "antigravity-cli")
+    iso_cli = os.path.join(iso_home, ".gemini", "antigravity-cli")
+    for name in CONVERSATION_STATE_DIRS:
+        os.makedirs(os.path.join(real_cli, name), mode=0o700, exist_ok=True)
+    link_except(real_cli, iso_cli, {"settings.json", "mcp"})
+    for name in CONVERSATION_STATE_FILES:
+        src = os.path.join(real_cli, name)
+        dst = os.path.join(iso_cli, name)
+        if not os.path.exists(dst) and not os.path.islink(dst):
+            os.symlink(src, dst)
     link_except(
         os.path.join(real_home, ".gemini", "config"),
         os.path.join(iso_home, ".gemini", "config"),
