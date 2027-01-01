@@ -620,6 +620,10 @@ pub fn turn_execution(resolved_spec: &serde_json::Value) -> (String, u64) {
 /// Compact one-line summary of workspace runner nodes appended to
 /// `## Where you run` only when any isolation class has ≥2 enrolled non-pinned
 /// nodes.
+///
+/// Omits volatile runtime fields (live free-slot counts and heartbeat-derived
+/// online/offline status) and sorts stably by node ID so this rules text does
+/// not churn between turns and invalidate parked `SessionPool` fingerprints.
 #[must_use]
 pub fn runner_summary_line(
     nodes: &[vesper_db::models::RunnerNode],
@@ -637,35 +641,32 @@ pub fn runner_summary_line(
         .filter(|n| n.revoked_at.is_none() && !is_pinned(&n.id))
         .map(|n| RunnerChoice::from_node(n, now))
         .collect();
-    items.sort_by(|a, b| {
-        b.online
-            .cmp(&a.online)
-            .then_with(|| b.connected.cmp(&a.connected))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    items.sort_by(|a, b| a.id.cmp(&b.id));
     let summary: Vec<String> = items
         .iter()
         .map(|r| {
-            let status = r.status_label();
             let kind = if r.sandbox_kind.is_empty() || r.sandbox_kind == "unknown" {
                 r.isolation.as_str()
             } else {
                 r.sandbox_kind.as_str()
             };
+            let admin_state = match r.state.as_str() {
+                "draining" => ", draining",
+                "cordoned" => ", cordoned",
+                _ => "",
+            };
             format!(
-                "{} ({}, {}, {}, {}, {status}, {}/{} free)",
+                "{} ({}, {}, {}, {}{admin_state})",
                 r.name,
                 r.isolation,
                 kind,
                 r.os,
                 r.labels.join(", "),
-                r.free_slots,
-                r.slot_limit
             )
         })
         .collect();
     Some(format!(
-        "Available runners (call `list_runners` for full specs): {}.",
+        "Available runners (call `list_runners` for live capacity and specs): {}.",
         summary.join(", ")
     ))
 }
@@ -2588,15 +2589,28 @@ mod execution_tests {
         );
         assert_eq!(runner_summary_line(&[vm_a.clone(), host_a], now, &[]), None);
 
-        let line =
-            runner_summary_line(&[vm_a.clone(), vm_b], now, &[]).expect("two microvm runners");
+        let line = runner_summary_line(&[vm_a.clone(), vm_b.clone()], now, &[])
+            .expect("two microvm runners");
         assert!(line.contains("`list_runners`"));
-        assert!(line.contains(
-            "mac-m5 (microvm, vm, linux, os=linux, arch=x86_64, sandbox=vm, online, 1/2 free)"
-        ));
-        assert!(line.contains(
-            "gke-0 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, online, 1/2 free)"
-        ));
+        assert!(line.contains("mac-m5 (microvm, vm, linux, os=linux, arch=x86_64, sandbox=vm)"));
+        assert!(
+            line.contains("gke-0 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap)")
+        );
+        assert!(
+            !line.contains("free)"),
+            "summary must not include volatile slot counts: {line}"
+        );
+
+        // Changing live active_slots or heartbeat freshness must not alter the
+        // summary text or ordering, so warm SessionPool fingerprints stay stable.
+        let mut vm_a_busy = vm_a.clone();
+        vm_a_busy.active_slots = vm_a_busy.slot_limit;
+        let mut vm_b_stale = vm_b;
+        vm_b_stale.active_slots = 0;
+        vm_b_stale.last_heartbeat_at = Some(now - chrono::Duration::hours(1));
+        let shifted =
+            runner_summary_line(&[vm_a_busy, vm_b_stale], now, &[]).expect("two microvm runners");
+        assert_eq!(shifted, line);
 
         let mut draining = make("gke-1", "microvm", "bwrap");
         draining.state = "draining".into();
@@ -2604,7 +2618,11 @@ mod execution_tests {
         cordoned.state = "cordoned".into();
         let states_line =
             runner_summary_line(&[vm_a, draining, cordoned], now, &[]).expect("multi runners");
-        assert!(states_line.contains("gke-1 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, draining, 1/2 free)"));
-        assert!(states_line.contains("gke-2 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, cordoned, 1/2 free)"));
+        assert!(states_line.contains(
+            "gke-1 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, draining)"
+        ));
+        assert!(states_line.contains(
+            "gke-2 (microvm, bwrap, linux, os=linux, arch=x86_64, sandbox=bwrap, cordoned)"
+        ));
     }
 }
