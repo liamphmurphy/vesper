@@ -479,7 +479,11 @@ impl Workspace {
                     cx,
                 ),
             )
-            .child(self.picker(i, persona, people, cx))
+            .child(if doc.is_stream() {
+                self.stream_composer_mode(i, cx).into_any_element()
+            } else {
+                self.picker(i, persona, people, cx).into_any_element()
+            })
             .when(busy, |v| {
                 v.child(
                     Icon::new(Glyph::CircleDashed)
@@ -551,7 +555,11 @@ impl Workspace {
                     });
                 v.child(
                     Button::new("send")
-                        .tooltip(label.hint)
+                        .tooltip(if !busy && doc.is_stream() && doc.stream.task_mode {
+                            "Propose background task".to_owned()
+                        } else {
+                            label.hint.clone()
+                        })
                         .debug_selector(|| "composer-send".into())
                         .primary()
                         .with_size(px(31.))
@@ -562,6 +570,8 @@ impl Workspace {
                                 label.action_label.as_str()
                             } else if doc.editing {
                                 "Replace last message"
+                            } else if doc.is_stream() && doc.stream.task_mode {
+                                "Propose background task"
                             } else if chat.is_some() || home {
                                 "Send message"
                             } else {
@@ -711,6 +721,7 @@ impl Workspace {
                 v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
             })
             .when_some(self.asides_running(i), |v, note| v.child(note))
+            .when_some(self.stream_task_mode_banner(i), |v, banner| v.child(banner))
             .child(
                 div()
                     .capture_key_down(

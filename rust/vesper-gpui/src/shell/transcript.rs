@@ -332,6 +332,7 @@ impl Workspace {
             .flex_col()
             .items_center()
             .w_full()
+            .children(self.stream_day_divider(i, n))
             .child(row::message(
                 n,
                 &m.author,

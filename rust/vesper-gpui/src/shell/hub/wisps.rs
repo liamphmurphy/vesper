@@ -195,7 +195,7 @@ impl Workspace {
         );
     }
 
-    pub(super) fn wisp_rows(&self) -> impl Iterator<Item = &Value> {
+    pub(in crate::shell) fn wisp_rows(&self) -> impl Iterator<Item = &Value> {
         self.hub
             .rows(LIST, "tasks")
             .iter()
