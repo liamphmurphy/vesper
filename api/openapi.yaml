@@ -6909,6 +6909,21 @@ paths:
               schema: { $ref: "#/components/schemas/ChatSession" }
         default: { $ref: "#/components/responses/Error" }
 
+  /personas/{id}/stream/suggestions:
+    get:
+      operationId: getPersonaStreamSuggestions
+      summary: List grounded background task suggestions for a Persona Stream
+      tags: [chats]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Grounded background task suggestions and connected sources
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PersonaStreamSuggestionsResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/tasks:
     get:
       operationId: listStreamTasks
@@ -8237,6 +8252,34 @@ components:
           type: array
           maxItems: 3
           items: { $ref: "#/components/schemas/ChatSuggestion" }
+    PersonaStreamPersonaSummary:
+      type: object
+      required: [id, name, tone, can_code]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        tone: { type: string }
+        can_code: { type: boolean }
+    PersonaTaskSuggestion:
+      type: object
+      required: [id, title, description, why, trigger, permissions, budget_cap, prompt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: string }
+        why: { type: string }
+        trigger: { type: string }
+        permissions: { type: string }
+        budget_cap: { type: string }
+        prompt: { type: string }
+    PersonaStreamSuggestionsResponse:
+      type: object
+      required: [persona, connected_sources, tasks_enabled, suggestions]
+      properties:
+        persona: { $ref: "#/components/schemas/PersonaStreamPersonaSummary" }
+        connected_sources: { type: array, items: { type: string } }
+        tasks_enabled: { type: boolean }
+        suggestions: { type: array, items: { $ref: "#/components/schemas/PersonaTaskSuggestion" } }
     MemoryType:
       type: string
       description: "One of preference, project, person, life, work, fact, other, moment (a shared moment; persona memory only)"

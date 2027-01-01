@@ -316,6 +316,26 @@ async fn personas_crud_and_avatar_round_trip() {
             .any(|s| s["id"] == stream_id)
     );
 
+    let (st, suggestions) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/personas/{id}/stream/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{suggestions}");
+    assert_eq!(suggestions["persona"]["id"], id);
+    assert!(
+        suggestions["connected_sources"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s == "Knowledge"))
+    );
+    assert!(
+        suggestions["suggestions"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+
     // Delete persona
     let (st, _) = req_json(
         &app,

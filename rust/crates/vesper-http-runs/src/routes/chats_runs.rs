@@ -131,6 +131,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chat-attachments/{attachmentId}/content"),
     ("GET", "/personas/streams"),
     ("POST", "/personas/{id}/stream"),
+    ("GET", "/personas/{id}/stream/suggestions"),
     ("GET", "/chats"),
     ("POST", "/chats"),
     ("POST", "/chats/prepare"),
@@ -197,6 +198,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/personas/{id}/stream",
             post(get_or_create_persona_stream),
+        )
+        .route(
+            "/api/v1/personas/{id}/stream/suggestions",
+            get(get_persona_stream_suggestions),
         )
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route(
@@ -2883,6 +2888,21 @@ async fn get_or_create_persona_stream(
         .await
         .map_err(ApiError::from)?;
     let out = to_chat(&state, u, &chat).await?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn get_persona_stream_suggestions(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let persona_id = parse_uuid(&id, "id")?;
+    let out = state
+        .runs
+        .persona_stream_suggestions(u.workspace_id, u.id, persona_id)
+        .await
+        .map_err(ApiError::from)?;
     Ok(json_response(StatusCode::OK, &out))
 }
 

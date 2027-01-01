@@ -58,6 +58,7 @@ pub mod schedule;
 pub mod scheduled;
 pub mod shellpolicy;
 pub mod spaces;
+pub mod stream_suggestions;
 pub mod subagents;
 pub mod toolpolicy;
 pub mod visuals;
