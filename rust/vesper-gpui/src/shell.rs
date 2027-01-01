@@ -33,6 +33,7 @@ mod restore;
 mod results;
 mod rich;
 mod spaces;
+mod stream;
 mod transcript;
 mod viewer;
 mod voice;
@@ -148,6 +149,7 @@ struct Document {
     /// Replies whose folded asides are shown in full.
     open_asides: std::collections::HashSet<String>,
     aside_cache: asides::Cache,
+    stream: stream::StreamState,
 }
 
 impl Document {
@@ -225,6 +227,7 @@ impl Document {
             open_asides: Default::default(),
             aside_cache: Default::default(),
             feedback: Default::default(),
+            stream: Default::default(),
         }
     }
 }
@@ -546,6 +549,9 @@ impl Workspace {
         } else if self.pages[index].existing.is_some() {
             self.sync_cards(index, window, cx);
         }
+        if self.pages[index].is_stream() {
+            self.refresh_stream_data(index, window, cx);
+        }
         self.pages[index]
             .editor
             .update(cx, |s, cx| s.focus(window, cx));
@@ -554,24 +560,47 @@ impl Workspace {
 
     fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
-        if tab.start_screen() {
+        if tab.start_screen() && !tab.is_stream() {
             return self.chat_start(index, small, cx);
         }
-        let transcript = self.history(index, cx);
-        div()
+        let stream = tab.is_stream();
+        let main = div()
             .min_w_0()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(transcript)
+            .when(stream, |v| {
+                v.child(self.stream_header(index, small, cx))
+                    .children(self.stream_ribbon(index, cx))
+            })
+            .when(stream && tab.stream_empty_arrival(), |v| {
+                v.child(self.stream_empty_state(index, small, cx))
+            })
+            .when(!stream || !tab.stream_empty_arrival(), |v| {
+                v.when(stream, |v| {
+                    v.children(self.stream_timeline_pills(index, cx))
+                })
+                .child(self.history(index, cx))
+            })
             .when_some(tab.session.as_ref(), |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
             .child(self.permission_cards(index, cx))
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
-            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
+            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)));
+        if stream && tab.stream.drawer_open {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(main)
+                .child(self.stream_drawer(index, small, cx))
+        } else {
+            main
+        }
     }
 }
 

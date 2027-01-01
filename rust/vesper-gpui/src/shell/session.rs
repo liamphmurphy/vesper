@@ -930,10 +930,17 @@ impl Workspace {
         }
         let inline = self.nav.current() == SPACES;
         let draft = self.pages[index].editor.read(cx).value().to_string();
-        let Some(text) = self.command_body(index, draft, window, cx) else {
+        let Some(mut text) = self.command_body(index, draft, window, cx) else {
             cx.notify();
             return;
         };
+        if self.pages[index].is_stream()
+            && self.pages[index].stream.task_mode
+            && !text.trim().is_empty()
+        {
+            text = stream::format_task_mode_prompt(&text);
+            self.pages[index].stream.task_mode = false;
+        }
         if self.pages[index].session.as_ref().is_some_and(|s| s.busy) && !text.trim().is_empty() {
             if let Some(issue) = self.mode_issue(index) {
                 self.pages[index].notice = Some(issue);
