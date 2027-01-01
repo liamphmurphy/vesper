@@ -2515,6 +2515,70 @@ exit 0
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_non_prepared_chat_warms_on_turn_1_and_reuses_across_effort_change() {
+    let Some(spine) = Spine::configured(None, None, true).await else {
+        return;
+    };
+    std::fs::write(
+        spine._dir.path().join("harness-env"),
+        r#"
+[ -z "$VESPER_TURN_PROMPT" ] || exit 10
+read -r init || exit 11
+echo '{"type":"control_response","response":{"request_id":"init-1","subtype":"success"}}'
+n=0
+while read -r line; do
+    case "$line" in
+        *'"type":"control_request"'*)
+            req_id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+            printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success"}}\n' "$req_id"
+            continue
+            ;;
+    esac
+    n=$((n + 1))
+    printf '{"type":"assistant","session_id":"warm-session","message":{"content":[{"type":"text","text":"reply %s"}]}}\n' "$n"
+    printf '{"type":"result","subtype":"success","session_id":"warm-session","result":"reply %s"}\n' "$n"
+done
+exit 0
+"#,
+    )
+    .unwrap();
+    let chat = spine.new_chat("Unprepared warm reuse").await;
+    // Turn 1: fresh non-prepared chat (assigned_node_id starts NULL).
+    // Must still open a warm session instead of running one_shot.
+    spine
+        .post(chat, "Explain the turn spine in detail with tradeoffs")
+        .await;
+    let run = spine.run_id(chat).await;
+    let t1 = spine.settled_turn(run, 1).await;
+    assert_eq!(t1.exit_code, Some(0));
+    assert_eq!(spine.reply(t1.id).await.trim(), "reply 1");
+    let timing1: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM run_events WHERE run_id=$1 AND type='lifecycle' AND payload->>'state'='turn_timing' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(run)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(timing1["session_mode"], "opened", "turn 1: {timing1}");
+
+    // Turn 2: short message changes auto-effort; must reuse Turn 1's warm session.
+    spine.post(chat, "thanks").await;
+    let t2 = spine.settled_turn(run, 2).await;
+    assert_eq!(t2.exit_code, Some(0));
+    assert_eq!(spine.reply(t2.id).await.trim(), "reply 2");
+    let timing2: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM run_events WHERE run_id=$1 AND type='lifecycle' AND payload->>'state'='turn_timing' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(run)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(timing2["warm_session"], true, "turn 2: {timing2}");
+    assert_eq!(timing2["session_mode"], "reused", "turn 2: {timing2}");
+    spine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn golden_spine_instant_expiry_only_removes_abandoned_reservations() {
     let Some(spine) = Spine::configured(None, None, true).await else {
         return;

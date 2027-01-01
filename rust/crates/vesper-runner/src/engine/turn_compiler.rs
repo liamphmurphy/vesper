@@ -263,6 +263,10 @@ pub struct CompileTurnInput {
     pub resume_session_id: Option<String>,
     pub checkpoint_branch: Option<String>,
     pub hydrate_from_checkpoint_override: Option<bool>,
+    /// Target runner node chosen by the dispatcher before `accept_node_lease`
+    /// records `runs.assigned_node_id`, so Turn 1 compiles with the same node
+    /// identity, `instant_chat` flag, and `run_grant` scope as Turn 2.
+    pub target_node_id: Option<String>,
     /// A native CLI session ID belongs to the previous node.
     pub node_changed: bool,
     pub scopes: Vec<String>,
@@ -288,6 +292,7 @@ impl Default for CompileTurnInput {
             resume_session_id: None,
             checkpoint_branch: None,
             hydrate_from_checkpoint_override: None,
+            target_node_id: None,
             node_changed: false,
             scopes: Vec::new(),
             policy_mode: RunnerPolicyMode::VmAuto,
@@ -322,6 +327,7 @@ impl CompileTurnInput {
             resume_session_id: run.harness_session_id.clone(),
             checkpoint_branch: run.checkpoint_branch.clone(),
             hydrate_from_checkpoint_override: None,
+            target_node_id: run.assigned_node_id.clone(),
             node_changed: false,
             scopes: Vec::new(),
             policy_mode: RunnerPolicyMode::VmAuto,
@@ -1040,9 +1046,15 @@ impl TurnCompiler {
         trigger: Option<&str>,
     ) -> Result<(PreparedTurnSpec, Vec<Uuid>), TurnCompileError> {
         let hydrate_override = input.hydrate_from_checkpoint_override;
+        let target_node_id = input.target_node_id.clone();
         let loaded_run = qs::get_run(&self.pool, input.run_id, input.workspace_id)
             .await
             .map_err(db)?;
+        let effective_node_id = target_node_id.as_deref().or_else(|| {
+            loaded_run
+                .as_ref()
+                .and_then(|r| r.assigned_node_id.as_deref())
+        });
 
         let mut resolved_spec = Resolved::default();
         let mut run_purpose = String::from("chat");
@@ -1267,7 +1279,9 @@ impl TurnCompiler {
         if let (Some(chat), Some(run)) = (chat_session.as_ref(), loaded_run.as_ref())
             && run.purpose == PURPOSE_CHAT
         {
-            let mut note = self.execution_note_for(chat, run).await?;
+            let mut note = self
+                .execution_note_for(chat, run, effective_node_id)
+                .await?;
             if let Some(unsaved) = unsaved_work_note(run.checkpoint_error.as_deref()) {
                 note.push_str(&unsaved);
             }
@@ -1412,7 +1426,7 @@ impl TurnCompiler {
                 && run.purpose == PURPOSE_CHAT
                 && matches!(trigger, Some("comment" | "prepare_chat"))
                 && !run.rollover_requested
-                && run.assigned_node_id.is_some()
+                && effective_node_id.is_some()
                 && vesper_harness::registry::for_name(&spec.backend)
                     .is_ok_and(|a| a.capabilities().persistent_sessions)
         });
@@ -1507,6 +1521,7 @@ impl TurnCompiler {
             self.run_grant(
                 &spec,
                 assignment,
+                effective_node_id,
                 input.run_id,
                 agent_id,
                 user,
@@ -1517,10 +1532,12 @@ impl TurnCompiler {
         Ok((spec, context_versions))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_grant(
         &self,
         spec: &PreparedTurnSpec,
         assignment: Option<&Run>,
+        effective_node_id: Option<&str>,
         run_id: Uuid,
         agent: Uuid,
         user: Option<Uuid>,
@@ -1529,7 +1546,7 @@ impl TurnCompiler {
         use tokio::time::{Duration, Instant};
         let mut conn = self.pool.acquire().await.map_err(db)?;
         let scope = assignment
-            .map(|run| run_grant_scope(spec, run, agent, user, run.assigned_node_id.as_deref()))
+            .map(|run| run_grant_scope(spec, run, agent, user, effective_node_id))
             .transpose()?;
         use crate::agents::tokens::{TOKEN_KIND_PREPARATION, resolve_discovery_token};
         if preparing
@@ -1715,7 +1732,12 @@ impl TurnCompiler {
     }
 
     /// The "## Where you run" note for a chat turn on `run`.
-    async fn execution_note_for(&self, chat: &ChatSession, run: &Run) -> Result<String, AppError> {
+    async fn execution_note_for(
+        &self,
+        chat: &ChatSession,
+        run: &Run,
+        effective_node_id: Option<&str>,
+    ) -> Result<String, AppError> {
         let settings = qe::chat_execution_settings(&self.pool, chat.id)
             .await
             .map_err(db)?
@@ -1727,10 +1749,9 @@ impl TurnCompiler {
         let name_of = |id: &str| nodes.iter().find(|n| n.id == id).map(|n| n.name.clone());
         let iso = run_isolation(&run.resolved_spec);
         let mut base = if is_host_class(iso) {
-            let this = run
-                .assigned_node_id
-                .as_deref()
+            let this = effective_node_id
                 .and_then(name_of)
+                .or_else(|| run.assigned_node_id.as_deref().and_then(name_of))
                 .or_else(|| run_host_node(&run.resolved_spec).and_then(name_of));
             execution_note(iso, resolved.locked, &[], this.as_deref())
         } else {
@@ -2345,6 +2366,7 @@ mod legacy_tests_shim {
                 resume_session_id: v.resume_session_id,
                 checkpoint_branch: v.checkpoint_branch,
                 hydrate_from_checkpoint_override: None,
+                target_node_id: None,
                 node_changed: false,
                 scopes: v.scopes,
                 policy_mode: v.policy_mode,

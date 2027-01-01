@@ -1458,6 +1458,7 @@ async fn prepare_chat(
             } else {
                 chat.effort
             }),
+            target_node_id: Some(node.id.clone()),
             ..Default::default()
         })
         .await
@@ -1781,6 +1782,7 @@ async fn dispatch_pinned_chat_turns(
         };
 
         let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &turn, Some(chat_id));
+        compile_in.target_node_id = Some(snap.node_id.clone());
         compile_in.policy_mode = RunnerPolicyMode::InteractivePrompt;
         // Hydrate a saved checkpoint on the run's initial turn, then suppress
         // hydration on subsequent turns so the pinned node's live local edits
@@ -4113,6 +4115,7 @@ async fn dispatch_turns_via_scheduler(
         }
 
         let mut compile_in = CompileTurnInput::from_run_and_turn(&run, &claimed.turn, None);
+        compile_in.target_node_id = Some(node_id.clone());
         // Only suppress checkpoint hydration on warm sticky follow-up turns
         // (`seq > 1`), where this node already holds the run's live checkout
         // on disk. On turn 1 of a fresh run (even after

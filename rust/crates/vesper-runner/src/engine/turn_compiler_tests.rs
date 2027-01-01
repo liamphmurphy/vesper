@@ -1330,3 +1330,120 @@ async fn live_selection_reuses_run_grant_across_effort_and_model_changes() {
 
     e.finish().await;
 }
+
+#[tokio::test]
+async fn turn_1_with_target_node_id_enables_instant_chat_and_reuses_grant_on_turn_2() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+
+    for harness in vesper_harness::agentdef::HARNESSES {
+        if !vesper_harness::registry::for_name(harness)
+            .unwrap()
+            .capabilities()
+            .persistent_sessions
+        {
+            continue;
+        }
+        let (c, turn1, chat) = running_chat(&e, harness).await;
+        let run_id = c.run.id;
+        // Fresh non-prepared runs have assigned_node_id = NULL until accept_node_lease.
+        sqlx::query("UPDATE runs SET assigned_node_id = NULL WHERE id = $1")
+            .bind(run_id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let unassigned_run = qruns::get_run(&e.pool, run_id, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(unassigned_run.assigned_node_id.is_none());
+
+        let compiler = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+            .with_instant_chat(true);
+
+        // Without target_node_id, an unassigned run still stays one-shot.
+        let no_target = compiler
+            .compile(CompileTurnInput::from_run_and_turn(
+                &unassigned_run,
+                &turn1,
+                Some(chat),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !no_target.instant_chat,
+            "{harness}: unassigned turn without target_node_id must not be instant_chat"
+        );
+
+        // With dispatcher's claimed target_node_id, Turn 1 opens a warm session.
+        let mut t1_in = CompileTurnInput::from_run_and_turn(&unassigned_run, &turn1, Some(chat));
+        t1_in.target_node_id = Some("node-a".into());
+        t1_in.effort = Some("high".into());
+        let spec1 = compiler.compile(t1_in).await.unwrap();
+        assert!(
+            spec1.instant_chat,
+            "{harness}: Turn 1 with target_node_id must enable instant_chat"
+        );
+        let tok1 = spec1.mcp_token.clone().expect("turn 1 mcp_token");
+
+        // If Turn 1 is recompiled for a different node before acceptance, it must
+        // mint a new token rather than transfer the grant between nodes.
+        let mut other_in = CompileTurnInput::from_run_and_turn(&unassigned_run, &turn1, Some(chat));
+        other_in.target_node_id = Some("node-b".into());
+        other_in.effort = Some("high".into());
+        let other_spec = compiler.compile(other_in).await.unwrap();
+        assert_ne!(
+            other_spec.mcp_token.as_deref(),
+            Some(tok1.as_str()),
+            "{harness}: different target node must not reuse turn 1 token"
+        );
+
+        // Re-seed node-a's Turn 1 grant, then accept lease and compile Turn 2 on node-a.
+        let mut t1_again = CompileTurnInput::from_run_and_turn(&unassigned_run, &turn1, Some(chat));
+        t1_again.target_node_id = Some("node-a".into());
+        t1_again.effort = Some("high".into());
+        let tok1_a = compiler
+            .compile(t1_again)
+            .await
+            .unwrap()
+            .mcp_token
+            .expect("turn 1 node-a token");
+
+        sqlx::query(
+            "UPDATE runs SET assigned_node_id = 'node-a', harness_session_id = 'sess-1' WHERE id = $1",
+        )
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn1.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        let turn2 = qruns::start_turn(&e.pool, run_id, "comment", "turn 2", Some("low"))
+            .await
+            .unwrap()
+            .unwrap();
+        let assigned_run = qruns::get_run(&e.pool, run_id, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut t2_in = CompileTurnInput::from_run_and_turn(&assigned_run, &turn2, Some(chat));
+        t2_in.target_node_id = Some("node-a".into());
+        t2_in.effort = Some("low".into());
+        let spec2 = compiler.compile(t2_in).await.unwrap();
+        assert!(spec2.instant_chat);
+        assert_eq!(
+            spec2.mcp_token.as_deref(),
+            Some(tok1_a.as_str()),
+            "{harness}: Turn 2 on same node must reuse Turn 1 grant"
+        );
+    }
+
+    e.finish().await;
+}
