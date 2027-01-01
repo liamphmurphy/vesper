@@ -160,3 +160,14 @@ fn instructions_name_the_limit() {
     assert!(workflow_image_instructions_collected().contains("don't copy or move"));
     let _ = WorkflowConfig::default();
 }
+
+#[test]
+fn auto_step_image_engine_inherits_persona_and_workspace_settings() {
+    assert!(workflow_step_inherits_image_engine(""));
+    assert!(workflow_step_inherits_image_engine("  "));
+    assert!(workflow_step_inherits_image_engine("auto"));
+    assert!(workflow_step_inherits_image_engine(" auto "));
+    assert!(!workflow_step_inherits_image_engine("gemini"));
+    assert!(!workflow_step_inherits_image_engine("codex"));
+    assert!(!workflow_step_inherits_image_engine("antigravity"));
+}

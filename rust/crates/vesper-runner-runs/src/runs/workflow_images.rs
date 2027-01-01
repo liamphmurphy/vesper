@@ -212,6 +212,13 @@ pub(super) async fn workflow_image_persona(
 pub type GeminiImageStatusFn =
     Arc<dyn Fn(Uuid) -> BoxFuture<'static, (String, bool, String)> + Send + Sync>;
 
+/// Whether a workflow step's `image_engine` delegates to the persona and
+/// workspace settings (`""` or `"auto"`, the documented workflow default).
+pub(super) fn workflow_step_inherits_image_engine(step_engine: &str) -> bool {
+    let trimmed = step_engine.trim();
+    trimmed.is_empty() || trimmed == ENGINE_AUTO
+}
+
 impl WorkflowEngine {
     /// Picks the harness and model for an image step: the step's own engine,
     /// else its persona's, else the workspace's. Returns
@@ -222,8 +229,8 @@ impl WorkflowEngine {
         chat: &ChatSession,
         n: &WorkflowNode,
     ) -> Result<(String, String, String), AppError> {
-        let mut preference = n.config.image_engine.clone();
-        if preference.is_empty() {
+        let mut preference = n.config.image_engine.trim().to_owned();
+        if workflow_step_inherits_image_engine(&preference) {
             let persona_engine = workflow_persona_image_engine(conn, chat, n).await?;
             preference = image_engine_preference(conn, chat.workspace_id, &persona_engine).await?;
         }

@@ -1864,7 +1864,7 @@ impl MicroVmNodeTurnExecutor {
                     max_files: ctx.spec.effective_outbox_max_files(),
                     max_file_bytes: ctx.spec.effective_outbox_max_file_bytes(),
                 };
-                let (files, _) = self
+                let (mut files, _) = self
                     .mv
                     .read_outbox_with_limits(&ctx.cancel, &ctx.spec.run_id, limits)
                     .await
@@ -1873,6 +1873,40 @@ impl MicroVmNodeTurnExecutor {
                         let _ = ctx.event_tx.send(vesper_node::images::outbox_warning());
                         Default::default()
                     });
+                if error.is_none()
+                    && files.is_empty()
+                    && vesper_harness::agentdef::caps_of(kind.as_str()).workflow_image_delivery()
+                        == vesper_harness::agentdef::ImageDelivery::Collected
+                    && let Some(conv) = session_id.as_deref().filter(|s| !s.is_empty())
+                {
+                    match vesper_runner::engine::outbox::collect_antigravity_images_with_limits(
+                        &ctx.cancel,
+                        self.mv.as_ref(),
+                        &ctx.spec.run_id,
+                        conv,
+                        &parsed.images,
+                        limits,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            files = self
+                                .mv
+                                .read_outbox_with_limits(&ctx.cancel, &ctx.spec.run_id, limits)
+                                .await
+                                .unwrap_or_else(|err| {
+                                    tracing::warn!(%err, "read generated image outbox");
+                                    let _ =
+                                        ctx.event_tx.send(vesper_node::images::outbox_warning());
+                                    Default::default()
+                                })
+                                .0;
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "collect generated images");
+                        }
+                    }
+                }
                 let names = files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
                 if error.is_none() {
                     vesper_node::images::stage(

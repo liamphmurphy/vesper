@@ -28,8 +28,9 @@ fn edge(from: &str, to: &str) -> WorkflowEdge {
 }
 
 /// Starts a workflow whose `gen` step draws an image on `engine` ("" for the
-/// chat's own harness engine) and returns its run id.
-async fn start_image_workflow(spine: &Spine, engine: &str) -> Uuid {
+/// chat's own harness engine) from a chat on `chat_harness`, and returns its
+/// run id.
+async fn start_image_workflow_on(spine: &Spine, chat_harness: &str, engine: &str) -> Uuid {
     let personas = Service {
         pool: spine.pool.clone(),
     };
@@ -54,7 +55,7 @@ async fn start_image_workflow(spine: &Spine, engine: &str) -> Uuid {
             spine.user_id,
             ChatInput {
                 title: "Workflow images".into(),
-                harness: "codex".into(),
+                harness: chat_harness.into(),
                 persona_id: Some(artist.id),
                 ..Default::default()
             },
@@ -114,6 +115,12 @@ async fn start_image_workflow(spine: &Spine, engine: &str) -> Uuid {
         .await
         .unwrap()
         .id
+}
+
+/// Starts a workflow whose `gen` step draws an image on `engine` ("" for the
+/// chat's own harness engine) and returns its run id.
+async fn start_image_workflow(spine: &Spine, engine: &str) -> Uuid {
+    start_image_workflow_on(spine, "codex", engine).await
 }
 
 /// The workflow run's state and error once it leaves `running`.
@@ -325,5 +332,54 @@ async fn golden_spine_fails_a_filtered_gemini_workflow_image_as_moderation() {
         "gen: The image was rejected by moderation: blocked by safety filter"
     );
     assert!(gen_images(&spine, run).await.is_empty());
+    spine.stop().await;
+}
+
+/// Antigravity saves generated images inside its own home directory rather than
+/// `.vesper-run/outbox/`; the Node Link executor must collect and stage them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_collects_antigravity_workflow_images() {
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    image_mode(&spine, "ok");
+    let run = start_image_workflow_on(&spine, "antigravity", "").await;
+    let (state, error) = finished(&spine, run).await;
+    assert_eq!((state.as_str(), error.as_str()), ("done", ""), "{error}");
+    let images = gen_images(&spine, run).await;
+    assert_eq!(images.len(), 1, "{images:?}");
+    assert!(images[0].0.starts_with("agy-"), "{images:?}");
+    assert_eq!(images[0].1, "image/png");
+    let stored = spine.blobs.get("artifacts", &images[0].2).await;
+    assert!(stored.is_ok(), "the collected image's blob is stored");
+    spine.stop().await;
+}
+
+/// A workflow step with `image_engine: "auto"` inherits the workspace's chosen
+/// image engine instead of sticking to the chat's harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_auto_workflow_step_uses_workspace_image_engine() {
+    use vesper_runner::engine::chat_images::MediaImage;
+    let stub = Arc::new(StubGemini(Ok(MediaImage {
+        data: PNG.to_vec(),
+        filename_ext: String::new(),
+        model: "imagen".into(),
+    })));
+    let Some(spine) = Spine::start_with(None, Some(stub)).await else {
+        return;
+    };
+    spine
+        .runs
+        .set_workspace_image_engine(spine.workspace_id, "gemini")
+        .await
+        .unwrap();
+    // If the node ran Antigravity instead of Gemini API, empty mode would fail.
+    image_mode(&spine, "empty");
+    let run = start_image_workflow_on(&spine, "antigravity", "auto").await;
+    let (state, error) = finished(&spine, run).await;
+    assert_eq!((state.as_str(), error.as_str()), ("done", ""), "{error}");
+    let images = gen_images(&spine, run).await;
+    assert_eq!(images.len(), 1, "{images:?}");
+    assert!(images[0].0.starts_with("gemini-"), "{images:?}");
     spine.stop().await;
 }

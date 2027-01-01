@@ -2174,6 +2174,36 @@ async fn an_image_step_needs_a_persona_and_an_engine() {
         )
         .is_empty()
     );
+
+    // A step with `image_engine: "auto"` inherits the workspace/persona setting
+    // instead of sticking to the chat's own image-capable harness.
+    sqlx::query(
+        "UPDATE chat_sessions SET harness = 'antigravity', model = 'gemini-4-neon' WHERE id = $1",
+    )
+    .bind(chat.id)
+    .execute(&e.svc.pool)
+    .await
+    .unwrap();
+    e.svc
+        .set_workspace_image_engine(e.ws, "gemini")
+        .await
+        .unwrap();
+    let w_auto = e.publish(g("auto")).await;
+    let run = e.start(&w_auto, chat.id).await;
+    assert_eq!(run.state, "running", "{}", run.error);
+    let spec = e.agent_spec(run.id, "gen").await;
+    assert_eq!(spec["harness_options"]["image_engine"], "gemini");
+    assert_eq!(spec["harness_options"]["image_model"], "gem-img");
+
+    // An explicit step pin still overrides the workspace setting.
+    let w_codex = e.publish(g("codex")).await;
+    let run = e.start(&w_codex, chat.id).await;
+    assert_eq!(run.state, "running", "{}", run.error);
+    let spec = e.agent_spec(run.id, "gen").await;
+    assert_eq!(
+        (spec["harness"].as_str(), spec["model"].as_str()),
+        (Some("codex"), Some("img-model"))
+    );
 }
 
 #[tokio::test]

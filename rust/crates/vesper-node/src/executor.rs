@@ -144,6 +144,39 @@ pub struct TurnSettlement {
     pub refreshed_logins: Vec<vesper_node_proto::RefreshedLogin>,
 }
 
+/// Internal result of [`ProcessTurnExecutor::run_harness_process`]: carries
+/// the turn's settlement, raw transcript bytes, and the paths/directories
+/// needed to collect generated images for `ImageDelivery::Collected` harnesses.
+#[derive(Default)]
+struct HarnessRunOutcome {
+    settlement: TurnSettlement,
+    transcript: Vec<u8>,
+    reported_images: Vec<String>,
+    harness_home: Option<PathBuf>,
+    extra_tmp_dirs: Vec<PathBuf>,
+}
+
+/// Effective `$HOME` and per-turn temp directories that a harness process saw.
+fn harness_collection_dirs(
+    launch_env: &BTreeMap<String, String>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let home = launch_env
+        .get("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(person_home);
+    let mut tmps = Vec::new();
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(dir) = launch_env.get(key).filter(|s| !s.is_empty()) {
+            let p = PathBuf::from(dir);
+            if !tmps.contains(&p) {
+                tmps.push(p);
+            }
+        }
+    }
+    (home, tmps)
+}
+
 /// Pluggable turn execution engine driven by [`crate::link::NodeLinkClient`].
 pub trait TurnExecutor: Send + Sync + 'static {
     /// Host filesystem path of the run's checkout directory on this node, when
@@ -799,7 +832,7 @@ impl ProcessTurnExecutor {
         input: HarnessProcessInput<'_>,
         steer_rx: &mut mpsc::UnboundedReceiver<String>,
         event_tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
-    ) -> Result<(TurnSettlement, Vec<u8>), NodeError> {
+    ) -> Result<HarnessRunOutcome, NodeError> {
         let HarnessProcessInput {
             prepare_only,
             workspace_dir,
@@ -1239,9 +1272,10 @@ impl ProcessTurnExecutor {
                     timed_out,
                 }) = session
                 {
+                    let (effective_home, extra_tmp_dirs) = harness_collection_dirs(&launch_env);
                     finish_contained().await;
-                    return Ok((
-                        TurnSettlement {
+                    return Ok(HarnessRunOutcome {
+                        settlement: TurnSettlement {
                             session_id: settled_session_id(
                                 &result,
                                 spec.resume_session_id.as_ref(),
@@ -1256,14 +1290,17 @@ impl ProcessTurnExecutor {
                             error: result.is_error.then_some(result.error),
                             ..Default::default()
                         },
-                        pump.into_transcript(),
-                    ));
+                        transcript: pump.into_transcript(),
+                        reported_images: result.images,
+                        harness_home: effective_home,
+                        extra_tmp_dirs,
+                    });
                 }
             }
 
             if prepare_only {
                 // A declined or failed handshake must never fall through to exec.
-                return Ok((TurnSettlement::default(), Vec::new()));
+                return Ok(HarnessRunOutcome::default());
             }
             let inv = adapter
                 .invocation(&ws, &turn)
@@ -1512,8 +1549,8 @@ impl ProcessTurnExecutor {
             } else {
                 raw_final_text
             };
-            return Ok((
-                TurnSettlement {
+            return Ok(HarnessRunOutcome {
+                settlement: TurnSettlement {
                     session_id: spec.resume_session_id.clone(),
                     exit_code: exit_code.or(Some(124)),
                     usage: RunnerTurnUsage {
@@ -1527,11 +1564,14 @@ impl ProcessTurnExecutor {
                     error: Some("turn execution timed out".to_string()),
                     refreshed_logins: Vec::new(),
                 },
-                pump.into_transcript(),
-            ));
+                transcript: pump.into_transcript(),
+                reported_images: Vec::new(),
+                harness_home: None,
+                extra_tmp_dirs: Vec::new(),
+            });
         }
 
-        let settlement = if let Some(parser) = parser_opt {
+        let (settlement, reported_images) = if let Some(parser) = parser_opt {
             let res = parser.result();
             let usage = harness_usage(&res, record_context);
             let error = if res.is_error && !res.error.is_empty() {
@@ -1546,17 +1586,20 @@ impl ProcessTurnExecutor {
             } else {
                 None
             };
-            TurnSettlement {
-                session_id: settled_session_id(&res, spec.resume_session_id.as_ref()),
-                exit_code,
-                usage,
-                final_text: res.final_text,
-                checkpoint_branch: spec.checkpoint_branch.clone(),
-                commit_sha: None,
-                checkpoint_error: None,
-                error,
-                refreshed_logins: Vec::new(),
-            }
+            (
+                TurnSettlement {
+                    session_id: settled_session_id(&res, spec.resume_session_id.as_ref()),
+                    exit_code,
+                    usage,
+                    final_text: res.final_text,
+                    checkpoint_branch: spec.checkpoint_branch.clone(),
+                    commit_sha: None,
+                    checkpoint_error: None,
+                    error,
+                    refreshed_logins: Vec::new(),
+                },
+                res.images,
+            )
         } else {
             let error = if exited_ok {
                 None
@@ -1567,21 +1610,31 @@ impl ProcessTurnExecutor {
                     "command exited with status {status_text}: {stderr_summary}"
                 ))
             };
-            TurnSettlement {
-                session_id: spec.resume_session_id.clone(),
-                exit_code,
-                usage: custom_usage,
-                final_text: raw_final_text,
-                checkpoint_branch: spec.checkpoint_branch.clone(),
-                commit_sha: None,
-                checkpoint_error: None,
-                error,
-                refreshed_logins: Vec::new(),
-            }
+            (
+                TurnSettlement {
+                    session_id: spec.resume_session_id.clone(),
+                    exit_code,
+                    usage: custom_usage,
+                    final_text: raw_final_text,
+                    checkpoint_branch: spec.checkpoint_branch.clone(),
+                    commit_sha: None,
+                    checkpoint_error: None,
+                    error,
+                    refreshed_logins: Vec::new(),
+                },
+                Vec::new(),
+            )
         };
 
+        let (effective_home, extra_tmp_dirs) = harness_collection_dirs(&launch_env);
         finish_contained().await;
-        Ok((settlement, pump.into_transcript()))
+        Ok(HarnessRunOutcome {
+            settlement,
+            transcript: pump.into_transcript(),
+            reported_images,
+            harness_home: effective_home,
+            extra_tmp_dirs,
+        })
     }
 
     async fn execute_subagent_job(
@@ -1812,8 +1865,8 @@ impl ProcessTurnExecutor {
 
         drop(cred_guard);
 
-        let (settlement, _) = match run_res {
-            Ok(pair) => pair,
+        let settlement = match run_res {
+            Ok(outcome) => outcome.settlement,
             Err(err) => {
                 return TurnJobResult {
                     job_id: req.job_id,
@@ -3114,10 +3167,16 @@ impl ProcessTurnExecutor {
                 let _ = ctx.event_tx.send(timer.run_event(&ctx.spec));
             }
 
-            let (mut settlement, mut transcript_bytes) = match run_res {
-                Ok(pair) => pair,
-                Err(NodeError::Cancelled) => (
-                    TurnSettlement {
+            let HarnessRunOutcome {
+                mut settlement,
+                transcript: mut transcript_bytes,
+                reported_images,
+                harness_home,
+                extra_tmp_dirs,
+            } = match run_res {
+                Ok(outcome) => outcome,
+                Err(NodeError::Cancelled) => HarnessRunOutcome {
+                    settlement: TurnSettlement {
                         session_id: None,
                         exit_code: Some(130),
                         usage: RunnerTurnUsage::default(),
@@ -3128,8 +3187,8 @@ impl ProcessTurnExecutor {
                         error: Some("cancelled".to_string()),
                         refreshed_logins: Vec::new(),
                     },
-                    Vec::new(),
-                ),
+                    ..Default::default()
+                },
                 Err(err) => {
                     drop(cred_guard);
                     return Err(err);
@@ -3198,20 +3257,35 @@ impl ProcessTurnExecutor {
             drop(cred_guard);
 
             if crate::images::enabled(&ctx.spec) {
-                let files = safe_fs::drain_images_with_limits(
-                    &workspace_dir,
-                    ctx.spec.effective_outbox_max_files(),
-                    ctx.spec.effective_outbox_max_file_bytes(),
-                )
-                .unwrap_or_else(|| {
-                    let _ = ctx.event_tx.send(crate::images::outbox_warning());
-                    Vec::new()
-                });
-                if settlement.error.is_none()
-                    && settlement.exit_code == Some(0)
-                    && let Some(blobs) = &self.blobs
-                {
-                    crate::images::stage(blobs, &ctx.spec, files).await;
+                let max_files = ctx.spec.effective_outbox_max_files();
+                let max_bytes = ctx.spec.effective_outbox_max_file_bytes();
+                let mut files =
+                    safe_fs::drain_images_with_limits(&workspace_dir, max_files, max_bytes)
+                        .unwrap_or_else(|| {
+                            let _ = ctx.event_tx.send(crate::images::outbox_warning());
+                            Vec::new()
+                        });
+                if settlement.error.is_none() && settlement.exit_code == Some(0) {
+                    if files.is_empty()
+                        && let Some(kind) = resolve_harness_kind(&ctx.spec.backend)
+                        && vesper_harness::agentdef::caps_of(kind.as_str())
+                            .workflow_image_delivery()
+                            == vesper_harness::agentdef::ImageDelivery::Collected
+                        && let Some(home) = harness_home.as_deref()
+                    {
+                        files = vesper_harness::registry::collect_generated_images(
+                            kind.as_str(),
+                            home,
+                            &extra_tmp_dirs,
+                            settlement.session_id.as_deref().unwrap_or(""),
+                            &reported_images,
+                            max_files,
+                            max_bytes,
+                        );
+                    }
+                    if let Some(blobs) = &self.blobs {
+                        crate::images::stage(blobs, &ctx.spec, files).await;
+                    }
                 }
             }
             // Best-effort non-fatal turn transcript upload to CAS blob store.
@@ -3382,5 +3456,24 @@ mod host_ssh_tests {
         assert_eq!(exec.workspace_host_path("run-123"), Some(expected));
         assert_eq!(exec.workspace_host_path("../escape"), None);
         assert_eq!(exec.workspace_host_path(""), None);
+    }
+
+    #[test]
+    fn harness_collection_dirs_reads_home_and_deduped_tmp_dirs() {
+        let env = BTreeMap::from([
+            ("HOME".to_owned(), "/tmp/node-home".to_owned()),
+            ("TMPDIR".to_owned(), "/tmp/turn-tmp".to_owned()),
+            ("TEMP".to_owned(), "/tmp/turn-tmp".to_owned()),
+            ("TMP".to_owned(), "/tmp/turn-tmp-2".to_owned()),
+        ]);
+        let (home, tmps) = harness_collection_dirs(&env);
+        assert_eq!(home, Some(PathBuf::from("/tmp/node-home")));
+        assert_eq!(
+            tmps,
+            vec![
+                PathBuf::from("/tmp/turn-tmp"),
+                PathBuf::from("/tmp/turn-tmp-2"),
+            ]
+        );
     }
 }
