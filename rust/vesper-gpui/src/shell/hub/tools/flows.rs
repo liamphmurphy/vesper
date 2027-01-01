@@ -1,5 +1,6 @@
 mod automation;
 mod diagram;
+mod run;
 use super::*;
 use vesper_client_scenes::node_graph::workflows::*;
 #[derive(Default)]
@@ -16,6 +17,11 @@ pub(super) struct Flow {
     inspector_hidden: bool,
     connect_open: bool,
     launch: bool,
+    run_tab: Option<usize>,
+    artifact_filter: usize,
+    selected_artifact: Option<String>,
+    run_inspector_hidden: bool,
+    run_notice: Option<String>,
 }
 impl Flow {
     pub(super) fn select(&mut self, id: &str) {
@@ -285,6 +291,35 @@ impl Workspace {
                         )
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.hub_open(&format!("/workflows/{id}"), w, cx)
+                        }))
+                    }))
+            })
+            .when(run_count > 0, |d| {
+                let runs = self.hub.rows("Workflows", "runs");
+                d.child(div().h(px(1.)).bg(rgb(hig::LINE)).mx_2().my_2())
+                    .child(sidebar_group("RECENT RUNS"))
+                    .children(runs.iter().take(5).enumerate().map(|(i, r)| {
+                        let id = string(r, "id");
+                        let state_color = match field(r, "state") {
+                            "done" => GREEN,
+                            "failed" | "error" => RED,
+                            "waiting" => GOLD,
+                            "running" => BLUE,
+                            _ => MUTED,
+                        };
+                        let dot = div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(rgb(state_color));
+                        side_item_led(
+                            ("recent-run", i),
+                            string(r, "name"),
+                            f.run.as_ref() == Some(&id),
+                            dot,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.hub_open(&format!("/workflow-runs/{id}"), w, cx)
                         }))
                     }))
             })
@@ -1452,14 +1487,11 @@ impl Workspace {
         }
         if let Some(id) = &f.run {
             let r = self.hub.data("Run");
-            return body(
-                "run",
-                if r["id"] == *id {
-                    self.run_view(r, cx)
-                } else {
-                    stack().child(muted("Waiting for run details…"))
-                },
-            );
+            return if r["id"] == *id {
+                self.run_screen(r, width, cx)
+            } else {
+                body("run", stack().child(muted("Waiting for run details…")))
+            };
         }
         if let Some(key) = &f.workflow
             && let Some(v) = self
@@ -1547,182 +1579,6 @@ impl Workspace {
             }
         }
         body("flows", d.child(self.run_rows(None, cx)))
-    }
-    fn run_view(&self, r: &Value, cx: &Cx) -> Div {
-        let key = string(r, "id");
-        let chat = format!("/chat/{}", field(r, "chat_id"));
-        let stop = format!("workflow-runs/{key}/stop");
-        let run_input = field(r, "input");
-        let mut d = stack()
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(heading(string(r, "name")))
-                    .child(status(field(r, "state")))
-                    .child(
-                        link("open-chat", "Open chat", cx, move |s, w, cx| {
-                            s.hub_open(&chat, w, cx)
-                        })
-                        .outline(),
-                    )
-                    .when(active(r), |v| {
-                        v.child(
-                            link("stop", "Stop…", cx, move |s, _, cx| {
-                                s.ask(
-                                    "Stop this run?".into(),
-                                    Method::POST,
-                                    stop.clone(),
-                                    None,
-                                    cx,
-                                )
-                            })
-                            .danger(),
-                        )
-                    }),
-            )
-            .when(!run_input.is_empty(), |s| {
-                s.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .p_3()
-                        .rounded(px(10.))
-                        .bg(rgb(hig::SUNKEN))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .text_size(px(13.))
-                        .text_color(rgb(TEXT))
-                        .child(run_input.to_owned()),
-                )
-            })
-            .child(self.flow_graph(&r["graph"], Some(r), false, false, cx));
-        if !field(r, "error").is_empty() {
-            d = d.child(label(string(r, "error")).text_color(rgb(RED)))
-        }
-        let steps = array(r, "steps");
-        let flow = &self.hub.tools.flow;
-        let selected = if flow.follow {
-            steps.last().map(|v| field(v, "node_id")).unwrap_or("")
-        } else {
-            flow.node.as_str()
-        };
-        let mut ordered = steps.iter().enumerate().rev().collect::<Vec<_>>();
-        if !selected.is_empty() {
-            ordered.sort_by_key(|(_, s)| field(s, "node_id") != selected);
-        }
-        for (i, step) in ordered {
-            let id = string(step, "node_id");
-            let node = array(&r["graph"], "nodes")
-                .iter()
-                .find(|n| n["id"] == id)
-                .unwrap_or(&Value::Null);
-            let mut c = card()
-                .when(id == selected, |v| {
-                    v.border_color(rgb(BLUE)).child(muted("Selected step"))
-                })
-                .child(
-                    row()
-                        .child(label(string(node, "title")).flex_1())
-                        .child(muted(format!("Attempt {}", n(step, "attempt"))))
-                        .child(status(field(step, "state"))),
-                )
-                .child(div().child(string(step, "output")))
-                .child(muted(string(step, "note")));
-            if id == selected || step["state"] == "waiting" {
-                for edge in array(&r["graph"], "edges").iter().filter(|e| e["to"] == id) {
-                    let from = field(edge, "from");
-                    if let Some(input) = steps[..i].iter().rev().find(|v| v["node_id"] == from) {
-                        let output = field(input, "output").chars().take(480).collect::<String>();
-                        c = c.child(muted(format!("From {from} · {output}")));
-                    }
-                }
-            }
-            if step["state"] == "waiting" && node["type"] == "gate" && active(r) {
-                let cfg = &node["config"];
-                let failed = ng_workflow_failed_gate_check(
-                    cfg["requires_check"].as_str().map(str::to_owned),
-                    steps
-                        .iter()
-                        .rev()
-                        .map(|v| NgWorkflowStepInput {
-                            node_id: string(v, "node_id"),
-                            state: string(v, "state"),
-                            check_result: string(v, "check_result"),
-                        })
-                        .collect(),
-                );
-                let retry = ng_workflow_can_request_changes(
-                    cfg["retry_from"].as_str().map(str::to_owned),
-                    cfg["max_attempts"].as_i64(),
-                    n(step, "attempt"),
-                );
-                c = c
-                    .child(label(string(cfg, "prompt")))
-                    .child(muted("Approve to continue this run. Reject to stop it."));
-                if let Some(max) = cfg["max_attempts"].as_i64() {
-                    c = c.child(muted(format!(
-                        "{} of {max} attempts · Request changes returns to {}",
-                        n(step, "attempt"),
-                        field(cfg, "retry_from")
-                    )))
-                }
-                if let Some(check) = &failed {
-                    c = c.child(
-                        muted(format!("Check {check} has not passed.")).text_color(rgb(GOLD)),
-                    )
-                }
-                let mut actions = row();
-                for (verb, name) in [
-                    ("approve", "Approve"),
-                    ("changes", "Request changes"),
-                    ("reject", "Reject"),
-                ] {
-                    let path = format!("workflow-runs/{key}/gate");
-                    let id = id.clone();
-                    actions = actions.child(
-                        link((verb, i), name, cx, move |s, w, cx| {
-                            let (path, id) = (path.clone(), id.clone());
-                            s.form(
-                                name,
-                                "Confirm",
-                                vec![area("Note", "")],
-                                w,
-                                cx,
-                                move |s, v, w, cx| {
-                                    if verb == "changes" {
-                                        required(&v["Note"])?;
-                                    }
-                                    s.hub_write(
-                                        Method::POST,
-                                        path.clone(),
-                                        Some(
-                                            json!({"node_id":id,"decision":verb,"note":v["Note"]}),
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                    Ok(())
-                                },
-                            )
-                        })
-                        .disabled(
-                            (verb == "approve" && failed.is_some())
-                                || (verb == "changes" && !retry),
-                        ),
-                    )
-                }
-                c = c.child(actions)
-            }
-            for image in array(step, "images") {
-                let id = field(image, "id");
-                if valid(&key) && valid(id) {
-                    let path = format!("/api/v1/workflow-runs/{key}/images/{id}/content");
-                    c = c.child(self.preview_card(string(image, "filename"), path, false, cx))
-                }
-            }
-            d = d.child(c)
-        }
-        d
     }
 }
 
@@ -1925,4 +1781,115 @@ fn desktop_workflow_builder_docks_inspector_beside_canvas_and_switches_tabs(
     ui.simulate_click(builder.center(), Default::default());
     ui.run_until_parked();
     ui.read(|cx| assert_eq!(ws.read(cx).hub.tools.flow.editor_tab, 0));
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn desktop_workflow_run_shows_artifacts_gallery_inspector_and_lightbox(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(825.)), |w, cx| {
+        let client = crate::live::documents_fixture_result(
+            cx,
+            |_, _, _| Ok(json!({})),
+            |_| {
+                resvg::tiny_skia::Pixmap::new(160, 240)
+                    .unwrap()
+                    .encode_png()
+                    .unwrap()
+            },
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.hub.appearance.still = true;
+            s.client = Some(client);
+            s.show_route(Route::Workflows, w, cx);
+            s.hub.tools.flow.run = Some("run-14".into());
+            let run = json!({
+                "id": "run-14",
+                "workflow_id": "wf-1",
+                "chat_id": "chat-1",
+                "name": "2D Top-Down Battlemap Generator (16x24)",
+                "version": 1,
+                "state": "done",
+                "input": "Portrait 16x24 battlemap of Blackstaff Tower rooftop.",
+                "created_at": "2026-12-20T10:00:00Z",
+                "finished_at": "2026-12-20T10:00:42Z",
+                "graph": {
+                    "nodes": [
+                        {"id": "trigger", "type": "trigger", "title": "Start"},
+                        {"id": "bp", "type": "agent", "title": "Design Battlemap Blueprint"},
+                        {"id": "gen", "type": "agent", "title": "Generate 16x24 Battlemap"},
+                        {"id": "gate", "type": "gate", "title": "Approve or Rerun Battlemap"},
+                        {"id": "lib", "type": "library", "title": "Save to Library"}
+                    ],
+                    "edges": [
+                        {"from": "trigger", "to": "bp"},
+                        {"from": "bp", "to": "gen"},
+                        {"from": "gen", "to": "gate"},
+                        {"from": "gate", "to": "lib"}
+                    ]
+                },
+                "steps": [
+                    {"node_id": "bp", "attempt": 1, "state": "done", "output": "## Composition\n- Central astrolabe dais with four corner buttresses."},
+                    {"node_id": "gen", "attempt": 2, "state": "done", "output": "Rendered image", "images": [{"id": "img-2", "node_id": "gen", "attempt": 2, "filename": "blackstaff-final.png", "content_type": "image/png", "size_bytes": 4_200_000}]},
+                    {"node_id": "gate", "attempt": 2, "state": "done", "decision": "approve", "note": "Grid alignment looks spot on."},
+                    {"node_id": "lib", "attempt": 1, "state": "done", "output": "Saved"}
+                ],
+                "images": [
+                    {"id": "img-1", "node_id": "gen", "attempt": 1, "filename": "blackstaff-v1.png", "content_type": "image/png", "size_bytes": 3_100_000},
+                    {"id": "img-2", "node_id": "gen", "attempt": 2, "filename": "blackstaff-final.png", "content_type": "image/png", "size_bytes": 4_200_000}
+                ]
+            });
+            s.hub.data.insert("Run", run);
+            cx.notify();
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    // Completed run with artifacts opens directly on Artifacts tab with docked inspector.
+    let card0 = ui.debug_bounds("run-artifact-card-0").unwrap();
+    let inspector = ui.debug_bounds("run-artifact-inspector").unwrap();
+    assert!(
+        inspector.left() >= card0.right(),
+        "expected inspector ({inspector:?}) docked to right of gallery card ({card0:?})"
+    );
+
+    // Click Open fullscreen viewer from the docked inspector.
+    let open_fs = ui.debug_bounds("run-open-fullscreen").unwrap();
+    ui.simulate_click(open_fs.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("artifact-lightbox-picture").is_some());
+    assert!(ui.debug_bounds("artifact-filmstrip").is_some());
+
+    // Escape closes lightbox back to Run page.
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("card-overlay").is_none());
+
+    // Compare attempts opens fullscreen compare stage directly.
+    let cmp = ui.debug_bounds("run-compare-attempts").unwrap();
+    ui.simulate_click(cmp.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("artifact-compare-stage").is_some());
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+
+    // Filter to Text & Docs hides image cards and shows the blueprint card.
+    let text_filter = ui.debug_bounds("artifact-filter-2").unwrap();
+    ui.simulate_click(text_filter.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("run-artifact-card-0").is_none());
+    assert!(ui.debug_bounds("run-artifact-card-2").is_some());
+
+    // Switch to Steps & Graph tab and verify docked steps inspector appears.
+    let steps_tab = ui.debug_bounds("run-tab-steps").unwrap();
+    ui.simulate_click(steps_tab.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert_eq!(ws.read(cx).hub.tools.flow.run_tab, Some(1)));
+    assert!(ui.debug_bounds("run-steps-inspector").is_some());
 }
