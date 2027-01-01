@@ -2064,11 +2064,7 @@ impl Service {
                 .await?
             }
         };
-        let state = if run.workspace_volume.is_none() {
-            "queued"
-        } else {
-            "running"
-        };
+        let state = chat_turn_run_state(&run);
         one(q::set_run_state(&mut *conn, run.id, state, None, None).await)?;
         let effort_level = chat.effort.is_empty().then_some(level);
         let turn = one(q::start_turn(&mut *conn, run.id, trigger, &prompt, effort_level).await)?;
@@ -2917,6 +2913,18 @@ pub async fn end_chat_segment(
             .map_err(db)?;
     }
     one(qc::set_chat_run_state(conn, chat.id, None, &chat.state).await)
+}
+
+/// Run state when a chat turn is enqueued: a fresh run with neither a legacy
+/// workspace volume nor an assigned Node Link runner enters `"queued"` until
+/// the scheduler confirms an eligible slot; an already-placed run enters
+/// `"running"` directly instead of flashing `"Waiting for an open … slot"`.
+pub(crate) fn chat_turn_run_state(run: &Run) -> &'static str {
+    if run.workspace_volume.is_none() && run.assigned_node_id.is_none() {
+        "queued"
+    } else {
+        "running"
+    }
 }
 
 #[cfg(test)]

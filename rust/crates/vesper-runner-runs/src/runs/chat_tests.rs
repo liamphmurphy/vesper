@@ -1288,3 +1288,105 @@ fn plan_mode_refreshes_a_coding_segment_in_place() {
     assert!(off.option(OPTION_PLAN_MODE).is_empty());
     assert!(capability_notice(&on, &off).contains("Plan mode is off"));
 }
+
+#[test]
+fn chat_turn_run_state_queues_only_unassigned_runs() {
+    let now = Utc::now();
+    let base = crate::store::models::Run {
+        id: Uuid::now_v7(),
+        workspace_id: Uuid::now_v7(),
+        agent_id: Uuid::now_v7(),
+        mode: "managed".into(),
+        state: "waiting".into(),
+        wait_reason: None,
+        resolved_spec: json!({}),
+        definition_version_id: None,
+        harness: HARNESS_CLAUDE_CODE.into(),
+        model: "claude-sonnet-4-6".into(),
+        harness_session_id: None,
+        outcome: None,
+        tool_calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_usd_micros: 0,
+        cost_source: None,
+        started_at: now,
+        ended_at: None,
+        created_at: now,
+        updated_at: now,
+        dispatched_by_user_id: None,
+        runner_id: None,
+        workspace_volume: None,
+        idle_turns: 0,
+        purpose: "chat".into(),
+        setup_ms: None,
+        harness_ms: None,
+        hold_until: None,
+        hold_started_at: None,
+        hold_attempts: 0,
+        hold_reset_known: false,
+        checkpoint_branch: None,
+        checkpoint_at: None,
+        checkpoint_error: None,
+        workspace_host_path: None,
+        execution_token: None,
+        execution_expires_at: None,
+        context_tokens: 0,
+        report: None,
+        rollover_requested: false,
+        chat_tool_names: None,
+        assigned_node_id: None,
+    };
+
+    assert_eq!(chat_turn_run_state(&base), "queued");
+
+    let node_link_run = crate::store::models::Run {
+        assigned_node_id: Some("mac-host".into()),
+        ..base.clone()
+    };
+    assert_eq!(chat_turn_run_state(&node_link_run), "running");
+
+    let volume_run = crate::store::models::Run {
+        workspace_volume: Some("vol-1".into()),
+        ..base
+    };
+    assert_eq!(chat_turn_run_state(&volume_run), "running");
+}
+
+#[tokio::test]
+async fn followup_turn_on_assigned_node_link_run_starts_running_not_queued() {
+    let Some(e) = env().await else { return };
+    let chat = e
+        .svc
+        .start_chat(e.ws, e.user, ChatInput::default())
+        .await
+        .unwrap()
+        .id;
+
+    // Turn 1 on a fresh unassigned run enters "queued".
+    e.post(chat, "first message").await;
+    let run_id = e.chat(chat).await.current_run_id.unwrap();
+    let run1 = q::get_run(&e.svc.pool, run_id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run1.state, "queued");
+    assert!(run1.workspace_volume.is_none());
+    assert!(run1.assigned_node_id.is_none());
+
+    // Once Node Link accepts the lease (setting assigned_node_id, leaving
+    // workspace_volume NULL) and the turn finishes, Turn 2 must start "running".
+    sqlx::query("UPDATE runs SET assigned_node_id = 'node-a' WHERE id = $1")
+        .bind(run_id)
+        .execute(&e.svc.pool)
+        .await
+        .unwrap();
+    e.release(chat).await;
+
+    e.post(chat, "follow-up message").await;
+    let run2 = q::get_run(&e.svc.pool, run_id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run2.state, "running");
+}
