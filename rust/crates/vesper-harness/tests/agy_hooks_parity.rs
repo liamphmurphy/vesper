@@ -1039,3 +1039,47 @@ async fn launcher_honors_policy_timeout_env() {
         assert_eq!(got, Some(want), "raw={raw:?}: hooks={hooks}");
     }
 }
+
+/// On a fresh microVM whose `~/.gemini/antigravity-cli` only holds the injected
+/// OAuth token, both launchers must pre-create the conversation-state
+/// directories in the real home and symlink both directories and SQLite
+/// summary DB files into the isolated home so conversations survive turns.
+#[tokio::test(flavor = "multi_thread")]
+async fn launcher_persists_conversation_state_on_fresh_home() {
+    if python().is_none() {
+        eprintln!("python3 not found; skipping parity test");
+        return;
+    }
+    let (cfg_path, cfg) = adapter_config("");
+    let cfg_rel: &'static str = Box::leak(cfg_path.into_boxed_str());
+    let sc = Scenario {
+        workspace: vec![(cfg_rel, cfg)],
+        home: vec![(
+            ".gemini/antigravity-cli/antigravity-oauth-token",
+            "tok".into(),
+        )],
+        args: args(&["agy", "-p", "hi"]),
+        acp: false,
+        agy_on_path: true,
+        policy_timeout_secs: None,
+    };
+    let l = same_launch(&sc).await;
+    assert_eq!(l.out.code, 0, "{}", l.out.stderr);
+    for entry in [
+        "conversations",
+        "brain",
+        "implicit",
+        "annotations",
+        "conversation_summaries.db",
+        "conversation_summaries.db-wal",
+        "conversation_summaries.db-shm",
+    ] {
+        let iso_key = format!("tmp/vesper-agy-home-XXXXXXXX/.gemini/antigravity-cli/{entry}");
+        let want_target = format!("-> <ROOT>/home/.gemini/antigravity-cli/{entry}");
+        assert_eq!(
+            l.tree.get(&iso_key).map(String::as_str),
+            Some(want_target.as_str()),
+            "{entry} missing or not linked into real home"
+        );
+    }
+}

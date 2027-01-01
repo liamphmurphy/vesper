@@ -256,20 +256,44 @@ fn make_isolated_home() -> Result<PathBuf, LaunchError> {
     Err(last.unwrap_or_else(|| LaunchError("No usable temporary directory found".into())))
 }
 
+/// Subdirectories under `~/.gemini/antigravity-cli` where `agy` writes
+/// resumable conversation state. Pre-created in `real_home` before linking so
+/// a fresh microVM (or first-time host) persists conversations instead of
+/// dropping them inside the throwaway isolated home.
+const CONVERSATION_STATE_DIRS: [&str; 4] = ["conversations", "brain", "implicit", "annotations"];
+
+/// SQLite files under `~/.gemini/antigravity-cli` that `agy` creates on first
+/// conversation. Linked even before they exist so SQLite opens create them in
+/// `real_home` rather than the throwaway isolated home.
+const CONVERSATION_STATE_FILES: [&str; 3] = [
+    "conversation_summaries.db",
+    "conversation_summaries.db-wal",
+    "conversation_summaries.db-shm",
+];
+
 fn isolate_home(real_home: &Path) -> Result<PathBuf, LaunchError> {
     let iso = make_isolated_home()?;
     link_except(real_home, &iso, &[".gemini"])?;
     let gemini = join(real_home, ".gemini");
     let iso_gemini = join(&iso, ".gemini");
     link_except(&gemini, &iso_gemini, &["antigravity-cli", "config"])?;
+    let real_cli = join(&gemini, "antigravity-cli");
+    let iso_cli = join(&iso_gemini, "antigravity-cli");
+    for dir in CONVERSATION_STATE_DIRS {
+        makedirs(&join(&real_cli, dir), 0o700)?;
+    }
     // `mcp/` is agy's per-server tool-schema cache, rewritten every launch.
     // Shared, a turn could read another turn's (or the person's own) tool
     // list, and turns running at once would overwrite each other's files.
-    link_except(
-        &join(&gemini, "antigravity-cli"),
-        &join(&iso_gemini, "antigravity-cli"),
-        &["settings.json", "mcp"],
-    )?;
+    link_except(&real_cli, &iso_cli, &["settings.json", "mcp"])?;
+    for file in CONVERSATION_STATE_FILES {
+        let src = join(&real_cli, file);
+        let dst = join(&iso_cli, file);
+        if !dst.exists() && fs::symlink_metadata(&dst).is_err() {
+            std::os::unix::fs::symlink(&src, &dst)
+                .map_err(|e| os_error(&e, Some(&src), Some(&dst)))?;
+        }
+    }
     link_except(
         &join(&gemini, "config"),
         &join(&iso_gemini, "config"),
@@ -578,6 +602,42 @@ mod tests {
         assert!(brain.file_type().is_symlink());
         assert!(mcp.is_err(), "mcp/ must not be shared with the real home");
         assert!(settings.is_err(), "settings.json must not be shared");
+    }
+
+    #[test]
+    fn isolated_home_persists_conversation_state_on_fresh_home() {
+        let real = std::env::temp_dir().join(format!("vesper-agy-fresh-{}", random_suffix()));
+        let cli = real.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&cli).expect("cli dir");
+        // Fresh microVM: only the injected login file exists before Turn 1.
+        fs::write(cli.join("antigravity-oauth-token"), "tok").expect("oauth token");
+
+        let iso = isolate_home(&real).expect("isolate home");
+        let iso_cli = iso.join(".gemini").join("antigravity-cli");
+        for dir in CONVERSATION_STATE_DIRS {
+            let meta = fs::symlink_metadata(iso_cli.join(dir)).expect("dir linked");
+            assert!(meta.file_type().is_symlink(), "{dir} must be a symlink");
+        }
+        for file in CONVERSATION_STATE_FILES {
+            let meta = fs::symlink_metadata(iso_cli.join(file)).expect("file linked");
+            assert!(meta.file_type().is_symlink(), "{file} must be a symlink");
+        }
+
+        // Writing through the isolated home persists into real_home even after
+        // the ephemeral isolated home is removed.
+        fs::write(iso_cli.join("conversations").join("s1.pb"), "state").expect("write conv");
+        fs::write(iso_cli.join("conversation_summaries.db"), "sqlite").expect("write db");
+        fs::remove_dir_all(&iso).expect("remove isolated home");
+
+        assert_eq!(
+            fs::read_to_string(cli.join("conversations").join("s1.pb")).expect("persisted conv"),
+            "state"
+        );
+        assert_eq!(
+            fs::read_to_string(cli.join("conversation_summaries.db")).expect("persisted db"),
+            "sqlite"
+        );
+        fs::remove_dir_all(&real).expect("remove real home");
     }
 
     #[test]
