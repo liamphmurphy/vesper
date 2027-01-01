@@ -2,6 +2,7 @@
 //! height so a virtualized transcript doesn't scroll it out of existence.
 use super::*;
 pub(super) mod files;
+pub(in crate::shell) mod workflow_artifacts;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit_assets::IconName as Glyph;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
