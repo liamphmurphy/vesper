@@ -321,7 +321,13 @@ pub(super) fn card_heading(title: impl Into<SharedString>, subtitle: String) -> 
 }
 
 pub(super) fn card_row() -> Div {
-    div().flex().flex_wrap().items_center().gap(px(9.))
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(9.))
 }
 
 pub(super) fn card_line() -> Div {

@@ -1,5 +1,5 @@
 use super::*;
-use controls::{card_box, card_footer, card_heading, card_line, card_pill, card_row};
+use controls::{card_box, card_footer, card_heading, card_row};
 use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
 use std::collections::HashSet;
@@ -34,10 +34,152 @@ struct ViewState {
     fetched: bool,
     runs_checked: bool,
     requested_images: HashSet<String>,
-    confirming: bool,
+    editing: bool,
+    input_expanded: bool,
     starting: bool,
     poll_scheduled: bool,
     error: Option<&'static str>,
+}
+
+const INPUT_PREVIEW_MAX_LINES: usize = 5;
+const INPUT_PREVIEW_MAX_CHARS: usize = 360;
+
+#[derive(Debug, PartialEq, Eq)]
+struct InputSummary {
+    preview: String,
+    truncated: bool,
+    lines: usize,
+    chars: usize,
+}
+
+fn summarize_input(input: &str) -> InputSummary {
+    let trimmed = input.trim();
+    let lines = if trimmed.is_empty() {
+        0
+    } else {
+        trimmed.lines().count()
+    };
+    let chars = trimmed.chars().count();
+    if lines <= INPUT_PREVIEW_MAX_LINES && chars <= INPUT_PREVIEW_MAX_CHARS {
+        return InputSummary {
+            preview: trimmed.to_owned(),
+            truncated: false,
+            lines,
+            chars,
+        };
+    }
+    let mut out = String::new();
+    let mut kept_chars = 0usize;
+    for line in trimmed.lines().take(INPUT_PREVIEW_MAX_LINES) {
+        let sep = usize::from(!out.is_empty());
+        let line_chars = line.chars().count();
+        if kept_chars + sep + line_chars > INPUT_PREVIEW_MAX_CHARS {
+            let budget = INPUT_PREVIEW_MAX_CHARS.saturating_sub(kept_chars + sep);
+            if budget > 0 {
+                if sep == 1 {
+                    out.push('\n');
+                }
+                let slice: String = line.chars().take(budget).collect();
+                let clean = slice
+                    .rfind(char::is_whitespace)
+                    .filter(|&idx| idx > budget / 2)
+                    .map_or(slice.as_str(), |idx| &slice[..idx]);
+                out.push_str(clean.trim_end());
+                out.push('…');
+            }
+            break;
+        }
+        if sep == 1 {
+            out.push('\n');
+            kept_chars += 1;
+        }
+        out.push_str(line);
+        kept_chars += line_chars;
+    }
+    if out.is_empty() {
+        out = trimmed.chars().take(INPUT_PREVIEW_MAX_CHARS).collect();
+        out.push('…');
+    }
+    InputSummary {
+        preview: out,
+        truncated: true,
+        lines,
+        chars,
+    }
+}
+
+fn format_count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn step_badge(node: &Value, state: Option<&str>) -> Option<(String, u32)> {
+    match (node["type"].as_str(), state) {
+        (Some("gate"), Some("waiting")) => return Some(("Needs approval".into(), hig::ORANGE)),
+        (_, Some("running")) => return Some(("Running".into(), hig::BLUE)),
+        (_, Some("waiting")) => return Some(("Waiting".into(), hig::ORANGE)),
+        (_, Some("failed" | "error")) => return Some(("Failed".into(), hig::RED)),
+        (_, Some("done")) => return Some(("Complete".into(), hig::GREEN)),
+        (_, Some(other)) if !other.is_empty() => return Some((other.to_owned(), MUTED)),
+        _ => {}
+    }
+    let cfg = &node["config"];
+    match node["type"].as_str() {
+        Some("gate") => {
+            let max = cfg["max_attempts"].as_i64().filter(|&n| n > 0);
+            let label = match max {
+                Some(n) => format!("Approval gate · up to {n}×"),
+                None => "Approval gate".into(),
+            };
+            Some((label, hig::ORANGE))
+        }
+        Some("agent") if cfg["images"] == true => Some(("Agent · Image".into(), hig::BLUE)),
+        Some("agent" | "enrich") => Some(("Agent".into(), MUTED)),
+        Some("branch") => Some(("Branch".into(), hig::VIOLET)),
+        Some("action") => Some(("Action".into(), hig::BLUE)),
+        Some("library") => Some(("Library".into(), hig::GREEN)),
+        Some("chat") => Some(("Chat".into(), hig::GREEN)),
+        Some("wiki") => Some(("Knowledge".into(), hig::GREEN)),
+        _ => None,
+    }
+}
+
+fn workflow_subtitle(
+    nodes: &[&Value],
+    definition: Option<&Value>,
+    published: bool,
+    workflow_id: &str,
+) -> String {
+    let version = definition
+        .and_then(|d| d["published_version"].as_i64())
+        .filter(|&v| v > 0);
+    if nodes.is_empty() {
+        return match version {
+            Some(v) if published => format!("Published v{v}"),
+            _ => workflow_id.to_owned(),
+        };
+    }
+    let gates = nodes.iter().filter(|n| n["type"] == "gate").count();
+    let mut parts = Vec::with_capacity(3);
+    if let Some(v) = version {
+        parts.push(format!("Published v{v}"));
+    }
+    parts.push(style::count(nodes.len() as i64, "step", "steps"));
+    if gates > 0 {
+        parts.push(style::count(
+            gates as i64,
+            "approval gate",
+            "approval gates",
+        ));
+    }
+    parts.join("  ·  ")
 }
 
 pub(in crate::shell::rich) fn workflow(
@@ -107,15 +249,7 @@ pub(in crate::shell::rich) fn workflow(
         .and_then(|r| r["name"].as_str())
         .or_else(|| definition.and_then(|d| d["name"].as_str()))
         .unwrap_or("Workflow input");
-    let subtitle = match nodes.len() {
-        0 if published => format!(
-            "Published version {}",
-            definition.map_or(0, |d| d["published_version"].as_i64().unwrap_or(0))
-        ),
-        0 => value.workflow_id.clone(),
-        1 => "1 step".into(),
-        n => format!("{n} steps"),
-    };
+    let subtitle = workflow_subtitle(&nodes, definition, published, &value.workflow_id);
     let (status, color) = match run.and_then(|r| r["state"].as_str()) {
         Some("running" | "waiting") if run.is_some_and(waiting_for_gate) => {
             ("Needs review", hig::ORANGE)
@@ -127,23 +261,45 @@ pub(in crate::shell::rich) fn workflow(
         Some("stopped" | "cancelled") => ("Stopped", MUTED),
         Some(other) => (other, MUTED),
         None if snapshot.starting => ("Starting…", hig::BLUE),
-        None if snapshot.confirming => ("Review input", hig::ORANGE),
+        None if snapshot.editing => ("Editing input", hig::ORANGE),
         None if reply_used => ("Reply already used", MUTED),
         None if snapshot.requests != 0 => ("Loading…", MUTED),
         None if published && snapshot.runs_checked => ("Ready", hig::BLUE),
         None if definition.is_some() && !published => ("Unpublished", hig::ORANGE),
         None => ("Workflow details", MUTED),
     };
-    let mut base = base.child(
+    let status_pill = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(rgb(color).opacity(0.14))
+        .text_color(rgb(color))
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(12.))
+        .px(px(10.))
+        .py(px(3.))
+        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+        .child(status.to_owned());
+    // Reserve breathing room on the right so the card's floating overflow menu
+    // never collides with the status pill.
+    let mut base = base.gap(px(12.)).p(px(16.)).child(
         card_row()
+            .pr(px(34.))
+            .gap(px(12.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
+            .child(style::tile(Glyph::Workflow, hig::BLUE, 36.))
             .child(card_heading(name.to_owned(), subtitle))
-            .child(card_pill(status.to_owned(), color)),
+            .child(status_pill),
     );
     if let (Some(run), Some((target, _))) = (run, &binding) {
         let paths = image_paths(run);
         if !paths.is_empty() {
             base = base.child(
-                div().flex().w_full().gap(px(4.)).children(
+                div().flex().w_full().min_w_0().gap(px(6.)).children(
                     paths
                         .into_iter()
                         .enumerate()
@@ -154,68 +310,251 @@ pub(in crate::shell::rich) fn workflow(
     }
     let editor = w.use_keyed_state(("workflow-confirm-input", key), cx, |w, cx| {
         TextareaState::new(w, cx)
-            .rows(3)
+            .rows(5)
             .default_value(value.input.clone())
     });
-    base = base.child(if snapshot.confirming && run.is_none() {
-        card_box().child(muted("Workflow input".into())).child(
+    let current_input = run
+        .and_then(|r| r["input"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| editor.read(cx).value().to_string());
+    let summary = summarize_input(&current_input);
+    let can_edit = binding
+        .as_ref()
+        .is_some_and(|(_, blocked)| !blocked && can_start(&snapshot))
+        && run.is_none();
+    let input_header = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("WORKFLOW INPUT"),
+        )
+        .when(can_edit && !snapshot.editing, |row| {
+            let edit_state = state.clone();
+            row.child(
+                Button::new("workflow-edit-inline")
+                    .ghost()
+                    .small()
+                    .icon(Glyph::Pencil)
+                    .label("Edit input")
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        edit_state.update(cx, |s, cx| {
+                            if can_start(s) {
+                                s.editing = true;
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+        });
+    let input_body = if snapshot.editing && run.is_none() {
+        card_box().w_full().child(
             Textarea::new(&editor)
                 .aria_label("Workflow input")
                 .readonly(snapshot.starting),
         )
     } else {
-        let input = run
-            .and_then(|r| r["input"].as_str())
-            .unwrap_or(&value.input);
-        card_line()
-            .when(nodes.is_empty(), |row| row.border_b_0())
-            .child(nested(input.to_owned()))
-    });
-    base = base.children(nodes.iter().enumerate().map(|(i, node)| {
-        let step = run.and_then(|r| latest_step(r, node));
-        let state = step.and_then(|s| s["state"].as_str());
-        let label = match (node["type"].as_str(), state) {
-            (Some("gate"), Some("waiting")) => "Needs approval",
-            (Some("gate"), None) => "Human approval",
-            (_, Some("done")) | (_, None) => "",
-            (_, Some(state)) => state,
+        let expanded = snapshot.input_expanded;
+        let toggle_state = state.clone();
+        let display_text = if expanded || !summary.truncated {
+            current_input.clone()
+        } else {
+            summary.preview.clone()
         };
-        card_line()
-            .when(i + 1 == nodes.len(), |row| row.border_b_0())
+        let content = div()
+            .id(("workflow-input-scroll", key))
+            .w_full()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(10.))
+            .when(expanded && summary.truncated, |d| {
+                d.max_h(px(280.)).overflow_y_scroll()
+            })
+            .child(div().w_full().min_w_0().child(nested(display_text)));
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(hig::SUNKEN))
+            .overflow_hidden()
+            .debug_selector(|| "workflow-input-preview".into())
+            .child(content)
+            .when(summary.truncated, |box_div| {
+                let toggle_label = if expanded {
+                    "Collapse input".to_owned()
+                } else {
+                    format!(
+                        "Show full input ({} · {} chars)",
+                        style::count(summary.lines as i64, "line", "lines"),
+                        format_count(summary.chars),
+                    )
+                };
+                box_div.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .border_t_1()
+                        .border_color(rgb(hig::LINE))
+                        .bg(rgb(SURFACE))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(
+                            Button::new("workflow-toggle-input")
+                                .debug_selector(|| "workflow-toggle-input".into())
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .justify_between()
+                                .icon(if expanded {
+                                    Glyph::ChevronUp
+                                } else {
+                                    Glyph::ChevronDown
+                                })
+                                .label(toggle_label)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    toggle_state.update(cx, |s, cx| {
+                                        s.input_expanded = !s.input_expanded;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            })
+    };
+    base = base.child(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(input_header)
+            .child(input_body),
+    );
+    if !nodes.is_empty() {
+        let mut steps_list = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
             .child(
                 div()
-                    .size(px(19.))
-                    .flex_none()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(11.))
-                    .when(state == Some("done"), |tick| {
-                        tick.bg(rgb(hig::GREEN).opacity(0.22)).child(style::icon(
-                            Glyph::Check,
-                            hig::GREEN,
-                            13.,
-                        ))
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("PIPELINE STEPS"),
+                    )
+                    .child(muted(style::count(nodes.len() as i64, "step", "steps"))),
+            );
+        for (i, node) in nodes.iter().enumerate() {
+            let step = run.and_then(|r| latest_step(r, node));
+            let state = step.and_then(|s| s["state"].as_str());
+            let is_gate = node["type"] == "gate";
+            let badge = step_badge(node, state);
+            let step_title = node["title"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .or_else(|| node["id"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let circle = div()
+                .size(px(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if state == Some("done") {
+                    hig::GREEN
+                } else if is_gate {
+                    hig::ORANGE
+                } else if state == Some("running") {
+                    hig::BLUE
+                } else {
+                    BORDER
+                }))
+                .bg(if state == Some("done") {
+                    rgb(hig::GREEN).opacity(0.18)
+                } else if is_gate {
+                    rgb(hig::ORANGE).opacity(0.14)
+                } else if state == Some("running") {
+                    rgb(hig::BLUE).opacity(0.16)
+                } else {
+                    rgb(hig::RAISED)
+                })
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if is_gate && state != Some("done") {
+                    hig::ORANGE
+                } else {
+                    TEXT
+                }))
+                .when(state == Some("done"), |tick| {
+                    tick.child(style::icon(Glyph::Check, hig::GREEN, 13.))
+                })
+                .when(state != Some("done"), |tick| {
+                    tick.child((i + 1).to_string())
+                });
+            steps_list = steps_list.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .py(px(6.))
+                    .when(i + 1 < nodes.len(), |r| {
+                        r.border_b_1().border_color(rgb(hig::LINE))
                     })
-                    .when(state != Some("done"), |tick| {
-                        tick.child((i + 1).to_string())
-                    }),
-            )
-            .child(
-                div().flex_1().min_w(px(100.)).child(
-                    node["title"]
-                        .as_str()
-                        .filter(|v| !v.is_empty())
-                        .or_else(|| node["id"].as_str())
-                        .unwrap_or_default()
-                        .to_owned(),
-                ),
-            )
-            .when(!label.is_empty(), |row| row.child(muted(label.to_owned())))
-    }));
+                    .child(circle)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT))
+                            .child(step_title),
+                    )
+                    .children(badge.map(|(text, color)| {
+                        div()
+                            .flex_none()
+                            .rounded(px(6.))
+                            .bg(rgb(color).opacity(0.14))
+                            .text_color(rgb(color))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(12.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .child(text)
+                    })),
+            );
+        }
+        base = base.child(steps_list);
+    }
     if let Some(error) = run
         .and_then(|v| v["error"].as_str().filter(|v| !v.is_empty()))
         .or(snapshot.error)
@@ -229,6 +568,7 @@ pub(in crate::shell::rich) fn workflow(
             let reply = target.reply.clone();
             let epoch = target.epoch;
             Button::new("workflow-open")
+                .debug_selector(|| "workflow-open".into())
                 .primary()
                 .small()
                 .label(if run.is_some_and(waiting_for_gate) {
@@ -244,7 +584,7 @@ pub(in crate::shell::rich) fn workflow(
                         }
                     });
                 })
-        } else if snapshot.confirming {
+        } else {
             let disabled = blocked
                 || !can_start(&snapshot)
                 || validated_input(editor.read(cx).value().as_ref()).is_none();
@@ -252,44 +592,36 @@ pub(in crate::shell::rich) fn workflow(
             let target = target.clone();
             let editor = editor.clone();
             Button::new("workflow-start")
+                .debug_selector(|| "workflow-start".into())
                 .primary()
                 .small()
+                .icon(Glyph::Play)
                 .label("Start run")
                 .disabled(disabled)
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     start(&target, &state, &editor, w, cx);
                 })
-        } else {
-            let disabled = blocked || !can_start(&snapshot);
-            let state = state.clone();
-            Button::new("workflow-review")
-                .primary()
-                .small()
-                .label("Review input")
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    state.update(cx, |s, cx| {
-                        if can_start(s) {
-                            s.confirming = true;
-                            cx.notify();
-                        }
-                    });
-                })
         };
         let refreshing = snapshot.requests != 0 || snapshot.starting;
-        let confirming = snapshot.confirming;
+        let editing = snapshot.editing;
         let cancel_state = state.clone();
+        let edit_state = state.clone();
         let initial_input = value.input.clone();
         let fetch_state = state.clone();
+        let open_reply = target.reply.clone();
+        let open_epoch = target.epoch;
+        let workflow_path = format!("/workflows/{}", target.card.workflow_id);
+        let refresh_target = target.clone();
         base = base.child(
             card_footer()
                 .child(primary)
-                .when(confirming, |row| {
+                .when(run.is_none() && editing, |row| {
                     row.child(
                         Button::new("workflow-cancel")
+                            .debug_selector(|| "workflow-cancel".into())
                             .small()
+                            .outline()
                             .label("Cancel")
                             .disabled(refreshing)
                             .on_click(move |_, w, cx| {
@@ -302,28 +634,64 @@ pub(in crate::shell::rich) fn workflow(
                                     field.set_value(initial_input.clone(), w, cx);
                                 });
                                 cancel_state.update(cx, |s, cx| {
-                                    s.confirming = false;
+                                    s.editing = false;
                                     s.error = None;
                                     cx.notify();
                                 });
                             }),
                     )
                 })
-                .when(!confirming || !can_start(&snapshot), |row| {
+                .when(run.is_none() && !editing, |row| {
                     row.child(
-                        Button::new("workflow-refresh")
+                        Button::new("workflow-edit")
+                            .debug_selector(|| "workflow-edit".into())
                             .small()
                             .outline()
-                            .icon(Glyph::RotateCcw)
-                            .accessibility_label("Refresh workflow")
-                            .tooltip("Refresh workflow")
-                            .disabled(refreshing)
-                            .on_click(move |_, w, cx| {
+                            .label("Edit input")
+                            .disabled(blocked || !can_start(&snapshot))
+                            .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                fetch(&target, &fetch_state, true, w, cx);
+                                edit_state.update(cx, |s, cx| {
+                                    if can_start(s) {
+                                        s.editing = true;
+                                        cx.notify();
+                                    }
+                                });
                             }),
                     )
-                }),
+                })
+                .child(div().flex_1())
+                .child(
+                    Button::new("workflow-open-definition")
+                        .debug_selector(|| "workflow-open-definition".into())
+                        .small()
+                        .ghost()
+                        .icon(Glyph::ArrowUpRight)
+                        .label("Open workflow")
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            let _ = open_reply.owner.update(cx, |ws, cx| {
+                                if open_reply.current(ws).is_some()
+                                    && ws.account.epoch == open_epoch
+                                {
+                                    ws.hub_open(&workflow_path, w, cx);
+                                }
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("workflow-refresh")
+                        .small()
+                        .outline()
+                        .icon(Glyph::RotateCcw)
+                        .accessibility_label("Refresh workflow")
+                        .tooltip("Refresh workflow")
+                        .disabled(refreshing)
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            fetch(&refresh_target, &fetch_state, true, w, cx);
+                        }),
+                ),
         );
     }
     base
@@ -472,7 +840,7 @@ fn fetch(
                             s.runs_checked = true;
                             s.run = linked_run(&result, &target.chat, &target.message);
                             if s.run.is_some() {
-                                s.confirming = false;
+                                s.editing = false;
                                 s.error = None;
                             }
                         }
@@ -554,7 +922,7 @@ fn start(
 ) {
     let _ = target.reply.owner.update(cx, |ws, cx| {
         let view = state.read(cx);
-        if !view.confirming || !can_start(view) || !target.is_current(ws) {
+        if !can_start(view) || !target.is_current(ws) {
             return;
         }
         if target.reply.current(ws).is_none_or(|doc| {
@@ -604,7 +972,7 @@ fn start(
                     match result {
                         Ok(run) => {
                             s.run = Some(run);
-                            s.confirming = false;
+                            s.editing = false;
                         }
                         Err(err) => {
                             s.runs_checked = false;
@@ -840,5 +1208,131 @@ mod tests {
         assert!(waiting_for_gate(&run));
         run["state"] = json!("stopped");
         assert!(!waiting_for_gate(&run));
+    }
+
+    #[test]
+    fn workflow_input_summary_collapses_long_briefs_and_keeps_short_ones_intact() {
+        let short = "Generate a tavern rooftop map.\nKeep the 15x15 grid subtle.";
+        let summary = summarize_input(short);
+        assert!(!summary.truncated);
+        assert_eq!(summary.lines, 2);
+        assert_eq!(summary.preview, short);
+
+        let long = (1..=14)
+            .map(|i| {
+                format!(
+                    "- Bullet {i}: Architectural layout and elevation tier detail with shadows."
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let summary = summarize_input(&long);
+        assert!(summary.truncated);
+        assert_eq!(summary.lines, 14);
+        assert!(summary.chars > INPUT_PREVIEW_MAX_CHARS);
+        assert!(summary.preview.lines().count() <= INPUT_PREVIEW_MAX_LINES);
+        assert!(summary.preview.chars().count() <= INPUT_PREVIEW_MAX_CHARS + 2);
+        assert_eq!(format_count(1840), "1,840");
+    }
+
+    #[test]
+    fn workflow_step_badges_reflect_node_types_and_live_states() {
+        let agent = json!({"type": "agent", "config": {}});
+        assert_eq!(step_badge(&agent, None), Some(("Agent".into(), MUTED)));
+
+        let image_agent = json!({"type": "agent", "config": {"images": true}});
+        assert_eq!(
+            step_badge(&image_agent, None),
+            Some(("Agent · Image".into(), hig::BLUE))
+        );
+
+        let gate = json!({"type": "gate", "config": {"max_attempts": 5}});
+        assert_eq!(
+            step_badge(&gate, None),
+            Some(("Approval gate · up to 5×".into(), hig::ORANGE))
+        );
+        assert_eq!(
+            step_badge(&gate, Some("waiting")),
+            Some(("Needs approval".into(), hig::ORANGE))
+        );
+
+        let library = json!({"type": "library", "config": {}});
+        assert_eq!(
+            step_badge(&library, None),
+            Some(("Library".into(), hig::GREEN))
+        );
+
+        let chat = json!({"type": "chat", "config": {}});
+        assert_eq!(step_badge(&chat, None), Some(("Chat".into(), hig::GREEN)));
+        assert_eq!(
+            step_badge(&chat, Some("done")),
+            Some(("Complete".into(), hig::GREEN))
+        );
+    }
+
+    #[test]
+    fn workflow_subtitle_summarizes_version_steps_and_gates() {
+        let nodes_val = [
+            json!({"type": "agent"}),
+            json!({"type": "gate"}),
+            json!({"type": "chat"}),
+        ];
+        let nodes: Vec<&Value> = nodes_val.iter().collect();
+        let def = json!({"published_version": 1});
+        assert_eq!(
+            workflow_subtitle(&nodes, Some(&def), true, "wf-1"),
+            "Published v1  ·  3 steps  ·  1 approval gate"
+        );
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn workflow_card_wraps_long_input_and_toggles_disclosure(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let long_input = (1..=12)
+            .map(|i| {
+                format!(
+                    "- Tier {i}: Blackstaff Tower obsidian rooftop spur with crisp orthographic 90-degree shadows and a centered 15x15 square grid."
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let card = cards::RbWorkflowRunCard {
+            workflow_id: "01a21db5-3197-7b3d-aaf6-28dd8c1342d4".into(),
+            input: long_input,
+        };
+        let handle = cx.open_window(size(px(640.), px(720.)), |w, cx| {
+            struct Host(cards::RbWorkflowRunCard);
+            impl Render for Host {
+                fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                    div().w(px(600.)).p_4().child(workflow(
+                        frame::surface(frame::Presentation::Contained),
+                        &self.0,
+                        None,
+                        w,
+                        cx,
+                    ))
+                }
+            }
+            let view = cx.new(|_| Host(card));
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let preview = ui.debug_bounds("workflow-input-preview").unwrap();
+        // Preview must fit inside the 600px card container without horizontal clipping.
+        assert!(
+            preview.right() <= px(600.),
+            "input preview overflowed container: {preview:?}"
+        );
+        let collapsed_height = preview.size.height;
+        let toggle = ui.debug_bounds("workflow-toggle-input").unwrap();
+        ui.simulate_click(toggle.center(), Default::default());
+        ui.run_until_parked();
+        let expanded = ui.debug_bounds("workflow-input-preview").unwrap();
+        assert!(
+            expanded.size.height > collapsed_height,
+            "expanding long input should grow preview height"
+        );
     }
 }
