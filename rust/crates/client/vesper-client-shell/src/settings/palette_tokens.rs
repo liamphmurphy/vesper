@@ -18,7 +18,7 @@ pub struct ShSetCustomPaletteOverrides {
 impl Default for ShSetCustomPaletteOverrides {
     fn default() -> Self {
         Self {
-            base: "macos".to_string(),
+            base: "evening-star".to_string(),
             dark: HashMap::new(),
             light: HashMap::new(),
         }
@@ -40,7 +40,7 @@ impl Default for ShSetAppearancePreference {
     fn default() -> Self {
         Self {
             mode: "system".to_string(),
-            palette: "macos".to_string(),
+            palette: "evening-star".to_string(),
             text_size: "default".to_string(),
             content_text_scale: 1.0,
             chat_avatar_size: "medium".to_string(),
@@ -1035,10 +1035,167 @@ fn build_macos_preset() -> ShSetPalettePreset {
     }
 }
 
+fn build_studio_preset(
+    id: &str,
+    name: &str,
+    description: &str,
+    dark_sidebar: &str,
+    dark_panel: &str,
+    dark_accent: &str,
+    light_sidebar: &str,
+    light_panel: &str,
+    light_accent: &str,
+) -> ShSetPalettePreset {
+    let mut dark = derive_tokens(
+        &Seed {
+            bg: "#18181b",
+            surface: "#202026",
+            text: "#f7f7fa",
+            accent: dark_accent,
+            series: [
+                "#8ec5fc", "#eab062", "#56cba7", "#f0c669", "#f49aba", "#6cc7db", "#9b8afb",
+                "#eb7579",
+            ],
+        },
+        true,
+    );
+    for (k, v) in [
+        ("bg", "#18181b"),
+        ("bg-sidebar", dark_sidebar),
+        ("bg-panel", dark_panel),
+        ("surface", "#202026"),
+        ("surface-raised", "#2a2a32"),
+        ("surface-sunken", "#141418"),
+        ("hover", "#222229"),
+        ("selected", "#2a2a33"),
+        ("segment-on", "#2a2a33"),
+        ("command-on", "#2a2a33"),
+        ("border", "#35353f"),
+        ("border-subtle", "#282830"),
+        ("border-row", "#222229"),
+        ("border-strong", "#42424f"),
+        ("text", "#f7f7fa"),
+        ("text-2", "#d8d8e2"),
+        ("text-secondary", "#bdbdc9"),
+        ("text-tertiary", "#9292a0"),
+        ("accent", dark_accent),
+        ("state-done", "#56cba7"),
+        ("state-human", "#eab062"),
+        ("state-blocked", "#eb7579"),
+        ("brand-violet", "#9b8afb"),
+    ] {
+        dark.insert(k.into(), v.into());
+    }
+    dark.insert(
+        "text-on-accent".into(),
+        readable_str("#11101a", &[dark_accent], 4.5),
+    );
+    dark.insert("accent-soft".into(), format!("{dark_accent}26"));
+
+    let mut light = derive_tokens(
+        &Seed {
+            bg: "#ffffff",
+            surface: "#f7f7f9",
+            text: "#16161a",
+            accent: light_accent,
+            series: [
+                "#3b63d6", "#a35b12", "#0e7a5f", "#9e720a", "#b83b6e", "#0e7c8c", "#5b46e5",
+                "#c23545",
+            ],
+        },
+        false,
+    );
+    for (k, v) in [
+        ("bg", "#ffffff"),
+        ("bg-sidebar", light_sidebar),
+        ("bg-panel", light_panel),
+        ("surface", "#f7f7f9"),
+        ("surface-raised", "#f1f1f4"),
+        ("surface-sunken", "#f4f4f6"),
+        ("hover", "#f4f4f7"),
+        ("selected", "#ededf1"),
+        ("segment-on", "#ededf1"),
+        ("command-on", "#ededf1"),
+        ("border", "#dcdce2"),
+        ("border-subtle", "#ececf0"),
+        ("border-row", "#f0f0f4"),
+        ("border-strong", "#c8c8d2"),
+        ("text", "#16161a"),
+        ("text-2", "#32323c"),
+        ("text-secondary", "#4e4e5a"),
+        ("text-tertiary", "#626270"),
+        ("accent", light_accent),
+        ("state-done", "#0e7a5f"),
+        ("state-human", "#a35b12"),
+        ("state-blocked", "#c23545"),
+        ("brand-violet", "#5b46e5"),
+    ] {
+        light.insert(k.into(), v.into());
+    }
+    light.insert(
+        "text-on-accent".into(),
+        readable_str("#ffffff", &[light_accent], 4.5),
+    );
+    light.insert("accent-soft".into(), format!("{light_accent}22"));
+
+    ShSetPalettePreset {
+        id: id.into(),
+        name: name.into(),
+        description: description.into(),
+        source: None,
+        dark,
+        light,
+    }
+}
+
 fn presets_cache() -> &'static Vec<ShSetPalettePreset> {
     static PRESETS: OnceLock<Vec<ShSetPalettePreset>> = OnceLock::new();
     PRESETS.get_or_init(|| {
         vec![
+            build_studio_preset(
+                "evening-star",
+                "Evening Star",
+                "Vesper default · Nocturne indigo & starlight teal on calm charcoal",
+                "#1a2038",
+                "#1b273c",
+                "#8ec5fc",
+                "#e4ebf7",
+                "#e7eff5",
+                "#4b5ce7",
+            ),
+            build_studio_preset(
+                "solstice",
+                "Solstice",
+                "Midnight indigo to warm horizon gold on calm charcoal",
+                "#1a2034",
+                "#22232f",
+                "#e5be78",
+                "#eaecf5",
+                "#f3eee6",
+                "#9a6510",
+            ),
+            build_studio_preset(
+                "twilight",
+                "Twilight",
+                "Indigo & dusk plum atmospheric frame on calm charcoal",
+                "#231b35",
+                "#2d1f2e",
+                "#a293fc",
+                "#ebe7f5",
+                "#f1eaf0",
+                "#5b46e5",
+            ),
+            build_studio_preset(
+                "graphite",
+                "Graphite",
+                "Pure neutral studio charcoal & alabaster",
+                "#131316",
+                "#1b1b20",
+                "#8ec5fc",
+                "#f7f7f8",
+                "#fafafa",
+                "#4b5ce7",
+            ),
             build_macos_preset(),
             build_preset(
                 "neutral",
@@ -1472,7 +1629,7 @@ fn preset_by_id(id: &str) -> Option<&'static ShSetPalettePreset> {
     presets_cache().iter().find(|p| p.id == id)
 }
 
-/// Returns all 18 built-in palette presets.
+/// Returns all 22 built-in palette presets.
 #[uniffi::export]
 pub fn sh_set_palette_presets() -> Vec<ShSetPalettePreset> {
     presets_cache().clone()
@@ -1706,12 +1863,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_18_presets_cover_complete_color_contract_and_contrast() {
+    fn all_22_presets_cover_complete_color_contract_and_contrast() {
         let presets = sh_set_palette_presets();
-        assert_eq!(presets.len(), 18);
-        assert_eq!(presets[0].id, "macos");
+        assert_eq!(presets.len(), 22);
+        assert_eq!(presets[0].id, "evening-star");
         let unique_ids: HashSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(unique_ids.len(), 18);
+        assert_eq!(unique_ids.len(), 22);
 
         let mut expected_keys: Vec<String> = presets[0].dark.keys().cloned().collect();
         expected_keys.sort();
@@ -1906,7 +2063,7 @@ mod tests {
         else {
             panic!("expected Ok");
         };
-        assert_eq!(cleaned.custom.base, "macos");
+        assert_eq!(cleaned.custom.base, "evening-star");
         assert_eq!(
             cleaned.custom.dark,
             HashMap::from([("text".into(), "#abcdef".into())])

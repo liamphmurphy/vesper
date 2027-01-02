@@ -44,7 +44,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
 
     public init(
         mode: AppearanceMode = .system,
-        palette: String = "macos",
+        palette: String = "evening-star",
         textSize: AppearanceTextSize = .default,
         contentTextScale: Double = 1.0,
         chatAvatarSize: AppearanceChatAvatarSize = .medium,
@@ -61,7 +61,7 @@ public struct AppearancePreference: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode = try c.decodeIfPresent(AppearanceMode.self, forKey: .mode) ?? .system
-        palette = try c.decodeIfPresent(String.self, forKey: .palette) ?? "macos"
+        palette = try c.decodeIfPresent(String.self, forKey: .palette) ?? "evening-star"
         textSize = try c.decodeIfPresent(AppearanceTextSize.self, forKey: .textSize) ?? .default
         contentTextScale = shSetClampContentTextScale(value: try c.decodeIfPresent(Double.self, forKey: .contentTextScale) ?? 1.0)
         chatAvatarSize = try c.decodeIfPresent(AppearanceChatAvatarSize.self, forKey: .chatAvatarSize) ?? .medium
