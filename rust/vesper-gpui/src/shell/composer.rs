@@ -698,7 +698,7 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .px_3()
-                        .py(px(5.))
+                        .py(px(3.))
                         .bg(rgb(hig::SUNKEN))
                         .border_b_1()
                         .border_color(rgb(hig::LINE))
@@ -720,9 +720,11 @@ impl Workspace {
                                     .text_color(rgb(hig::RED))
                                     .label("Discard…")
                                     .disabled(doc.pasting > 0)
-                                    .on_click(cx.listener(move |ws, _, w, cx| {
-                                        ws.discard_unsent(i, w, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |ws, _, w, cx| {
+                                            ws.discard_unsent(i, w, cx)
+                                        }),
+                                    ),
                             )
                         })
                         .when(doc.editing, |s| {
@@ -751,7 +753,7 @@ impl Workspace {
             .child(
                 div()
                     .px_3()
-                    .py(px(if personal { 11. } else { 8. }))
+                    .py(px(if personal { 10. } else { 7. }))
                     .when(
                         !doc.options.files.is_empty()
                             || !doc.options.context_refs.is_empty()

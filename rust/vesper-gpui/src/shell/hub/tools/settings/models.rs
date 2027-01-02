@@ -235,23 +235,26 @@ impl Workspace {
                 let h = key.clone();
                 let label_name = harness.label.clone();
                 header = header.child(
-                    hig::danger_action(("reset-tiers", i), format!("Reset {} tiers…", harness.label))
-                        .disabled(busy)
-                        .accessibility_label(format!("Reset {} tiers", harness.label))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let h = h.clone();
-                            s.form(
-                                format!("Reset {label_name} subagent tiers to defaults?"),
-                                "Reset tiers",
-                                vec![],
-                                w,
-                                cx,
-                                move |s, _, w, cx| {
-                                    s.set_tier(&h, None, w, cx);
-                                    Ok(())
-                                },
-                            )
-                        })),
+                    hig::danger_action(
+                        ("reset-tiers", i),
+                        format!("Reset {} tiers…", harness.label),
+                    )
+                    .disabled(busy)
+                    .accessibility_label(format!("Reset {} tiers", harness.label))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let h = h.clone();
+                        s.form(
+                            format!("Reset {label_name} subagent tiers to defaults?"),
+                            "Reset tiers",
+                            vec![],
+                            w,
+                            cx,
+                            move |s, _, w, cx| {
+                                s.set_tier(&h, None, w, cx);
+                                Ok(())
+                            },
+                        )
+                    })),
                 );
             }
             let mut block = pref_group().p_5().gap_4().child(header);

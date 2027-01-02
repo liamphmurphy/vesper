@@ -256,7 +256,13 @@ impl Workspace {
                         .child(a.label.clone()),
                 )
                 .when_some(plan, |v, p| {
-                    v.child(div().text_xs().truncate().text_color(rgb(style::SOFT)).child(p))
+                    v.child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(rgb(style::SOFT))
+                            .child(p),
+                    )
                 })
                 .child(div().flex_1())
                 .when(a.running > 0 && expanded, |b| {

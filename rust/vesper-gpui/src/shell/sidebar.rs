@@ -337,7 +337,7 @@ impl Workspace {
                 .mt_4()
                 .mb_1()
                 .px_1()
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(gpui::rgb(atm.frame_tertiary))
                 .child(title)
@@ -538,8 +538,7 @@ impl Workspace {
                                 })
                                 .when(!listing, |v| {
                                     v.hover(|v| {
-                                        v.bg(atm.frosted_bg())
-                                            .text_color(gpui::rgb(atm.frame_text))
+                                        v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text))
                                     })
                                 })
                                 .child(div().flex_1().child("Your spaces"))
@@ -573,9 +572,7 @@ impl Workspace {
                                 })
                                 .count();
                             let active = self.active_space() == Some(id.as_str());
-                            let dot_color = self
-                                .space_view
-                                .get("spaces")["spaces"]
+                            let dot_color = self.space_view.get("spaces")["spaces"]
                                 .as_array()
                                 .and_then(|rows| rows.iter().find(|r| r["id"] == id))
                                 .and_then(|r| r["color"].as_str())
@@ -606,8 +603,7 @@ impl Workspace {
                                 })
                                 .when(!active, |v| {
                                     v.hover(|v| {
-                                        v.bg(atm.frosted_bg())
-                                            .text_color(gpui::rgb(atm.frame_text))
+                                        v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text))
                                     })
                                 })
                                 .text_size(px(13.))
@@ -796,7 +792,7 @@ impl Workspace {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(11.5))
+                                            .text_size(px(12.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(gpui::rgb(atm.frame_text))
                                             .child(initial),

@@ -88,16 +88,14 @@ impl Workspace {
                     next.remove(i);
                     pref_row()
                         .child(meta(file.clone()).flex_1().min_w_0())
-                        .child(
-                            hig::danger_action(("remove-ca", i), "Remove").on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    s.preferences_request(
-                                        json!({"patch":{"stack":{"extraCaFiles":next}}}),
-                                        cx,
-                                    )
-                                },
-                            )),
-                        )
+                        .child(hig::danger_action(("remove-ca", i), "Remove").on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.preferences_request(
+                                    json!({"patch":{"stack":{"extraCaFiles":next}}}),
+                                    cx,
+                                )
+                            }),
+                        ))
                 });
                 return d
                     .child(

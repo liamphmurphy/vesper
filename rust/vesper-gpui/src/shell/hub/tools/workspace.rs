@@ -33,8 +33,7 @@ pub(super) fn strip_tab(
     active: bool,
 ) -> Button {
     let label: SharedString = text.into();
-    hig::hairline_tab(id, label.clone(), active)
-        .debug_selector(move || format!("hub-{label}"))
+    hig::hairline_tab(id, label.clone(), active).debug_selector(move || format!("hub-{label}"))
 }
 pub(super) fn inspector() -> Div {
     stack()

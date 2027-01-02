@@ -1756,13 +1756,16 @@ impl Workspace {
                                         }
                                         cx.notify();
                                     })
-                                    .when(state == "accepted", |b| {
-                                        b.bg(rgb(hig::POSITIVE))
-                                            .border_1()
-                                            .border_color(rgb(GREEN).opacity(0.4))
-                                            .text_color(rgb(GREEN))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    }),
+                                    .when(
+                                        state == "accepted",
+                                        |b| {
+                                            b.bg(rgb(hig::POSITIVE))
+                                                .border_1()
+                                                .border_color(rgb(GREEN).opacity(0.4))
+                                                .text_color(rgb(GREEN))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    ),
                                 )
                                 .child(
                                     link(("rev-op-rej", i), "Reject", cx, move |s, _, cx| {
@@ -1777,13 +1780,16 @@ impl Workspace {
                                         }
                                         cx.notify();
                                     })
-                                    .when(state == "rejected", |b| {
-                                        b.bg(rgb(hig::NEGATIVE))
-                                            .border_1()
-                                            .border_color(rgb(RED).opacity(0.4))
-                                            .text_color(rgb(RED))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    }),
+                                    .when(
+                                        state == "rejected",
+                                        |b| {
+                                            b.bg(rgb(hig::NEGATIVE))
+                                                .border_1()
+                                                .border_color(rgb(RED).opacity(0.4))
+                                                .text_color(rgb(RED))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    ),
                                 ),
                         ),
                 );

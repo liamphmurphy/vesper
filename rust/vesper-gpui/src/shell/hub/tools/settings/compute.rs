@@ -301,9 +301,7 @@ impl Workspace {
                     .disabled(busy)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.ask(
-                            format!(
-                                "Prune {title} cache? Packages will re-download on next use."
-                            ),
+                            format!("Prune {title} cache? Packages will re-download on next use."),
                             Method::POST,
                             "vm-deps/cache/prune".into(),
                             Some(json!({"kind": kind})),

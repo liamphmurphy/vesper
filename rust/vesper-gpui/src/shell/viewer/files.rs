@@ -290,11 +290,17 @@ impl RenderOnce for Files {
                                 .flex()
                                 .flex_col()
                                 .items_start()
-                                .child(div().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(name.clone()))
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(10.5))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
                                         .text_color(rgb(style::SOFT))
                                         .child(kind),
                                 ),
@@ -320,10 +326,7 @@ impl RenderOnce for Files {
                         ),
                 );
             }
-            return viewer.wrap(
-                div().w_full().pb_1().child(strip),
-                cx,
-            );
+            return viewer.wrap(div().w_full().pb_1().child(strip), cx);
         }
         let photo_focus = w.use_keyed_state("photo-focus", cx, |_, cx| {
             (cx.focus_handle(), cx.focus_handle())

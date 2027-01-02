@@ -745,10 +745,7 @@ impl Workspace {
                 if !s(space, "description").is_empty() {
                     screen = screen.child(hint(s(space, "description").to_owned()))
                 }
-                let mut tabs = line()
-                    .gap(px(4.))
-                    .border_b_1()
-                    .border_color(rgb(hig::LINE));
+                let mut tabs = line().gap(px(4.)).border_b_1().border_color(rgb(hig::LINE));
                 for (tab, name) in [
                     (Overview, "Overview"),
                     (Chats, "Chats"),

@@ -438,12 +438,12 @@ impl Workspace {
                         )
                         .disabled(locked)
                         .on_click(cx.listener(move |ws, _, _, cx| {
-                                let set = &mut ws.pages[i].proposals.connector_wisp_after;
-                                if !set.remove(&id_w) {
-                                    set.insert(id_w.clone());
-                                }
-                                cx.notify();
-                            })),
+                            let set = &mut ws.pages[i].proposals.connector_wisp_after;
+                            if !set.remove(&id_w) {
+                                set.insert(id_w.clone());
+                            }
+                            cx.notify();
+                        })),
                     ),
             );
         }

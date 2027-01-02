@@ -361,7 +361,7 @@ impl Workspace {
                     div()
                         .pt_2()
                         .pb_1()
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(hig::SOFT))
                         .child(bucket),
@@ -375,10 +375,7 @@ impl Workspace {
             } else if state == "failed" {
                 Some(hig::status_dot_label(hig::RED, "Failed"))
             } else if unread > 0 {
-                Some(hig::status_dot_label(
-                    hig::BLUE,
-                    format!("{unread} unread"),
-                ))
+                Some(hig::status_dot_label(hig::BLUE, format!("{unread} unread")))
             } else {
                 None
             };

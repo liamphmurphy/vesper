@@ -768,10 +768,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!active, |v| {
-                v.hover(|v| {
-                    v.bg(atm.frosted_bg())
-                        .text_color(gpui::rgb(atm.frame_text))
-                })
+                v.hover(|v| v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text)))
             })
             .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
             .cursor_pointer()
@@ -1027,19 +1024,15 @@ impl Workspace {
                     .tooltip("Command palette")
                     .icon(IconName::Search)
                     .when(wide_tool, |b| {
-                        b.min_w_0()
-                            .w(px(342.))
-                            .h(px(30.))
-                            .rounded(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(gpui::rgb(atm.frame_secondary))
-                                    .text_size(rems(0.8125))
-                                    .child("Search everywhere"),
-                            )
+                        b.min_w_0().w(px(342.)).h(px(30.)).rounded(px(8.)).child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(gpui::rgb(atm.frame_secondary))
+                                .text_size(rems(0.8125))
+                                .child("Search everywhere"),
+                        )
                     })
                     .when(!tight && (!personal || viewport.width >= px(920.)), |b| {
                         b.child(
@@ -1108,12 +1101,7 @@ impl Workspace {
                                 .h(px(14.))
                                 .flex()
                                 .justify_center()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(px(1.))
-                                        .bg(gpui::rgb(atm.frame_secondary)),
-                                ),
+                                .child(div().h_full().w(px(1.)).bg(gpui::rgb(atm.frame_secondary))),
                         )
                         .on_click(cx.listener(|ws, _, w, cx| ws.command(Split(false), w, cx))),
                 )
@@ -1174,10 +1162,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!active, |v| {
-                v.hover(|v| {
-                    v.bg(atm.frosted_bg())
-                        .text_color(gpui::rgb(atm.frame_text))
-                })
+                v.hover(|v| v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text)))
             })
             .child(
                 Icon::new(if personal && self.pages[index].saved {

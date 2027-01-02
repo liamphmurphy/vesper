@@ -1875,7 +1875,6 @@ impl Workspace {
         Some(
             div()
                 .debug_selector(|| "stream-task-mode-banner".into())
-                .pb_1()
                 .flex()
                 .items_center()
                 .gap(px(6.))

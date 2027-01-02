@@ -54,10 +54,46 @@ impl Workspace {
             // Curated Shell Atmosphere picker (Evening Star, Solstice, Twilight, Graphite)
             let dark_mode = crate::shell::palette::dark();
             let atmospheres = [
-                ("evening-star", "Evening Star", "Default", if dark_mode { (0x1a2038, 0x1a3136) } else { (0xe4ebf7, 0xebf3f2) }),
-                ("solstice", "Solstice", "Warm horizon", if dark_mode { (0x1a2034, 0x302820) } else { (0xeaecf5, 0xf5efe6) }),
-                ("twilight", "Twilight", "Dusk plum", if dark_mode { (0x231b35, 0x352224) } else { (0xebe7f5, 0xf5ece8) }),
-                ("graphite", "Graphite", "Pure neutral", if dark_mode { (0x131316, 0x18181b) } else { (0xf7f7f8, 0xfafafa) }),
+                (
+                    "evening-star",
+                    "Evening Star",
+                    "Default",
+                    if dark_mode {
+                        (0x1a2038, 0x1a3136)
+                    } else {
+                        (0xe4ebf7, 0xebf3f2)
+                    },
+                ),
+                (
+                    "solstice",
+                    "Solstice",
+                    "Warm horizon",
+                    if dark_mode {
+                        (0x1a2034, 0x302820)
+                    } else {
+                        (0xeaecf5, 0xf5efe6)
+                    },
+                ),
+                (
+                    "twilight",
+                    "Twilight",
+                    "Dusk plum",
+                    if dark_mode {
+                        (0x231b35, 0x352224)
+                    } else {
+                        (0xebe7f5, 0xf5ece8)
+                    },
+                ),
+                (
+                    "graphite",
+                    "Graphite",
+                    "Pure neutral",
+                    if dark_mode {
+                        (0x131316, 0x18181b)
+                    } else {
+                        (0xf7f7f8, 0xfafafa)
+                    },
+                ),
             ];
             let sheet_hex = if dark_mode { 0x18181b } else { 0xffffff };
             let mut atm_row = row().gap(px(8.)).w_full().flex_wrap();
@@ -81,11 +117,7 @@ impl Workspace {
                             .rounded(px(3.))
                             .bg(gpui::rgb(sheet_hex))
                             .border_1()
-                            .border_color(if dark_mode {
-                                gpui::rgb(0xffffff).opacity(0.10)
-                            } else {
-                                gpui::rgb(0x000000).opacity(0.08)
-                            }),
+                            .border_color(rgb(BORDER)),
                     );
                 atm_row = atm_row.child(
                     div().flex_1().min_w(px(120.)).child(
@@ -105,32 +137,28 @@ impl Workspace {
                             })
                             .debug_selector(move || format!("palette-tile-{id}"))
                             .child(
-                                stack()
-                                    .gap(px(4.))
-                                    .w_full()
-                                    .child(preview)
-                                    .child(
-                                        row()
-                                            .gap(px(5.))
-                                            .px(px(2.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT))
-                                                    .child(name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(if selected {
-                                                        BLUE
-                                                    } else {
-                                                        hig::SOFT
-                                                    }))
-                                                    .child(subtitle),
-                                            ),
-                                    ),
+                                stack().gap(px(4.)).w_full().child(preview).child(
+                                    row()
+                                        .gap(px(5.))
+                                        .px(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT))
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(rgb(if selected {
+                                                    BLUE
+                                                } else {
+                                                    hig::SOFT
+                                                }))
+                                                .child(subtitle),
+                                        ),
+                                ),
                             )
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 s.change_appearance(json!({"appearance":{"palette":id}}), w, cx)

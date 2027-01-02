@@ -727,16 +727,21 @@ impl Render for Workspace {
                 t.catalog.chat = chat_id;
             });
         }
-        let available = width
+        let sheet_x = 8. + if overlay || side <= 0. { 8. } else { 0. } + 2.;
+        let sheet_y = 8. + 2.;
+        let available = (width
+            - sheet_x
             - rail_width
             - (if overlay { 0. } else { side_width * side })
             - (if floating {
                 0.
             } else {
                 right_width * right + doc_right_width * doc_right
-            });
+            }))
+        .max(0.);
         let columns = if side_by_side { 2. } else { 1. };
-        let (doc_width, doc_height) = self.terminal_space(available, height - 52., columns, cx);
+        let (doc_width, doc_height) =
+            self.terminal_space(available, (height - 48. - sheet_y).max(0.), columns, cx);
         self.pane_width = doc_width / columns;
         self.pane_height = (doc_height / if split_vertical { 2. } else { 1. }).max(240.);
         let narrow = self.pane_width < 580. || side_by_side;
