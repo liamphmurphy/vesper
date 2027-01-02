@@ -12,7 +12,7 @@ fn row() -> Div {
 fn mono() -> Div {
     div()
         .font_family("Menlo")
-        .text_size(px(11.))
+        .text_size(px(12.))
         .text_color(rgb(MUTED))
 }
 
@@ -268,7 +268,7 @@ impl<'a> Card<'a> {
                 .px(px(15.))
                 .h(px(34.))
                 .pt_1()
-                .text_size(px(10.))
+                .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
                 .child(div().flex_1().child("GATE"))
@@ -309,7 +309,7 @@ impl<'a> Card<'a> {
                                     .px_1()
                                     .text_color(rgb(MUTED))
                                     .bg(rgb(TEXT).opacity(0.08))
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .child(group.to_string()),
                             ),
                     )

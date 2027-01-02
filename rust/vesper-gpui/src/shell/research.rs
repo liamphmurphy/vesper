@@ -15,26 +15,44 @@ impl Workspace {
         let base = format!("/api/v1/chats/{chat}/research");
         if let Some(job) = d.jobs.iter().find(|v| v["message_id"] == m.id) {
             let state = job["state"].as_str().unwrap_or_default();
-            ui = ui.child(format!(
-                "Research · {state} · {} sources read",
-                job["sources_read"].as_u64().unwrap_or(0)
-            ));
+            let display_state = match state {
+                "running" => "Running",
+                "completed" | "done" => "Completed",
+                "failed" | "error" => "Failed",
+                "stopped" | "cancelled" => "Stopped",
+                "queued" | "pending" => "Queued",
+                other => other,
+            };
+            ui = ui.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "Research · {display_state} · {} sources read",
+                        job["sources_read"].as_u64().unwrap_or(0)
+                    )),
+            );
             if state == "running"
                 && let Some(id) = job["id"].as_str()
             {
+                let mut bar = div().flex().flex_wrap().items_center().gap_2().pt_1();
                 for (action, label) in [("finish", "Finish early"), ("stop", "Stop without report")]
                 {
                     let path = format!("{base}/{id}/{action}");
-                    ui = ui.child(
-                        Button::new((action, n))
-                            .small()
-                            .label(label)
-                            .disabled(blocked)
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.update_research(i, path.clone(), None, w, cx)
-                            })),
-                    );
+                    let btn = if action == "stop" {
+                        style::danger_action((action, n), label)
+                    } else {
+                        Button::new((action, n)).ghost().small().label(label)
+                    };
+                    bar = bar.child(btn.disabled(blocked).on_click(cx.listener(
+                        move |this, _, w, cx| this.update_research(i, path.clone(), None, w, cx),
+                    )));
                 }
+                ui = ui.child(bar);
             }
         }
         ui

@@ -154,6 +154,7 @@ impl Workspace {
                 ))
                 .child(
                     Button::new(("cancel-upload", i))
+                        .ghost()
                         .small()
                         .label("Cancel")
                         .accessibility_label("Cancel upload")
@@ -177,6 +178,7 @@ impl Workspace {
             status = status
                 .child(
                     Button::new(("retry-send", i))
+                        .ghost()
                         .small()
                         .label(action)
                         .text_color(rgb(ORANGE))
@@ -188,6 +190,7 @@ impl Workspace {
                 .when(o.state == State::Unconfirmed, |v| {
                     v.child(
                         Button::new(("recover-send", i))
+                            .ghost()
                             .small()
                             .label("Recover draft…")
                             .disabled(d.pasting > 0)
@@ -197,6 +200,7 @@ impl Workspace {
                 .when(o.state != State::Unconfirmed, |v| {
                     v.child(
                         Button::new(("edit-unsent", i))
+                            .ghost()
                             .small()
                             .label("Edit draft")
                             .text_color(rgb(ORANGE))

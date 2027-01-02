@@ -163,7 +163,7 @@ fn detail(key: &str, data: &Value) -> Div {
             div()
                 .p_3()
                 .font_family("Menlo")
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .line_height(px(21.))
                 .text_color(rgb(crate::shell::TEXT))
                 .child(style::json_text(body)),

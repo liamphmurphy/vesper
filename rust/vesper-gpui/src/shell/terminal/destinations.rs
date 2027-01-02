@@ -641,7 +641,7 @@ impl Terminal {
                 .track_scroll(&self.catalog.scroll).children(rows.into_iter().enumerate().map(|(i,(label,choice))|{
                     let action=choice.clone();
                     let mut row=div().flex().items_center().w_full().gap_1().rounded_md().when(i==cursor,|v|v.bg(rgb(style::SELECTED)))
-                        .child(div().id(("destination",i)).flex_1().min_w_0().p_2().truncate().cursor_pointer().hover(|v|v.bg(rgb(style::HOVER)))
+                        .child(div().id(("destination",i)).tab_index(0).role(Role::Button).aria_label(label.clone()).focus(|v|v.border_2().border_color(rgb(style::BLUE))).flex_1().min_w_0().p_2().truncate().cursor_pointer().hover(|v|v.bg(rgb(style::HOVER)))
                             .child(label).on_click(cx.listener(move|t,_,w,cx|t.pick(action.clone(),w,cx))));
                     let aux=Button::new(("destination-action",i)).small().ghost();
                     match choice{

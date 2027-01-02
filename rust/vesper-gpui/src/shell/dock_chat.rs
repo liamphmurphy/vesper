@@ -1441,7 +1441,15 @@ impl Workspace {
         let session = page.and_then(|i| self.pages[i].session.as_ref());
         let running = session.is_some_and(|s| s.busy);
         if let Some(error) = session.and_then(|s| s.error) {
-            body = body.child(div().text_color(rgb(hig::BLUE)).child(error));
+            body = body.child(
+                div()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(rgb(hig::NEGATIVE))
+                    .text_xs()
+                    .text_color(rgb(hig::RED))
+                    .child(error),
+            );
         }
         if page.is_none_or(|i| {
             self.pages[i].page.messages.is_empty() && self.pages[i].card_count() == 0

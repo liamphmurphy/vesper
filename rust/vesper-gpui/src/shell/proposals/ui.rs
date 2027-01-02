@@ -1161,6 +1161,7 @@ impl Workspace {
         if editing.is_some() {
             bar = bar.child(
                 Button::new(format!("{key}-cancel"))
+                    .ghost()
                     .small()
                     .label("Cancel")
                     .on_click(cx.listener(move |ws, _, _, cx| {
@@ -1211,6 +1212,7 @@ impl Workspace {
             let href = format!("/library/{item}");
             bar = bar.child(
                 Button::new(format!("{key}-library"))
+                    .ghost()
                     .small()
                     .label("Open in Library")
                     .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
@@ -1264,6 +1266,9 @@ impl Workspace {
             } else {
                 label(&ticket, action)
             };
+            let primary = matches!(action, Approve | WorkflowChoice("approve") | Scope("once"));
+            let danger = matches!(action, Reject | WorkflowChoice("reject"))
+                || style::destructive(&text);
             let button = Button::new(format!("{key}-{action:?}"));
             #[cfg(all(test, feature = "snapshots"))]
             let button = button.debug_selector(move || format!("{kind:?}-{action:?}"));
@@ -1271,10 +1276,16 @@ impl Workspace {
                 button
                     .small()
                     .label(text)
-                    .when(
-                        matches!(action, Approve | WorkflowChoice("approve") | Scope("once")),
-                        |b| b.primary(),
-                    )
+                    .when(primary && !danger, |b| b.primary())
+                    .when(danger, |b| {
+                        b.ghost()
+                            .bg(rgb(style::NEGATIVE))
+                            .border_1()
+                            .border_color(rgb(style::RED).opacity(0.35))
+                            .text_color(rgb(style::RED))
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!primary && !danger, |b| b.ghost())
                     .disabled(
                         locked
                             || !possible

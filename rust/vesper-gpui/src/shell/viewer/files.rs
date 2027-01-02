@@ -532,6 +532,7 @@ impl RenderOnce for Files {
             controls = controls
                 .child(
                     Button::new("prev-file")
+                        .ghost()
                         .small()
                         .icon(Glyph::ChevronLeft)
                         .accessibility_label("Previous attachment")
@@ -541,6 +542,7 @@ impl RenderOnce for Files {
                 .child(format!("{} of {count}", index + 1))
                 .child(
                     Button::new("next-file")
+                        .ghost()
                         .small()
                         .icon(Glyph::ChevronRight)
                         .accessibility_label("Next attachment")

@@ -147,7 +147,7 @@ fn choice(
                     d.child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(MUTED))
                             .child(g),

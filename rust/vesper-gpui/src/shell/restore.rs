@@ -569,6 +569,7 @@ impl Workspace {
             if state.host_error {
                 row = row.child(
                     Button::new("restart-host")
+                        .ghost()
                         .small()
                         .label("Restart server")
                         .on_click(cx.listener(|_, _, _, cx| host::restart(cx))),
@@ -581,12 +582,14 @@ impl Workspace {
                 )
                 .child(
                     Button::new("forget")
+                        .danger()
                         .small()
                         .label("Sign out and quit")
                         .on_click(cx.listener(|this, _, _, cx| this.forget_login(cx))),
                 )
                 .child(
                     Button::new("stay")
+                        .ghost()
                         .small()
                         .label("Cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -600,6 +603,8 @@ impl Workspace {
                     .small()
                     .ghost()
                     .icon(IconName::Close)
+                    .tooltip("Dismiss")
+                    .accessibility_label("Dismiss warning")
                     .on_click(cx.listener(|ws, _, _, cx| {
                         ws.desktop.warning = None;
                         cx.notify()
@@ -608,6 +613,7 @@ impl Workspace {
         } else if state.expired {
             row = row.child("Session expired. Your drafts are safe.").child(
                 Button::new("reauth")
+                    .primary()
                     .small()
                     .label("Sign in")
                     .on_click(cx.listener(|ws, _, _, cx| {
@@ -620,6 +626,7 @@ impl Workspace {
         } else if state.offline {
             row = row.child("Offline · Reconnecting…").child(
                 Button::new("retry-desktop")
+                    .ghost()
                     .small()
                     .label("Retry")
                     .on_click(cx.listener(|this, _, w, cx| this.retry_connection(w, cx))),

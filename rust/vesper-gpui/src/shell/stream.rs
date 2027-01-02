@@ -960,6 +960,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new("stream-enable-tasks")
+                            .ghost()
                             .small()
                             .label("Background Tasks Settings")
                             .tooltip("Open Background Tasks settings")
@@ -999,6 +1000,7 @@ impl Workspace {
                     .child(
                         Button::new("stream-retry-ideas")
                             .debug_selector(|| "stream-retry-ideas".into())
+                            .ghost()
                             .small()
                             .label("Retry")
                             .tooltip("Retry loading task suggestions")
