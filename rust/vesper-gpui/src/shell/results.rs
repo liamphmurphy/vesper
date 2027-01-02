@@ -153,7 +153,7 @@ impl Output {
                             .w(px(if n == 2 { 31. } else { 40. }))
                             .h(px(2.))
                             .bg(rgb(if !checks && n == 0 {
-                                0x9ccfff
+                                style::BLUE
                             } else {
                                 style::SOFT
                             })),

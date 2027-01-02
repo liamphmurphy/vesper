@@ -1047,13 +1047,9 @@ impl RenderOnce for ArtifactLightbox {
             let arts = artifacts.clone();
             let cl = self.client.clone();
             controls = controls.child(
-                Button::new("artifact-compare-toggle")
+                style::quiet_filter_chip("artifact-compare-toggle", "Compare", compare)
                     .debug_selector(|| "artifact-compare-toggle".into())
-                    .small()
-                    .when(compare, |b| b.primary())
-                    .when(!compare, |b| b.outline())
                     .icon(Glyph::Columns2)
-                    .label("Compare")
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
                         st.update(cx, |s, cx| {

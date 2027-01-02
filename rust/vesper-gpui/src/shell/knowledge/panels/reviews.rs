@@ -129,18 +129,22 @@ impl Workspace {
         let page = &self.knowledge.page;
         let paused = page["paused"] == true;
         let direct = page["direct"] == true;
-        let mut modes = row();
+        let mut modes = style::segmented_bar();
         for (mode, name) in [(false, "Suggest edits"), (true, "Edit directly")] {
             modes = modes.child(
-                button(format!("permission-{mode}"), name, cx, move |ws, w, cx| {
+                style::segmented_item(
+                    SharedString::from(format!("permission-{mode}")),
+                    name,
+                    direct == mode,
+                )
+                .disabled(self.panel_locked() || paused || mode == direct)
+                .on_click(cx.listener(move |ws, _, w, cx| {
                     ws.write_panel(
                         vec![permissions(&ws.knowledge.page, Some(mode), None)],
                         w,
                         cx,
                     );
-                })
-                .when(direct == mode, |b| b.primary())
-                .disabled(self.panel_locked() || paused || mode == direct),
+                })),
             );
         }
         card()
