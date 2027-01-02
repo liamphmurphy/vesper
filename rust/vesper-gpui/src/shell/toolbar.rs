@@ -286,12 +286,12 @@ fn page_icon(page: usize) -> Icon {
     .size(px(14.))
 }
 
-fn divider() -> Div {
+fn divider(color: Rgba) -> Div {
     div()
-        .h(px(22.))
+        .h(px(18.))
         .w(px(1.))
-        .mx_2()
-        .bg(rgb(BORDER))
+        .mx(px(6.))
+        .bg(color)
         .flex_shrink_0()
 }
 
@@ -735,6 +735,7 @@ impl Workspace {
         let can_reopen = self.nav.can_reopen();
         let cannot_move = doc.route.is_some_and(|r| r != Route::Home) || doc.pasting != 0;
         let count = self.nav.len();
+        let atm = super::palette::atmosphere(self.hub.appearance.contrast);
         div()
             .id(("tab", index))
             .group("tab")
@@ -753,16 +754,25 @@ impl Workspace {
             .gap(px(6.))
             .w(px(if self.compact || active { 174. } else { 136. }))
             .min_w(rems(6.875))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .text_xs()
-            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .text_color(gpui::rgb(if active {
+                atm.frame_text
+            } else {
+                atm.frame_secondary
+            }))
             .when(active, |v| {
-                v.bg(rgb(hig::SELECTED))
-                    .border_b_2()
-                    .border_color(rgb(hig::BLUE))
+                v.bg(atm.frosted_pill())
+                    .border_1()
+                    .border_color(atm.frosted_border())
                     .font_weight(FontWeight::SEMIBOLD)
             })
-            .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
+            .when(!active, |v| {
+                v.hover(|v| {
+                    v.bg(atm.frosted_bg())
+                        .text_color(gpui::rgb(atm.frame_text))
+                })
+            })
             .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
             .cursor_pointer()
             .child(match cue {
@@ -956,16 +966,15 @@ impl Workspace {
         };
         let i = self.nav.current();
         let personal = self.personal_chat_view(i);
+        let atm = super::palette::atmosphere(self.hub.appearance.contrast);
         let toggle_inspector = button("Toggle Inspector", IconName::PanelRight, Inspector);
         div()
             .flex()
             .items_center()
-            .h(px(52.))
+            .h(px(48.))
             .flex_shrink_0()
             .pr_2()
-            .bg(rgb(hig::CHROME))
-            .border_b_1()
-            .border_color(rgb(crate::shell::BORDER))
+            .text_color(gpui::rgb(atm.frame_text))
             .child(
                 div()
                     .flex()
@@ -978,9 +987,7 @@ impl Workspace {
                     }))
                     .flex_shrink_0()
                     .pr_3()
-                    .mr_2()
-                    .border_r_1()
-                    .border_color(rgb(BORDER))
+                    .mr_1()
                     .child(drag())
                     .child(button("Toggle Sidebar", IconName::PanelLeft, Sidebar)),
             )
@@ -989,7 +996,7 @@ impl Workspace {
                 button("Forward", IconName::ChevronRight, Forward)
                     .disabled(!self.nav.can_step(false)),
             )
-            .child(divider())
+            .child(divider(atm.frosted_divider()))
             .child(self.tabs(cx))
             .when(!wide_tool, |v| {
                 v.child(button("New Tab", IconName::Plus, New))
@@ -1011,23 +1018,25 @@ impl Workspace {
                     .debug_selector(|| "global-search".into())
                     .ghost()
                     .small()
+                    .rounded(px(8.))
+                    .bg(atm.frosted_bg())
+                    .border_1()
+                    .border_color(atm.frosted_border())
+                    .text_color(gpui::rgb(atm.frame_secondary))
                     .accessibility_label("Command palette")
                     .tooltip("Command palette")
                     .icon(IconName::Search)
                     .when(wide_tool, |b| {
                         b.min_w_0()
                             .w(px(342.))
-                            .h(px(32.))
-                            .bg(rgb(hig::SUNKEN))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(rgb(BORDER))
+                            .h(px(30.))
+                            .rounded(px(8.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(gpui::rgb(atm.frame_secondary))
                                     .text_size(rems(0.8125))
                                     .child("Search everywhere"),
                             )
@@ -1036,8 +1045,9 @@ impl Workspace {
                         b.child(
                             div()
                                 .text_xs()
+                                .text_color(gpui::rgb(atm.frame_tertiary))
                                 .border_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(atm.frosted_border())
                                 .rounded(px(5.))
                                 .px_1()
                                 .child(if cfg!(target_os = "macos") {
@@ -1072,7 +1082,10 @@ impl Workspace {
                         gpui_kit_assets::IconName::SquareTerminal,
                     )
                     .when(self.terminal.read(cx).visible, |b| {
-                        b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                        b.bg(atm.frosted_pill())
+                            .border_1()
+                            .border_color(atm.frosted_border())
+                            .text_color(gpui::rgb(atm.frame_text))
                     })
                     .on_click(cx.listener(|ws, _, w, cx| {
                         ws.command(HostTerminal(terminal::Shortcut::Toggle), w, cx)
@@ -1090,17 +1103,22 @@ impl Workspace {
                             div()
                                 .border_1()
                                 .rounded_sm()
-                                .border_color(rgb(MUTED))
+                                .border_color(gpui::rgb(atm.frame_secondary))
                                 .w(px(16.))
                                 .h(px(14.))
                                 .flex()
                                 .justify_center()
-                                .child(div().h_full().w(px(1.)).bg(rgb(MUTED))),
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(1.))
+                                        .bg(gpui::rgb(atm.frame_secondary)),
+                                ),
                         )
                         .on_click(cx.listener(|ws, _, w, cx| ws.command(Split(false), w, cx))),
                 )
             })
-            .child(divider())
+            .child(divider(atm.frosted_divider()))
             .when(
                 workspace_tool
                     || self.pages[i].route.is_none()
@@ -1126,6 +1144,7 @@ impl Workspace {
         let label = cue.map_or_else(|| title.clone(), |c| format!("{title} — {}", c.label()));
         let subtitle = cue.filter(|c| *c != Cue::Unread);
         let still = self.hub.appearance.still || cx.reduce_motion();
+        let atm = super::palette::atmosphere(self.hub.appearance.contrast);
         div()
             .id(("side", index))
             .debug_selector(move || format!("side-{index}"))
@@ -1141,21 +1160,27 @@ impl Workspace {
             .gap(px(6.))
             .text_size(px(13.))
             .rounded(px(7.))
-            .text_color(rgb(MUTED))
+            .text_color(gpui::rgb(atm.frame_secondary))
             .when(cue == Some(Cue::Unread), |v| {
-                v.font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT))
+                v.font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::rgb(atm.frame_text))
             })
             .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
             .when(active, |v| {
-                v.bg(rgb(hig::SELECTED))
+                v.bg(atm.frosted_pill())
                     .border_l_2()
                     .border_color(rgb(hig::BLUE))
-                    .text_color(rgb(if personal { TEXT } else { hig::BLUE }))
+                    .text_color(gpui::rgb(atm.frame_text))
                     .font_weight(FontWeight::SEMIBOLD)
             })
-            .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
-            .child(style::icon(
-                if personal && self.pages[index].saved {
+            .when(!active, |v| {
+                v.hover(|v| {
+                    v.bg(atm.frosted_bg())
+                        .text_color(gpui::rgb(atm.frame_text))
+                })
+            })
+            .child(
+                Icon::new(if personal && self.pages[index].saved {
                     gpui_kit_assets::IconName::Pin
                 } else if index == NOTE {
                     gpui_kit_assets::IconName::BookOpen
@@ -1163,10 +1188,14 @@ impl Workspace {
                     gpui_kit_assets::IconName::Layers
                 } else {
                     gpui_kit_assets::IconName::MessageSquare
-                },
-                if active { style::BLUE } else { style::SOFT },
-                15.,
-            ))
+                })
+                .size(px(15.))
+                .text_color(if active {
+                    rgb(style::BLUE)
+                } else {
+                    gpui::rgb(atm.frame_tertiary)
+                }),
+            )
             .cursor_pointer()
             .child(
                 div()

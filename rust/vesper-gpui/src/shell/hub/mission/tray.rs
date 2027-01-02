@@ -17,6 +17,7 @@ impl Workspace {
         } else {
             m.badge
         };
+        let atm = crate::shell::palette::atmosphere(self.hub.appearance.contrast);
         let trigger = button(
             "needs-you",
             if decisions > 0 {
@@ -26,18 +27,32 @@ impl Workspace {
             },
         )
         .icon(Icon::new(Glyph::Inbox))
-        .h(px(30.))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(if m.tray { hig::SELECTED } else { SURFACE }))
+        .h(px(28.))
+        .rounded(px(8.))
+        .when(m.tray || decisions > 0, |v| {
+            v.border_1()
+                .border_color(if decisions > 0 {
+                    rgb(hig::ORANGE).opacity(0.4)
+                } else {
+                    atm.frosted_border()
+                })
+                .bg(if m.tray {
+                    atm.frosted_pill()
+                } else {
+                    rgb(hig::ORANGE).opacity(0.14)
+                })
+        })
         .accessibility_label(if decisions == 0 {
             "Needs you".into()
         } else {
             format!("Needs you, {decisions} decisions")
         })
         .tooltip("Needs you · Mission Control")
-        .when(decisions > 0, |v| v.text_color(rgb(BLUE)));
+        .text_color(if decisions > 0 {
+            rgb(hig::ORANGE)
+        } else {
+            gpui::rgb(atm.frame_secondary)
+        });
         let popup = |tabs: Div, body: Div| {
             bubble::popup(
                 "needs-tray",
