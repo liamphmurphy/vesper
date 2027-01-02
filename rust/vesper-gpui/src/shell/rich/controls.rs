@@ -43,17 +43,13 @@ pub(super) fn chip(
     action: impl Fn(&mut State) + 'static,
 ) -> Button {
     let state = state.clone();
-    Button::new(id)
-        .small()
-        .label(label)
-        .when(selected, frame::primary)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            state.update(cx, |s, cx| {
-                action(s);
-                cx.notify();
-            });
-        })
+    hig::quiet_filter_chip(id, label, selected).on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        state.update(cx, |s, cx| {
+            action(s);
+            cx.notify();
+        });
+    })
 }
 
 pub(super) fn fenced(code: &str, language: Option<&str>) -> String {
@@ -197,7 +193,7 @@ pub(super) fn choices(
                     } else {
                         rgb(MUTED)
                     })
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex()
                     .items_center()
@@ -365,7 +361,7 @@ pub(super) fn card_pill(label: impl Into<SharedString>, color: u32) -> Div {
         .bg(rgb(color).opacity(0.10))
         .text_color(rgb(color))
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.))
+        .text_size(px(12.))
         .px(px(7.))
         .py(px(3.))
         .child(label.into())
@@ -373,7 +369,7 @@ pub(super) fn card_pill(label: impl Into<SharedString>, color: u32) -> Div {
 
 pub(super) fn caption(label: impl Into<SharedString>, color: u32) -> Div {
     div()
-        .text_size(px(10.5))
+        .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(color))
         .child(label.into())

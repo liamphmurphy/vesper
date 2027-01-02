@@ -173,7 +173,7 @@ fn line_row(line: Option<&Line>, gutter: Gutter, prose: bool) -> Div {
             .flex_none()
             .min_w(px(25.))
             .text_right()
-            .text_size(px(11.))
+            .text_size(px(12.))
             .text_color(rgb(MUTED))
             .child(n.map(|x| x.to_string()).unwrap_or_default())
     };

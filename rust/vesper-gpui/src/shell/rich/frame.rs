@@ -10,39 +10,13 @@ pub(super) fn color(dusk: u32, role: u32) -> Rgba {
     }
 }
 
-/// The cards share a neutral charcoal surface and the same set of status inks.
-/// Respect custom, light and high contrast palette overrides.
+/// Resolve card surface and status ink directly through the active palette.
 pub(super) fn ink(role: u32) -> Rgba {
-    let dusk = match role {
-        hig::BLUE => 0xa4caff,
-        hig::GREEN => 0x85e1bf,
-        hig::ORANGE => 0xffc588,
-        hig::RED => 0xffa19e,
-        hig::VIOLET => 0xc6b4ff,
-        hig::RAISED => 0x313134,
-        hig::SUNKEN => 0x1e1e21,
-        hig::SELECTED => 0x303947,
-        SURFACE => 0x272729,
-        BORDER => 0x404043,
-        TEXT => 0xf5f5f7,
-        MUTED => 0xb1b1bb,
-        _ => return rgb(role),
-    };
-    color(dusk, role)
+    rgb(role)
 }
 
 pub(super) fn primary(button: Button) -> Button {
-    button
-        .primary()
-        .when(palette::raw(hig::BLUE) == hig::BLUE, |b| {
-            b.bg(ink(hig::BLUE))
-                .text_color(gpui::rgb(0x122641))
-                .border_color(gpui::transparent_black())
-                .h(px(33.))
-                .rounded(px(8.))
-                .px(px(11.))
-                .text_size(px(12.))
-        })
+    button.primary()
 }
 
 pub(super) fn measure(window: &mut Window, cx: &mut App) -> (f32, impl IntoElement + use<>) {

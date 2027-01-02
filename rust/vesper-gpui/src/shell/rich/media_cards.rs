@@ -252,7 +252,7 @@ fn photo_with_svg(
                         .py(px(1.5))
                         .rounded_md()
                         .bg(gpui::rgba(0x12131888))
-                        .text_size(px(10.))
+                        .text_size(px(12.))
                         .text_color(gpui::rgba(0xffffffb8))
                         .child("Illustration"),
                 ),
@@ -439,7 +439,7 @@ pub(super) fn products(
                     .left(px(11.))
                     .top(px(12.))
                     .right(px(42.))
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(gpui::rgb([0xb6d1ff, 0xffd1aa, 0xa2e7d1][i % 3]))
                     .when(has_art, |d| {
                         d.bg(gpui::rgba(0x12131877)).rounded_md().px_1()
@@ -460,7 +460,7 @@ pub(super) fn products(
             .flex_grow_1()
             .p(px(if compact && compare { 10. } else { 14. }))
             .gap(px(4.))
-            .children(item.brand.clone().map(|b| muted(b).text_size(px(11.))))
+            .children(item.brand.clone().map(|b| muted(b).text_size(px(12.))))
             .child(
                 strong(item.name.clone())
                     .text_size(px(if compact && compare { 14. } else { 16. }))
@@ -482,7 +482,7 @@ pub(super) fn products(
                     .pb_2()
                     .debug_selector(move || format!("spec-{i}-{n}"))
                     .when(!k.is_empty(), |d| {
-                        d.child(muted(k.to_owned()).text_size(px(11.)))
+                        d.child(muted(k.to_owned()).text_size(px(12.)))
                     })
                     .child(
                         div()
@@ -518,7 +518,7 @@ pub(super) fn products(
             .children(
                 item.msrp
                     .as_ref()
-                    .map(|p| muted(format!("{p} MSRP")).text_size(px(11.))),
+                    .map(|p| muted(format!("{p} MSRP")).text_size(px(12.))),
             )
             .when_some(link.filter(|u| safe_link(u)), |d, u| {
                 let url = u.to_owned();

@@ -379,7 +379,7 @@ impl Map {
                                     // Decorative duplicate of the button's accessible name.
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(px(12.))
                                             .truncate()
                                             .px(px(5.))
                                             .py(px(3.))

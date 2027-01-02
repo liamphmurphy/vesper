@@ -255,7 +255,7 @@ fn select_slot(
                 .gap(px(1.))
                 .size_full()
                 .when(!show_time, |d| d.justify_center())
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .line_height(px(13.))
                 .child(
                     strong(name)
@@ -269,7 +269,7 @@ fn select_slot(
                     d.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(10.))
+                            .text_size(px(12.))
                             .line_height(px(11.))
                             .truncate()
                             .child(slot.start.strftime("%H:%M").to_string()),
@@ -428,7 +428,7 @@ pub(in crate::shell::rich) fn week(
             strong(date.strftime("%a %-d").to_string())
                 .flex_1()
                 .text_center()
-                .text_size(px(11.))
+                .text_size(px(12.))
         }));
     let mut grid = stack()
         .gap(px(3.))
@@ -476,7 +476,7 @@ pub(in crate::shell::rich) fn week(
                             .top(px((timed.offset((hour * 60) as f64)
                                 - HOUR_LABEL_HEIGHT / 2.)
                                 .max(0.)))
-                            .text_size(px(10.))
+                            .text_size(px(12.))
                             .line_height(px(HOUR_LABEL_HEIGHT))
                             .text_color(rgb(MUTED))
                             .child(hour.to_string())

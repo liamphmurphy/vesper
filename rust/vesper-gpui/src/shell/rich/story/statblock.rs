@@ -93,7 +93,7 @@ pub(in crate::shell::rich) fn statblock(
                         .gap(px(4.))
                         .child(
                             strong(eyebrow.to_uppercase())
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(colors.gold),
                         )
                         .child(
@@ -168,7 +168,7 @@ pub(in crate::shell::rich) fn statblock(
                                 stack()
                                     .gap(px(4.))
                                     .items_center()
-                                    .child(strong(label.clone()).text_size(px(10.)))
+                                    .child(strong(label.clone()).text_size(px(12.)))
                                     .child(strong(ability.value.to_string()).text_size(px(16.)))
                                     .child(div().child(format!("{bonus:+}"))),
                             );

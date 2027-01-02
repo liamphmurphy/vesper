@@ -240,7 +240,7 @@ fn rule(text: String, color: Rgba) -> Div {
         .child(
             strong(text)
                 .max_w(relative(0.84))
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .line_height(px(16.)),
         )
         .child(div().flex_1().h(px(1.)).bg(color.opacity(0.7)))

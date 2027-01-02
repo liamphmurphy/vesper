@@ -273,7 +273,7 @@ impl View<'_> {
                 group
             }
             "Tabs" => {
-                let mut bar = row().border_b_1().border_color(rgb(hig::LINE));
+                let mut bar = row().gap_1().border_b_1().border_color(rgb(hig::LINE));
                 let index = self
                     .s
                     .ui_tabs
@@ -283,28 +283,17 @@ impl View<'_> {
                     .min(n.children.len().saturating_sub(1));
                 for (i, tab) in n.children.iter().enumerate() {
                     let active = index == i;
+                    let state = self.state.clone();
                     bar = bar.child(
-                        div()
-                            .pb_1()
-                            .border_b_2()
-                            .border_color(if active {
-                                rgb(hig::VIOLET)
-                            } else {
-                                gpui::transparent_black().into()
-                            })
-                            .child(
-                                chip(
-                                    ("tab", i),
-                                    tab.get("label").to_owned(),
-                                    false,
-                                    self.state,
-                                    move |s| {
-                                        s.ui_tabs.insert(id, i);
-                                    },
-                                )
-                                .ghost()
-                                .debug_selector(move || format!("ui-tab-{i}")),
-                            ),
+                        hig::hairline_tab(("tab", i), tab.get("label").to_owned(), active)
+                            .debug_selector(move || format!("ui-tab-{i}"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                state.update(cx, |s, cx| {
+                                    s.ui_tabs.insert(id, i);
+                                    cx.notify();
+                                });
+                            }),
                     );
                 }
                 stack().child(bar).children(

@@ -102,7 +102,7 @@ fn pill(label: impl Into<SharedString>, tone: u32) -> Div {
         .rounded(px(6.))
         .px(px(7.))
         .py(px(3.))
-        .text_size(px(11.))
+        .text_size(px(12.))
         .line_height(px(15.))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(frame::ink(tone).opacity(0.12))

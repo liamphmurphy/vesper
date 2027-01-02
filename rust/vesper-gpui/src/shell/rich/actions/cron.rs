@@ -104,7 +104,7 @@ pub(in crate::shell::rich) fn cron(base: Div, v: &RbCron, state: &Entity<State>,
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(6.))
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .bg(rgb(if active { hig::GREEN } else { MUTED })
                                         .opacity(if active { 0.25 } else { 0.08 }))

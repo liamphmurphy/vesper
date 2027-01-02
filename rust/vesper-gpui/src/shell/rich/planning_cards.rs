@@ -54,7 +54,7 @@ fn well() -> Div {
 
 fn pill(label: impl Into<SharedString>, tone: u32) -> Div {
     strong(label)
-        .text_size(px(11.))
+        .text_size(px(12.))
         .line_height(px(15.))
         .text_color(rgb(tone))
         .bg(rgb(hig::RAISED))

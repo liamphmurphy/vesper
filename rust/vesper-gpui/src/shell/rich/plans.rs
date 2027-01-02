@@ -202,6 +202,10 @@ pub(super) fn external(id: impl Into<ElementId>, caption: &str, url: &str) -> An
     let url = url.to_owned();
     div()
         .id(id)
+        .tab_index(0)
+        .role(Role::Link)
+        .aria_label(caption.to_owned())
+        .focus(|v| v.border_2().border_color(rgb(BLUE)))
         .cursor_pointer()
         .text_color(rgb(BLUE))
         .text_size(px(13.))
