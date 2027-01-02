@@ -12,6 +12,8 @@ use vesper_transport::{Method, Result, VesperHttpClient};
 pub struct SpaceSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,7 +160,12 @@ impl VesperApi {
                     .and_then(Value::as_str)
                     .unwrap_or("Untitled Space")
                     .to_string();
-                Some(SpaceSummary { id, name })
+                let color = v
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Some(SpaceSummary { id, name, color })
             })
             .collect())
     }

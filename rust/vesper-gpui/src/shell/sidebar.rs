@@ -572,19 +572,20 @@ impl Workspace {
                                 })
                                 .count();
                             let active = self.active_space() == Some(id.as_str());
-                            let dot_color = self.space_view.get("spaces")["spaces"]
-                                .as_array()
-                                .and_then(|rows| rows.iter().find(|r| r["id"] == id))
-                                .and_then(|r| r["color"].as_str())
-                                .map(|c| match c {
-                                    "green" | "emerald" | "teal" => hig::GREEN,
-                                    "orange" | "amber" | "yellow" => hig::ORANGE,
-                                    "red" | "rose" => hig::RED,
-                                    "purple" | "violet" => hig::VIOLET,
-                                    "pink" => hig::PINK,
-                                    _ => hig::BLUE,
-                                })
-                                .unwrap_or(hig::BLUE);
+                            let raw_color = space.color.as_deref().or_else(|| {
+                                self.space_view.get("spaces")["spaces"]
+                                    .as_array()
+                                    .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+                                    .and_then(|r| r["color"].as_str())
+                            });
+                            let dot_color = match raw_color {
+                                Some("green" | "emerald" | "teal") => hig::GREEN,
+                                Some("orange" | "amber" | "yellow") => hig::ORANGE,
+                                Some("red" | "rose") => hig::RED,
+                                Some("purple" | "violet") => hig::VIOLET,
+                                Some("pink") => hig::PINK,
+                                _ => hig::BLUE,
+                            };
                             div()
                                 .id(("space", i))
                                 .flex()
@@ -1051,10 +1052,12 @@ fn space_sidebar_scopes_chat_list_to_selected_space(cx: &mut TestAppContext) {
                 vesper_app_core::SpaceSummary {
                     id: "work".into(),
                     name: "Work".into(),
+                    color: None,
                 },
                 vesper_app_core::SpaceSummary {
                     id: "personal".into(),
                     name: "Personal".into(),
+                    color: None,
                 },
             ];
             ws.register_row(
@@ -1176,6 +1179,7 @@ fn your_spaces_heading_opens_the_full_list(cx: &mut TestAppContext) {
             ws.spaces = vec![vesper_app_core::SpaceSummary {
                 id: "work".into(),
                 name: "Work".into(),
+                color: None,
             }];
             ws
         });

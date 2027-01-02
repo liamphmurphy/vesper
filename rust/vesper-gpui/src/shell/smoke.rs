@@ -90,6 +90,7 @@ impl Workspace {
         self.spaces.push(vesper_app_core::SpaceSummary {
             id: "space".into(),
             name: "Vesper".into(),
+            color: Some("blue".into()),
         });
         self.models = json!([
             {"available":true,"harness":"claude-code","label":"Claude Code","models":[{"id":"default","label":"Default (recommended)","efforts":[]},{"id":"opus","label":"Opus 5.5","efforts":["low","medium","high"]}]},

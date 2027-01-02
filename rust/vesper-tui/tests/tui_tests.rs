@@ -141,6 +141,7 @@ fn picker_fuzzy_search_switch_chat_and_settings() {
     app.spaces.push(SpaceSummary {
         id: "sp-1".to_string(),
         name: "Vesper".to_string(),
+        color: None,
     });
     app.chats.push(ChatSummary {
         id: "chat-1".to_string(),
@@ -228,6 +229,7 @@ fn streaming_deltas_tool_activity_cancel_and_testbackend_snapshots() {
     app.spaces.push(SpaceSummary {
         id: "sp-1".to_string(),
         name: "Vesper".to_string(),
+        color: None,
     });
     let chat = ChatSummary {
         id: "chat-1".to_string(),
@@ -486,10 +488,12 @@ fn atelier_mouse_clicks_and_scroll_wheel_across_panes() {
         SpaceSummary {
             id: "sp-vesper".to_string(),
             name: "Vesper".to_string(),
+            color: None,
         },
         SpaceSummary {
             id: "sp-personal".to_string(),
             name: "Personal".to_string(),
+            color: None,
         },
     ];
     app.chats = vec![

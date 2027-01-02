@@ -68,22 +68,22 @@ impl Spaces {
         choices.sort_by_key(|(_, name)| name.to_lowercase());
         let mut bar = line();
         if choices.len() > 1 || self.get("history_persona").is_string() {
+            bar = bar.child(div().text_xs().text_color(rgb(hig::SOFT)).child("Persona"));
             choices.insert(0, ("", "All personas"));
             for (id, name) in choices {
                 let on = self.get("history_persona").as_str().unwrap_or_default() == id;
                 let id = id.to_owned();
-                bar = bar.child(selected(
-                    button(
-                        format!("history-{id}"),
+                bar = bar.child(
+                    hig::quiet_filter_chip(
+                        SharedString::from(format!("history-{id}")),
                         name.to_owned(),
-                        cx,
-                        move |this, _, cx| {
-                            this.space_view.data.insert("history_persona", json!(id));
-                            cx.notify()
-                        },
-                    ),
-                    on,
-                ));
+                        on,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.space_view.data.insert("history_persona", json!(id));
+                        cx.notify()
+                    })),
+                );
             }
         }
         bar

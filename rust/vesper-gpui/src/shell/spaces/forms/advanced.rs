@@ -375,14 +375,17 @@ impl Advanced {
             } else {
                 json!(!on)
             };
-            self.control(
-                key,
-                value,
-                format!("{} {label}", if on { "✓" } else { "○" }),
-                on,
-                cx,
-            )
-            .disabled(busy)
+            self.control(key, value, label.to_owned(), on, cx)
+                .icon(hig::icon(
+                    if on {
+                        gpui_kit_assets::IconName::SquareCheck
+                    } else {
+                        gpui_kit_assets::IconName::Square
+                    },
+                    if on { hig::BLUE } else { MUTED },
+                    14.,
+                ))
+                .disabled(busy)
         };
         for (title, checks) in [
             ("Pull request", &CHECKS[..5]),
@@ -616,6 +619,9 @@ impl Advanced {
                 ),
                 on,
             )
+            .when(locked, |b| {
+                b.tooltip("Locked to MicroVM by space policy")
+            })
             .disabled(busy || locked)
         };
         let mut hosts = line().child(pick("host_node_id", "", "Any online host".into(), cx));
@@ -672,12 +678,7 @@ impl Advanced {
             ))
             .child(pick("host_approval_mode", "auto", "Auto".into(), cx))
             .child(pick("host_approval_mode", "yolo", "Allow all".into(), cx));
-        let label = if locked {
-            "✓ Never allow host in this space"
-        } else {
-            "○ Never allow host in this space"
-        };
-        let lock = button("host-lock", label, cx, move |this, _, cx| {
+        let lock = button("host-lock", "Never allow host in this space", cx, move |this, _, cx| {
             if let Some(f) = &mut this.space_view.form {
                 f.options["host_locked"] = json!(!locked);
                 if !locked {
@@ -685,7 +686,16 @@ impl Advanced {
                 }
                 cx.notify()
             }
-        });
+        })
+        .icon(hig::icon(
+            if locked {
+                gpui_kit_assets::IconName::SquareCheck
+            } else {
+                gpui_kit_assets::IconName::Square
+            },
+            if locked { hig::BLUE } else { MUTED },
+            14.,
+        ));
         stack().child(heading("Execution"))
             .child(hint("Default backend for chats"))
             .child(backend)

@@ -51,31 +51,25 @@ fn status(chat: &Value) -> String {
 
 impl Spaces {
     fn filters(&self, options: &[&'static str], cx: &mut Cx) -> Div {
-        let mut bar = line().child(
-            div()
-                .flex_1()
-                .min_w(px(160.))
-                .child(Input::new(&self.search)),
-        );
+        let mut seg = hig::segmented_bar().flex_wrap();
         for &name in options {
-            bar = bar.child(selected(
-                button(
-                    format!("filter-{name}"),
-                    if self.id.is_some() && name == "All" {
-                        "Overview"
-                    } else {
-                        name
-                    },
-                    cx,
-                    move |this, _, cx| {
+            let active = self.filter == name;
+            seg = seg.child(
+                hig::segmented_item(SharedString::from(format!("filter-{name}")), name, active)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.space_view.filter = name;
                         cx.notify()
-                    },
-                ),
-                self.filter == name,
-            ));
+                    })),
+            );
         }
-        bar
+        line()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .child(Input::new(&self.search)),
+            )
+            .child(seg)
     }
     pub(super) fn more(&self, key: &'static str, cx: &mut Cx) -> Div {
         div().when(
@@ -242,7 +236,7 @@ impl Workspace {
                     stats.push(crate::shell::style::count(n, one, many))
                 }
             }
-            let mut card = panel()
+            let mut card = row_item()
                 .id(SharedString::from(format!("space-card-{id}")))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(hig::HOVER)))
@@ -251,15 +245,38 @@ impl Workspace {
                 )
                 .child(
                     line()
-                        .child(heading("●").text_color(tint(s(r, "color"))))
-                        .child(heading(name.to_owned()).flex_1())
-                        .child(hint(stats.join("  ·  "))),
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(tint(s(r, "color"))),
+                        )
+                        .child(heading(name.to_owned()).flex_1().truncate())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(hig::SOFT))
+                                .child(stats.join(" · ")),
+                        ),
                 );
             if !s(r, "description").is_empty() {
-                card = card.child(hint(s(r, "description").to_owned()))
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(s(r, "description").to_owned()),
+                )
             }
             if let Some(chat) = chats.first() {
-                card = card.child(hint(format!("Latest  ·  {}", s(chat, "title"))))
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(hig::SOFT))
+                        .truncate()
+                        .child(format!("Latest · {}", s(chat, "title"))),
+                )
             }
             found = true;
             cards = cards.child(card);
@@ -277,17 +294,25 @@ impl Workspace {
         let v = &self.space_view;
         let query = v.search.read(cx).value();
         let overview = v.filter == "All";
-        let mut controls = v.filters(&["All", "All chats", "Running", "Unread", "Failed"], cx);
+        let mut controls = v.filters(&["All chats", "Running", "Unread", "Failed"], cx);
         if !overview {
-            controls = controls.child(button(
-                "chat-order",
-                if v.oldest { "Oldest" } else { "Newest" },
-                cx,
-                |this, _, cx| {
-                    this.space_view.oldest = !this.space_view.oldest;
-                    cx.notify()
-                },
-            ));
+            controls = controls.child(
+                button(
+                    "chat-order",
+                    if v.oldest { "Oldest" } else { "Newest" },
+                    cx,
+                    |this, _, cx| {
+                        this.space_view.oldest = !this.space_view.oldest;
+                        cx.notify()
+                    },
+                )
+                .icon(hig::icon(
+                    gpui_kit_assets::IconName::ArrowUpDown,
+                    MUTED,
+                    13.,
+                ))
+                .tooltip("Toggle sort order"),
+            );
         }
         let mut body = stack().child(controls);
         let persona = v.get("history_persona").as_str().unwrap_or_default();

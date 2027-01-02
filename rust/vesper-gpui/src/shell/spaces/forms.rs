@@ -335,13 +335,15 @@ impl Workspace {
         };
         let toggle = |key: &'static str, label: &str, cx: &mut Cx| {
             let on = f.options[key] == true;
-            choice(
-                key,
-                String::new(),
-                format!("{} {label}", if on { "✓" } else { "○" }),
-                on,
-                cx,
-            )
+            choice(key, String::new(), label.into(), on, cx).icon(hig::icon(
+                if on {
+                    gpui_kit_assets::IconName::SquareCheck
+                } else {
+                    gpui_kit_assets::IconName::Square
+                },
+                if on { hig::BLUE } else { MUTED },
+                14.,
+            ))
         };
         match f.kind {
             Space => {
@@ -351,16 +353,17 @@ impl Workspace {
                 ] {
                     let on = f.options["color"] == color;
                     colors = colors.child(
-                        choice(
-                            "color",
-                            color.into(),
-                            if on { "✓".into() } else { "●".into() },
-                            on,
-                            cx,
-                        )
-                        .text_color(tint(color))
-                        .tooltip(color)
-                        .accessibility_label(color),
+                        choice("color", color.into(), String::new(), on, cx)
+                            .child(div().size(px(10.)).rounded_full().bg(tint(color)))
+                            .when(on, |b| {
+                                b.child(hig::icon(gpui_kit_assets::IconName::Check, TEXT, 12.))
+                            })
+                            .tooltip(color)
+                            .accessibility_label(if on {
+                                format!("{color}, selected")
+                            } else {
+                                color.to_owned()
+                            }),
                     );
                 }
                 let mut personas = line().child(choice(

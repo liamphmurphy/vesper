@@ -27,7 +27,13 @@ impl Spaces {
     ) -> Div {
         if self.confirm.as_ref() == Some(&path) {
             line()
-                .child(hint(prompt))
+                .px_2()
+                .py_1()
+                .rounded(px(8.))
+                .bg(rgb(hig::NEGATIVE))
+                .border_1()
+                .border_color(rgb(hig::RED).opacity(0.35))
+                .child(div().text_xs().text_color(rgb(TEXT)).child(prompt))
                 .child(
                     button(format!("cancel-{path}"), "Cancel", cx, |this, _, cx| {
                         this.space_view.confirm = None;
@@ -48,13 +54,12 @@ impl Spaces {
                 )
         } else {
             line().child(
-                button(format!("remove-{path}"), label, cx, move |this, _, cx| {
-                    this.space_view.confirm = Some(path.clone());
-                    cx.notify()
-                })
-                .ghost()
-                .text_color(rgb(hig::RED))
-                .disabled(self.saving),
+                hig::danger_action(SharedString::from(format!("remove-{path}")), label)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.space_view.confirm = Some(path.clone());
+                        cx.notify()
+                    })),
             )
         }
     }
@@ -137,8 +142,8 @@ impl Spaces {
                         num(space, "source_count")
                     )))
                     .child(hint(format!(
-                        "Execution  ·  {}{}",
-                        space["default_backend"].as_str().unwrap_or("microvm"),
+                        "Execution · {}{}",
+                        backend_label(space["default_backend"].as_str().unwrap_or("microvm")),
                         if space["host_locked"] == true {
                             " (locked)"
                         } else {
@@ -166,23 +171,26 @@ impl Spaces {
         );
         for repo in self.rows("repositories") {
             let path = format!("{}/repositories/{}", self.path(), s(repo, "id"));
+            let repo_name = short_repo(s(repo, "repo_url")).to_owned();
             repos = repos.child(
                 line()
-                    .child(hint(s(repo, "repo_url").to_owned()).flex_1())
+                    .py_1()
+                    .border_t_1()
+                    .border_color(rgb(hig::LINE))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .child(repo_name.clone()),
+                    )
                     .child(button(
                         format!("terminal-{path}"),
                         "Open in Terminal",
                         cx,
-                        {
-                            let name = s(repo, "repo_url")
-                                .trim_end_matches('/')
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or_default()
-                                .trim_end_matches(".git")
-                                .to_owned();
-                            move |ws, w, cx| ws.terminal_picker(name.clone(), w, cx)
-                        },
+                        move |ws, w, cx| ws.terminal_picker(repo_name.clone(), w, cx),
                     ))
                     .child(self.flag(
                         &path,
@@ -203,14 +211,19 @@ impl Spaces {
         for link in self.rows("links") {
             let path = format!("{}/knowledge/{}", self.path(), s(link, "id"));
             let mut row = line()
+                .py_1()
+                .border_t_1()
+                .border_color(rgb(hig::LINE))
                 .child(
                     hint(format!(
-                        "{}  ·  {}  ·  {} pages",
+                        "{} · {} · {} pages",
                         s(link, "path"),
-                        s(link, "kind"),
+                        state_label(s(link, "kind")),
                         num(link, "page_count")
                     ))
-                    .flex_1(),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
                 )
                 .child(self.flag(&path, link, "pinned", ("Pin", "Unpin"), cx));
             if link["kind"] == "folder" {
@@ -318,9 +331,6 @@ impl Workspace {
                     )))
                 }
                 body = body.child(v.source_picker(cx));
-                if v.filter != "All" {
-                    return body;
-                }
                 "sources"
             }
             Memory => {
@@ -415,7 +425,7 @@ impl Workspace {
             let id = s(r, "id");
             let path = format!("{}/{key}/{id}", v.path());
             let mut actions = line();
-            let mut row = panel();
+            let mut row = row_item().hover(|d| d.bg(rgb(hig::HOVER)));
             let mut chat = s(r, "chat_id");
             match v.tab {
                 Sources => {
@@ -430,11 +440,16 @@ impl Workspace {
                         num(r, "tokens"),
                         num(r, "size_bytes"),
                     );
-                    row = row.child(heading(name)).child(hint(format!(
-                        "{info}  ·  {}  {}",
-                        s(r, "delivery"),
-                        s(r, "url")
-                    )));
+                    let delivery = state_label(s(r, "delivery"));
+                    let url = s(r, "url");
+                    let meta = if url.is_empty() {
+                        format!("{info} · {delivery}")
+                    } else {
+                        format!("{info} · {delivery} · {url}")
+                    };
+                    row = row
+                        .child(heading(name).truncate())
+                        .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(meta));
                     actions = actions.child(v.remove_control(
                         path,
                         "Remove",
@@ -448,9 +463,19 @@ impl Workspace {
                     }
                     chat = s(r, "source_chat_id");
                     row = row
-                        .child(heading(s(r, "title").to_owned()))
-                        .child(hint(format!("{}  ·  {}", s(r, "type"), s(r, "summary"))))
-                        .child(s(r, "body").to_owned());
+                        .child(heading(s(r, "title").to_owned()).truncate())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(hig::SOFT))
+                                .truncate()
+                                .child(format!(
+                                    "{} · {}",
+                                    state_label(s(r, "type")),
+                                    s(r, "summary")
+                                )),
+                        )
+                        .child(div().text_sm().text_color(rgb(MUTED)).child(s(r, "body").to_owned()));
                     actions =
                         actions
                             .child(v.edit(Kind::Entry, "Edit", r, cx))
@@ -472,13 +497,27 @@ impl Workspace {
                             dirty: r["dirty"] == true,
                         },
                     );
+                    let repo_name = short_repo(s(r, "repo_url"));
                     row = row
-                        .child(heading(format!("{}  ·  {status}", s(r, "branch"))))
-                        .child(hint(format!(
-                            "{}  ·  {}",
-                            s(r, "repo_url"),
-                            s(r, "chat_title")
-                        )));
+                        .child(
+                            line()
+                                .child(heading(s(r, "branch").to_owned()).flex_1().truncate())
+                                .child(hig::status_dot_label(
+                                    if r["active"] == true {
+                                        hig::GREEN
+                                    } else {
+                                        hig::BLUE
+                                    },
+                                    status,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .truncate()
+                                .child(format!("{repo_name} · {}", s(r, "chat_title"))),
+                        );
                     if let Some(url) = r["pr_url"].as_str().filter(|u| u.starts_with("https://")) {
                         let url = url.to_owned();
                         actions = actions.child(button(
@@ -490,16 +529,37 @@ impl Workspace {
                     }
                 }
                 Coordinator => {
+                    let cstate = state_label(s(r, "coordinator_state"));
+                    let tone = match s(r, "coordinator_state") {
+                        "running" => hig::GREEN,
+                        "paused_budget" | "waiting_approval" => hig::ORANGE,
+                        "failed" => hig::RED,
+                        _ => hig::BLUE,
+                    };
                     row = row
-                        .child(heading(s(r, "title").to_owned()))
-                        .child(hint(format!(
-                            "{}  ·  {}  ·  {} tokens  ·  {} approvals",
-                            s(r, "coordinator_state"),
-                            s(r, "tier"),
-                            num(r, "tokens_used"),
-                            num(r, "pending_approvals")
-                        )))
-                        .child(s(r, "brief").to_owned());
+                        .child(
+                            line()
+                                .child(heading(s(r, "title").to_owned()).flex_1().truncate())
+                                .child(hig::status_dot_label(tone, cstate)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(hig::SOFT))
+                                .truncate()
+                                .child(format!(
+                                    "{} tier · {} tokens · {} approvals",
+                                    state_label(s(r, "tier")),
+                                    num(r, "tokens_used"),
+                                    num(r, "pending_approvals")
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(s(r, "brief").to_owned()),
+                        );
                     if r["coordinator_state"] == "paused_budget" {
                         actions = actions.child(v.budget_actions(chat, cx));
                     }

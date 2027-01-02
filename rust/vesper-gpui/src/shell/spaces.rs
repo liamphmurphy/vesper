@@ -581,6 +581,41 @@ fn panel() -> Div {
         .border_1()
         .border_color(rgb(hig::LINE))
 }
+fn row_item() -> Div {
+    stack()
+        .gap(px(4.))
+        .px_3()
+        .py(px(10.))
+        .rounded(px(8.))
+        .border_b_1()
+        .border_color(rgb(hig::LINE))
+}
+fn short_repo(url: &str) -> &str {
+    let tail = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
+    tail.strip_suffix(".git").unwrap_or(tail)
+}
+fn backend_label(raw: &str) -> &str {
+    match raw {
+        "microvm" | "" => "MicroVM",
+        "host" => "Host",
+        "contained" => "Sandboxed",
+        other => other,
+    }
+}
+fn state_label(raw: &str) -> String {
+    match raw {
+        "paused_budget" => "Budget paused".into(),
+        "waiting_approval" => "Waiting approval".into(),
+        "in_progress" => "In progress".into(),
+        other => {
+            let mut text = other.replace('_', " ");
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            text
+        }
+    }
+}
 fn hint(text: impl Into<SharedString>) -> Div {
     div()
         .text_sm()
@@ -710,27 +745,60 @@ impl Workspace {
                 .child(hint("Connect to Vesper to open your spaces."));
         } else {
             if v.form.is_none() {
+                if v.saving || !v.loading.is_empty() {
+                    top = top.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(hig::SOFT))
+                            .child(if v.saving { "Saving…" } else { "Updating…" }),
+                    );
+                }
                 if v.tab == Sources && v.id.is_some() {
                     top = top.child(
                         button("source-upload", "Upload file…", cx, Self::upload_source)
+                            .icon(gpui_kit_assets::IconName::Upload)
                             .tooltip("Up to 20 MB")
                             .disabled(v.saving),
                     );
                 }
                 top = top.child(
-                    button("refresh-spaces", "Refresh", cx, |this, w, cx| {
-                        let v = &this.space_view;
-                        this.load_space_tab(v.id.clone(), v.tab, w, cx)
-                    })
-                    .disabled(v.saving),
+                    Button::new("refresh-spaces")
+                        .ghost()
+                        .small()
+                        .icon(hig::icon(
+                            gpui_kit_assets::IconName::RefreshCw,
+                            MUTED,
+                            14.,
+                        ))
+                        .tooltip("Refresh")
+                        .accessibility_label("Refresh")
+                        .disabled(v.saving)
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            let v = &this.space_view;
+                            this.load_space_tab(v.id.clone(), v.tab, w, cx)
+                        })),
                 );
                 if let Some(key) = v.id.clone() {
-                    top = top.child(button(
-                        "space-related",
-                        "Related…",
-                        cx,
-                        move |s, w, cx| s.related_items("space", key.clone(), w, cx),
-                    ));
+                    top = top
+                        .child(
+                            button("space-related", "Related", cx, move |s, w, cx| {
+                                s.related_items("space", key.clone(), w, cx)
+                            })
+                            .icon(hig::icon(gpui_kit_assets::IconName::Link2, MUTED, 14.))
+                            .tooltip("Related items"),
+                        )
+                        .child(
+                            button("tab-Settings", "Settings", cx, |this, w, cx| {
+                                this.edit_space(w, cx)
+                            })
+                            .icon(hig::icon(
+                                gpui_kit_assets::IconName::Settings,
+                                MUTED,
+                                14.,
+                            ))
+                            .tooltip("Space settings")
+                            .disabled(v.saving),
+                        );
                 } else {
                     top = top.child(
                         button("create-space", "New space", cx, |this, w, cx| {
@@ -771,22 +839,7 @@ impl Workspace {
                         })),
                     );
                 }
-                tabs = tabs.child(div().flex_1()).child(
-                    hig::hairline_tab(
-                        SharedString::from("tab-Settings"),
-                        "Settings",
-                        v.tab == Settings,
-                    )
-                    .disabled(v.saving)
-                    .on_click(cx.listener(|this, _, w, cx| this.edit_space(w, cx))),
-                );
                 screen = screen.child(tabs);
-            }
-            if v.saving {
-                screen = screen.child(hint("Saving…"))
-            }
-            if !v.loading.is_empty() {
-                screen = screen.child(hint("Loading…"))
             }
             if let Some(e) = v.error {
                 screen = screen.child(hint(e).text_color(rgb(hig::RED)))

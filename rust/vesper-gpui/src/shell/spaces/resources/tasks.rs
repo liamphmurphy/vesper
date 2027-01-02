@@ -46,27 +46,39 @@ impl Workspace {
             if tasks.is_empty() {
                 continue;
             }
-            let title = format!("{name}  ·  {}", tasks.len());
-            let mut group = panel();
+            let title = format!("{name} · {}", tasks.len());
+            let mut group = stack().gap_1().pt_2();
             if name == "Completed" && query.trim().is_empty() {
                 let expanded = v.get("show_completed") == true;
-                group = group.child(line().child(button(
-                    "show-completed",
-                    format!("{} {title}", if expanded { "▾" } else { "▸" }),
-                    cx,
-                    move |this, _, cx| {
+                group = group.child(line().child(
+                    button("show-completed", title, cx, move |this, _, cx| {
                         this.space_view
                             .data
                             .insert("show_completed", json!(!expanded));
                         cx.notify()
-                    },
-                )));
+                    })
+                    .icon(hig::icon(
+                        if expanded {
+                            gpui_kit_assets::IconName::ChevronDown
+                        } else {
+                            gpui_kit_assets::IconName::ChevronRight
+                        },
+                        hig::SOFT,
+                        13.,
+                    )),
+                ));
                 if !expanded {
                     body = body.child(group);
                     continue;
                 }
             } else {
-                group = group.child(heading(title));
+                group = group.child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(hig::SOFT))
+                        .child(title),
+                );
             }
             body =
                 body.child(group.children(tasks.into_iter().map(|t| self.space_task_row(t, cx))));
@@ -108,11 +120,19 @@ impl Workspace {
             .when(!s(t, "chat_title").is_empty(), |d| {
                 d.child(hint(s(t, "chat_title").to_owned()))
             });
-        line().child(details).child(
-            actions
-                .child(v.edit(Kind::Task, "Edit", t, cx))
-                .child(v.remove_control(path, "Delete task", "Delete this task?", cx)),
-        )
+        line()
+            .px_3()
+            .py(px(10.))
+            .rounded(px(8.))
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
+            .hover(|d| d.bg(rgb(hig::HOVER)))
+            .child(details)
+            .child(
+                actions
+                    .child(v.edit(Kind::Task, "Edit", t, cx))
+                    .child(v.remove_control(path, "Delete task", "Delete this task?", cx)),
+            )
     }
 
     pub(in crate::shell::spaces) fn start_task_chat(
