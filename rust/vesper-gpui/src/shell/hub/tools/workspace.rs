@@ -11,7 +11,7 @@ pub(super) fn meta(s: impl Into<SharedString>) -> Div {
     muted(s).text_size(rems(13. / 16.))
 }
 pub(super) fn rule() -> Div {
-    div().h(px(1.)).w_full().flex_none().bg(rgb(BORDER))
+    div().h(px(1.)).w_full().flex_none().bg(rgb(hig::LINE))
 }
 pub(super) fn panel() -> Div {
     stack()

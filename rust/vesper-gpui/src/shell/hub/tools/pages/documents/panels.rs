@@ -53,8 +53,12 @@ impl Workspace {
         let owner = cx.weak_entity();
         let key = doc.id.clone();
         let overflow = Button::new("document-tools")
+            .ghost()
             .small()
-            .label("Tools ▾")
+            .label("Tools")
+            .icon(Icon::new(Glyph::Wrench).size(px(13.)))
+            .tooltip("Document tools & actions")
+            .accessibility_label("Document tools")
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 type Tool = fn(&mut Workspace, &mut Window, &mut Cx);
                 let tools: [(&str, Tool); 3] = [
@@ -587,6 +591,10 @@ impl Workspace {
                     let id = id.clone();
                     move || format!("layer-tree-{id}")
                 })
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(format!("Layer {label_txt}"))
+                .focus(|v| v.border_2().border_color(rgb(BLUE)))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -620,6 +628,14 @@ impl Workspace {
                             let id = id.clone();
                             move || format!("layer-fold-{id}")
                         })
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(if collapsed {
+                            "Expand layer children"
+                        } else {
+                            "Collapse layer children"
+                        })
+                        .focus(|v| v.border_2().border_color(rgb(BLUE)))
                         .w(px(16.))
                         .text_xs()
                         .text_color(rgb(MUTED))
@@ -656,6 +672,10 @@ impl Workspace {
                             let id = id.clone();
                             move || format!("layer-eye-{id}")
                         })
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(if hidden { "Show layer" } else { "Hide layer" })
+                        .focus(|v| v.border_2().border_color(rgb(BLUE)))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -680,6 +700,10 @@ impl Workspace {
                             let id = id.clone();
                             move || format!("layer-lock-{id}")
                         })
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(if locked { "Unlock layer" } else { "Lock layer" })
+                        .focus(|v| v.border_2().border_color(rgb(BLUE)))
                         .flex()
                         .items_center()
                         .justify_center()

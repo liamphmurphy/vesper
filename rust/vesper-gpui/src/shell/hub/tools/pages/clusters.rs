@@ -305,6 +305,9 @@ fn table_row_shell(
 ) -> Stateful<Div> {
     let row_el = div()
         .id(id)
+        .tab_index(0)
+        .role(Role::Button)
+        .focus(|d| d.border_2().border_color(rgb(BLUE)))
         .w_full()
         .px(px(10.))
         .py(px(8.))

@@ -72,23 +72,33 @@ impl Workspace {
             },
         )
         .line("Knowledge folder", field(&v, "knowledge_prefix"), w, cx)
-        .pick(
+        .choices(
             "Direction",
-            &["bidirectional", "pull_only", "push_only"],
-            if new {
-                "bidirectional"
+            vec![
+                ("bidirectional".into(), "Bidirectional".into()),
+                ("pull_only".into(), "Pull only".into()),
+                ("push_only".into(), "Push only".into()),
+            ],
+            vec![if new {
+                "bidirectional".into()
             } else {
-                field(&v, "direction")
-            },
+                field(&v, "direction").into()
+            }],
+            false,
         )
-        .pick(
+        .choices(
             "Conflict policy",
-            &["keep_both", "local_wins", "vesper_wins"],
-            if new {
-                "keep_both"
+            vec![
+                ("keep_both".into(), "Keep both".into()),
+                ("local_wins".into(), "Local wins".into()),
+                ("vesper_wins".into(), "Vesper wins".into()),
+            ],
+            vec![if new {
+                "keep_both".into()
             } else {
-                field(&v, "conflict_policy")
-            },
+                field(&v, "conflict_policy").into()
+            }],
+            false,
         );
         if new {
             sh = sh.path("Local folder", false, true, w, cx)

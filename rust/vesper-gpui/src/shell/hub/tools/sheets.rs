@@ -289,15 +289,11 @@ impl Workspace {
                     let mut group = row().flex_wrap();
                     for (j, (id, text)) in opts.iter().enumerate() {
                         let selected = chosen.contains(id);
-                        let caption = if selected {
-                            format!("✓ {text}")
-                        } else {
-                            text.clone()
-                        };
                         let key = id.clone();
                         let multi = *multi;
                         group = group.child(
-                            tab(format!("option-{i}-{j}"), caption, selected)
+                            tab(format!("option-{i}-{j}"), text.clone(), selected)
+                                .when(selected, |b| b.icon(hig::icon(Glyph::Check, BLUE, 13.)))
                                 .disabled(sh.busy)
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if let Some((_, Control::Options(_, v, _))) = s
@@ -352,7 +348,7 @@ impl Workspace {
                 .occlude()
                 .track_focus(sh.focus.as_ref()?)
                 .bg(rgb(hig::SUNKEN).opacity(0.62))
-                .text_size(px(13.))
+                .text_size(rems(13. / 16.))
                 .text_color(rgb(TEXT))
                 .p_4()
                 .items_center()

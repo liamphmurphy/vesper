@@ -167,17 +167,11 @@ impl Workspace {
                     let mut line = row().child(
                         muted(format!("{} · {} min", title(lesson), n(lesson, "minutes"))).flex_1(),
                     );
-                    for (dir, name) in [
-                        (-1, "↑"),
-                        (1, "↓"),
-                        (
-                            0,
-                            if lesson["known"] == true {
-                                "✓ Known"
-                            } else {
-                                "Known"
-                            },
-                        ),
+                    let known = lesson["known"] == true;
+                    for (dir, name, tip) in [
+                        (-1, "↑", "Move lesson up"),
+                        (1, "↓", "Move lesson down"),
+                        (0, "Known", "Toggle already known"),
                     ] {
                         let key = key.clone();
                         let save = format!("{path}/outline");
@@ -186,6 +180,13 @@ impl Workspace {
                                 let data =
                                     outline_edit(&s.hub.data("Course")["outline"], &key, dir);
                                 s.hub_write(Method::PUT, save.clone(), Some(data), w, cx)
+                            })
+                            .tooltip(tip)
+                            .accessibility_label(tip)
+                            .when(dir == 0 && known, |b| {
+                                b.icon(hig::icon(Glyph::Check, GREEN, 13.))
+                                    .bg(rgb(hig::SELECTED))
+                                    .text_color(rgb(TEXT))
                             })
                             .disabled(self.hub.busy),
                         );

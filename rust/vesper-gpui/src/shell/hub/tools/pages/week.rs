@@ -881,7 +881,7 @@ impl Workspace {
                     u32::from_str_radix(field(v, "calendar_color").trim_start_matches('#'), 16)
                         .ok()
                         .filter(|c| *c <= 0xffffff)
-                        .unwrap_or([BLUE, 0x90cfff, GREEN, hig::PINK][i % 4]);
+                        .unwrap_or([BLUE, hig::VIOLET, GREEN, hig::PINK][i % 4]);
                 blocks.push(Block {
                     title: field(v, "title"),
                     slot,

@@ -1367,8 +1367,10 @@ impl Workspace {
                         .py(px(2.))
                         .rounded_full()
                         .bg(rgb(kind_color))
-                        .text_color(rgb(0xffffff))
-                        .text_size(px(11.))
+                        .text_color(gpui::rgb(crate::shell::palette::foreground(
+                            crate::shell::palette::raw(kind_color),
+                        )))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)
                         .child(badge_num.to_string()),
                 );
@@ -1437,7 +1439,15 @@ impl Workspace {
                             cx.notify();
                         }
                     })
-                    .when(bold, |b| b.primary()),
+                    .tooltip("Bold")
+                    .accessibility_label("Bold")
+                    .when(bold, |b| {
+                        b.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(TEXT))
+                            .font_weight(FontWeight::BOLD)
+                    }),
                 )
                 .child(
                     link("inl-italic", "I", cx, |s, _, cx| {
@@ -1453,7 +1463,15 @@ impl Workspace {
                             cx.notify();
                         }
                     })
-                    .when(italic, |b| b.primary()),
+                    .tooltip("Italic")
+                    .accessibility_label("Italic")
+                    .when(italic, |b| {
+                        b.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    }),
                 )
                 .child(link(
                     "inl-align",
