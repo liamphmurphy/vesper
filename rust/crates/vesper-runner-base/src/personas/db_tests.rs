@@ -54,6 +54,7 @@ async fn personas_create_update_default_and_delete() {
     };
     let seeded = svc.default(o).await.unwrap().unwrap();
     assert_eq!(seeded.name, "Assistant");
+    assert!(seeded.stream_enabled);
 
     let coder = svc
         .create(
@@ -82,10 +83,29 @@ async fn personas_create_update_default_and_delete() {
         (coder.default_harness.as_str(), coder.default_model.as_str()),
         ("codex", "gpt-5")
     );
-    assert!(coder.is_default && coder.can_code && coder.suggest_followups);
+    assert!(coder.is_default && coder.can_code && coder.suggest_followups && coder.stream_enabled);
     assert_eq!(coder.pr_gates["preset"], "fast");
     assert_eq!(coder.vm_deps, serde_json::json!({}));
     assert!(!svc.get(o, seeded.id).await.unwrap().is_default);
+
+    // Non-default personas default to stream_enabled = false until opted in.
+    let helper = svc.create(o, &input("Helper")).await.unwrap();
+    assert!(!helper.is_default);
+    assert!(!helper.stream_enabled);
+    let opted_in = svc
+        .update(
+            o,
+            helper.id,
+            &Patch {
+                revision: helper.revision,
+                stream_enabled: Some(true),
+                ..Patch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(opted_in.stream_enabled);
+    svc.delete(o, opted_in.id, None).await.unwrap();
 
     // Names are unique per person, case-insensitively and trimmed.
     match svc.create(o, &input("  coder ")).await {

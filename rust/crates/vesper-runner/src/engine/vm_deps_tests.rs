@@ -329,6 +329,7 @@ async fn vm_deps_tick_installs_approved_packages_and_capability() {
             default_model: String::new(),
             default_effort: String::new(),
             suggest_followups: None,
+            stream_enabled: None,
             pr_gates: None,
             vm_deps: Some(persona_cfg),
         },

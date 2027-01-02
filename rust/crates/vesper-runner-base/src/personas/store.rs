@@ -43,6 +43,8 @@ pub struct Persona {
     pub voice_name: String,
     pub voice_style: String,
     pub suggest_followups: bool,
+    /// Whether this persona's continuous Stream is enabled and shown in the sidebar.
+    pub stream_enabled: bool,
     /// jsonb: a `prgates.Policy`.
     pub pr_gates: serde_json::Value,
     /// jsonb: a `vmdeps.PersonaConfig`.
@@ -175,6 +177,8 @@ pub struct CreatePersonaParams {
     pub default_effort: String,
     /// `None` takes the column default (true).
     pub suggest_followups: Option<bool>,
+    /// `None` enables streams only when `is_default` is true.
+    pub stream_enabled: Option<bool>,
     /// `None` stores `{}`.
     pub pr_gates: Option<serde_json::Value>,
     /// `None` stores `{}`.
@@ -187,8 +191,8 @@ pub async fn create_persona<'e>(
     p: &CreatePersonaParams,
 ) -> sqlx::Result<Persona> {
     sqlx::query_as(
-        "INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, vm_deps)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::jsonb, '{}'::jsonb)) RETURNING *",
+        "INSERT INTO personas (workspace_id, user_id, name, tone, color, custom_instructions, is_default, can_code, can_generate_images, repos, can_create_personas, can_create_svgs, can_create_workflows, can_create_connectors, default_harness, default_model, default_effort, suggest_followups, pr_gates, vm_deps, stream_enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::boolean, true), COALESCE($19::jsonb, '{}'::jsonb), COALESCE($20::jsonb, '{}'::jsonb), COALESCE($21::boolean, $7::boolean)) RETURNING *",
     )
     .bind(p.workspace_id)
     .bind(p.user_id)
@@ -210,6 +214,7 @@ pub async fn create_persona<'e>(
     .bind(p.suggest_followups)
     .bind(&p.pr_gates)
     .bind(&p.vm_deps)
+    .bind(p.stream_enabled)
     .fetch_one(db)
     .await
 }
@@ -334,6 +339,7 @@ pub struct UpdatePersonaParams {
     pub repos: Option<Vec<String>>,
     pub in_chat_list: Option<bool>,
     pub suggest_followups: Option<bool>,
+    pub stream_enabled: Option<bool>,
     pub default_harness: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
@@ -373,6 +379,7 @@ pub async fn update_persona<'e>(
            voice_style = COALESCE($23::text, voice_style),
            pr_gates = COALESCE($24::jsonb, pr_gates),
            vm_deps = COALESCE($25::jsonb, vm_deps),
+           stream_enabled = COALESCE($26::boolean, stream_enabled),
            revision = revision + 1, updated_at = now()
          WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND revision = $4
          RETURNING *",
@@ -402,6 +409,7 @@ pub async fn update_persona<'e>(
     .bind(&p.voice_style)
     .bind(&p.pr_gates)
     .bind(&p.vm_deps)
+    .bind(p.stream_enabled)
     .fetch_optional(db)
     .await
 }
@@ -573,9 +581,9 @@ pub async fn seed_default_persona<'e>(
 ) -> sqlx::Result<Option<Persona>> {
     sqlx::query_as(
         "INSERT INTO personas (workspace_id, user_id, name, is_default,
-             can_code, can_generate_images, can_create_personas, can_create_svgs,
-             can_create_workflows, can_create_connectors)
-         VALUES ($1, $2, 'Assistant', true, true, true, true, true, true, true)
+             stream_enabled, can_code, can_generate_images, can_create_personas,
+             can_create_svgs, can_create_workflows, can_create_connectors)
+         VALUES ($1, $2, 'Assistant', true, true, true, true, true, true, true, true)
          ON CONFLICT DO NOTHING RETURNING *",
     )
     .bind(workspace_id)

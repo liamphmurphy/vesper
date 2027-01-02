@@ -958,23 +958,30 @@ impl Service {
     }
 
     /// Returns the user's active continuous Stream for a Persona, creating a
-    /// slim personal Stream if none exists yet.
+    /// slim personal Stream if none exists yet. Requires the persona to have
+    /// `stream_enabled` set.
     pub async fn get_or_create_persona_stream(
         &self,
         ws: Uuid,
         user: Uuid,
         persona_id: Uuid,
     ) -> Result<ChatSession, AppError> {
+        let persona = get_persona(&self.pool, persona_id, ws, user)
+            .await
+            .map_err(db)?
+            .ok_or(AppError::NotFound)?;
+        if !persona.stream_enabled {
+            return Err(AppError::invalid(
+                "stream_enabled",
+                "Persona stream is not enabled for this persona",
+            ));
+        }
         if let Some(existing) = qc::get_persona_stream_session(&self.pool, ws, user, persona_id)
             .await
             .map_err(db)?
         {
             return Ok(existing);
         }
-        let persona = get_persona(&self.pool, persona_id, ws, user)
-            .await
-            .map_err(db)?
-            .ok_or(AppError::NotFound)?;
         let created = self
             .start_chat(
                 ws,

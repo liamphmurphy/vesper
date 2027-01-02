@@ -12152,6 +12152,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         in_chat_list: { type: boolean, description: "Offered in the chat switcher and the @ menu. A chat opened from its profile works either way." }
+        stream_enabled: { type: boolean, description: "Whether this persona has a continuous Persona Stream enabled and shown in the sidebar (defaults to true only for the default persona)." }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 clickable follow-up prompts above the composer after replies (defaults to true)" }
         default_harness: { $ref: "#/components/schemas/Harness", description: "Default harness for new chats and runs; absent means Auto" }
         default_model: { type: string, maxLength: 100, description: "Default model for new chats and runs; absent means Auto" }
@@ -12222,6 +12223,7 @@ components:
         default_model: { type: string, maxLength: 100, description: "Default model for new chats and work; must be paired with default_harness unless auto/empty" }
         default_effort: { $ref: "#/components/schemas/ChatEffort" }
         suggest_followups: { type: boolean, default: true, description: "Whether this persona may offer up to 3 follow-up prompts after replies (defaults to true)" }
+        stream_enabled: { type: boolean, description: "Whether this persona has a continuous Persona Stream enabled (defaults to true only when is_default is true)" }
     PersonaPatch:
       type: object
       required: [revision]
@@ -12231,6 +12233,7 @@ components:
         voice_name: { type: string, maxLength: 60, description: "Empty for the provider's default voice" }
         voice_style: { type: string, maxLength: 200 }
         in_chat_list: { type: boolean }
+        stream_enabled: { type: boolean, description: "Enable or disable this persona's continuous Persona Stream in the sidebar" }
         suggest_followups: { type: boolean, description: "Whether this persona may offer up to 3 follow-up prompts after replies" }
         name: { type: string, minLength: 1, maxLength: 60 }
         tone: { $ref: "#/components/schemas/PersonaTone" }

@@ -2587,7 +2587,8 @@ ORDER BY seq"
 
 const CHAT_SESSION_COLUMNS: &str = "id, workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, archived, revision, created_at, updated_at, last_message_at, persona_id, repo_url, effort, speaker_persona_id, queued_persona_ids, relay_turns, relay_limit, interrupt_message_id, last_read_seq, hidden, connector_ids, space_id, work_branches, commit_email, secret_ids, temporary, pending_repo_url, parent_chat_id, auto_model, anchor_message_id, second_opinion, last_assistant_seq, compact_pending, compact_focus, auto_rollover_tokens, forked_from_chat_id, forked_from_message_id, parent_coordinator_chat_id, coordinator_state, coordinator_brief, coordinator_tier, coordinator_resolution_note, coordinator_digest, token_budget_cap, budget_paused_reason, backend_override, host_node_id, host_approval_mode, host_tool_allows, preparation_expires_at, plan_mode, is_stream, stream_session_rolled_at";
 
-/// Finds the active (unarchived) continuous Persona Stream for a user + persona.
+/// Finds the active (unarchived) continuous Persona Stream for a user + persona
+/// when that persona has streams enabled.
 pub async fn get_persona_stream_session<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
@@ -2597,6 +2598,7 @@ pub async fn get_persona_stream_session<'e>(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CHAT_SESSION_COLUMNS} FROM chat_sessions
 WHERE workspace_id = $1 AND created_by = $2 AND persona_id = $3 AND is_stream AND NOT archived
+  AND EXISTS (SELECT 1 FROM personas p WHERE p.id = chat_sessions.persona_id AND p.stream_enabled)
 LIMIT 1"
     )))
     .bind(workspace_id)
@@ -2606,7 +2608,8 @@ LIMIT 1"
     .await
 }
 
-/// Lists every active Persona Stream belonging to a user in a workspace.
+/// Lists every active Persona Stream belonging to a user in a workspace
+/// for personas that currently have streams enabled.
 pub async fn list_persona_stream_sessions<'e>(
     db: impl PgExecutor<'e>,
     workspace_id: Uuid,
@@ -2615,6 +2618,7 @@ pub async fn list_persona_stream_sessions<'e>(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CHAT_SESSION_COLUMNS} FROM chat_sessions
 WHERE workspace_id = $1 AND created_by = $2 AND is_stream AND NOT archived
+  AND EXISTS (SELECT 1 FROM personas p WHERE p.id = chat_sessions.persona_id AND p.stream_enabled)
 ORDER BY COALESCE(last_message_at, created_at) DESC, id"
     )))
     .bind(workspace_id)

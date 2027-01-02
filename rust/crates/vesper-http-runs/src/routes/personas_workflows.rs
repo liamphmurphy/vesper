@@ -290,6 +290,7 @@ struct PersonaDto {
     id: Uuid,
     name: String,
     in_chat_list: bool,
+    stream_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     suggest_followups: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -341,6 +342,7 @@ struct NewPersonaReq {
     default_model: Option<String>,
     default_effort: Option<String>,
     suggest_followups: Option<bool>,
+    stream_enabled: Option<bool>,
     pr_gates: Option<Value>,
     vm_deps: Option<VmDepsConfig>,
 }
@@ -356,6 +358,7 @@ struct PersonaPatchReq {
     repos: Option<Vec<String>>,
     in_chat_list: Option<bool>,
     suggest_followups: Option<bool>,
+    stream_enabled: Option<bool>,
     default_harness: Option<String>,
     default_model: Option<String>,
     default_effort: Option<String>,
@@ -474,6 +477,7 @@ async fn to_personas(pool: &PgPool, rows: &[Persona]) -> Result<Vec<PersonaDto>,
             id: p.id,
             name: p.name.clone(),
             in_chat_list: p.in_chat_list,
+            stream_enabled: p.stream_enabled,
             suggest_followups: Some(p.suggest_followups),
             default_harness,
             default_model,
@@ -562,6 +566,7 @@ async fn create_persona(
         default_effort: req.default_effort,
         character_svg: None,
         suggest_followups: req.suggest_followups,
+        stream_enabled: req.stream_enabled,
         pr_gates,
         vm_deps: req.vm_deps,
     };
@@ -633,6 +638,7 @@ async fn update_persona(
         image_engine,
         in_chat_list: req.in_chat_list,
         suggest_followups: req.suggest_followups,
+        stream_enabled: req.stream_enabled,
         default_harness: req.default_harness,
         default_model: req.default_model,
         default_effort: req.default_effort,

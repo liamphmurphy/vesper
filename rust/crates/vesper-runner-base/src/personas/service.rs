@@ -87,6 +87,8 @@ pub struct NewInput {
     /// Whether it may offer up to 3 clickable follow-up prompts after
     /// replies (`None` is true).
     pub suggest_followups: Option<bool>,
+    /// Whether this persona's continuous Stream is enabled (`None` defaults to `is_default`).
+    pub stream_enabled: Option<bool>,
     /// Persona-level check-listable PR quality gates.
     pub pr_gates: Option<Policy>,
     /// Persona-level microVM Nix package and runtime capability policy.
@@ -114,6 +116,8 @@ pub struct Patch {
     /// Whether it's offered in the chat switcher and the @ menu.
     pub in_chat_list: Option<bool>,
     pub suggest_followups: Option<bool>,
+    /// Whether this persona's continuous Stream is enabled and shown in the sidebar.
+    pub stream_enabled: Option<bool>,
     /// Empty or "auto" clears back to Auto.
     pub default_harness: Option<String>,
     pub default_model: Option<String>,
@@ -474,6 +478,7 @@ impl Service {
                 repos: repos.clone(),
                 in_chat_list: p.in_chat_list,
                 suggest_followups: p.suggest_followups,
+                stream_enabled: p.stream_enabled,
                 default_harness: next_harness,
                 default_model: next_model,
                 default_effort: next_effort,
@@ -787,6 +792,7 @@ pub async fn create_locked(
             default_model: def.model,
             default_effort: def.effort,
             suggest_followups: input.suggest_followups,
+            stream_enabled: input.stream_enabled,
             pr_gates,
             vm_deps,
         },
