@@ -256,6 +256,7 @@ pub struct Workspace {
     interface_scale: f32,
     personas: Vec<vesper_app_core::PersonaSummary>,
     hidden_personas: std::collections::HashSet<String>,
+    stream_enabled_personas: std::collections::HashSet<String>,
     default_persona: Option<String>,
     portraits: std::collections::HashMap<String, Value>,
     personal_chat: Option<usize>,
@@ -392,6 +393,7 @@ impl Workspace {
             interface_scale: 1.,
             personas: vec![],
             hidden_personas: Default::default(),
+            stream_enabled_personas: Default::default(),
             default_persona: None,
             portraits: Default::default(),
             personal_chat: None,
@@ -570,10 +572,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(stream, |v| {
-                v.child(self.stream_header(index, small, cx))
-                    .children(self.stream_ribbon(index, cx))
-            })
+            .when(stream, |v| v.child(self.stream_header(index, small, cx)))
             .when(stream && tab.stream_empty_arrival(), |v| {
                 v.child(self.stream_empty_state(index, small, cx))
             })

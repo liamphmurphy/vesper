@@ -704,6 +704,7 @@ fn persona(name: &str) -> Persona {
         voice_name: String::new(),
         voice_style: String::new(),
         suggest_followups: false,
+        stream_enabled: false,
         pr_gates: Value::Null,
         vm_deps: Value::Null,
     }

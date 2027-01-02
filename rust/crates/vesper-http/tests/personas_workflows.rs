@@ -130,6 +130,7 @@ async fn personas_crud_and_avatar_round_trip() {
     let rev = created["revision"].as_i64().unwrap();
     assert_eq!(created["name"], "Reviewer");
     assert_eq!(created["color"], "#336699");
+    assert_eq!(created["stream_enabled"], false);
 
     // List personas
     let (st, list) = req_json(&app, Method::GET, "/api/v1/personas", None).await;
@@ -284,7 +285,29 @@ async fn personas_crud_and_avatar_round_trip() {
     assert!(dock["space_chats"].is_array());
     assert_eq!(dock["harnesses"].as_array().unwrap().len(), 3);
 
-    // Persona stream: create + idempotent reuse + list
+    // Persona stream: rejected until opted in, then create + idempotent reuse + list
+    let (st, blocked) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/personas/{id}/stream"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{blocked}");
+
+    let (st, current) = req_json(&app, Method::GET, &format!("/api/v1/personas/{id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{current}");
+    let cur_rev = current["revision"].as_i64().unwrap();
+    let (st, enabled) = req_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/personas/{id}"),
+        Some(json!({ "revision": cur_rev, "stream_enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{enabled}");
+    assert_eq!(enabled["stream_enabled"], true);
+
     let (st, stream1) = req_json(
         &app,
         Method::POST,

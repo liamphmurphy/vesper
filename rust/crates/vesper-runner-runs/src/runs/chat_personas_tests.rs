@@ -443,12 +443,45 @@ async fn get_or_create_persona_stream_creates_and_reuses_stream() {
     let judy = e.persona("Judy", false, false).await;
     assert_ne!(judy.id, e.ws);
     assert_ne!(judy.id, e.user);
+    assert!(!judy.stream_enabled);
+
+    // Non-default personas stay opted out until explicitly enabled.
+    let disabled = e
+        .svc
+        .get_or_create_persona_stream(e.ws, e.user, judy.id)
+        .await;
+    assert!(
+        matches!(disabled, Err(AppError::Invalid { ref field, .. }) if field == "stream_enabled"),
+        "{disabled:?}"
+    );
+
+    // Opting in allows creating, reusing, and listing the persona stream.
+    let persona_svc = personas::Service {
+        pool: e.svc.pool.clone(),
+    };
+    let owner = personas::Owner {
+        workspace_id: e.ws,
+        user_id: e.user,
+    };
+    let opted_in = persona_svc
+        .update(
+            owner,
+            judy.id,
+            &personas::Patch {
+                revision: judy.revision,
+                stream_enabled: Some(true),
+                ..personas::Patch::default()
+            },
+        )
+        .await
+        .expect("opt persona into stream");
+    assert!(opted_in.stream_enabled);
 
     let first = e
         .svc
         .get_or_create_persona_stream(e.ws, e.user, judy.id)
         .await
-        .expect("creates stream for owned persona");
+        .expect("creates stream for opted-in persona");
     assert!(first.is_stream);
     assert_eq!(first.persona_id, Some(judy.id));
     assert_eq!(first.title, "Judy");
@@ -466,6 +499,37 @@ async fn get_or_create_persona_stream_creates_and_reuses_stream() {
         .await
         .expect("lists active persona streams");
     assert!(streams.iter().any(|s| s.id == first.id));
+
+    // Default persona has streams enabled automatically.
+    let iris = e.persona("Iris", true, false).await;
+    assert!(iris.stream_enabled);
+    let iris_stream = e
+        .svc
+        .get_or_create_persona_stream(e.ws, e.user, iris.id)
+        .await
+        .expect("default persona has stream enabled by default");
+    assert_eq!(iris_stream.persona_id, Some(iris.id));
+
+    // Disabling hides the stream from list_persona_streams without deleting it.
+    persona_svc
+        .update(
+            owner,
+            judy.id,
+            &personas::Patch {
+                revision: opted_in.revision,
+                stream_enabled: Some(false),
+                ..personas::Patch::default()
+            },
+        )
+        .await
+        .expect("disable persona stream");
+    let remaining = e
+        .svc
+        .list_persona_streams(e.ws, e.user)
+        .await
+        .expect("lists remaining persona streams");
+    assert!(!remaining.iter().any(|s| s.id == first.id));
+    assert!(remaining.iter().any(|s| s.id == iris_stream.id));
 
     let missing = e
         .svc

@@ -98,9 +98,10 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
             ws.hub.appearance.still = true;
             ws.update_personas(
                 &json!({"personas":[
-                    {"id":"persona-1","name":"Judy","is_default":true,"in_chat_list":true},
-                    {"id":"persona-fail","name":"Offline","in_chat_list":true},
-                    {"id":"persona-hidden","name":"Hidden","in_chat_list":false}
+                    {"id":"persona-1","name":"Judy","is_default":true,"in_chat_list":true,"stream_enabled":true},
+                    {"id":"persona-fail","name":"Offline","in_chat_list":true,"stream_enabled":true},
+                    {"id":"persona-opted-out","name":"Sloane","in_chat_list":true,"stream_enabled":false},
+                    {"id":"persona-hidden","name":"Hidden","in_chat_list":false,"stream_enabled":true}
                 ]}),
                 w,
                 cx,
@@ -195,7 +196,13 @@ fn tray_opens_wisp_feed_and_steer_recovers_after_an_uncertain_response(cx: &mut 
     assert_eq!(attempts.get(), 2);
     click(&mut ui, "section-Chats");
     assert!(ui.debug_bounds("persona-streams-section").is_some());
+    assert!(ui.debug_bounds("persona-streams-manage").is_some());
     assert!(ui.debug_bounds("persona-stream-persona-1").is_some());
+    assert!(ui.debug_bounds("persona-stream-persona-fail").is_some());
+    assert!(
+        ui.debug_bounds("persona-stream-persona-opted-out")
+            .is_none()
+    );
     assert!(ui.debug_bounds("persona-stream-persona-hidden").is_none());
     click(&mut ui, "persona-stream-persona-1");
     ui.read(|cx| {
