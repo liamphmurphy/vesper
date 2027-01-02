@@ -88,12 +88,16 @@ impl Workspace {
                     next.remove(i);
                     pref_row()
                         .child(meta(file.clone()).flex_1().min_w_0())
-                        .child(link(("remove-ca", i), "Remove", cx, move |s, _, cx| {
-                            s.preferences_request(
-                                json!({"patch":{"stack":{"extraCaFiles":next}}}),
-                                cx,
-                            )
-                        }))
+                        .child(
+                            hig::danger_action(("remove-ca", i), "Remove").on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.preferences_request(
+                                        json!({"patch":{"stack":{"extraCaFiles":next}}}),
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
                 });
                 return d
                     .child(
@@ -106,17 +110,16 @@ impl Workspace {
                     .child(if ca.is_empty() {
                         pref_hint("No extra certificates installed.", MUTED)
                     } else {
-                        group(files).child(pref_row().child(link(
-                            "clear-ca",
-                            "Clear",
-                            cx,
-                            |s, _, cx| {
-                                s.preferences_request(
-                                    json!({"patch":{"stack":{"extraCaFiles":[]}}}),
-                                    cx,
-                                )
-                            },
-                        )))
+                        group(files).child(pref_row().child(
+                            hig::danger_action("clear-ca", "Clear all").on_click(cx.listener(
+                                |s, _, _, cx| {
+                                    s.preferences_request(
+                                        json!({"patch":{"stack":{"extraCaFiles":[]}}}),
+                                        cx,
+                                    )
+                                },
+                            )),
+                        ))
                     })
                     .child(pref_hint(
                         "Certificate changes take effect after a local stack restart.",

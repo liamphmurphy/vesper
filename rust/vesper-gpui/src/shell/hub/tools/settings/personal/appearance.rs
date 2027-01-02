@@ -237,11 +237,11 @@ impl Workspace {
                 .w_full()
                 .h_auto()
                 .min_h(if focused {
-                    rems(3.8)
+                    rems(3.5)
                 } else if narrow {
-                    rems(4.75)
+                    rems(4.5)
                 } else {
-                    rems(4.125)
+                    rems(3.4)
                 })
                 .rounded(px(10.))
                 .border_1()
