@@ -503,12 +503,8 @@ fn render_artifacts_tab(
         let active_pill = filter == idx;
         let ws_f = ws.clone();
         filter_bar = filter_bar.child(
-            Button::new(("artifact-filter", idx))
+            hig::quiet_filter_chip(("artifact-filter", idx), text, active_pill)
                 .debug_selector(move || format!("artifact-filter-{idx}"))
-                .small()
-                .when(active_pill, |b| b.primary())
-                .when(!active_pill, |b| b.outline())
-                .label(text)
                 .on_click(move |_, _, cx| {
                     let _ = ws_f.update(cx, |s, cx| {
                         s.hub.tools.flow.artifact_filter = idx;

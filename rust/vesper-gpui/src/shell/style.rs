@@ -135,6 +135,114 @@ pub(super) fn badge(text: impl Into<SharedString>, color: u32, g: Glyph) -> Div 
         .child(icon(g, color, 13.))
         .child(text.into())
 }
+
+/// Shared HIG tab on a hairline baseline: crisp 2px active underline and high-contrast label.
+pub(super) fn hairline_tab(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui_component::button::Button {
+    gpui_component::button::Button::new(id)
+        .ghost()
+        .small()
+        .rounded_none()
+        .min_h(rems(2.25))
+        .px(px(10.))
+        .label(label)
+        .text_size(rems(13. / 16.))
+        .text_color(rgb(if active { TEXT } else { MUTED }))
+        .when(active, |b| {
+            b.border_b_2()
+                .border_color(rgb(BLUE))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+}
+
+/// Quiet neutral filter chip — never uses `.primary()` filled CTA styling.
+pub(super) fn quiet_filter_chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui_component::button::Button {
+    gpui_component::button::Button::new(id)
+        .ghost()
+        .small()
+        .rounded(px(7.))
+        .px(px(9.))
+        .label(label)
+        .text_size(rems(12.5 / 16.))
+        .text_color(rgb(if active { TEXT } else { MUTED }))
+        .when(active, |b| {
+            b.bg(rgb(SELECTED))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+}
+
+/// Sunken container for segmented controls (mode switchers, Queue | Steer, view toggles).
+pub(super) fn segmented_bar() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(SUNKEN))
+        .border_1()
+        .border_color(rgb(LINE))
+}
+
+/// Individual segment inside `segmented_bar()`.
+pub(super) fn segmented_item(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui_component::button::Button {
+    gpui_component::button::Button::new(id)
+        .ghost()
+        .small()
+        .rounded(px(6.))
+        .px(px(8.))
+        .label(label)
+        .text_size(rems(12. / 16.))
+        .text_color(rgb(if active { TEXT } else { MUTED }))
+        .when(active, |b| {
+            b.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+        })
+}
+
+/// Compact dot + semantic label (silence = idle; only show active/attention/error states).
+pub(super) fn status_dot_label(color: u32, label: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(color))
+        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+        .child(label.into())
+}
+
+/// Soft danger-tinted secondary button for destructive actions.
+pub(super) fn danger_action(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> gpui_component::button::Button {
+    gpui_component::button::Button::new(id)
+        .ghost()
+        .small()
+        .rounded(px(7.))
+        .px(px(10.))
+        .label(label)
+        .bg(rgb(NEGATIVE))
+        .border_1()
+        .border_color(rgb(RED).opacity(0.35))
+        .text_color(rgb(RED))
+        .font_weight(FontWeight::MEDIUM)
+}
 // Shared by the live PR pipeline and the requests it accompanies.
 pub(super) fn review_panel(color: u32) -> Div {
     div()

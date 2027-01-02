@@ -244,16 +244,17 @@ impl Form {
                 .flex_wrap()
                 .gap_1()
                 .children(Dock::ALL.into_iter().map(|dock| {
-                    Button::new(dock.label())
-                        .small()
-                        .label(dock.label())
-                        .when(self.dock == dock, |b| b.primary())
-                        .on_click(cx.listener(move |t, _, _, cx| {
-                            if let Some(Panel::Profile(f)) = &mut t.panel {
-                                f.dock = dock;
-                                cx.notify();
-                            }
-                        }))
+                    crate::shell::style::quiet_filter_chip(
+                        dock.label(),
+                        dock.label(),
+                        self.dock == dock,
+                    )
+                    .on_click(cx.listener(move |t, _, _, cx| {
+                        if let Some(Panel::Profile(f)) = &mut t.panel {
+                            f.dock = dock;
+                            cx.notify();
+                        }
+                    }))
                 })),
         )
         .child(

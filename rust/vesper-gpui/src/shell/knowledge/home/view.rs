@@ -425,24 +425,19 @@ impl Workspace {
 
     fn home_kind_switcher(&self, cx: &mut Cx) -> Div {
         let current = &self.knowledge.home.pane;
-        let mut bar = row()
-            .flex_wrap()
-            .p_1()
-            .rounded(px(8.))
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(LINE));
+        let mut bar = style::segmented_bar().flex_wrap();
         for (id, label, pane) in [
             ("kind-sw-doc", "Documents", Pane::Documents),
             ("kind-sw-design", "Designs", Pane::Designs),
             ("kind-sw-canvas", "Canvases", Pane::Canvases),
         ] {
             let active = *current == pane;
-            let btn = action(id, label, cx, move |ws, w, cx| {
-                ws.select_home_pane(pane.clone(), w, cx);
-            })
-            .debug_selector(move || format!("kn-kind-{label}"));
-            bar = bar.child(if active { btn.primary() } else { btn.ghost() });
+            let btn = style::segmented_item(id, label, active)
+                .debug_selector(move || format!("kn-kind-{label}"))
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.select_home_pane(pane.clone(), w, cx);
+                }));
+            bar = bar.child(btn);
         }
         bar
     }

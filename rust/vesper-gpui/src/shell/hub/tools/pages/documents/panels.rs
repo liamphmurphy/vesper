@@ -197,7 +197,13 @@ impl Workspace {
                         cx.notify();
                     })
                     .tooltip("Toggle pages & layers sidebar")
-                    .when(self.overlay_sidebar, |v| v.primary()),
+                    .when(self.overlay_sidebar, |v| {
+                        v.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    }),
                 )
                 .child(
                     link("studio-inspector", "Inspector", cx, |s, _, cx| {
@@ -215,7 +221,13 @@ impl Workspace {
                     .tooltip("Toggle inspector panel")
                     .when(
                         doc.canvas.compact_inspector || self.doc_inspector_open,
-                        |v| v.primary(),
+                        |v| {
+                            v.bg(rgb(hig::SELECTED))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_color(rgb(TEXT))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        },
                     ),
                 )
                 .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(hig::LINE)));
@@ -329,7 +341,12 @@ impl Workspace {
                         .tooltip(tip)
                         .accessibility_label(tip)
                         .debug_selector(move || format!("studio-{id}"))
-                        .when(is_active, |b| b.primary())
+                        .when(is_active, |b| {
+                            b.bg(rgb(hig::SELECTED))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_color(rgb(BLUE))
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(d) = s.hub.tools.pages.document.as_mut() {
                                 d.canvas.tool = tool;
@@ -389,7 +406,13 @@ impl Workspace {
                 })
                 .icon(Icon::new(Glyph::Magnet).size(px(12.)))
                 .tooltip("Toggle smart alignment guides")
-                .when(doc.canvas.snap, |b| b.primary()),
+                .when(doc.canvas.snap, |b| {
+                    b.bg(rgb(hig::SELECTED))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .text_color(rgb(TEXT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                }),
             );
 
         stack()
@@ -1027,7 +1050,13 @@ impl Workspace {
                         };
                         s.set_node_prop(&id_l, "layout", val, w, cx);
                     })
-                    .when(layout_dir == dir_val, |b| b.primary()),
+                    .when(layout_dir == dir_val, |b| {
+                        b.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(TEXT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    }),
                 );
             }
             let h_con = node["constraints"]["h"]
@@ -1727,7 +1756,16 @@ impl Workspace {
                                         }
                                         cx.notify();
                                     })
-                                    .when(state == "accepted", |b| b.primary()),
+                                    .when(
+                                        state == "accepted",
+                                        |b| {
+                                            b.bg(rgb(hig::POSITIVE))
+                                                .border_1()
+                                                .border_color(rgb(GREEN).opacity(0.4))
+                                                .text_color(rgb(GREEN))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    ),
                                 )
                                 .child(
                                     link(("rev-op-rej", i), "Reject", cx, move |s, _, cx| {
@@ -1742,7 +1780,16 @@ impl Workspace {
                                         }
                                         cx.notify();
                                     })
-                                    .when(state == "rejected", |b| b.primary()),
+                                    .when(
+                                        state == "rejected",
+                                        |b| {
+                                            b.bg(rgb(hig::NEGATIVE))
+                                                .border_1()
+                                                .border_color(rgb(RED).opacity(0.4))
+                                                .text_color(rgb(RED))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    ),
                                 ),
                         ),
                 );

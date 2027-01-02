@@ -51,14 +51,148 @@ impl Workspace {
                     ))
                     .child(modes),
             );
+            // Curated Shell Atmosphere picker (Evening Star, Solstice, Twilight, Graphite)
+            let dark_mode = crate::shell::palette::dark();
+            let atmospheres = [
+                (
+                    "evening-star",
+                    "Evening Star",
+                    "Default",
+                    if dark_mode {
+                        (0x1a2038, 0x1a3136)
+                    } else {
+                        (0xe4ebf7, 0xebf3f2)
+                    },
+                ),
+                (
+                    "solstice",
+                    "Solstice",
+                    "Warm horizon",
+                    if dark_mode {
+                        (0x1a2034, 0x302820)
+                    } else {
+                        (0xeaecf5, 0xf5efe6)
+                    },
+                ),
+                (
+                    "twilight",
+                    "Twilight",
+                    "Dusk plum",
+                    if dark_mode {
+                        (0x231b35, 0x352224)
+                    } else {
+                        (0xebe7f5, 0xf5ece8)
+                    },
+                ),
+                (
+                    "graphite",
+                    "Graphite",
+                    "Pure neutral",
+                    if dark_mode {
+                        (0x131316, 0x18181b)
+                    } else {
+                        (0xf7f7f8, 0xfafafa)
+                    },
+                ),
+            ];
+            let sheet_hex = if dark_mode { 0x18181b } else { 0xffffff };
+            let mut atm_row = row().gap(px(8.)).w_full().flex_wrap();
+            for (id, name, subtitle, (start, end)) in atmospheres {
+                let selected = pref.palette == id;
+                let preview = div()
+                    .w_full()
+                    .h(px(24.))
+                    .rounded(px(5.))
+                    .p(px(4.))
+                    .pl(px(18.))
+                    .pt(px(6.))
+                    .bg(linear_gradient(
+                        115.,
+                        linear_color_stop(gpui::rgb(start), 0.),
+                        linear_color_stop(gpui::rgb(end), 1.),
+                    ))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(3.))
+                            .bg(gpui::rgb(sheet_hex))
+                            .border_1()
+                            .border_color(rgb(BORDER)),
+                    );
+                atm_row = atm_row.child(
+                    div().flex_1().min_w(px(120.)).child(
+                        Button::new(SharedString::from(format!("shell-atmosphere-{id}")))
+                            .ghost()
+                            .w_full()
+                            .h_auto()
+                            .p(px(5.))
+                            .rounded(px(8.))
+                            .bg(rgb(SURFACE))
+                            .border_1()
+                            .border_color(rgb(if selected { BLUE } else { hig::LINE }))
+                            .accessibility_label(if selected {
+                                format!("{name} shell atmosphere, selected")
+                            } else {
+                                format!("{name} shell atmosphere")
+                            })
+                            .debug_selector(move || format!("palette-tile-{id}"))
+                            .child(
+                                stack().gap(px(4.)).w_full().child(preview).child(
+                                    row()
+                                        .gap(px(5.))
+                                        .px(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT))
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(rgb(if selected {
+                                                    BLUE
+                                                } else {
+                                                    hig::SOFT
+                                                }))
+                                                .child(subtitle),
+                                        ),
+                                ),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.change_appearance(json!({"appearance":{"palette":id}}), w, cx)
+                            })),
+                    ),
+                );
+            }
+            content = content.child(
+                stack()
+                    .gap(px(6.))
+                    .child(pref_header("Shell atmosphere"))
+                    .child(atm_row),
+            );
         }
         let mut colors = stack().gap(px(8.));
         let mut group = row().gap(px(10.)).w_full();
         let presets = sh_set_palette_presets();
-        let count = presets.len();
-        let mut description = None;
+        let mut description = presets
+            .iter()
+            .find(|p| p.id == pref.palette)
+            .map(|p| (p.name.clone(), p.description.clone()));
         let custom = true;
-        let entries = presets
+        let filtered: Vec<_> = presets
+            .into_iter()
+            .filter(|p| {
+                focused
+                    || !matches!(
+                        p.id.as_str(),
+                        "evening-star" | "solstice" | "twilight" | "graphite"
+                    )
+            })
+            .collect();
+        let count = filtered.len();
+        let entries = filtered
             .into_iter()
             .map(|p| (p.id, p.name, p.description))
             .chain(custom.then(|| {
@@ -131,11 +265,11 @@ impl Workspace {
                 .w_full()
                 .h_auto()
                 .min_h(if focused {
-                    rems(3.8)
+                    rems(3.5)
                 } else if narrow {
-                    rems(4.75)
+                    rems(4.5)
                 } else {
-                    rems(4.125)
+                    rems(3.4)
                 })
                 .rounded(px(10.))
                 .border_1()
@@ -274,7 +408,7 @@ impl Workspace {
             .child(link("reset-theme","Reset theme…",cx,|s,w,cx|{
                 s.form("Reset theme to system appearance and default colors?","Reset theme",vec![],w,cx,|s,_,w,cx|{
                     let defaults=ShSetAppearancePreference::default();
-                    let palette=if host::managed(){defaults.palette}else{"dusk".into()};
+                    let palette=if host::managed(){defaults.palette}else{"evening-star".into()};
                     s.change_appearance(json!({"appearance":{"mode":defaults.mode,"palette":palette}}),w,cx);
                     Ok(())
                 })

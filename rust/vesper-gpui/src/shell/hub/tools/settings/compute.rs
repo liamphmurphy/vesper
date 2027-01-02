@@ -160,22 +160,18 @@ impl Workspace {
                 row()
                     .gap_2()
                     .child(
-                        pref_button(link(
-                            "prune-idle-vm-disks",
-                            "Prune idle VM disks",
-                            cx,
-                            |s, w, cx| {
-                                s.hub_write(
+                        hig::danger_action("prune-idle-vm-disks", "Prune idle VM disks…")
+                            .disabled(busy)
+                            .debug_selector(|| "runner-prune-disks".into())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.ask(
+                                    "Prune idle VM disks? Stopped microVM disks will be recreated on next run.".into(),
                                     Method::POST,
                                     "runner/storage/prune".into(),
                                     Some(json!({"target": "idle_vm_disks"})),
-                                    w,
                                     cx,
                                 )
-                            },
-                        ))
-                        .disabled(busy)
-                        .debug_selector(|| "runner-prune-disks".into()),
+                            })),
                     )
                     .child(link(
                         "refresh-environment",
@@ -207,16 +203,19 @@ impl Workspace {
                 .debug_selector(|| "runner-nix-refresh".into()),
             );
             if !prev_short.is_empty() {
+                let prev_label = prev_short.to_owned();
                 pin_actions = pin_actions.child(
-                    pref_button(link(
-                        "nix-rollback",
-                        format!("Roll back ({prev_short})"),
-                        cx,
-                        |s, w, cx| {
-                            s.hub_write(Method::POST, "vm-deps/pin/rollback".into(), None, w, cx)
-                        },
-                    ))
-                    .disabled(busy),
+                    hig::danger_action("nix-rollback", format!("Roll back ({prev_short})…"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.ask(
+                                format!("Roll back nixpkgs pin to {prev_label}?"),
+                                Method::POST,
+                                "vm-deps/pin/rollback".into(),
+                                None,
+                                cx,
+                            )
+                        })),
                 );
             }
             let cur_channel = channel.to_owned();
@@ -295,23 +294,20 @@ impl Workspace {
                 ("all", "All caches"),
             ] {
                 prune_bar = prune_bar.child(
-                    pref_button(link(
+                    hig::danger_action(
                         SharedString::from(format!("prune-cache-{kind}")),
-                        format!("Prune {title}"),
-                        cx,
-                        move |s, _, cx| {
-                            s.ask(
-                                format!(
-                                    "Prune {title} cache? Packages will re-download on next use."
-                                ),
-                                Method::POST,
-                                "vm-deps/cache/prune".into(),
-                                Some(json!({"kind": kind})),
-                                cx,
-                            )
-                        },
-                    ))
-                    .disabled(busy),
+                        format!("Prune {title}…"),
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ask(
+                            format!("Prune {title} cache? Packages will re-download on next use."),
+                            Method::POST,
+                            "vm-deps/cache/prune".into(),
+                            Some(json!({"kind": kind})),
+                            cx,
+                        )
+                    })),
                 );
             }
 
@@ -966,6 +962,7 @@ mod tests {
         ui.run_until_parked();
 
         click(&mut ui, "runner-prune-disks");
+        click(&mut ui, "hub-Confirm");
         click(&mut ui, "runner-nix-refresh");
 
         let seen = calls.borrow();

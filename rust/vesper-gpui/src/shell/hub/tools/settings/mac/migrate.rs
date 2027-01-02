@@ -306,14 +306,13 @@ impl Workspace {
 
         let mut footer = row().flex_wrap().gap_2().justify_end();
         if m.has_checkpoint && !working {
-            footer = footer.child(pref_button(link(
-                "migrate-clear-checkpoint",
-                "Clear saved checkpoint",
-                cx,
-                |s, _, cx| {
-                    s.preferences_request(json!({"migrate": {"op": "clearCheckpoint"}}), cx);
-                },
-            )));
+            footer = footer.child(
+                hig::danger_action("migrate-clear-checkpoint", "Clear saved checkpoint").on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.preferences_request(json!({"migrate": {"op": "clearCheckpoint"}}), cx);
+                    }),
+                ),
+            );
         }
         if working {
             footer = footer.child(

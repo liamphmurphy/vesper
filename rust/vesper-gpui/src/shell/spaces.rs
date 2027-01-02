@@ -576,10 +576,10 @@ fn line() -> Div {
 fn panel() -> Div {
     stack()
         .p_4()
-        .rounded_lg()
+        .rounded(px(10.))
         .bg(rgb(SURFACE))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
 }
 fn hint(text: impl Into<SharedString>) -> Div {
     div()
@@ -590,6 +590,7 @@ fn hint(text: impl Into<SharedString>) -> Div {
 fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
         .child(Into::<SharedString>::into(text))
 }
 fn button(
@@ -600,12 +601,21 @@ fn button(
 ) -> Button {
     let id: SharedString = id.into();
     Button::new(id)
+        .ghost()
         .small()
         .label(label)
         .on_click(cx.listener(move |this, _, w, cx| action(this, w, cx)))
 }
 fn selected(b: Button, on: bool) -> Button {
-    if on { b.primary() } else { b.ghost() }
+    b.ghost()
+        .rounded(px(7.))
+        .text_color(rgb(if on { TEXT } else { MUTED }))
+        .when(on, |b| {
+            b.bg(rgb(hig::SELECTED))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
 }
 fn tint(color: &str) -> Rgba {
     let hex = logic::sh_ws_spaces_color_hex(color.into());
@@ -735,7 +745,7 @@ impl Workspace {
                 if !s(space, "description").is_empty() {
                     screen = screen.child(hint(s(space, "description").to_owned()))
                 }
-                let mut tabs = line().border_b_1().border_color(rgb(BORDER));
+                let mut tabs = line().gap(px(4.)).border_b_1().border_color(rgb(hig::LINE));
                 for (tab, name) in [
                     (Overview, "Overview"),
                     (Chats, "Chats"),
@@ -745,28 +755,31 @@ impl Workspace {
                     (Sources, "Sources"),
                     (Memory, "Memory"),
                     (Coordinator, "Coordinator"),
-                    (Settings, "Settings"),
                 ] {
                     if tab == Coordinator && s(space, "coordinator_chat_id").is_empty() {
                         continue;
                     }
                     tabs = tabs.child(
-                        button(format!("tab-{name}"), name, cx, move |this, w, cx| {
-                            if tab == Settings {
-                                this.edit_space(w, cx)
-                            } else {
-                                this.load_space_tab(this.space_view.id.clone(), tab, w, cx)
-                            }
-                        })
-                        .ghost()
-                        .when(tab == v.tab, |b| {
-                            b.text_color(rgb(hig::BLUE))
-                                .border_b_2()
-                                .border_color(rgb(hig::BLUE))
-                        })
-                        .disabled(v.saving),
+                        hig::hairline_tab(
+                            SharedString::from(format!("tab-{name}")),
+                            name,
+                            tab == v.tab,
+                        )
+                        .disabled(v.saving)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.load_space_tab(this.space_view.id.clone(), tab, w, cx)
+                        })),
                     );
                 }
+                tabs = tabs.child(div().flex_1()).child(
+                    hig::hairline_tab(
+                        SharedString::from("tab-Settings"),
+                        "Settings",
+                        v.tab == Settings,
+                    )
+                    .disabled(v.saving)
+                    .on_click(cx.listener(|this, _, w, cx| this.edit_space(w, cx))),
+                );
                 screen = screen.child(tabs);
             }
             if v.saving {

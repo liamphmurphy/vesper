@@ -15,40 +15,31 @@ pub(super) fn rule() -> Div {
 }
 pub(super) fn panel() -> Div {
     stack()
-        .rounded(px(12.))
+        .rounded(px(10.))
         .bg(rgb(SURFACE))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
 }
 pub(super) fn strip() -> Div {
     row()
         .flex_wrap()
-        .gap_3()
+        .gap_2()
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
 }
 pub(super) fn strip_tab(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     active: bool,
 ) -> Button {
-    button(id, text)
-        .rounded_none()
-        .min_h(rems(2.4))
-        .text_size(rems(13. / 16.))
-        .text_color(rgb(MUTED))
-        .when(active, |b| {
-            b.border_b_2()
-                .border_color(rgb(BLUE))
-                .text_color(rgb(BLUE))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
+    let label: SharedString = text.into();
+    hig::hairline_tab(id, label.clone(), active).debug_selector(move || format!("hub-{label}"))
 }
 pub(super) fn inspector() -> Div {
     stack()
-        .bg(rgb(hig::CHROME))
+        .bg(rgb(SURFACE))
         .border_l_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
         .p_5()
         .gap_4()
 }

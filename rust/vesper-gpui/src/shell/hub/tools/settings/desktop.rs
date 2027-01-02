@@ -226,9 +226,11 @@ impl Workspace {
                 },
             )));
         }
-        home.child(link("clear-pins", "Clear pinned tools", cx, |s, _, cx| {
-            s.preferences_request(json!({"patch":{"home":{"pinned":[]}}}), cx)
-        }))
+        home.child(
+            hig::danger_action("clear-pins", "Clear pinned tools").on_click(cx.listener(
+                |s, _, _, cx| s.preferences_request(json!({"patch":{"home":{"pinned":[]}}}), cx),
+            )),
+        )
     }
 }
 

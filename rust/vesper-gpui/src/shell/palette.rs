@@ -54,13 +54,93 @@ pub(super) fn tokens(pref: &ShSetAppearancePreference, dark: bool) -> Tokens {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShellAtmosphere {
+    pub(super) grad_start: u32,
+    pub(super) grad_end: u32,
+    pub(super) frame_text: u32,
+    pub(super) frame_secondary: u32,
+    pub(super) frame_tertiary: u32,
+    pub(super) jewel_start: u32,
+    pub(super) jewel_end: u32,
+    pub(super) dark: bool,
+    pub(super) flat: bool,
+}
+
+impl ShellAtmosphere {
+    pub(super) fn background(&self) -> Background {
+        if self.flat {
+            gpui::rgb(self.grad_start).into()
+        } else {
+            linear_gradient(
+                115.,
+                linear_color_stop(gpui::rgb(self.grad_start), 0.),
+                linear_color_stop(gpui::rgb(self.grad_end), 1.),
+            )
+        }
+    }
+
+    pub(super) fn jewel(&self) -> Background {
+        if self.flat {
+            gpui::rgb(self.jewel_start).into()
+        } else {
+            linear_gradient(
+                135.,
+                linear_color_stop(gpui::rgb(self.jewel_start), 0.),
+                linear_color_stop(gpui::rgb(self.jewel_end), 1.),
+            )
+        }
+    }
+
+    pub(super) fn sheet_rim(&self) -> Rgba {
+        if self.dark {
+            gpui::rgb(0xffffff).opacity(0.09)
+        } else {
+            gpui::rgb(0x000000).opacity(0.07)
+        }
+    }
+
+    pub(super) fn frosted_bg(&self) -> Rgba {
+        if self.dark {
+            gpui::rgb(0xffffff).opacity(0.11)
+        } else {
+            gpui::rgb(0x000000).opacity(0.06)
+        }
+    }
+
+    pub(super) fn frosted_pill(&self) -> Rgba {
+        if self.dark {
+            gpui::rgb(0xffffff).opacity(0.08)
+        } else {
+            gpui::rgb(0xffffff).opacity(0.72)
+        }
+    }
+
+    pub(super) fn frosted_border(&self) -> Rgba {
+        if self.dark {
+            gpui::rgb(0xffffff).opacity(0.12)
+        } else {
+            gpui::rgb(0x000000).opacity(0.08)
+        }
+    }
+
+    pub(super) fn frosted_divider(&self) -> Rgba {
+        if self.dark {
+            gpui::rgb(0xffffff).opacity(0.08)
+        } else {
+            gpui::rgb(0x000000).opacity(0.07)
+        }
+    }
+}
+
 struct Palette {
     colors: HashMap<u32, u32>,
+    palette_id: String,
     dark: bool,
     revision: u64,
 }
 impl Palette {
-    fn new(t: Tokens, dark: bool, revision: u64) -> Self {
+    fn new(t: Tokens, palette_id: String, dark: bool, revision: u64) -> Self {
         let mut colors = HashMap::new();
         let get = |name: &str, fallback| t.get(name).and_then(|s| parse(s)).unwrap_or(fallback);
         let backgrounds = [
@@ -95,6 +175,7 @@ impl Palette {
         }
         Self {
             colors,
+            palette_id,
             dark,
             revision,
         }
@@ -102,12 +183,12 @@ impl Palette {
 }
 fn default_pref() -> ShSetAppearancePreference {
     ShSetAppearancePreference {
-        palette: "dusk".into(),
+        palette: "evening-star".into(),
         ..Default::default()
     }
 }
 thread_local! {
-    static CURRENT:RefCell<Palette>=RefCell::new(Palette::new(tokens(&default_pref(),true),true,0));
+    static CURRENT:RefCell<Palette>=RefCell::new(Palette::new(tokens(&default_pref(),true),"evening-star".into(),true,0));
 }
 pub(super) fn dark() -> bool {
     CURRENT.with_borrow(|p| p.dark)
@@ -117,6 +198,112 @@ pub(super) fn revision() -> u64 {
 }
 pub(super) fn raw(key: u32) -> u32 {
     CURRENT.with_borrow(|p| p.colors.get(&key).copied().unwrap_or(key))
+}
+pub(super) fn atmosphere(high_contrast: bool) -> ShellAtmosphere {
+    CURRENT.with_borrow(|p| {
+        let dark = p.dark;
+        let id = p.palette_id.as_str();
+        let flat = high_contrast || matches!(id, "graphite" | "high-contrast");
+        if flat {
+            let bg = p.colors.get(&SIDE).copied().unwrap_or(SIDE);
+            let accent = p.colors.get(&BLUE).copied().unwrap_or(BLUE);
+            return ShellAtmosphere {
+                grad_start: bg,
+                grad_end: bg,
+                frame_text: p.colors.get(&TEXT).copied().unwrap_or(TEXT),
+                frame_secondary: p.colors.get(&MUTED).copied().unwrap_or(MUTED),
+                frame_tertiary: p.colors.get(&SOFT).copied().unwrap_or(SOFT),
+                jewel_start: accent,
+                jewel_end: accent,
+                dark,
+                flat: true,
+            };
+        }
+        match (id, dark) {
+            ("evening-star", true) => ShellAtmosphere {
+                grad_start: 0x1a2038,
+                grad_end: 0x1a3136,
+                frame_text: 0xf5f8fc,
+                frame_secondary: 0xcbd3e2,
+                frame_tertiary: 0x97a3b8,
+                jewel_start: 0x8d9bff,
+                jewel_end: 0x6cc7db,
+                dark: true,
+                flat: false,
+            },
+            ("evening-star", false) => ShellAtmosphere {
+                grad_start: 0xe4ebf7,
+                grad_end: 0xebf3f2,
+                frame_text: 0x16161a,
+                frame_secondary: 0x454c5a,
+                frame_tertiary: 0x525a69,
+                jewel_start: 0x4b5ce7,
+                jewel_end: 0x2a8fb0,
+                dark: false,
+                flat: false,
+            },
+            ("solstice", true) => ShellAtmosphere {
+                grad_start: 0x1a2034,
+                grad_end: 0x302820,
+                frame_text: 0xf5f7fc,
+                frame_secondary: 0xd0d0db,
+                frame_tertiary: 0x9b9ba8,
+                jewel_start: 0xe5be78,
+                jewel_end: 0xd89a5c,
+                dark: true,
+                flat: false,
+            },
+            ("solstice", false) => ShellAtmosphere {
+                grad_start: 0xeaecf5,
+                grad_end: 0xf5efe6,
+                frame_text: 0x16161a,
+                frame_secondary: 0x484854,
+                frame_tertiary: 0x555563,
+                jewel_start: 0x9a6510,
+                jewel_end: 0xb67a22,
+                dark: false,
+                flat: false,
+            },
+            ("twilight", true) => ShellAtmosphere {
+                grad_start: 0x231b35,
+                grad_end: 0x352224,
+                frame_text: 0xf7f5fc,
+                frame_secondary: 0xd0cadb,
+                frame_tertiary: 0xa49cb4,
+                jewel_start: 0xa594fc,
+                jewel_end: 0xd28fd6,
+                dark: true,
+                flat: false,
+            },
+            ("twilight", false) => ShellAtmosphere {
+                grad_start: 0xebe7f5,
+                grad_end: 0xf5ece8,
+                frame_text: 0x16161a,
+                frame_secondary: 0x484854,
+                frame_tertiary: 0x555563,
+                jewel_start: 0x5b46e5,
+                jewel_end: 0x9448b8,
+                dark: false,
+                flat: false,
+            },
+            _ => {
+                let start = p.colors.get(&SIDE).copied().unwrap_or(SIDE);
+                let end = p.colors.get(&CHROME).copied().unwrap_or(start);
+                let accent = p.colors.get(&BLUE).copied().unwrap_or(BLUE);
+                ShellAtmosphere {
+                    grad_start: start,
+                    grad_end: end,
+                    frame_text: p.colors.get(&TEXT).copied().unwrap_or(TEXT),
+                    frame_secondary: p.colors.get(&MUTED).copied().unwrap_or(MUTED),
+                    frame_tertiary: p.colors.get(&SOFT).copied().unwrap_or(SOFT),
+                    jewel_start: accent,
+                    jewel_end: accent,
+                    dark,
+                    flat: start == end,
+                }
+            }
+        }
+    })
 }
 /// The shared palette token a role resolves from.
 #[cfg(test)]
@@ -196,7 +383,8 @@ fn controls(cx: &mut App) {
             secondary_foreground,
             button_secondary_foreground,
             tab_active_foreground,
-            accent_foreground
+            accent_foreground,
+            sidebar_accent_foreground
         );
         paint!(MUTED, muted_foreground, tab_foreground, sidebar_foreground);
         paint!(
@@ -211,7 +399,6 @@ fn controls(cx: &mut App) {
             ring,
             progress_bar,
             drag_border,
-            sidebar_accent_foreground,
             list_active_border,
             table_active_border,
             list_highlight_foreground
@@ -242,8 +429,10 @@ pub(crate) fn init_theme(cx: &mut App) {
         mode
     };
     CURRENT.with_borrow_mut(|p| {
+        let def = default_pref();
         *p = Palette::new(
-            tokens(&default_pref(), mode == ThemeMode::Dark),
+            tokens(&def, mode == ThemeMode::Dark),
+            def.palette,
             mode == ThemeMode::Dark,
             0,
         )
@@ -323,7 +512,17 @@ impl Workspace {
             _ => w.appearance().into(),
         };
         let dark = mode == ThemeMode::Dark;
-        let next = Palette::new(tokens(&pref, dark), dark, revision().wrapping_add(1));
+        let palette_id = if pref.palette == "custom" {
+            pref.custom.base.clone()
+        } else {
+            pref.palette.clone()
+        };
+        let next = Palette::new(
+            tokens(&pref, dark),
+            palette_id,
+            dark,
+            revision().wrapping_add(1),
+        );
         CURRENT.with_borrow_mut(|p| *p = next);
         let font = px(16. * sh_set_text_size_scale(pref.text_size) as f32);
         self.hub.appearance.reading_scale = pref.content_text_scale as f32;
@@ -340,13 +539,20 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    fn dusk_pref() -> ShSetAppearancePreference {
+        ShSetAppearancePreference {
+            palette: "dusk".into(),
+            ..Default::default()
+        }
+    }
+
     // Keep the offline guide tied to the same inputs and paint-time
     // adjustments as a window, including inherited series and mixed tints.
     #[test]
     fn desktop_guidelines_match_dusk() {
         let mode = |dark| {
-            let tokens = tokens(&default_pref(), dark);
-            let colors = Palette::new(tokens.clone(), dark, 1).colors;
+            let tokens = tokens(&dusk_pref(), dark);
+            let colors = Palette::new(tokens.clone(), "dusk".into(), dark, 1).colors;
             let mut values = serde_json::Map::new();
             let mut add = |name: &str, key| {
                 let painted = hex(colors[&key]);
@@ -386,7 +592,7 @@ mod tests {
     #[test]
     fn shared_dusk_table_is_the_desktop_palette() {
         for dark in [true, false] {
-            let t = tokens(&default_pref(), dark);
+            let t = tokens(&dusk_pref(), dark);
             for &(key, name, light) in ROLES {
                 let want = hex(if dark { key } else { light });
                 assert_eq!(t[name].to_lowercase(), want, "{name} dark={dark}");
@@ -404,6 +610,38 @@ mod tests {
     }
 
     #[test]
+    fn evening_star_default_and_shell_atmospheres() {
+        assert_eq!(default_pref().palette, "evening-star");
+        for id in ["evening-star", "solstice", "twilight", "graphite"] {
+            let pref = ShSetAppearancePreference {
+                palette: id.into(),
+                ..Default::default()
+            };
+            for dark in [true, false] {
+                CURRENT.with_borrow_mut(|p| {
+                    *p = Palette::new(tokens(&pref, dark), id.into(), dark, 1);
+                });
+                let normal = atmosphere(false);
+                assert_eq!(normal.flat, id == "graphite");
+                let hc = atmosphere(true);
+                assert!(hc.flat, "{id} should flatten under High Contrast");
+                for bg in [normal.grad_start, normal.grad_end] {
+                    for fg in [
+                        normal.frame_text,
+                        normal.frame_secondary,
+                        normal.frame_tertiary,
+                    ] {
+                        assert!(
+                            sh_set_palette_contrast(hex(fg), hex(bg)) >= 4.5,
+                            "{id} dark={dark} frame #{fg:06x} on #{bg:06x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn colored_labels_keep_contrast_on_saturated_and_neutral_fills() {
         for fill in [
             0xff0000, 0x0000ff, 0x00ff00, 0xff4790, 0xffffff, 0x000000, 0x757575, 0x767676,
@@ -416,13 +654,14 @@ mod tests {
     fn every_built_in_palette_has_readable_type_and_plots() {
         let presets = sh_set_palette_presets();
         assert!(presets.iter().any(|p| p.id == "dusk"));
+        assert!(presets.iter().any(|p| p.id == "evening-star"));
         for preset in presets {
             let pref = ShSetAppearancePreference {
-                palette: preset.id,
+                palette: preset.id.clone(),
                 ..Default::default()
             };
             for dark in [true, false] {
-                let colors = Palette::new(tokens(&pref, dark), dark, 1).colors;
+                let colors = Palette::new(tokens(&pref, dark), preset.id.clone(), dark, 1).colors;
                 for bg in [BG, SIDE, SURFACE] {
                     for role in [TEXT, MUTED, SOFT, BLUE, GREEN, RED, ORANGE, PINK, VIOLET]
                         .into_iter()
@@ -443,7 +682,7 @@ mod tests {
 
     #[test]
     fn dusk_custom_tokens_override_only_their_own_mode() {
-        let mut pref = default_pref();
+        let mut pref = dusk_pref();
         let day = tokens(&pref, false);
         assert_eq!(tokens(&pref, true)["bg"].to_lowercase(), hex(BG));
         pref.palette = "custom".into();

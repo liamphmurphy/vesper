@@ -346,19 +346,19 @@ impl Workspace {
             let all_selected = selected_spaces.is_empty();
             let id_all = id.clone();
             pills = pills.child(
-                Button::new(format!("{key}-space-all"))
-                    .small()
-                    .when(all_selected, |b| b.primary())
-                    .when(!all_selected, |b| b.ghost())
-                    .disabled(locked)
-                    .label("All Spaces")
-                    .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.pages[i]
-                            .proposals
-                            .connector_spaces
-                            .insert(id_all.clone(), vec![]);
-                        cx.notify();
-                    })),
+                style::quiet_filter_chip(
+                    SharedString::from(format!("{key}-space-all")),
+                    "All Spaces",
+                    all_selected,
+                )
+                .disabled(locked)
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.pages[i]
+                        .proposals
+                        .connector_spaces
+                        .insert(id_all.clone(), vec![]);
+                    cx.notify();
+                })),
             );
             for sp in &self.spaces {
                 let sid = sp.id.clone();
@@ -367,25 +367,25 @@ impl Workspace {
                 let id_sp = id.clone();
                 let current = selected_spaces.clone();
                 pills = pills.child(
-                    Button::new(format!("{key}-space-{sid}"))
-                        .small()
-                        .when(on, |b| b.primary())
-                        .when(!on, |b| b.ghost())
-                        .disabled(locked)
-                        .label(if on { format!("{sname}  ✓") } else { sname })
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            let mut next = current.clone();
-                            if next.contains(&sid) {
-                                next.retain(|x| x != &sid);
-                            } else {
-                                next.push(sid.clone());
-                            }
-                            ws.pages[i]
-                                .proposals
-                                .connector_spaces
-                                .insert(id_sp.clone(), next);
-                            cx.notify();
-                        })),
+                    style::quiet_filter_chip(
+                        SharedString::from(format!("{key}-space-{sid}")),
+                        if on { format!("{sname}  ✓") } else { sname },
+                        on,
+                    )
+                    .disabled(locked)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let mut next = current.clone();
+                        if next.contains(&sid) {
+                            next.retain(|x| x != &sid);
+                        } else {
+                            next.push(sid.clone());
+                        }
+                        ws.pages[i]
+                            .proposals
+                            .connector_spaces
+                            .insert(id_sp.clone(), next);
+                        cx.notify();
+                    })),
                 );
             }
             panel = panel.child(pills);
@@ -427,23 +427,23 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        Button::new(format!("{key}-wisp-after"))
-                            .small()
-                            .when(draft_after, |b| b.primary())
-                            .when(!draft_after, |b| b.ghost())
-                            .disabled(locked)
-                            .label(if draft_after {
+                        style::quiet_filter_chip(
+                            SharedString::from(format!("{key}-wisp-after")),
+                            if draft_after {
                                 "✓ Draft after connect"
                             } else {
                                 "Draft after connect"
-                            })
-                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                let set = &mut ws.pages[i].proposals.connector_wisp_after;
-                                if !set.remove(&id_w) {
-                                    set.insert(id_w.clone());
-                                }
-                                cx.notify();
-                            })),
+                            },
+                            draft_after,
+                        )
+                        .disabled(locked)
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            let set = &mut ws.pages[i].proposals.connector_wisp_after;
+                            if !set.remove(&id_w) {
+                                set.insert(id_w.clone());
+                            }
+                            cx.notify();
+                        })),
                     ),
             );
         }

@@ -206,7 +206,13 @@ impl Workspace {
         results
     }
 
-    pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(
+        &self,
+        width: f32,
+        floating: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let atm = palette::atmosphere(self.hub.appearance.contrast);
         let buttons = SECTIONS
             .into_iter()
             .map(|(area, label, icon)| {
@@ -221,11 +227,15 @@ impl Workspace {
                     .w(px(32.))
                     .h(px(30.))
                     .rounded(px(7.))
-                    .icon(style::icon(
-                        icon,
-                        if selected { style::BLUE } else { MUTED },
-                        17.,
-                    ))
+                    .icon(
+                        Icon::new(icon)
+                            .size(px(17.))
+                            .text_color(gpui::rgb(if selected {
+                                atm.frame_text
+                            } else {
+                                atm.frame_secondary
+                            })),
+                    )
                     .accessibility_label(if selected {
                         format!("{label}, selected")
                     } else {
@@ -233,7 +243,10 @@ impl Workspace {
                     })
                     .tooltip(label)
                     .when(selected, |v| {
-                        v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                        v.bg(atm.frosted_pill())
+                            .border_1()
+                            .border_color(atm.frosted_border())
+                            .text_color(gpui::rgb(atm.frame_text))
                     })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.area = area;
@@ -326,7 +339,7 @@ impl Workspace {
                 .px_1()
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
+                .text_color(gpui::rgb(atm.frame_tertiary))
                 .child(title)
         };
         let sidebar = div()
@@ -336,9 +349,12 @@ impl Workspace {
             .flex_col()
             .w(px(width))
             .flex_shrink_0()
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(hig::LINE))
+            .when(floating, |v| {
+                v.bg(atm.background())
+                    .border_r_1()
+                    .border_color(atm.frosted_border())
+            })
+            .text_color(gpui::rgb(atm.frame_text))
             .p_3()
             .gap_1()
             .child(
@@ -349,7 +365,7 @@ impl Workspace {
                     .items_center()
                     .pb_2()
                     .border_b_1()
-                    .border_color(rgb(hig::LINE))
+                    .border_color(atm.frosted_divider())
                     .children(buttons),
             );
         if !self.searching && matches!(self.area, Area::Home | Area::Library) {
@@ -513,21 +529,30 @@ impl Workspace {
                                 })
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED))
+                                .text_color(gpui::rgb(atm.frame_secondary))
                                 .when(listing, |v| {
-                                    v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                                    v.bg(atm.frosted_pill())
+                                        .border_1()
+                                        .border_color(atm.frosted_border())
+                                        .text_color(gpui::rgb(atm.frame_text))
                                 })
                                 .when(!listing, |v| {
-                                    v.hover(|v| v.bg(rgb(hig::HOVER)).text_color(rgb(TEXT)))
+                                    v.hover(|v| {
+                                        v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text))
+                                    })
                                 })
                                 .child(div().flex_1().child("Your spaces"))
                                 .child(
                                     div()
                                         .font_weight(FontWeight::NORMAL)
-                                        .text_color(rgb(style::SOFT))
+                                        .text_color(gpui::rgb(atm.frame_tertiary))
                                         .child(self.spaces.len().to_string()),
                                 )
-                                .child(hig::icon(Glyph::ChevronRight, MUTED, 13.))
+                                .child(
+                                    Icon::new(Glyph::ChevronRight)
+                                        .size(px(13.))
+                                        .text_color(gpui::rgb(atm.frame_tertiary)),
+                                )
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx)),
                                 ),
@@ -547,38 +572,62 @@ impl Workspace {
                                 })
                                 .count();
                             let active = self.active_space() == Some(id.as_str());
+                            let dot_color = self.space_view.get("spaces")["spaces"]
+                                .as_array()
+                                .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+                                .and_then(|r| r["color"].as_str())
+                                .map(|c| match c {
+                                    "green" | "emerald" | "teal" => hig::GREEN,
+                                    "orange" | "amber" | "yellow" => hig::ORANGE,
+                                    "red" | "rose" => hig::RED,
+                                    "purple" | "violet" => hig::VIOLET,
+                                    "pink" => hig::PINK,
+                                    _ => hig::BLUE,
+                                })
+                                .unwrap_or(hig::BLUE);
                             div()
                                 .id(("space", i))
                                 .flex()
                                 .cursor_pointer()
-                                .rounded_md()
+                                .rounded(px(7.))
+                                .text_color(gpui::rgb(if active {
+                                    atm.frame_text
+                                } else {
+                                    atm.frame_secondary
+                                }))
                                 .when(active, |v| {
-                                    v.bg(rgb(hig::SELECTED))
-                                        .text_color(rgb(hig::BLUE))
+                                    v.bg(atm.frosted_pill())
+                                        .border_l_2()
+                                        .border_color(rgb(dot_color))
                                         .font_weight(FontWeight::SEMIBOLD)
                                 })
-                                .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
+                                .when(!active, |v| {
+                                    v.hover(|v| {
+                                        v.bg(atm.frosted_bg()).text_color(gpui::rgb(atm.frame_text))
+                                    })
+                                })
                                 .text_size(px(13.))
-                                .gap_2()
+                                .gap(px(8.))
                                 .items_center()
-                                .px_1()
+                                .px_2()
                                 .h(px(30.))
                                 .tab_index(0)
                                 .role(Role::Button)
                                 .aria_label(space.name.clone())
                                 .child(
                                     div()
-                                        .size(px(22.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
+                                        .size(px(7.))
+                                        .flex_none()
                                         .rounded_full()
-                                        .bg(rgb(hig::SELECTED))
-                                        .text_color(rgb(hig::BLUE))
-                                        .child(space.name.chars().take(1).collect::<String>()),
+                                        .bg(rgb(dot_color)),
                                 )
                                 .child(div().flex_1().truncate().child(space.name.clone()))
-                                .child(div().text_color(rgb(MUTED)).child(count.to_string()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(gpui::rgb(atm.frame_tertiary))
+                                        .child(count.to_string()),
+                                )
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.show_spaces(Some(id.clone()), w, cx)
                                 }))
@@ -700,6 +749,7 @@ impl Workspace {
             .child(self.account_footer(cx))
     }
     fn account_footer(&self, cx: &mut Context<Self>) -> Div {
+        let atm = palette::atmosphere(self.hub.appearance.contrast);
         div().flex_none().when(
             self.desktop.login.is_some() || self.client.is_some() || !self.account.name.is_empty(),
             |v| {
@@ -715,7 +765,7 @@ impl Workspace {
                         .items_center()
                         .pt_2()
                         .border_t_1()
-                        .border_color(rgb(style::LINE))
+                        .border_color(atm.frosted_divider())
                         .child(
                             div().flex_1().min_w_0().child(
                                 Button::new("server-account")
@@ -724,6 +774,7 @@ impl Workspace {
                                     .justify_start()
                                     .px_1()
                                     .gap_2()
+                                    .text_color(gpui::rgb(atm.frame_text))
                                     .accessibility_label(if host::managed() {
                                         "Settings"
                                     } else {
@@ -732,20 +783,26 @@ impl Workspace {
                                     .tooltip(self.account.server.clone())
                                     .child(
                                         div()
-                                            .size(px(26.))
+                                            .size(px(24.))
                                             .flex_none()
                                             .rounded_full()
-                                            .bg(rgb(hig::SELECTED))
+                                            .bg(atm.frosted_pill())
+                                            .border_1()
+                                            .border_color(atm.frosted_border())
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(gpui::rgb(atm.frame_text))
                                             .child(initial),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
                                             .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(gpui::rgb(atm.frame_text))
                                             .truncate()
                                             .child(name.to_owned()),
                                     )
@@ -760,7 +817,13 @@ impl Workspace {
                             ),
                         )
                         .child(
-                            tool("Settings", style::icon(Glyph::Settings, MUTED, 16.)).on_click(
+                            tool(
+                                "Settings",
+                                Icon::new(Glyph::Settings)
+                                    .size(px(16.))
+                                    .text_color(gpui::rgb(atm.frame_secondary)),
+                            )
+                            .on_click(
                                 cx.listener(|ws, _, w, cx| ws.show_route(Route::Settings, w, cx)),
                             ),
                         ),

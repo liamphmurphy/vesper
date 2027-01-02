@@ -26,16 +26,17 @@ fn ordered(rows: &[Value], ids: Vec<String>) -> Vec<&Value> {
 }
 
 fn status(chat: &Value) -> String {
-    let unread = num(chat, "unread");
     let mut parts = Vec::new();
-    if unread > 0 {
-        parts.push(format!("{unread} unread"))
-    }
+    let repo = s(chat, "repo_url")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .strip_suffix(".git")
+        .unwrap_or_else(|| s(chat, "repo_url").rsplit('/').next().unwrap_or_default());
     for text in [
-        s(chat, "state"),
         s(&chat["persona"], "name"),
         s(chat, "model"),
-        s(chat, "repo_url"),
+        repo,
         s(chat, "last_message_at")
             .split('T')
             .next()
@@ -45,7 +46,7 @@ fn status(chat: &Value) -> String {
             parts.push(text.to_owned())
         }
     }
-    parts.join("  ·  ")
+    parts.join(" · ")
 }
 
 impl Spaces {
@@ -356,20 +357,67 @@ impl Workspace {
             count += 1;
             let bucket = history::bucket(r, now);
             if last_bucket != bucket {
-                body = body.child(heading(bucket));
+                body = body.child(
+                    div()
+                        .pt_2()
+                        .pb_1()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(hig::SOFT))
+                        .child(bucket),
+                );
                 last_bucket = bucket;
             }
-            let card = panel()
+            let unread = num(r, "unread");
+            let state = s(r, "state");
+            let signal = if state == "running" {
+                Some(hig::status_dot_label(hig::GREEN, "Running"))
+            } else if state == "failed" {
+                Some(hig::status_dot_label(hig::RED, "Failed"))
+            } else if unread > 0 {
+                Some(hig::status_dot_label(hig::BLUE, format!("{unread} unread")))
+            } else {
+                None
+            };
+            let meta_line = status(r);
+            let card = div()
                 .id(SharedString::from(format!("space-chat-{}", chat.id)))
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .px_3()
+                .py(px(10.))
+                .rounded(px(8.))
+                .border_b_1()
+                .border_color(rgb(hig::LINE))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(hig::HOVER)))
                 .child(
-                    line()
-                        .child(heading(chat.title.clone()).flex_1())
-                        .child(hint(status(r))),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .min_w_0()
+                        .child(heading(chat.title.clone()).flex_1().min_w_0().truncate())
+                        .when_some(signal, |d, pill| d.child(pill))
+                        .when(!meta_line.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(rgb(hig::SOFT))
+                                    .child(meta_line),
+                            )
+                        }),
                 )
                 .when(!s(r, "preview").is_empty(), |d| {
-                    d.child(hint(s(r, "preview").to_owned()))
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(s(r, "preview").to_owned()),
+                    )
                 })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if let Some(i) = this

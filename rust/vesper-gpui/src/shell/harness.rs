@@ -147,16 +147,35 @@ impl Workspace {
             None if usage.failed => "Harness usage unavailable".into(),
             None => "Harness usage".into(),
         };
+        let atm = super::palette::atmosphere(self.hub.appearance.contrast);
         let trigger = bubble::pill("harness-usage")
             .debug_selector(|| "usage-trigger".into())
             .accessibility_label(title.clone())
             .tooltip(title)
-            .when(usage.open, |b| b.bg(rgb(style::SELECTED)))
+            .h(px(28.))
+            .rounded(px(8.))
+            .bg(if usage.open {
+                atm.frosted_pill()
+            } else {
+                atm.frosted_bg()
+            })
+            .border_1()
+            .border_color(atm.frosted_border())
             .when_some(harness, |b, h| {
-                b.child(self.harness_character("usage", h, 24., busy))
+                b.child(self.harness_character("usage", h, 20., busy))
             })
             .when(harness.is_none() || !narrow, |b| {
-                b.child(div().text_xs().text_color(rgb(MUTED)).child(badge))
+                b.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui::rgb(if usage.open {
+                            atm.frame_text
+                        } else {
+                            atm.frame_secondary
+                        }))
+                        .child(badge),
+                )
             });
         let still = self.hub.appearance.still || cx.reduce_motion();
         let popup = |body: Div| {
@@ -216,36 +235,50 @@ impl Workspace {
             let header = Button::new(("harness-detail", i))
                 .small()
                 .ghost()
-                .rounded(px(10.))
+                .rounded(px(8.))
                 .w_full()
-                .h(px(39.))
+                .h(px(36.))
+                .px_2()
                 .justify_start()
                 .debug_selector(move || format!("harness-row-{name}"))
                 .accessibility_label(format!("{} usage · {}", a.label, compact_badge(a.clone())))
                 .when(current, |b| {
-                    b.bg(rgb(style::SELECTED)).text_color(rgb(style::BLUE))
+                    b.border_l_2()
+                        .border_color(rgb(style::BLUE))
+                        .bg(rgb(style::HOVER))
                 })
-                .child(self.harness_character("details", &a.harness, 24., false))
+                .child(self.harness_character("details", &a.harness, 22., false))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
                         .truncate()
                         .child(a.label.clone()),
                 )
                 .when_some(plan, |v, p| {
-                    v.child(div().text_xs().truncate().text_color(rgb(MUTED)).child(p))
+                    v.child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(rgb(style::SOFT))
+                            .child(p),
+                    )
                 })
                 .child(div().flex_1())
                 .when(a.running > 0 && expanded, |b| {
+                    b.child(style::status_dot_label(
+                        style::GREEN,
+                        format!("{} active", a.running),
+                    ))
+                })
+                .when(!expanded, |b| {
                     b.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(style::BLUE))
-                            .child(format!("{} active", a.running)),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(MUTED))
+                            .child(compact_badge(a.clone())),
                     )
-                })
-                .when(!expanded, |b| {
-                    b.child(div().text_xs().child(compact_badge(a.clone())))
                 })
                 .child(style::icon(
                     if expanded {
@@ -253,23 +286,37 @@ impl Workspace {
                     } else {
                         gpui_kit_assets::IconName::ChevronDown
                     },
-                    MUTED,
+                    style::SOFT,
                     13.,
                 ))
                 .on_click(cx.listener(move |ws, _, _, cx| {
                     ws.usage.expanded = (!expanded).then(|| id.clone());
                     cx.notify();
                 }));
-            body = body.child(header);
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .when(i > 0, |v| {
+                    v.pt_1().mt_1().border_t_1().border_color(rgb(style::LINE))
+                })
+                .child(header);
             if expanded {
-                body = body.child(
-                    div().flex().flex_col().px_3().py_2().gap_2().children(
-                        usage_rows(activity, now)
-                            .into_iter()
-                            .map(|row| usage_row(row, still)),
-                    ),
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .pt_1()
+                        .pb_2()
+                        .gap(px(8.))
+                        .children(
+                            usage_rows(activity, now)
+                                .into_iter()
+                                .map(|row| usage_row(row, still)),
+                        ),
                 );
             }
+            body = body.child(section);
         }
         popup(body)
     }
@@ -284,7 +331,7 @@ fn usage_row(row: Row, still: bool) -> Div {
     let row_id = row.id.clone();
     let meta_id = row.id.clone();
     let value_id = row.id.clone();
-    let track = div().h(px(4.)).rounded_full().overflow_hidden();
+    let track = div().h(px(3.5)).rounded_full().overflow_hidden();
     let track = match row.fraction {
         Some(f) => {
             let bar = div().h_full().rounded_full().bg(rgb(tint));
@@ -298,7 +345,7 @@ fn usage_row(row: Row, still: bool) -> Div {
                 )
                 .into_any_element()
             };
-            track.bg(rgb(BORDER)).child(fill)
+            track.bg(rgb(style::LINE)).child(fill)
         }
         None => track
             .flex()

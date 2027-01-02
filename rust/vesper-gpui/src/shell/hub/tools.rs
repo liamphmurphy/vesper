@@ -167,11 +167,15 @@ fn link(
     }))
 }
 fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>, active: bool) -> Button {
-    button(id, title).when(active, |b| {
-        b.bg(rgb(hig::SELECTED))
-            .text_color(rgb(hig::BLUE))
-            .font_weight(FontWeight::SEMIBOLD)
-    })
+    button(id, title)
+        .rounded(px(7.))
+        .text_color(rgb(if active { TEXT } else { MUTED }))
+        .when(active, |b| {
+            b.bg(rgb(hig::SELECTED))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
 }
 fn lines(v: &Value, k: &str) -> Vec<String> {
     array(v, k)

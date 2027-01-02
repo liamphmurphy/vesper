@@ -727,16 +727,21 @@ impl Render for Workspace {
                 t.catalog.chat = chat_id;
             });
         }
-        let available = width
+        let sheet_x = 8. + if overlay || side <= 0. { 8. } else { 0. } + 2.;
+        let sheet_y = 8. + 2.;
+        let available = (width
+            - sheet_x
             - rail_width
             - (if overlay { 0. } else { side_width * side })
             - (if floating {
                 0.
             } else {
                 right_width * right + doc_right_width * doc_right
-            });
+            }))
+        .max(0.);
         let columns = if side_by_side { 2. } else { 1. };
-        let (doc_width, doc_height) = self.terminal_space(available, height - 52., columns, cx);
+        let (doc_width, doc_height) =
+            self.terminal_space(available, (height - 48. - sheet_y).max(0.), columns, cx);
         self.pane_width = doc_width / columns;
         self.pane_height = (doc_height / if split_vertical { 2. } else { 1. }).max(240.);
         let narrow = self.pane_width < 580. || side_by_side;
@@ -907,7 +912,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
+            .bg(palette::atmosphere(self.hub.appearance.contrast).background())
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .map(|content| {
@@ -926,7 +931,6 @@ impl Render for Workspace {
                     return content.child(
                         gpui_component::TitleBar::new()
                             .h(px(52.))
-                            .bg(rgb(style::CHROME))
                             .on_close_window(move |_, w, cx| {
                                 if weak
                                     .update(cx, |s, cx| {
@@ -944,18 +948,22 @@ impl Render for Workspace {
             })
             .child(self.desktop_status(cx))
             .when(self.account.showing, |v| v.child(self.account_panel(cx)))
-            .child(
-                div()
+            .child({
+                let atm = palette::atmosphere(self.hub.appearance.contrast);
+                let sheet = div()
                     .flex()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .relative()
-                    .when(!overlay && side > 0., |v| {
-                        v.child(
-                            style::sliding_pane(side_width, side)
-                                .child(self.sidebar(side_width, cx)),
-                        )
-                    })
+                    .mr(px(8.))
+                    .mb(px(8.))
+                    .when(overlay || side <= 0., |v| v.ml(px(8.)))
+                    .rounded(px(12.))
+                    .bg(rgb(BG))
+                    .border_1()
+                    .border_color(atm.sheet_rim())
+                    .overflow_hidden()
                     .child(self.with_terminal(workspace, cx))
                     .when(doc_right > 0., |v| {
                         v.child(
@@ -1020,7 +1028,19 @@ impl Render for Workspace {
                                 .child(self.inspector_pane(right_width, cx)),
                         )
                     })
-                    .when(show_rail, |v| v.child(self.inspector_rail(cx)))
+                    .when(show_rail, |v| v.child(self.inspector_rail(cx)));
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .when(!overlay && side > 0., |v| {
+                        v.child(
+                            style::sliding_pane(side_width, side)
+                                .child(self.sidebar(side_width, false, cx)),
+                        )
+                    })
+                    .child(sheet)
                     .when(overlay && side > 0., |v| {
                         v.child(
                             style::sliding_pane(side_width, side)
@@ -1029,10 +1049,10 @@ impl Render for Workspace {
                                 .left_0()
                                 .shadow_xl()
                                 .occlude()
-                                .child(self.sidebar(side_width, cx)),
+                                .child(self.sidebar(side_width, true, cx)),
                         )
-                    }),
-            )
+                    })
+            })
             .when_some(self.palette.as_ref(), |d, p| {
                 d.child(self.palette_view(p, window, cx))
             });

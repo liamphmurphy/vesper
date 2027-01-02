@@ -20,17 +20,13 @@ use std::path::PathBuf;
 struct ComposerPanel {
     panel: gpui::Stateful<Div>,
     editor: FocusHandle,
-    /// The agent mode's color (Plan, Auto, Allow all): the border keeps it
-    /// with or without focus, so the mode is in view as the person sends.
-    tint: Option<u32>,
 }
 
 impl RenderOnce for ComposerPanel {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
         let focused = self.editor.is_focused(w);
         self.panel
-            .when(focused, |v| v.border_color(rgb(hig::VIOLET)).shadow_lg())
-            .when_some(self.tint, |v, tint| v.border_color(rgb(tint)))
+            .when(focused, |v| v.border_color(rgb(hig::BLUE)).shadow_lg())
     }
 }
 
@@ -275,20 +271,21 @@ impl Workspace {
         let doc = &self.pages[i];
         let stopping = doc.interruptions.stopping();
         Button::new("stop")
-            .primary()
-            .with_size(px(31.))
+            .ghost()
+            .with_size(px(30.))
             .debug_selector(|| "stop-turn".into())
             .tooltip(if doc.pending_send() {
                 "Cancel send"
             } else {
                 "Stop response"
             })
-            .rounded(px(18.))
-            .size(px(31.))
+            .rounded_full()
+            .size(px(30.))
             .p_0()
-            .bg(rgb(style::RAISED))
-            .border_color(rgb(BORDER))
-            .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(TEXT)))
+            .bg(rgb(style::NEGATIVE))
+            .border_1()
+            .border_color(rgb(style::RED).opacity(0.4))
+            .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(style::RED)))
             .accessibility_label(if doc.pending_send() {
                 "Cancel send"
             } else {
@@ -404,6 +401,7 @@ impl Workspace {
             .as_ref()
             .or(doc.current_repo.as_ref())
             .and_then(|s| s.rsplit('/').next())
+            .map(|s| s.strip_suffix(".git").unwrap_or(s))
             .unwrap_or("Repository");
         let button = |id: &'static str| {
             Button::new(id)
@@ -553,6 +551,8 @@ impl Workspace {
                     } else {
                         Mode::Send
                     });
+                let atm = super::palette::atmosphere(self.hub.appearance.contrast);
+                let jewel_ink = super::palette::foreground(atm.jewel_start);
                 v.child(
                     Button::new("send")
                         .tooltip(if !busy && doc.is_stream() && doc.stream.task_mode {
@@ -562,9 +562,15 @@ impl Workspace {
                         })
                         .debug_selector(|| "composer-send".into())
                         .primary()
-                        .with_size(px(31.))
-                        .rounded(px(18.))
-                        .icon(IconName::ArrowUp)
+                        .with_size(px(30.))
+                        .rounded_full()
+                        .bg(atm.jewel())
+                        .text_color(gpui::rgb(jewel_ink))
+                        .icon(
+                            Icon::new(IconName::ArrowUp)
+                                .size(px(15.))
+                                .text_color(gpui::rgb(jewel_ink)),
+                        )
                         .accessibility_label(
                             if busy {
                                 label.action_label.as_str()
@@ -627,18 +633,28 @@ impl Workspace {
         } else {
             38.
         };
+        let runner_banner = self.runner_wait_banner(i, cx);
+        let mode_issue = self.mode_issue(i);
+        let asides = self.asides_running(i);
+        let stream_banner = self.stream_task_mode_banner(i);
+        let has_strip = doc.editing_unsent()
+            || doc.editing
+            || runner_banner.is_some()
+            || mode_issue.is_some()
+            || asides.is_some()
+            || stream_banner.is_some();
+        let mode_tint = self.agent_mode_tint(i);
         let panel = div()
             .debug_selector(|| "composer".into())
             .w_full()
             .when(!inline, |v| v.max_w(px(column)).mb(px(16.)))
-            .px_3()
-            .py(px(if personal { 12. } else { 8. }))
+            .overflow_hidden()
             .rounded(px(if start {
-                19.
-            } else if personal {
                 18.
-            } else {
+            } else if personal {
                 16.
+            } else {
+                14.
             }))
             .shadow_sm()
             .bg(rgb(crate::shell::SURFACE))
@@ -671,106 +687,133 @@ impl Workspace {
                 editor.update(cx, |s, cx| s.focus(w, cx));
                 cx.notify();
             }))
-            .when(
-                !doc.options.files.is_empty()
-                    || !doc.options.context_refs.is_empty()
-                    || doc.pasting > 0,
-                |v| v.child(self.attachments(i, cx)),
-            )
-            .when(doc.options.research || doc.options.temporary, |v| {
-                v.child(self.mode_chips(i, cx))
+            .when_some(mode_tint, |v, tint| {
+                v.child(div().h(px(2.)).w_full().bg(rgb(tint).opacity(0.65)))
             })
-            .when(doc.editing_unsent(), |v| {
+            .when(has_strip, |v| {
                 v.child(
-                    Button::new("cancel-unsent-edit")
-                        .small()
-                        .label("Editing unsent message · Cancel edit")
-                        .debug_selector(|| "cancel-unsent-edit".into())
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.pages[i].edit_unsent(w, cx)),
-                        ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py(px(3.))
+                        .bg(rgb(hig::SUNKEN))
+                        .border_b_1()
+                        .border_color(rgb(hig::LINE))
+                        .when(doc.editing_unsent(), |s| {
+                            s.child(
+                                Button::new("cancel-unsent-edit")
+                                    .small()
+                                    .ghost()
+                                    .label("Editing unsent message · Cancel")
+                                    .debug_selector(|| "cancel-unsent-edit".into())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.pages[i].edit_unsent(w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("discard-unsent")
+                                    .small()
+                                    .ghost()
+                                    .text_color(rgb(hig::RED))
+                                    .label("Discard…")
+                                    .disabled(doc.pasting > 0)
+                                    .on_click(
+                                        cx.listener(move |ws, _, w, cx| {
+                                            ws.discard_unsent(i, w, cx)
+                                        }),
+                                    ),
+                            )
+                        })
+                        .when(doc.editing, |s| {
+                            s.child(
+                                Button::new("cancel-edit")
+                                    .small()
+                                    .ghost()
+                                    .label("Replacing last turn · Cancel")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.pages[i].editing = false;
+                                        this.pages[i]
+                                            .editor
+                                            .update(cx, |s, cx| s.set_value("", w, cx));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when_some(runner_banner, |s, banner| s.child(banner))
+                        .when_some(mode_issue, |s, issue| {
+                            s.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
+                        })
+                        .when_some(asides, |s, note| s.child(note))
+                        .when_some(stream_banner, |s, banner| s.child(banner)),
                 )
             })
-            .when(doc.editing_unsent(), |v| {
-                v.child(
-                    Button::new("discard-unsent")
-                        .small()
-                        .ghost()
-                        .label("Discard unsent message…")
-                        .disabled(doc.pasting > 0)
-                        .on_click(cx.listener(move |ws, _, w, cx| ws.discard_unsent(i, w, cx))),
-                )
-            })
-            .when(doc.editing, |v| {
-                v.child(
-                    Button::new("cancel-edit")
-                        .small()
-                        .label("Replacing the last turn · Cancel edit")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.pages[i].editing = false;
-                            this.pages[i]
-                                .editor
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(self.suggestions(i, cx))
-            .when_some(self.runner_wait_banner(i, cx), |v, banner| v.child(banner))
-            .when_some(self.mode_issue(i), |v, issue| {
-                v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
-            })
-            .when_some(self.asides_running(i), |v, note| v.child(note))
-            .when_some(self.stream_task_mode_banner(i), |v, banner| v.child(banner))
             .child(
                 div()
-                    .capture_key_down(
-                        cx.listener(move |ws, e, w, cx| ws.mode_key(i, None, e, w, cx)),
+                    .px_3()
+                    .py(px(if personal { 10. } else { 7. }))
+                    .when(
+                        !doc.options.files.is_empty()
+                            || !doc.options.context_refs.is_empty()
+                            || doc.pasting > 0,
+                        |v| v.child(self.attachments(i, cx)),
                     )
-                    .capture_action(
-                        cx.listener(move |this, _: &MoveUp, w, cx| {
-                            this.context_key(i, "up", w, cx)
-                        }),
-                    )
-                    .capture_action(cx.listener(move |this, _: &MoveDown, w, cx| {
-                        this.context_key(i, "down", w, cx)
-                    }))
-                    .capture_action(cx.listener(move |this, _: &Escape, w, cx| {
-                        this.context_key(i, "escape", w, cx)
-                    }))
-                    .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
-                        this.context_key(i, "tab", w, cx)
-                    }))
-                    .capture_action(cx.listener(move |this, _: &OutdentInline, w, cx| {
-                        this.cycle_agent_mode(i, w, cx)
-                    }))
-                    .capture_action(cx.listener(
-                        move |this, e: &gpui_component::input::Enter, w, cx| {
-                            if e.shift {
-                                cx.propagate();
-                                return;
-                            }
-                            this.context_key(i, "enter", w, cx);
-                        },
-                    ))
+                    .when(doc.options.research || doc.options.temporary, |v| {
+                        v.child(self.mode_chips(i, cx))
+                    })
+                    .child(self.suggestions(i, cx))
                     .child(
-                        div().flex().w_full().child(
-                            div().flex_1().min_w_0().child(
-                                Textarea::new(&doc.editor)
-                                    .on_paste(self.paste_handler(i, cx))
-                                    .aria_label(format!(
-                                        "Message {}",
-                                        doc.speaker(self.account.demo)
-                                    ))
-                                    .appearance(false)
-                                    .min_h(px(editor_height))
-                                    .max_h(px((self.pane_height * 0.17)
-                                        .clamp(editor_height, if small { 140. } else { 180. }))),
+                        div()
+                            .capture_key_down(
+                                cx.listener(move |ws, e, w, cx| ws.mode_key(i, None, e, w, cx)),
+                            )
+                            .capture_action(cx.listener(move |this, _: &MoveUp, w, cx| {
+                                this.context_key(i, "up", w, cx)
+                            }))
+                            .capture_action(cx.listener(move |this, _: &MoveDown, w, cx| {
+                                this.context_key(i, "down", w, cx)
+                            }))
+                            .capture_action(cx.listener(move |this, _: &Escape, w, cx| {
+                                this.context_key(i, "escape", w, cx)
+                            }))
+                            .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
+                                this.context_key(i, "tab", w, cx)
+                            }))
+                            .capture_action(cx.listener(move |this, _: &OutdentInline, w, cx| {
+                                this.cycle_agent_mode(i, w, cx)
+                            }))
+                            .capture_action(cx.listener(
+                                move |this, e: &gpui_component::input::Enter, w, cx| {
+                                    if e.shift {
+                                        cx.propagate();
+                                        return;
+                                    }
+                                    this.context_key(i, "enter", w, cx);
+                                },
+                            ))
+                            .child(
+                                div().flex().w_full().child(
+                                    div().flex_1().min_w_0().child(
+                                        Textarea::new(&doc.editor)
+                                            .on_paste(self.paste_handler(i, cx))
+                                            .aria_label(format!(
+                                                "Message {}",
+                                                doc.speaker(self.account.demo)
+                                            ))
+                                            .appearance(false)
+                                            .min_h(px(editor_height))
+                                            .max_h(px((self.pane_height * 0.17).clamp(
+                                                editor_height,
+                                                if small { 140. } else { 180. },
+                                            ))),
+                                    ),
+                                ),
                             ),
-                        ),
-                    ),
-            )
-            .child(self.composer_bar(i, small, cx));
+                    )
+                    .child(self.composer_bar(i, small, cx)),
+            );
         let status = if let Some(s) = session {
             if s.interrupted()
                 || (s.ready() && s.error.is_none() && !self.account.demo && s.proposal.is_none())
@@ -817,7 +860,6 @@ impl Workspace {
             .child(ComposerPanel {
                 panel,
                 editor: doc.editor.focus_handle(cx),
-                tint: self.agent_mode_tint(i),
             })
     }
 }

@@ -214,7 +214,6 @@ impl Workspace {
                             else {
                                 return;
                             };
-                            s.init_owner_fields(w, cx);
                             let path = if change {
                                 "auth/password"
                             } else {

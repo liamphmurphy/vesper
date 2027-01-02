@@ -83,7 +83,7 @@ impl Workspace {
         for r in b.waiting_on_you {
             cards.push(decision(
                 Glyph::FileText,
-                0x96cfff,
+                hig::BLUE,
                 r.title,
                 format!("{} · {}", r.persona_name, r.meta),
                 self.chat_link(format!("waiting-{}", r.chat_id), r.chat_id, cx)
@@ -204,18 +204,20 @@ impl Workspace {
                                                 .items_center()
                                                 .justify_center()
                                                 .text_size(px(12.))
-                                                .bg(rgb(hig::SELECTED))
-                                                .text_color(rgb(hig::BLUE))
+                                                .bg(rgb(hig::RAISED))
+                                                .text_color(rgb(TEXT))
                                                 .child(initial),
                                         )
                                         .child(hint(byline).flex_1().min_w_0().truncate()),
                                 ),
                         )
-                        .child(div().flex_none().flex().w(px(120.)).child(hig::badge(
-                            r.status_label,
-                            color,
-                            glyph,
-                        )))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .w(px(120.))
+                                .child(hig::status_dot_label(color, r.status_label)),
+                        )
                         .child(hint(age).flex_none().w(px(64.)).text_right())
                         .child(hig::icon(Glyph::ChevronRight, MUTED, 15.))
                         .into_any_element(),
