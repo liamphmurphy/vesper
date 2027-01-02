@@ -211,8 +211,10 @@ impl Workspace {
             } else {
                 field(candidate, "tone")
             };
+            let id_sel = id.clone();
             roster = roster.child(
                 Button::new(("persona", i))
+                    .debug_selector(move || format!("persona-row-{id_sel}"))
                     .ghost()
                     .w_full()
                     .h(rems(3.5))
@@ -280,6 +282,7 @@ impl Workspace {
         for (key, name) in [
             ("code", "Repository access"),
             ("images", "Image generation"),
+            ("stream_enabled", "Persona stream"),
             ("in_chat_list", "Chat switcher and @ menu"),
             ("suggest_followups", "Follow-up prompts"),
             ("svg", "Render SVG"),
@@ -287,29 +290,35 @@ impl Workspace {
             ("workflows", "Propose workflows"),
             ("connectors", "Propose connectors"),
         ] {
-            if !state.expanded && !matches!(key, "code" | "images") {
+            if !state.expanded && !matches!(key, "code" | "images" | "stream_enabled") {
                 continue;
             }
-            let (on, body) = if matches!(key, "in_chat_list" | "suggest_followups") {
-                let on = v[key].as_bool().unwrap_or(key == "in_chat_list");
-                (on, json!({"revision":v["revision"],(key):!on}))
-            } else {
-                let mut capabilities = v["capabilities"].clone();
-                if !capabilities.is_object() {
-                    continue;
-                }
-                let on = capabilities[key] == true;
-                capabilities[key] = json!(!on);
-                (
-                    on,
-                    json!({"revision":v["revision"],"capabilities":capabilities}),
-                )
-            };
+            let (on, body) =
+                if matches!(key, "stream_enabled" | "in_chat_list" | "suggest_followups") {
+                    let on = v[key].as_bool().unwrap_or(match key {
+                        "in_chat_list" | "suggest_followups" => true,
+                        "stream_enabled" => v["is_default"] == true,
+                        _ => false,
+                    });
+                    (on, json!({"revision":v["revision"],(key):!on}))
+                } else {
+                    let mut capabilities = v["capabilities"].clone();
+                    if !capabilities.is_object() {
+                        continue;
+                    }
+                    let on = capabilities[key] == true;
+                    capabilities[key] = json!(!on);
+                    (
+                        on,
+                        json!({"revision":v["revision"],"capabilities":capabilities}),
+                    )
+                };
             let path = base.clone();
 
             detail = detail.child(
                 row().child(label(name).flex_1()).child(
                     pref_switch(name, name, on)
+                        .debug_selector(move || format!("persona-capability-{key}"))
                         .disabled(self.saving_setting("Personas"))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.ask(

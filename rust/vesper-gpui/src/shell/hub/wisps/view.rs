@@ -50,7 +50,10 @@ impl Workspace {
         let visible: Vec<_> = self
             .personas
             .iter()
-            .filter(|p| !self.hidden_personas.contains(&p.id))
+            .filter(|p| {
+                !self.hidden_personas.contains(&p.id)
+                    && self.stream_enabled_personas.contains(&p.id)
+            })
             .collect();
         if visible.is_empty() {
             return None;
@@ -64,14 +67,30 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_1()
                     .px_2()
                     .mt(px(8.))
                     .mb_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(hig::SOFT))
-                    .child("Persona Streams"),
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(hig::SOFT))
+                            .child("Persona Streams"),
+                    )
+                    .child(
+                        Button::new("persona-streams-manage")
+                            .debug_selector(|| "persona-streams-manage".into())
+                            .ghost()
+                            .xsmall()
+                            .icon(gpui_kit_assets::IconName::Plus)
+                            .tooltip("Enable or disable Persona Streams in Settings")
+                            .accessibility_label("Manage Persona Streams")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.hub_open("/settings/personas", w, cx);
+                            })),
+                    ),
             );
         for (i, persona) in visible.into_iter().enumerate() {
             let mut active = 0usize;

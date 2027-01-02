@@ -293,3 +293,120 @@ fn stream_recovers_from_fetch_errors_and_renders_day_dividers(cx: &mut TestAppCo
     assert!(ui.debug_bounds("stream-day-divider-0").is_some());
     assert!(ui.debug_bounds("stream-day-divider-1").is_some());
 }
+
+#[gpui::test]
+fn stream_omits_background_task_ribbon_and_respects_stream_opt_in(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let patched_stream = Rc::new(Cell::new(false));
+    let patched_c = patched_stream.clone();
+    let mut workspace = None;
+
+    let handle = cx.open_window(size(px(1280.), px(850.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.hub.appearance.still = true;
+            // Default persona has streams enabled implicitly; non-default stays hidden until opted in.
+            let initial_personas = json!({"personas":[
+                {"id":"persona-default","name":"Iris","is_default":true,"in_chat_list":true,"revision":1,"capabilities":{"code":false,"images":true}},
+                {"id":"persona-other","name":"Judy","is_default":false,"in_chat_list":true,"stream_enabled":false,"revision":2,"capabilities":{"code":true,"images":true}}
+            ]});
+            ws.update_personas(&initial_personas, w, cx);
+            ws.client = Some(crate::live::documents_fixture(
+                cx,
+                move |method, path, body| match (method, path) {
+                    (Method::GET, "/api/v1/personas") => {
+                        let enabled = patched_c.get();
+                        json!({"personas":[
+                            {"id":"persona-default","name":"Iris","is_default":true,"in_chat_list":true,"stream_enabled":true,"revision":1,"capabilities":{"code":false,"images":true}},
+                            {"id":"persona-other","name":"Judy","is_default":false,"in_chat_list":true,"stream_enabled":enabled,"revision":if enabled { 3 } else { 2 },"capabilities":{"code":true,"images":true}}
+                        ]})
+                    }
+                    (Method::PATCH, "/api/v1/personas/persona-other") => {
+                        assert_eq!(body["revision"], 2);
+                        assert_eq!(body["stream_enabled"], true);
+                        patched_c.set(true);
+                        json!({"id":"persona-other","name":"Judy","is_default":false,"in_chat_list":true,"stream_enabled":true,"revision":3,"capabilities":{"code":true,"images":true}})
+                    }
+                    (Method::POST, "/api/v1/personas/persona-default/stream") => json!({
+                        "id": "stream-iris",
+                        "title": "Iris",
+                        "is_stream": true
+                    }),
+                    (Method::GET, "/api/v1/chats/stream-iris/tasks?include_finished=false") => {
+                        json!({"tasks": [
+                            {
+                                "id": "task-running",
+                                "chat_id": "worker-1",
+                                "parent_stream_chat_id": "stream-iris",
+                                "worker_persona_id": "persona-default",
+                                "surface": "persona_task",
+                                "lifetime": "standing",
+                                "title": "Post weekday 8:00 AM daily briefing",
+                                "status": "verifying",
+                                "spend_usd": 0.0,
+                                "max_spend_usd": 1.0
+                            },
+                            {
+                                "id": "task-needs",
+                                "chat_id": "worker-2",
+                                "parent_stream_chat_id": "stream-iris",
+                                "worker_persona_id": "persona-default",
+                                "surface": "persona_task",
+                                "lifetime": "standing",
+                                "title": "Review dentist reply",
+                                "status": "paused_needs_you",
+                                "spend_usd": 0.1,
+                                "max_spend_usd": 1.0
+                            }
+                        ]})
+                    }
+                    (Method::GET, "/api/v1/personas/persona-default/stream/suggestions") => {
+                        json!({"suggestions": [], "connected_sources": [], "tasks_enabled": true})
+                    }
+                    _ => json!({"items": []}),
+                },
+                |_| Vec::new(),
+            ));
+            ws
+        });
+        workspace = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+
+    let _ws = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    let click = |ui: &mut VisualTestContext, selector: &'static str| {
+        let point = ui.debug_bounds(selector).expect(selector).center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+    };
+
+    // Only the default persona appears under Persona Streams before opt-in.
+    click(&mut ui, "section-Chats");
+    assert!(ui.debug_bounds("persona-stream-persona-default").is_some());
+    assert!(ui.debug_bounds("persona-stream-persona-other").is_none());
+
+    // Open the stream with both a running and needs-you task: neither top ribbon renders,
+    // while the stream header and tasks drawer still show the tasks.
+    click(&mut ui, "persona-stream-persona-default");
+    assert!(ui.debug_bounds("stream-header").is_some());
+    assert!(ui.debug_bounds("stream-working-ribbon").is_none());
+    assert!(ui.debug_bounds("stream-attention-ribbon").is_none());
+    click(&mut ui, "stream-tasks-btn");
+    assert!(ui.debug_bounds("stream-task-card-task-running").is_some());
+    assert!(ui.debug_bounds("stream-task-card-task-needs").is_some());
+
+    // Opt Judy in via the Persona Streams manage shortcut -> Settings -> Personas toggle.
+    click(&mut ui, "persona-streams-manage");
+    click(&mut ui, "persona-row-persona-other");
+    click(&mut ui, "persona-capability-stream_enabled");
+    click(&mut ui, "hub-Confirm");
+    assert!(patched_stream.get());
+
+    // Judy now appears under Persona Streams in the sidebar.
+    click(&mut ui, "section-Chats");
+    assert!(ui.debug_bounds("persona-stream-persona-other").is_some());
+}

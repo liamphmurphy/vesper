@@ -25,6 +25,17 @@ impl Workspace {
             .filter(|p| p["in_chat_list"] == false)
             .filter_map(|p| p["id"].as_str().map(str::to_owned))
             .collect();
+        // Only the default persona has Persona Streams enabled by default;
+        // others appear once the person opts them in.
+        self.stream_enabled_personas = rows
+            .iter()
+            .filter(|p| {
+                p["stream_enabled"]
+                    .as_bool()
+                    .unwrap_or(p["is_default"] == true)
+            })
+            .filter_map(|p| p["id"].as_str().map(str::to_owned))
+            .collect();
         self.personas = rows
             .iter()
             .filter_map(|p| serde_json::from_value(p.clone()).ok())
