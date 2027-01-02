@@ -93,7 +93,7 @@ fn row() -> Div {
 }
 fn card() -> Div {
     stack()
-        .rounded(px(7.))
+        .rounded(px(8.))
         .p_2()
         .bg(rgb(SURFACE))
         .border_1()
@@ -102,7 +102,7 @@ fn card() -> Div {
 fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
-        .text_size(px(11.))
+        .text_size(px(12.))
         .text_color(rgb(DIM))
         .child(text.into())
 }
@@ -127,6 +127,7 @@ fn button(
 ) -> Button {
     let id: SharedString = id.into();
     Button::new(id)
+        .ghost()
         .small()
         .label(text)
         .on_click(cx.listener(move |ws, _, w, cx| {

@@ -339,7 +339,7 @@ impl Workspace {
                             .when(!row.detail.is_empty(), |v| {
                                 v.child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(px(12.))
                                         .text_color(rgb(MUTED))
                                         .truncate()
                                         .child(row.detail.clone()),

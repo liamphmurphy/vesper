@@ -555,7 +555,7 @@ fn muted(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 fn section(text: impl Into<SharedString>) -> Div {
-    muted(text).font_weight(FontWeight::BOLD).text_size(px(11.))
+    muted(text).font_weight(FontWeight::BOLD).text_size(px(12.))
 }
 fn heading(text: impl Into<SharedString>) -> Div {
     div()
@@ -570,6 +570,7 @@ fn action(
     on_click: impl Fn(&mut Workspace, &mut Window, &mut Cx) + 'static,
 ) -> Button {
     Button::new(id)
+        .ghost()
         .small()
         .label(label)
         .on_click(cx.listener(move |ws, _, w, cx| {

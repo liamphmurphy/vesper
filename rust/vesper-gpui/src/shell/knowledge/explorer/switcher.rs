@@ -473,7 +473,7 @@ impl Workspace {
                         .gap_1()
                         .bg(rgb(BG))
                         .text_color(rgb(MUTED))
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .children(
                             ["All", "Docs", "# Headings", "! Attachments"]
                                 .into_iter()
@@ -481,13 +481,17 @@ impl Workspace {
                                 .map(|(i, label)| {
                                     div()
                                         .id(("kn-scope", i))
+                                        .tab_index(0)
+                                        .role(Role::Button)
+                                        .aria_label(label)
                                         .px_2()
                                         .py_1()
                                         .cursor_pointer()
                                         .rounded_full()
                                         .when(i == picker.scope, |s| {
-                                            s.bg(rgb(SOFT)).text_color(rgb(BLUE))
+                                            s.bg(rgb(SOFT)).text_color(rgb(TEXT))
                                         })
+                                        .focus(|s| s.border_2().border_color(rgb(BLUE)))
                                         .hover(|s| s.bg(rgb(HOVER)))
                                         .child(label)
                                         .on_click(cx.listener(move |ws, _, w, cx| {
@@ -574,7 +578,7 @@ impl Workspace {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(11.))
+                                            .text_size(px(12.))
                                             .text_color(rgb(DIM))
                                             .child(hit.detail),
                                     ),
@@ -602,7 +606,7 @@ impl Workspace {
                 .bg(rgb(BG))
                 .px_3()
                 .py_2()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .text_color(rgb(MUTED))
                 .child(if search {
                     "↑ ↓  Select     ↵  Open     Esc  Close"

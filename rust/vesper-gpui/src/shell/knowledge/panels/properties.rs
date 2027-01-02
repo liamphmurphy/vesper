@@ -245,16 +245,17 @@ impl Workspace {
         let mut picker = row().flex_wrap().gap_1();
         for kind in [Kind::Text, Kind::Number, Kind::Bool, Kind::Date, Kind::List] {
             picker = picker.child(
-                button(
-                    format!("type-{kind:?}"),
+                style::quiet_filter_chip(
+                    SharedString::from(format!("type-{kind:?}")),
                     kind.label(),
-                    cx,
-                    move |ws, _, _| ws.knowledge.panels.properties.kind = kind,
+                    p.kind == kind,
                 )
                 .xsmall()
-                .when(p.kind == kind, |b| b.primary())
-                .when(p.kind != kind, |b| b.ghost())
-                .disabled(self.knowledge.panels.writing),
+                .disabled(self.knowledge.panels.writing)
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.knowledge.panels.properties.kind = kind;
+                    cx.notify();
+                })),
             );
         }
         let editing = p.editing.is_some();

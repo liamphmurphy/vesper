@@ -299,15 +299,15 @@ fn stack() -> Div {
 fn card() -> Div {
     stack()
         .flex_none()
-        .rounded(px(11.))
+        .rounded(px(10.))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
         .bg(rgb(SURFACE))
         .p_3()
 }
 fn hint(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }

@@ -510,19 +510,19 @@ impl Workspace {
             .as_deref()
             .or(table.spec.view.as_deref())
             .unwrap_or(&table.view_type);
-        let mut modes = row().flex_wrap();
+        let mut modes = style::segmented_bar().flex_wrap();
         for (mode, name) in [
             ("table", "Table"),
             ("board", "Board"),
             ("gallery", "Gallery"),
         ] {
             modes = modes.child(
-                action(mode, name, cx, move |ws, _, cx| {
-                    ws.knowledge.home.bases.layout = Some(mode.into());
-                    cx.notify()
-                })
-                .when(mode == layout, |v| v.primary())
-                .disabled(b.editing.is_some() || h.writing),
+                style::segmented_item(mode, name, mode == layout)
+                    .disabled(b.editing.is_some() || h.writing)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.knowledge.home.bases.layout = Some(mode.into());
+                        cx.notify()
+                    })),
             );
         }
         page = page.child(modes);
@@ -602,12 +602,16 @@ impl Workspace {
                 for (i, option) in options.iter().enumerate() {
                     let name = option.clone();
                     bar = bar.child(
-                        action(format!("group-{i}"), name.clone(), cx, move |ws, _, cx| {
+                        style::quiet_filter_chip(
+                            SharedString::from(format!("group-{i}")),
+                            name.clone(),
+                            group == option,
+                        )
+                        .disabled(h.writing || b.editing.is_some())
+                        .on_click(cx.listener(move |ws, _, _, cx| {
                             ws.knowledge.home.bases.group = Some(name.clone());
                             cx.notify()
-                        })
-                        .when(group == option, |v| v.primary())
-                        .disabled(h.writing || b.editing.is_some()),
+                        })),
                     );
                 }
                 page = page.child(bar);
@@ -770,7 +774,8 @@ impl Workspace {
                 .icon(Glyph::FileText)
                 .ghost()
                 .w(px(36.))
-                .tooltip("Open page"),
+                .tooltip("Open page")
+                .accessibility_label("Open page"),
             );
             for &(i, col) in &columns {
                 let id = record.id.clone();
