@@ -87,7 +87,7 @@ impl Workspace {
             .overflow_hidden()
             .when(!split.vertical, |e| e.border_l_1().border_r_1())
             .when(split.vertical, |e| e.border_t_1().border_b_1())
-            .border_color(rgb(BORDER))
+            .border_color(rgb(style::LINE))
             .child(
                 div()
                     .h(px(38.))
@@ -109,7 +109,8 @@ impl Workspace {
                         Button::new("pane-close")
                             .ghost()
                             .small()
-                            .label("×")
+                            .icon(gpui_component::Icon::new(IconName::Close).size(px(13.)))
+                            .tooltip("Close split pane")
                             .accessibility_label("Close split pane")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.split = None;

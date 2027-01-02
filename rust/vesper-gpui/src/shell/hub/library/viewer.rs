@@ -164,9 +164,11 @@ impl Workspace {
         let show = l.inspector.unwrap_or(!narrow);
         let index = l.detail_index();
         let mut header = row()
+            .h(px(52.))
             .px_4()
-            .py_3()
             .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
             .child(
                 button("library-back", format!("‹ {}", l.heading()))
                     .text_color(rgb(BLUE))
@@ -179,7 +181,7 @@ impl Workspace {
             )
             .child(
                 label(title(it))
-                    .text_size(px(18.))
+                    .text_size(rems(16. / 16.))
                     .flex_1()
                     .min_w_0()
                     .truncate(),
@@ -194,6 +196,7 @@ impl Workspace {
                         .ghost()
                         .icon(Glyph::ChevronLeft)
                         .tooltip("Previous item")
+                        .accessibility_label("Previous item")
                         .disabled(i == 0)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.library_step(i.saturating_sub(1), w, cx)
@@ -208,6 +211,7 @@ impl Workspace {
                         .ghost()
                         .icon(Glyph::ChevronRight)
                         .tooltip("Next item")
+                        .accessibility_label("Next item")
                         .disabled(i + 1 >= l.visible.len())
                         .on_click(cx.listener(move |s, _, w, cx| s.library_step(i + 1, w, cx))),
                 );
@@ -222,6 +226,7 @@ impl Workspace {
                     16.,
                 ))
                 .tooltip(if show { "Hide details" } else { "Show details" })
+                .accessibility_label(if show { "Hide details" } else { "Show details" })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if narrow && !show {
                         s.pause_library();
@@ -244,9 +249,11 @@ impl Workspace {
                 strip = strip.child(
                     div()
                         .id(("library-strip", j))
+                        .tab_index(0)
                         .cursor_pointer()
                         .role(Role::Button)
                         .aria_label(title(item))
+                        .focus(|v| v.border_2().border_color(rgb(BLUE)))
                         .p(px(2.))
                         .rounded(px(8.))
                         .border_2()

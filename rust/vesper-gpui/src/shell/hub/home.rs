@@ -106,7 +106,14 @@ fn app_glyph(icon: &str) -> Glyph {
 }
 /// A stable color per space, so a space keeps its dot across launches.
 fn space_color(id: &str) -> u32 {
-    const COLORS: [u32; 6] = [0xf0a878, 0xf08a8a, 0x7fd6a8, 0x86b8f0, 0xc5a3ff, 0xf0cf6e];
+    const COLORS: [u32; 6] = [
+        hig::ORANGE,
+        hig::RED,
+        hig::GREEN,
+        hig::BLUE,
+        hig::VIOLET,
+        hig::PINK,
+    ];
     let hash = id.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
@@ -718,7 +725,7 @@ impl Workspace {
                 .child(
                     label(greeting)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(rems(if width < 600. * scale { 1.625 } else { 2.125 })),
+                        .text_size(rems(if width < 600. * scale { 1.5 } else { 1.75 })),
                 )
                 .when(!detail.is_empty(), |v| {
                     v.child(muted(detail).text_size(rems(14. / 16.)).max_w(px(520.)))
@@ -784,19 +791,20 @@ impl Workspace {
             let items = array(summary, "waiting_items");
             // The server sends only the first eight requests.
             let waiting_count = n(counts, "total_waiting").max(items.len() as i64);
-            let mut filters = row().flex_wrap().gap_1();
+            let mut filters = hig::segmented_bar().flex_wrap();
             for lens in ["all", "personal", "engineering"] {
                 filters = filters.child(
-                    button(lens, sh_ws_home_lens_label(lens.into()))
-                        .when(home.lens == lens, |b| {
-                            b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
-                        })
-                        .on_click(cx.listener(move |ws, _, w, cx| {
-                            ws.hub.home.lens = lens;
-                            ws.hub.data.remove("Home");
-                            ws.refresh_hub(w, cx);
-                            cx.notify()
-                        })),
+                    hig::segmented_item(
+                        lens,
+                        sh_ws_home_lens_label(lens.into()),
+                        home.lens == lens,
+                    )
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.hub.home.lens = lens;
+                        ws.hub.data.remove("Home");
+                        ws.refresh_hub(w, cx);
+                        cx.notify()
+                    })),
                 );
             }
             let mut waiting = stack().gap_2().child(

@@ -92,8 +92,12 @@ impl Workspace {
                 .px(px(11.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .when(selected, |v| v.bg(rgb(SELECTED)))
-                .when(!selected, |v| v.hover(|e| e.bg(rgb(LINE))))
+                .when(selected, |v| {
+                    v.bg(rgb(SELECTED))
+                        .border_l_2()
+                        .border_color(rgb(BLUE))
+                })
+                .when(!selected, |v| v.hover(|e| e.bg(rgb(hig::HOVER))))
                 .child(style::tile(icon, color, 30.))
                 .child(
                     div()
@@ -105,14 +109,19 @@ impl Workspace {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(rems(13.5 / 16.))
+                                .text_color(rgb(TEXT))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
                                 .child(h.title.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(rems(12. / 16.))
                                 .text_color(rgb(if selected { crate::shell::MUTED } else { SOFT }))
                                 .child(h.subtitle()),
                         ),
@@ -132,7 +141,7 @@ impl Workspace {
                     .when(last != group, |v| {
                         v.child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(rems(12. / 16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(SOFT))
                                 .mx_3()
@@ -167,7 +176,7 @@ impl Workspace {
                 .h_full()
                 .w(relative(0.47))
                 .p(px(22.))
-                .bg(rgb(hig::CHROME))
+                .bg(rgb(BG))
                 .border_l_1()
                 .border_color(rgb(LINE));
             if let Some(h) = detail {
@@ -220,27 +229,17 @@ impl Workspace {
                 continue;
             }
             let label = scope.label();
+            let active = scope == p.scope;
             scopes = scopes.child(
-                row()
-                    .id(label)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .cursor_pointer()
-                    .flex_none()
-                    .gap_1()
-                    .rounded_md()
-                    .px(px(10.))
-                    .py(px(5.))
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .hover(|d| d.bg(rgb(LINE)))
-                    .when(scope == p.scope, |d| {
-                        d.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
-                    })
+                style::quiet_filter_chip(label, label, active)
                     .when(scope == Scope::All, |d| {
-                        d.child(Icon::new(Glyph::Globe).size(px(13.)))
+                        d.icon(Icon::new(Glyph::Globe).size(px(13.)))
                     })
-                    .child(label)
+                    .accessibility_label(if active {
+                        format!("{label}, selected")
+                    } else {
+                        label.to_owned()
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(p) = s.palette.as_mut() {
                             p.scope = scope;
@@ -322,7 +321,7 @@ impl Workspace {
             .w(px((width - 28.).clamp(220., 812.)))
             .flex()
             .flex_col()
-            .rounded(px(18.))
+            .rounded(px(14.))
             .overflow_hidden()
             .occlude()
             .shadow_xl()
@@ -334,14 +333,14 @@ impl Workspace {
                 row()
                     .px_5()
                     .py(px(7.))
-                    .child(style::icon(Glyph::Search, BLUE, 21.))
+                    .child(style::icon(Glyph::Search, BLUE, 20.))
                     .child(
                         div().flex_1().child(
                             Input::new(&p.editor)
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .large()
-                                .text_size(px(19.))
+                                .text_size(rems(18. / 16.))
                                 .aria_label("Search commands and pages"),
                         ),
                     )
@@ -349,6 +348,8 @@ impl Workspace {
                         Button::new("close-palette")
                             .ghost()
                             .small()
+                            .tooltip("Close")
+                            .accessibility_label("Close command palette")
                             .child(key("esc"))
                             .on_click(cx.listener(|s, _, w, cx| s.dismiss_palette(w, cx))),
                     ),
@@ -363,7 +364,7 @@ impl Workspace {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x07080bb0))
+            .bg(rgb(hig::SUNKEN).opacity(0.68))
             .flex()
             .justify_center()
             .items_start()

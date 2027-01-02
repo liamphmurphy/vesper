@@ -38,8 +38,8 @@ impl Workspace {
             .min_h_0()
             .child(
                 row()
+                    .h(px(52.))
                     .px_4()
-                    .py_2()
                     .bg(rgb(SURFACE))
                     .border_b_1()
                     .border_color(rgb(hig::LINE))

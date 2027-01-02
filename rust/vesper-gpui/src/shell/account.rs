@@ -237,6 +237,21 @@ impl Workspace {
             .gap_2()
             .p_4()
             .bg(rgb(SURFACE))
+            .border_b_1()
+            .border_color(rgb(style::LINE))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" && !this.account.loading {
+                    if let Some(rx) = this.account.pending.take() {
+                        rx.close();
+                    }
+                    this.account.showing = false;
+                    this.account.verify = None;
+                    this.account.error = None;
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -253,6 +268,8 @@ impl Workspace {
                 {
                     return panel.child(
                         Button::new("local-workspace")
+                            .ghost()
+                            .small()
                             .label("Start local workspace")
                             .on_click(cx.listener(|s, _, _, cx| s.start_local(cx))),
                     );
@@ -288,6 +305,8 @@ impl Workspace {
                     .when(!a.loading, |v| {
                         v.child(
                             Button::new("dismiss-login")
+                                .ghost()
+                                .small()
                                 .label("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(rx) = this.account.pending.take() {

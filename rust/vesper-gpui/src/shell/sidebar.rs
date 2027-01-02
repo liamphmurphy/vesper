@@ -498,9 +498,23 @@ impl Workspace {
                     .when(self.history_failed && chats, |v| {
                         v.child(
                             div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .px_1()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("Could not load recent chats"),
+                                .text_color(gpui::rgb(atm.frame_secondary))
+                                .child("Could not load recent chats")
+                                .child(
+                                    Button::new("retry-recent-chats")
+                                        .ghost()
+                                        .small()
+                                        .label("Retry")
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.refresh_recent(w, cx)
+                                        })),
+                                ),
                         )
                     })
                     .when(spaces, |v| {

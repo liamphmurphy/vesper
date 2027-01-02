@@ -791,8 +791,12 @@ impl Workspace {
                     ),
                 )
                 .child(
-                    button("refresh-queue", "↻")
+                    Button::new("refresh-queue")
+                        .ghost()
+                        .small()
+                        .icon(hig::icon(Glyph::RefreshCw, MUTED, 14.))
                         .tooltip("Refresh")
+                        .accessibility_label("Refresh Mission Control")
                         .on_click(cx.listener(|s, _, w, cx| s.refresh_hub(w, cx))),
                 ),
         );
