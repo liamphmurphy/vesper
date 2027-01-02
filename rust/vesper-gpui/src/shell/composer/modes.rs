@@ -101,11 +101,8 @@ impl Workspace {
     ) -> Div {
         let d = &self.pages[i];
         let live = self.steer_available(i);
-        div()
-            .flex()
+        style::segmented_bar()
             .flex_wrap()
-            .items_center()
-            .gap_1()
             .children(MODES.into_iter().enumerate().map(|(n, (mode, icon, id))| {
                 let meta = cc_chat_send_mode_meta(mode);
                 let active = dock.map_or(d.mode, |k| self.dock(k).mode) == mode;
@@ -118,6 +115,7 @@ impl Workspace {
                     .debug_selector(move || id.into())
                     .small()
                     .ghost()
+                    .rounded(px(6.))
                     .icon(icon)
                     .accessibility_label(format!(
                         "{}{} · {hint}",
@@ -125,17 +123,22 @@ impl Workspace {
                         if active { " selected" } else { "" }
                     ))
                     .tooltip(format!("{} · {hint} (⌥{})", meta.label, n + 1))
+                    .text_color(rgb(if active {
+                        if mode == Mode::Interrupt {
+                            style::ORANGE
+                        } else {
+                            TEXT
+                        }
+                    } else {
+                        MUTED
+                    }))
                     .when(active, |b| {
                         b.label(meta.label)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .bg(rgb(if mode == Mode::Interrupt {
                                 style::CAUTION
                             } else {
                                 style::SELECTED
-                            }))
-                            .text_color(rgb(if mode == Mode::Interrupt {
-                                style::ORANGE
-                            } else {
-                                style::VIOLET
                             }))
                     })
                     .disabled(d.mutating || d.interruptions.stopping())
@@ -174,7 +177,7 @@ impl Workspace {
             .text_color(rgb(if active == Mode::Interrupt {
                 style::ORANGE
             } else {
-                style::VIOLET
+                TEXT
             }));
         bubble::popup(
             ("delivery-mode", i),

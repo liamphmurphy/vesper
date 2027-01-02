@@ -254,13 +254,19 @@ impl RenderOnce for Files {
                     .tooltip(format!("Preview {name}"))
                     .on_click(open(n));
                 let tile = if let Some(image) = image {
-                    tile.w(px(112.)).h(px(72.)).child(
-                        image
-                            .w(px(112.))
-                            .h(px(72.))
-                            .object_fit(ObjectFit::Contain)
-                            .rounded_md(),
-                    )
+                    tile.w(px(64.))
+                        .h(px(56.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .overflow_hidden()
+                        .child(
+                            image
+                                .w(px(64.))
+                                .h(px(56.))
+                                .object_fit(ObjectFit::Cover)
+                                .rounded(px(7.)),
+                        )
                 } else {
                     let kind = match file {
                         File::Page(..) => "Knowledge".into(),
@@ -271,22 +277,25 @@ impl RenderOnce for Files {
                             .unwrap_or("File")
                             .to_uppercase(),
                     };
-                    tile.h(px(58.))
-                        .px_3()
-                        .pr(px(36.))
+                    tile.h(px(44.))
+                        .px_2()
+                        .pr(px(30.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(BORDER))
                         .icon(Glyph::FileText)
                         .child(
                             div()
-                                .max_w(px(145.))
+                                .max_w(px(140.))
                                 .flex()
                                 .flex_col()
                                 .items_start()
-                                .child(div().truncate().text_sm().child(name.clone()))
+                                .child(div().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(name.clone()))
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(style::SOFT))
                                         .child(kind),
                                 ),
                         )
@@ -298,8 +307,12 @@ impl RenderOnce for Files {
                         .group("draft-file")
                         .child(tile)
                         .child(
-                            div().absolute().top_1().right_1().child(
+                            div().absolute().top(px(2.)).right(px(2.)).child(
                                 remove
+                                    .size(px(18.))
+                                    .p_0()
+                                    .rounded_full()
+                                    .bg(rgb(BG).opacity(0.85))
                                     .opacity(0.)
                                     .group_hover("draft-file", |b| b.opacity(1.))
                                     .focus(|b| b.opacity(1.)),
@@ -307,18 +320,8 @@ impl RenderOnce for Files {
                         ),
                 );
             }
-            let hint = if count == 1 {
-                "Click to preview".to_string()
-            } else {
-                format!("{count} attachments · Click to preview")
-            };
             return viewer.wrap(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(strip)
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(hint)),
+                div().w_full().pb_1().child(strip),
                 cx,
             );
         }
