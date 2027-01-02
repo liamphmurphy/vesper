@@ -214,15 +214,15 @@ impl Workspace {
                     },
                 ))
                 .when(!binding.is_empty() && !recording, |v| {
-                    v.child(link(
-                        ("clear-terminal-key", i),
-                        "Clear",
-                        cx,
-                        move |s, _, cx| {
-                            s.terminal.update(cx, |t, _| t.preferences.clear(action));
-                            s.hub.tools.prefs.recording = None;
-                        },
-                    ))
+                    v.child(
+                        hig::danger_action(("clear-terminal-key", i), "Clear").on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.terminal.update(cx, |t, _| t.preferences.clear(action));
+                                s.hub.tools.prefs.recording = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
                 });
                 stack().child(row).when(recording, |v| {
                     v.child(
@@ -246,30 +246,30 @@ impl Workspace {
             "Pass shortcuts through",
             "Let the focused shell receive these shortcuts. Use the toolbar to hide it.",
         )
-        .child(link(
-            "terminal-pass",
-            if pass { "Turn off" } else { "Turn on" },
-            cx,
-            |s, _, cx| {
-                s.terminal.update(cx, |t, _| {
-                    t.preferences.passthrough = !t.preferences.passthrough
-                });
-            },
-        ));
+        .child(
+            pref_switch("terminal-pass", "Pass shortcuts through", pass).on_click(cx.listener(
+                |s, _, _, cx| {
+                    s.terminal.update(cx, |t, _| {
+                        t.preferences.passthrough = !t.preferences.passthrough
+                    });
+                    cx.notify();
+                },
+            )),
+        );
         let defaults = option(
             None,
             "Terminal shortcuts for this window",
             "Restore the toggle and maximize shortcuts and clear custom bindings.",
         )
-        .child(link(
-            "terminal-reset",
-            "Restore defaults",
-            cx,
-            |s, _, cx| {
-                s.hub.tools.prefs.recording = None;
-                s.terminal.update(cx, |t, _| t.preferences.reset_keys());
-            },
-        ));
+        .child(
+            hig::danger_action("terminal-reset", "Restore defaults").on_click(cx.listener(
+                |s, _, _, cx| {
+                    s.hub.tools.prefs.recording = None;
+                    s.terminal.update(cx, |t, _| t.preferences.reset_keys());
+                    cx.notify();
+                },
+            )),
+        );
         d = d.child(section(
             "Terminal shortcuts",
             group(rows.chain([passthrough, defaults])),

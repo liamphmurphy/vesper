@@ -107,17 +107,18 @@ impl Workspace {
                     .min_w(px(92.)),
                 )
                 .child(
-                    link(("remove", i), "…", cx, move |s, _, cx| {
-                        s.ask(
-                            format!("Remove {name}? This affects the connected workspace."),
-                            Method::DELETE,
-                            path.clone(),
-                            None,
-                            cx,
-                        )
-                    })
-                    .tooltip("Remove template…")
-                    .accessibility_label("Remove template"),
+                    hig::danger_action(("remove", i), "Remove…")
+                        .tooltip("Remove template…")
+                        .accessibility_label("Remove template")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.ask(
+                                format!("Remove {name}? This affects the connected workspace."),
+                                Method::DELETE,
+                                path.clone(),
+                                None,
+                                cx,
+                            )
+                        })),
                 );
             cards = cards.child(
                 pref_group()

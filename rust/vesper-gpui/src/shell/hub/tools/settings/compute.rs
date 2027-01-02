@@ -38,13 +38,16 @@ impl Workspace {
             "Only eligible runners can be selected. Host access needs separate approval.",
         ));
         let mut defaults = pref_group();
-        for (key, title) in [
+        for (idx, (key, title)) in [
             ("chat", "Interactive chats"),
             ("wisp", "Background Tasks"),
             ("workflow", "Workflows and schedules"),
             ("trigger", "Event triggers"),
             ("coding", "Coding agents"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let p = &data["defaults"][key];
             let previous = p.clone();
             let edit = link(
@@ -79,7 +82,7 @@ impl Workspace {
                 },
             );
             let edit = edit.debug_selector(move || format!("edit-{key}-placement"));
-            defaults = defaults.child(
+            defaults = defaults.when(idx > 0, |g| g.child(rule())).child(
                 pref_row()
                     .child(setting(title, placement::summary(p)))
                     .child(edit),
@@ -140,7 +143,7 @@ impl Workspace {
                     s.show_sheet(sheet, w, cx);
                 },
             );
-            group = group.child(
+            group = group.when(i > 0, |g| g.child(rule())).child(
                 pref_row()
                     .child(setting(&name, format!("{status} · {facts} · {backends}")))
                     .child(edit),

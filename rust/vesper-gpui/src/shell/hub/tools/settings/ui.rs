@@ -62,9 +62,9 @@ pub(super) fn setting(title: &str, hint: impl Into<SharedString>) -> Div {
         .when(!hint.is_empty(), |v| v.child(meta(hint)))
 }
 pub(super) fn pref_button(b: Button) -> Button {
-    b.bg(rgb(hig::RAISED))
+    b.bg(rgb(hig::HOVER))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(hig::LINE))
         .rounded(px(8.))
         .text_size(rems(13. / 16.))
         .min_h(rems(2.))
@@ -98,7 +98,7 @@ fn status_icon(color: u32) -> Glyph {
         GREEN => Glyph::CircleCheck,
         RED => Glyph::CircleAlert,
         GOLD => Glyph::TriangleAlert,
-        BLUE => Glyph::Lock,
+        BLUE => Glyph::Info,
         _ => Glyph::Clock,
     }
 }

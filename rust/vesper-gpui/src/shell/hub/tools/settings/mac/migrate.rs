@@ -278,7 +278,13 @@ impl Workspace {
                             cx.notify();
                         })),
                     ),
-            );
+            )
+            .when(m.replace_existing, |p| {
+                p.child(pref_hint(
+                    "Warning: existing data on the target server will be overwritten.",
+                    GOLD,
+                ))
+            });
 
         if !m.headline.is_empty() {
             let tone = match m.stage.as_str() {
@@ -369,14 +375,25 @@ impl Workspace {
             );
         }
         if m.switched {
-            footer = footer.child(pref_button(link(
-                "migrate-rollback",
-                "Roll back to Embedded Local Mac",
-                cx,
-                |s, _, cx| {
-                    s.preferences_request(json!({"migrate": {"op": "rollback"}}), cx);
-                },
-            )));
+            footer = footer.child(
+                hig::danger_action("migrate-rollback", "Roll back to Embedded Local Mac…")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.form(
+                            "Roll back to Embedded Local Mac?",
+                            "Roll back",
+                            vec![],
+                            w,
+                            cx,
+                            |s, _, _, cx| {
+                                s.preferences_request(
+                                    json!({"migrate": {"op": "rollback"}}),
+                                    cx,
+                                );
+                                Ok(())
+                            },
+                        )
+                    })),
+            );
         }
 
         pref_group().child(panel.child(rule()).child(footer))
