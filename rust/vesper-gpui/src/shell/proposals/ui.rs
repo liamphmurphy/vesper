@@ -1267,8 +1267,8 @@ impl Workspace {
                 label(&ticket, action)
             };
             let primary = matches!(action, Approve | WorkflowChoice("approve") | Scope("once"));
-            let danger = matches!(action, Reject | WorkflowChoice("reject"))
-                || style::destructive(&text);
+            let danger =
+                matches!(action, Reject | WorkflowChoice("reject")) || style::destructive(&text);
             let button = Button::new(format!("{key}-{action:?}"));
             #[cfg(all(test, feature = "snapshots"))]
             let button = button.debug_selector(move || format!("{kind:?}-{action:?}"));

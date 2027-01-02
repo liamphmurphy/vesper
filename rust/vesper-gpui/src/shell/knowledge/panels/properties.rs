@@ -406,15 +406,18 @@ impl Workspace {
                             .tooltip("Query this tag"),
                         )
                         .child(
-                            button(format!("remove-tag-{i}"), "×", cx, move |ws, w, cx| {
-                                ws.update_panel_properties(w, cx, Submission::Inline, |props| {
-                                    logic::removing_tag(&tag, props)
-                                })
-                            })
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Remove tag")
-                            .disabled(locked),
+                            gpui_component::button::Button::new(format!("remove-tag-{i}"))
+                                .xsmall()
+                                .ghost()
+                                .icon(gpui_component::IconName::Close)
+                                .tooltip("Remove tag")
+                                .accessibility_label("Remove tag")
+                                .disabled(locked)
+                                .on_click(cx.listener(move |ws, _, w, cx| {
+                                    ws.update_panel_properties(w, cx, Submission::Inline, |props| {
+                                        logic::removing_tag(&tag, props)
+                                    })
+                                })),
                         ),
                 );
             }
@@ -453,19 +456,18 @@ impl Workspace {
                 .child(caption(f.prop_type.label()));
             if let Some(flag) = value.as_bool() {
                 bar = bar.child(
-                    button(
+                    hig::quiet_filter_chip(
                         format!("toggle-{i}"),
                         if flag { "On" } else { "Off" },
-                        cx,
-                        move |ws, w, cx| {
-                            ws.update_panel_properties(w, cx, Submission::Inline, |props| {
-                                logic::setting_property(&edit, json!(!flag), props)
-                            })
-                        },
+                        flag,
                     )
                     .xsmall()
-                    .when(flag, |b| b.primary())
-                    .disabled(locked),
+                    .disabled(locked)
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.update_panel_properties(w, cx, Submission::Inline, |props| {
+                            logic::setting_property(&edit, json!(!flag), props)
+                        })
+                    })),
                 );
             } else {
                 bar = bar.child(

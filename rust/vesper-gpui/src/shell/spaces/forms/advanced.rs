@@ -525,18 +525,19 @@ impl Advanced {
         let mut header = line().child(toggle);
         if !active.is_empty() {
             header = header.child(
-                button("res-reset-all", "Reset defaults", cx, |this, _, cx| {
-                    if let Some(a) = this
-                        .space_view
-                        .form
-                        .as_mut()
-                        .and_then(|f| f.advanced.as_mut())
-                    {
-                        a.resources = json!({});
-                        cx.notify()
-                    }
-                })
-                .disabled(busy),
+                crate::shell::style::danger_action("res-reset-all", "Reset defaults")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(a) = this
+                            .space_view
+                            .form
+                            .as_mut()
+                            .and_then(|f| f.advanced.as_mut())
+                        {
+                            a.resources = json!({});
+                            cx.notify()
+                        }
+                    })),
             );
         }
         let mut body = stack()
@@ -619,9 +620,7 @@ impl Advanced {
                 ),
                 on,
             )
-            .when(locked, |b| {
-                b.tooltip("Locked to MicroVM by space policy")
-            })
+            .when(locked, |b| b.tooltip("Locked to MicroVM by space policy"))
             .disabled(busy || locked)
         };
         let mut hosts = line().child(pick("host_node_id", "", "Any online host".into(), cx));
@@ -678,15 +677,20 @@ impl Advanced {
             ))
             .child(pick("host_approval_mode", "auto", "Auto".into(), cx))
             .child(pick("host_approval_mode", "yolo", "Allow all".into(), cx));
-        let lock = button("host-lock", "Never allow host in this space", cx, move |this, _, cx| {
-            if let Some(f) = &mut this.space_view.form {
-                f.options["host_locked"] = json!(!locked);
-                if !locked {
-                    f.options["default_backend"] = json!("microvm")
+        let lock = button(
+            "host-lock",
+            "Never allow host in this space",
+            cx,
+            move |this, _, cx| {
+                if let Some(f) = &mut this.space_view.form {
+                    f.options["host_locked"] = json!(!locked);
+                    if !locked {
+                        f.options["default_backend"] = json!("microvm")
+                    }
+                    cx.notify()
                 }
-                cx.notify()
-            }
-        })
+            },
+        )
         .icon(hig::icon(
             if locked {
                 gpui_kit_assets::IconName::SquareCheck

@@ -50,23 +50,25 @@ impl Workspace {
             let mut group = stack().gap_1().pt_2();
             if name == "Completed" && query.trim().is_empty() {
                 let expanded = v.get("show_completed") == true;
-                group = group.child(line().child(
-                    button("show-completed", title, cx, move |this, _, cx| {
-                        this.space_view
-                            .data
-                            .insert("show_completed", json!(!expanded));
-                        cx.notify()
-                    })
-                    .icon(hig::icon(
-                        if expanded {
-                            gpui_kit_assets::IconName::ChevronDown
-                        } else {
-                            gpui_kit_assets::IconName::ChevronRight
-                        },
-                        hig::SOFT,
-                        13.,
-                    )),
-                ));
+                group = group.child(
+                    line().child(
+                        button("show-completed", title, cx, move |this, _, cx| {
+                            this.space_view
+                                .data
+                                .insert("show_completed", json!(!expanded));
+                            cx.notify()
+                        })
+                        .icon(hig::icon(
+                            if expanded {
+                                gpui_kit_assets::IconName::ChevronDown
+                            } else {
+                                gpui_kit_assets::IconName::ChevronRight
+                            },
+                            hig::SOFT,
+                            13.,
+                        )),
+                    ),
+                );
                 if !expanded {
                     body = body.child(group);
                     continue;
@@ -126,7 +128,6 @@ impl Workspace {
             .rounded(px(8.))
             .border_b_1()
             .border_color(rgb(hig::LINE))
-            .hover(|d| d.bg(rgb(hig::HOVER)))
             .child(details)
             .child(
                 actions

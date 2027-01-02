@@ -511,9 +511,11 @@ impl Workspace {
                                         .ghost()
                                         .small()
                                         .label("Retry")
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.refresh_recent(w, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| {
+                                                this.refresh_recent(w, cx)
+                                            }),
+                                        ),
                                 ),
                         )
                     })

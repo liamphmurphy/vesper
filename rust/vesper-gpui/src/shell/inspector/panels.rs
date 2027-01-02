@@ -756,9 +756,13 @@ impl Workspace {
                 )))
                 .child(
                     button(("pin-result", n), label)
+                        .ghost()
                         .icon(gpui_kit_assets::IconName::Pin)
                         .debug_selector(|| "pin-result".into())
-                        .when(!pinned, |b| b.primary())
+                        .when(pinned, |b| {
+                            b.bg(rgb(crate::shell::style::SELECTED))
+                                .text_color(rgb(TEXT))
+                        })
                         .disabled(
                             self.space_view.pinning.is_some()
                                 || !d.review.get("result-pins")["result-pins"].is_array(),

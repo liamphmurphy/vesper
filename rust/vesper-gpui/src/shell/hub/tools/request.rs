@@ -255,24 +255,35 @@ impl Workspace {
                 row()
                     .flex_wrap()
                     .child(
-                        link(
-                            format!("enabled-{idx}-{j}"),
-                            if p.enabled { "✓" } else { "□" },
-                            cx,
-                            move |s, _, _| {
+                        gpui_component::button::Button::new(format!("enabled-{idx}-{j}"))
+                            .small()
+                            .ghost()
+                            .icon(
+                                Icon::new(if p.enabled {
+                                    Glyph::SquareCheck
+                                } else {
+                                    Glyph::Square
+                                })
+                                .size(px(14.)),
+                            )
+                            .tooltip(if p.enabled {
+                                "Disable row"
+                            } else {
+                                "Enable row"
+                            })
+                            .accessibility_label(format!(
+                                "{name} row {} {}",
+                                j + 1,
+                                if p.enabled { "enabled" } else { "disabled" }
+                            ))
+                            .when(p.enabled, |b| b.text_color(rgb(BLUE)))
+                            .disabled(self.hub.busy)
+                            .on_click(cx.listener(move |s, _, _, cx| {
                                 if let Some(p) = s.request_rows(idx).and_then(|r| r.get_mut(j)) {
-                                    p.enabled = !p.enabled
+                                    p.enabled = !p.enabled;
+                                    cx.notify();
                                 }
-                            },
-                        )
-                        .accessibility_label(format!(
-                            "{name} row {} {}",
-                            j + 1,
-                            if p.enabled { "enabled" } else { "disabled" }
-                        ))
-                        .w(px(50.))
-                        .when(p.enabled, |b| b.text_color(rgb(BLUE)))
-                        .disabled(self.hub.busy),
+                            })),
                     )
                     .child(
                         div()
@@ -292,15 +303,21 @@ impl Workspace {
                         |r| r.child(meta("Protected value")),
                     )
                     .child(
-                        link(format!("remove-{idx}-{j}"), "×", cx, move |s, _, _| {
-                            if let Some(items) = s.request_rows(idx)
-                                && j < items.len()
-                            {
-                                items.remove(j);
-                            }
-                        })
-                        .accessibility_label(format!("Remove row {}", j + 1))
-                        .disabled(self.hub.busy),
+                        gpui_component::button::Button::new(format!("remove-{idx}-{j}"))
+                            .small()
+                            .ghost()
+                            .icon(gpui_component::IconName::Close)
+                            .tooltip(format!("Remove row {}", j + 1))
+                            .accessibility_label(format!("Remove row {}", j + 1))
+                            .disabled(self.hub.busy)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if let Some(items) = s.request_rows(idx)
+                                    && j < items.len()
+                                {
+                                    items.remove(j);
+                                    cx.notify();
+                                }
+                            })),
                     ),
             );
         }

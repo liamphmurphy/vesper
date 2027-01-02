@@ -137,14 +137,14 @@ pub(super) fn badge(author: &str, persona: &Value) -> AnyElement {
         return img(rig.still.clone()).size(px(19.)).into_any_element();
     }
     div()
-        .size(px(17.))
+        .size(px(18.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .bg(rgb(tint))
         .text_color(rgb(palette::foreground(tint)))
-        .text_size(px(10.))
+        .text_size(px(12.))
         .child(author.chars().next().unwrap_or('?').to_string())
         .into_any_element()
 }

@@ -201,6 +201,7 @@ pub(super) fn recipe(
                         let activity = activity.clone();
                         Button::new(("step-timer", i))
                             .small()
+                            .ghost()
                             .flex_none()
                             .child(
                                 row()

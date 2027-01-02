@@ -132,7 +132,7 @@ impl Workspace {
                             Ok(())
                         })
                     }))
-                    .when(encrypted,|d|d.child(link("clear-password","Turn Off…",cx,|s,_,cx|s.ask("Turn off encryption for future backups? Existing backups still need their passwords.".into(),Method::DELETE,"instance/backup-encryption".into(),None,cx))))
+                    .when(encrypted,|d|d.child(link("clear-password","Turn Off…",cx,|s,_,cx|s.ask("Turn off encryption for future backups? Existing backups still need their passwords.".into(),Method::DELETE,"instance/backup-encryption".into(),None,cx)).text_color(rgb(RED))))
                 }
                 if self.desktop.preferences.is_object(){return d;}
                 if crate::shell::host::managed() {

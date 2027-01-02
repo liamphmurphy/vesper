@@ -698,6 +698,7 @@ impl Workspace {
                     .ghost()
                     .icon(Icon::new(Glyph::RefreshCw))
                     .tooltip("Refresh")
+                    .accessibility_label("Refresh library")
                     .on_click(cx.listener(|s, _, w, cx| s.library_load(false, w, cx))),
             );
         let heading = stack().px_6().gap_3().child(toolbar).when(

@@ -127,7 +127,7 @@ impl Spaces {
                         text => text.to_owned(),
                     }))
                     .child(hint(format!(
-                        "{}  ·  Memory {}  ·  {} memories  ·  {} sources",
+                        "{} · Memory {} · {} memories · {} sources",
                         if persona.is_empty() {
                             "Default persona"
                         } else {
@@ -325,12 +325,15 @@ impl Workspace {
                 let data = v.get("sources");
                 if !data.is_null() {
                     body = body.child(hint(format!(
-                        "{} / {} inline tokens  ·  Longer sources are searched as needed.",
+                        "{} / {} inline tokens · Longer sources are searched as needed.",
                         num(data, "inline_tokens"),
                         num(data, "inline_budget")
                     )))
                 }
                 body = body.child(v.source_picker(cx));
+                if v.filter != "All" {
+                    return body;
+                }
                 "sources"
             }
             Memory => {
@@ -388,7 +391,7 @@ impl Workspace {
                     line().child(self.chat_link("coordinator-chat".into(), id.into(), cx));
                 if !data.is_null() {
                     summary = summary.child(hint(format!(
-                        "{} / {} active  ·  {} tier",
+                        "{} / {} active · {} tier",
                         num(data, "active_count"),
                         num(data, "max_parallel"),
                         s(data, "default_tier")
@@ -425,7 +428,7 @@ impl Workspace {
             let id = s(r, "id");
             let path = format!("{}/{key}/{id}", v.path());
             let mut actions = line();
-            let mut row = row_item().hover(|d| d.bg(rgb(hig::HOVER)));
+            let mut row = row_item();
             let mut chat = s(r, "chat_id");
             match v.tab {
                 Sources => {
@@ -447,9 +450,13 @@ impl Workspace {
                     } else {
                         format!("{info} · {delivery} · {url}")
                     };
-                    row = row
-                        .child(heading(name).truncate())
-                        .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(meta));
+                    row = row.child(heading(name).truncate()).child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(meta),
+                    );
                     actions = actions.child(v.remove_control(
                         path,
                         "Remove",
@@ -464,18 +471,15 @@ impl Workspace {
                     chat = s(r, "source_chat_id");
                     row = row
                         .child(heading(s(r, "title").to_owned()).truncate())
+                        .child(div().text_xs().text_color(rgb(hig::SOFT)).truncate().child(
+                            format!("{} · {}", state_label(s(r, "type")), s(r, "summary")),
+                        ))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(hig::SOFT))
-                                .truncate()
-                                .child(format!(
-                                    "{} · {}",
-                                    state_label(s(r, "type")),
-                                    s(r, "summary")
-                                )),
-                        )
-                        .child(div().text_sm().text_color(rgb(MUTED)).child(s(r, "body").to_owned()));
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(s(r, "body").to_owned()),
+                        );
                     actions =
                         actions
                             .child(v.edit(Kind::Entry, "Edit", r, cx))
@@ -542,18 +546,14 @@ impl Workspace {
                                 .child(heading(s(r, "title").to_owned()).flex_1().truncate())
                                 .child(hig::status_dot_label(tone, cstate)),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(hig::SOFT))
-                                .truncate()
-                                .child(format!(
-                                    "{} tier · {} tokens · {} approvals",
-                                    state_label(s(r, "tier")),
-                                    num(r, "tokens_used"),
-                                    num(r, "pending_approvals")
-                                )),
-                        )
+                        .child(div().text_xs().text_color(rgb(hig::SOFT)).truncate().child(
+                            format!(
+                                "{} tier · {} tokens · {} approvals",
+                                state_label(s(r, "tier")),
+                                num(r, "tokens_used"),
+                                num(r, "pending_approvals")
+                            ),
+                        ))
                         .child(
                             div()
                                 .text_sm()

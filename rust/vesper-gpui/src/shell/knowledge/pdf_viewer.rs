@@ -727,6 +727,7 @@ impl Workspace {
                     .small()
                     .icon(Icon::new(Glyph::PanelLeft).size(px(14.)))
                     .tooltip("Toggle pages & highlights")
+                    .accessibility_label("Toggle pages & highlights")
                     .on_click(cx.listener(|ws, _, _, cx| {
                         ws.knowledge.pdf.thumbnails_open ^= true;
                         cx.notify();
@@ -820,6 +821,7 @@ impl Workspace {
                     .small()
                     .icon(Icon::new(Glyph::Search).size(px(14.)))
                     .tooltip("Find in PDF")
+                    .accessibility_label("Find in PDF")
                     .on_click(cx.listener(|ws, _, w, cx| {
                         ws.knowledge.pdf.search_open ^= true;
                         if ws.knowledge.pdf.search_open {
@@ -877,6 +879,7 @@ impl Workspace {
                 let page = v.page;
                 bar.child(
                     Button::new("pdf-open-standalone")
+                        .ghost()
                         .small()
                         .label("Open in PDF Viewer")
                         .on_click(cx.listener(move |ws, _, w, cx| {

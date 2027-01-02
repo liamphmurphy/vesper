@@ -114,6 +114,7 @@ impl Workspace {
                     .child(
                         Button::new("copy-draft")
                             .small()
+                            .ghost()
                             .label("Copy my draft")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -124,6 +125,7 @@ impl Workspace {
                     .child(
                         Button::new("keep-copy")
                             .small()
+                            .ghost()
                             .label("Save as a copy")
                             .on_click(cx.listener(|ws, _, w, cx| {
                                 let page = &ws.knowledge.page;
@@ -140,6 +142,7 @@ impl Workspace {
                     .child(
                         Button::new("resolve-local")
                             .small()
+                            .ghost()
                             .label("Save my version")
                             .on_click(
                                 cx.listener(|ws, _, w, cx| ws.confirm_resolution(true, w, cx)),
@@ -148,6 +151,7 @@ impl Workspace {
                     .child(
                         Button::new("resolve-remote")
                             .small()
+                            .ghost()
                             .label("Use server version")
                             .on_click(
                                 cx.listener(|ws, _, w, cx| ws.confirm_resolution(false, w, cx)),

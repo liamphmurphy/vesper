@@ -385,10 +385,7 @@ impl Workspace {
                             w,
                             cx,
                             |s, _, _, cx| {
-                                s.preferences_request(
-                                    json!({"migrate": {"op": "rollback"}}),
-                                    cx,
-                                );
+                                s.preferences_request(json!({"migrate": {"op": "rollback"}}), cx);
                                 Ok(())
                             },
                         )

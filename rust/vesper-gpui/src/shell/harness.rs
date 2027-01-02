@@ -381,7 +381,7 @@ fn usage_row(row: Row, still: bool) -> Div {
                             .whitespace_nowrap()
                             .debug_selector(move || format!("usage-meta-{meta_id}"))
                             .text_color(rgb(MUTED))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .children(meta),
                     )
                 })

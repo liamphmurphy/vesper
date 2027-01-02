@@ -92,11 +92,13 @@ impl Workspace {
                 .px(px(11.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .when(selected, |v| {
-                    v.bg(rgb(SELECTED))
-                        .border_l_2()
-                        .border_color(rgb(BLUE))
+                .border_l_2()
+                .border_color(if selected {
+                    rgb(BLUE)
+                } else {
+                    rgb(BG).opacity(0.)
                 })
+                .when(selected, |v| v.bg(rgb(SELECTED)))
                 .when(!selected, |v| v.hover(|e| e.bg(rgb(hig::HOVER))))
                 .child(style::tile(icon, color, 30.))
                 .child(
@@ -364,7 +366,11 @@ impl Workspace {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgb(hig::SUNKEN).opacity(0.68))
+            .bg(if crate::shell::palette::dark() {
+                rgb(hig::SUNKEN).opacity(0.68)
+            } else {
+                rgb(TEXT).opacity(0.32)
+            })
             .flex()
             .justify_center()
             .items_start()

@@ -765,11 +765,7 @@ impl Workspace {
                     Button::new("refresh-spaces")
                         .ghost()
                         .small()
-                        .icon(hig::icon(
-                            gpui_kit_assets::IconName::RefreshCw,
-                            MUTED,
-                            14.,
-                        ))
+                        .icon(hig::icon(gpui_kit_assets::IconName::RefreshCw, MUTED, 14.))
                         .tooltip("Refresh")
                         .accessibility_label("Refresh")
                         .disabled(v.saving)
@@ -791,11 +787,7 @@ impl Workspace {
                             button("tab-Settings", "Settings", cx, |this, w, cx| {
                                 this.edit_space(w, cx)
                             })
-                            .icon(hig::icon(
-                                gpui_kit_assets::IconName::Settings,
-                                MUTED,
-                                14.,
-                            ))
+                            .icon(hig::icon(gpui_kit_assets::IconName::Settings, MUTED, 14.))
                             .tooltip("Space settings")
                             .disabled(v.saving),
                         );
@@ -946,7 +938,11 @@ impl Workspace {
             .into_iter()
             .find(|k| *k == loc.filter)
             {
-                v.filter = key;
+                v.filter = if v.id.is_some() && v.tab == Chats && key == "All" {
+                    "All chats"
+                } else {
+                    key
+                };
                 if matches!(key, "items" | "canvases") {
                     self.read_spaces(key, false, w, cx)
                 }

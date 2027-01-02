@@ -138,12 +138,16 @@ impl Editor {
                             }),
                     )
                     .child(div().flex_1())
-                    .child(Button::new("cancel-url").small().label("Cancel").on_click(
-                        move |_, w, cx| {
-                            back.update(cx, |m, _| *m = Mode::List);
-                            w.refresh();
-                        },
-                    ))
+                    .child(
+                        Button::new("cancel-url")
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(move |_, w, cx| {
+                                back.update(cx, |m, _| *m = Mode::List);
+                                w.refresh();
+                            }),
+                    )
                     .child(
                         Button::new("apply-url")
                             .debug_selector(|| "apply-url".into())

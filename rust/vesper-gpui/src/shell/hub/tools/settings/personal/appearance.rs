@@ -793,6 +793,7 @@ impl Workspace {
                                 s.select_palette_token(key, edit_dark, w, cx);
                             },
                         ))
+                        .text_color(rgb(RED))
                         .disabled(!has_any_overrides)
                         .debug_selector(|| "palette-reset-variant".into()),
                     ),

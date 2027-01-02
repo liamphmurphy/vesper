@@ -270,7 +270,7 @@ fn select_slot(
                         div()
                             .flex_shrink_0()
                             .text_size(px(12.))
-                            .line_height(px(11.))
+                            .line_height(px(14.))
                             .truncate()
                             .child(slot.start.strftime("%H:%M").to_string()),
                     )
